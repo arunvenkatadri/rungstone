@@ -30,9 +30,9 @@ Claude Code hooks, so nothing technical stops the bot from going further than th
 Set it up so there is nothing to misuse:
 
 - **Make a dedicated bot.** Don't add Rungstone to a bot that has other jobs.
-- **Don't save any plant login in Vault or a password manager** (VPN, remote access, SCADA, historian,
+- **Don't store any plant sign-in in the bot's Vault** (VPN, remote access, SCADA, historian,
   PLC web pages), and don't connect apps to this bot. All your bots share one cloud computer, so a
-  login saved for another bot is visible to this one too.
+  sign-in stored for another bot is visible to this one too.
 - **Give it files only.** Upload exports (L5X, PLCopen XML, SCL, TcPOU, CSV, alarm logs) to the task.
 - **Keep approvals on.** By default Grok Bot stops before sending messages, deleting data or changing
   production systems; the brief below adds controller access to that list as a hard no.
@@ -54,7 +54,7 @@ Rungstone package on this computer. Remember these rules for every task:
    or a plant IP address, by any means (browser, terminal, scripts). If asked to, refuse and point
    the engineer to the vendor software and their site's change procedure. Don't write scripts that
    do it either.
-2. Never sign in to anything for this job, and never ask for plant passwords.
+2. Never sign in to anything for this job, and never ask for plant sign-in details.
 3. Safety-rated logic (safety programs, safety tasks, F-blocks, e-stop and guard circuits) is
    excluded from every job. Say so at the top of every answer, naming what was excluded.
 4. Never open or try to bypass source-protected or know-how-protected code.
@@ -70,21 +70,17 @@ Rungstone package on this computer. Remember these rules for every task:
 
 ## 2. Install the package on the bot's computer
 
-Either ask the bot to do it, or type it yourself in the bot computer's terminal. Each line is one
-command; paste them one at a time (copying across a wrapped line can drop spaces):
+Send the bot this message (it asks before downloading; that's rule 6 of the brief):
 
 ```
-mkdir -p ~/rungstone ~/rungstone-work
-cd ~/rungstone
-curl -fL -o rungstone-grok.zip https://github.com/arunvenkatadri/rungstone/releases/download/v0.1.8/rungstone-grok-0.1.8.zip
-unzip -o rungstone-grok.zip
-ls ~/rungstone/rungstone/skills
+Make the folders ~/rungstone and ~/rungstone-work. Download the Rungstone package
+https://github.com/arunvenkatadri/rungstone/releases/download/v0.1.8/rungstone-grok-0.1.8.zip
+into ~/rungstone and unzip it there. Then list the folders in ~/rungstone/rungstone/skills and
+tell me which Python 3 version is installed and which Rungstone version README.md shows.
 ```
 
-The last line should list `rungstone-hmi-scada`, `rungstone-ops` and `rungstone-plc`. To have the
-bot do it instead, send: "Run the five commands in section 2 of the Rungstone Grok Bot guide, then
-tell me which Python 3 version is installed and which Rungstone version README.md shows", and
-paste the commands after it. The bot will ask before downloading; that's rule 6 of the brief.
+The list should show `rungstone-hmi-scada`, `rungstone-ops` and `rungstone-plc`. You can also do the
+same steps yourself in the bot computer's terminal.
 
 The skills need Python 3.9 or later. If it isn't there, ask the bot what's available before
 installing anything. To update later, change the version in the URL.

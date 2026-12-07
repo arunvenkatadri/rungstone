@@ -222,7 +222,7 @@ def check_fbt(path, known_types):
     net = kid(root, "FBNetwork")
     if net is not None:
         fbs = {f.attrib.get("Name"): f.attrib.get("Type") for f in kids(net, "FB")}
-        pins = set(ein) | set(eout) | set(vin) | set(vout) | set(vinout)
+        pins = set(ein).union(eout, vin, vout, vinout)
         for grp in ("Sockets", "Plugs"):
             for ad in kids(kid(il, grp), "AdapterDeclaration"):
                 fbs[ad.attrib.get("Name")] = ad.attrib.get("Type")
