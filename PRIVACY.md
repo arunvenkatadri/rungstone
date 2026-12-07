@@ -9,9 +9,9 @@ Arun Venkatadri. This page explains what happens to your data when you use it.
 
 Nothing. Rungstone has no servers, accounts, analytics or telemetry. Its scripts run on your computer,
 read the files you give them, and write results to your project folder (`.rungstone/`, `out/` and
-`export/`). The scripts make no network connections. The one exception is the optional historian
-connector in the Claude plugin, which stays off unless you configure it, and then only queries the
-historian you point it at.
+`export/`). The scripts work offline. The one exception is the optional historian connector in the
+full edition of the Claude plugin (not the directory edition), which stays off unless you configure
+it, and then only queries the historian you point it at.
 
 The workbench is a local web page served from your own computer on `127.0.0.1`. It is not reachable
 from other machines and sends nothing anywhere.

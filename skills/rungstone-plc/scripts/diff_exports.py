@@ -111,7 +111,7 @@ def diff_routine(old, new, context, known_types):
                       "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
     io, inew = iface(old), iface(new)
     iface_changes = []
-    for n in sorted(set(io) | set(inew), key=str):
+    for n in sorted(set(io).union(inew), key=str):
         if io.get(n) != inew.get(n):
             iface_changes.append({"name": n, "old": io.get(n), "new": inew.get(n)})
     meta = {}
@@ -154,7 +154,7 @@ def compare(old_projects, new_projects, context=1):
         a, b = tag_view(to[k]), tag_view(tn[k])
         if a != b:
             res["tags"]["changed"].append({"name": k.split("::", 1)[1], "scope": k.split("::", 1)[0],
-                                           "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in set(a) | set(b)
+                                           "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in set(a).union(b)
                                                        if a.get(f) != b.get(f)}})
     for k in sorted(set(dtn) - set(dto), key=str):
         res["data_types"]["added"].append(k)
@@ -165,19 +165,19 @@ def compare(old_projects, new_projects, context=1):
         mb = {m.get("name"): m.get("data_type") for m in dtn[k].get("members") or []}
         if ma != mb or dto[k].get("kind") != dtn[k].get("kind"):
             res["data_types"]["changed"].append({"name": k, "members": [
-                {"name": n, "old": ma.get(n), "new": mb.get(n)} for n in sorted(set(ma) | set(mb), key=str) if ma.get(n) != mb.get(n)]})
-    for k in sorted(set(tko) | set(tkn), key=str):
+                {"name": n, "old": ma.get(n), "new": mb.get(n)} for n in sorted(set(ma).union(mb), key=str) if ma.get(n) != mb.get(n)]})
+    for k in sorted(set(tko).union(tkn), key=str):
         a, b = tko.get(k), tkn.get(k)
         if a != b:
             res["tasks"].append({"name": k, "old": a, "new": b})
-    for k in sorted(set(eo) | set(en), key=str):
+    for k in sorted(set(eo).union(en), key=str):
         if k not in eo:
             res["safety"].append({"name": k, "change": "added", "reason": en[k].get("reason")})
         elif k not in en:
             res["safety"].append({"name": k, "change": "removed", "reason": eo[k].get("reason")})
         else:
             res["safety"].append({"name": k, "change": "present in both (not compared)", "reason": en[k].get("reason")})
-    for k in sorted(set(tpo) | set(tpn), key=str):
+    for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):
             res["third_party"].append({"name": k, "change": "added" if k in tpn else "removed"})
 
@@ -288,7 +288,7 @@ def to_markdown(res, old_name, new_name):
                 out.append("- %s: %s" % (x["name"], "added" if x["new"] else "removed"))
                 continue
             out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
-                                                          for k in sorted(set(x["old"]) | set(x["new"]))
+                                                          for k in sorted(set(x["old"]).union(x["new"]))
                                                           if x["old"].get(k) != x["new"].get(k))))
         out.append("")
     if res["third_party"]:

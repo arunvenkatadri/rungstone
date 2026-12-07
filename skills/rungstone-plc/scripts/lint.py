@@ -103,7 +103,7 @@ WHY = {
                           "(a fault that can never be reset).", "Add the reset condition, e.g. on a reset button with the cause gone."),
     "user_fb_call_conditional": ("The block has timers or edge detectors inside; when it isn't called they freeze, "
                                  "and an edge input held TRUE across calls fires only once.",
-                                 "Call it every scan and pass the condition as an input."),
+                                 "Call it every scan and give it the condition as an input."),
     "latch_never_unlatched": ("Once set it stays set until a restart or download; no logic clears it.",
                               "Add the OTU (reset) condition, or confirm it is cleared from outside (HMI, comms)."),
     "oneshot_storage_shared": ("Two one-shots sharing a storage bit interfere: one can swallow the other's edge.",

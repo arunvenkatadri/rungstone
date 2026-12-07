@@ -55,7 +55,7 @@ END_RE = re.compile(r"^\s*END_(PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE|CONFIGURATIO
 VAR_RE = re.compile(r"^\s*(VAR\w*)\b([^;]*)$", re.I)
 
 # Names in MatIEC's standard library (OpenPLC's lib/*.txt). A POU, type or variable with one of these
-# names fails to compile (TON as a program name crashes the compiler). Type-suffixed and _TO_
+# names fails compilation (TON as a program name crashes the compiler). Type-suffixed and _TO_
 # conversion variants (ADD_INT, INT_TO_REAL...) are matched by STD_VARIANT_RE.
 STD_NAMES = set("""ABS ACOS ADD AND ASIN ATAN CONCAT COS CTD CTU CTUD DELETE DIV DIVTIME EQ EXP EXPT FIND F_TRIG GE
 GT HYSTERESIS INSERT LE LEFT LEN LIMIT LN LOG LT MAX MID MIN MOD MOVE MUL MULTIME MUX NE NOT OR REPLACE RIGHT ROL

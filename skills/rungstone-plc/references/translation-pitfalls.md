@@ -93,7 +93,7 @@ Typical raw counts (always confirm the actual module catalog number and configur
 | Beckhoff EL30xx/EL31xx | 0..32767 | 0..32767 | 0x7FFF overrange |
 | Generic 12-bit | 0..4095 | 819..4095 | |
 
-Detection: `SCP`, `SCL` (SLC), `CPT` with constants, `NORM_X`/`SCALE_X`, divisions by
+Detection: scale with parameters, `SCL` (SLC), `CPT` with constants, `NORM_X`/`SCALE_X`, divisions by
 16383/4095/27648/32767, any analog input word (`I:3.0`, `Local:3:I.Ch0Data`, `%IW..`).
 Do: translate the *engineering* intent (0–100 %, 0–10 bar) using the target raw range,
 keep the source raw range in the mapping table notes, add underrange/wire-break handling

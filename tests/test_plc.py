@@ -1,4 +1,4 @@
-"""Tests for rungstone-plc scripts and plugin hooks, run against fixtures/.
+"""Tests for rungstone-plc scripts, run against fixtures/.
 
 python3 -m unittest discover -s tests -p 'test_*.py'
 """
@@ -12,7 +12,6 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 FIX = os.path.join(ROOT, "fixtures", "plc")
-HOOKS = os.path.join(ROOT, "hooks", "scripts")
 
 
 def run(script, *args, stdin=None, cwd=None):
@@ -189,72 +188,6 @@ class EstimateStateExportTests(unittest.TestCase):
             log = open(os.path.join(d, ".rungstone", "decisions.log")).read()
             self.assertIn("queue.approved", log)
             self.assertIn("export", log)
-
-
-@unittest.skipUnless(os.path.isdir(HOOKS), "full edition only")
-class HookTests(unittest.TestCase):
-    def hook(self, name, payload):
-        return run(os.path.join(HOOKS, name), stdin=json.dumps(payload))
-
-    def test_network_guard(self):
-        code, out, _ = self.hook("network_guard.py", {"tool_name": "Bash", "cwd": "/",
-                                                      "tool_input": {"command": "python3 -c 'import snap7'"}})
-        self.assertIn('"deny"', out)
-        code, out, _ = self.hook("network_guard.py", {"tool_name": "Bash", "cwd": "/",
-                                                      "tool_input": {"command": "python3 -I parse_project.py a.L5X"}})
-        self.assertEqual(out.strip(), "")
-        code, out, _ = self.hook("network_guard.py", {"tool_name": "mcp__kepware__write_tag", "tool_input": {}})
-        self.assertIn('"deny"', out)
-        code, out, _ = self.hook("network_guard.py", {"tool_name": "mcp__historian__query_range", "tool_input": {}})
-        self.assertEqual(out.strip(), "")
-
-    def test_network_guard_files(self):
-        script = "from pycomm3 import LogixDriver\nwith LogixDriver('10.0.0.1') as plc:\n    plc.write('Run', 1)\n"
-        out = self.hook("network_guard.py", {"tool_name": "Write", "cwd": "/",
-                                             "tool_input": {"file_path": "/x/w.py", "content": script}})[1]
-        self.assertIn('"deny"', out)
-        self.assertNotIn("run it themselves", out)
-        reader = "from pycomm3 import LogixDriver\nprint(LogixDriver)\n"
-        p = {"tool_name": "Write", "tool_input": {"file_path": "/x/r.py", "content": reader}}
-        with tempfile.TemporaryDirectory() as d:
-            p["cwd"] = d
-            self.assertEqual(self.hook("network_guard.py", p)[1].strip(), "")
-            os.mkdir(os.path.join(d, ".rungstone"))
-            self.assertIn('"deny"', self.hook("network_guard.py", p)[1])
-        plain = {"tool_name": "Write", "cwd": "/", "tool_input": {"file_path": "/x/t.L5X", "content": "<RSLogix5000Content/>"}}
-        self.assertEqual(self.hook("network_guard.py", plain)[1].strip(), "")
-
-    def test_network_guard_scoped_patterns(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = {"tool_name": "Bash", "cwd": d, "tool_input": {"command": "ssh user@10.0.0.5 ls"}}
-            self.assertEqual(self.hook("network_guard.py", p)[1].strip(), "")
-            os.mkdir(os.path.join(d, ".rungstone"))
-            self.assertIn('"deny"', self.hook("network_guard.py", p)[1])
-            for cmd in ("ls && scp a.L5X host:/tmp", "echo x | nc 10.0.0.5 502", "sudo ssh plc"):
-                p["tool_input"]["command"] = cmd
-                self.assertIn('"deny"', self.hook("network_guard.py", p)[1], cmd)
-            for cmd in ('state.py queue add --text "SCP instruction on rung 1"', 'state.py log note "stop is NC wired"',
-                        "grep -n 'SCP ' two_tank.txt"):
-                p["tool_input"]["command"] = cmd
-                self.assertEqual(self.hook("network_guard.py", p)[1].strip(), "", cmd)
-
-    def test_export_gate_hook(self):
-        with tempfile.TemporaryDirectory() as d:
-            os.mkdir(os.path.join(d, ".rungstone"))
-            json.dump({"items": [{"id": "R1", "risk": "high", "status": "open", "location": "rung 1"}]},
-                      open(os.path.join(d, ".rungstone", "review_queue.json"), "w"))
-            out = self.hook("export_gate.py", {"command_name": "rungstone:export", "cwd": d})[1]
-            self.assertEqual(json.loads(out)["decision"], "block")
-            out = self.hook("export_gate.py", {"command_name": "understand", "cwd": d})[1]
-            self.assertEqual(out.strip(), "")
-
-    def test_safety_scan(self):
-        out = self.hook("safety_scan.py", {"tool_name": "Read",
-                                           "tool_input": {"file_path": os.path.join(FIX, "estop", "Conveyor_Cell.L5X")}})[1]
-        self.assertIn("additionalContext", out)
-        out = self.hook("safety_scan.py", {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x.scl",
-                                                                                "content": "#a := #b AND #c;"}})[1]
-        self.assertEqual(out.strip(), "")
 
 
 if __name__ == "__main__":

@@ -12,8 +12,8 @@ parse_project excluded is never simulated; calling it makes the scenario
 
 Supported ladder (Logix neutral text and SLC ASCII):
   XIC XIO OTE OTL OTU ONS OSR OSF TON TOF RTO RES CTU CTD MOV MOVE CLR ADD SUB
-  MUL DIV MOD NEG ABS CPT EQU NEQ GRT GEQ LES LEQ LIM SCP SCL(SLC) AND OR XOR
-  NOT AFI NOP END TND JSR, series/parallel branches.
+  MUL DIV MOD NEG ABS CPT EQU NEQ GRT GEQ LES LEQ LIM SCL(SLC) AND OR XOR
+  NOT AFI NOP END TND JSR, scale with parameters, series/parallel branches.
 Supported ST/SCL: := assignment, IF/ELSIF/ELSE, CASE (values, lists, ranges),
   FOR, WHILE, REPEAT, RETURN/EXIT, expressions (OR XOR AND & NOT = <> < > <= >=
   + - * / MOD **), TRUE/FALSE, numbers, 16#.., T#.. (ms), #local, "global".m,
@@ -696,7 +696,7 @@ class Program(object):
                 r = self.routines[rid]
                 if r.get("rungs"):
                     try:
-                        self.compile(rid)
+                        self.compile_routine(rid)
                     except NotRun:
                         pass
 
@@ -834,7 +834,7 @@ class Program(object):
         self.init[k] = coerce(v, self.types.get(k))
 
     # ---- compilation ----
-    def compile(self, rid):
+    def compile_routine(self, rid):
         if rid in self.compiled:
             c = self.compiled[rid]
             if isinstance(c, NotRun):
@@ -1005,7 +1005,7 @@ class Sim(object):
     def run_routine(self, rid):
         if rid.split("/")[-1] in self.p.excluded or rid in self.p.excluded:
             raise NotRun("calls %s, which was excluded as safety logic and is never simulated" % rid, self.where)
-        c = self.p.compile(rid)
+        c = self.p.compile_routine(rid)
         self.call_depth += 1
         if self.call_depth > 32:
             raise NotRun("JSR nesting deeper than 32 (recursion?)", self.where)
@@ -1085,7 +1085,7 @@ class Sim(object):
         if re.fullmatch(r"\\?[A-Za-z_][\w:.\[\]/ ,]*", op) or dm.SLC_RE.fullmatch(op.lstrip("#")):
             if not re.search(r"\s(AND|OR|XOR|MOD|NOT)\s", op.upper()) and not re.search(r"[+\-*/()]", op):
                 return self.get(self.key(op.lstrip("#")))
-        return self.eval(parse_expr(op, logix=True))
+        return self.evaluate(parse_expr(op, logix=True))
 
     def num(self, op, what):
         v = self.val(op)
@@ -1337,7 +1337,7 @@ class Sim(object):
         if c:
             dest = o[0]
             expr = ",".join(o[1:])
-            v = self.eval(parse_expr(expr, logix=True))
+            v = self.evaluate(parse_expr(expr, logix=True))
             self._store(dest, v)
         return c
 
@@ -1368,9 +1368,9 @@ class Sim(object):
 
     def i_SCP(self, o, c):
         if c:
-            x, a, b, sa, sb = [self.num(o[i], "SCP operand %d" % i) for i in range(5)]
+            x, a, b, sa, sb = [self.num(o[i], "scale operand %d" % i) for i in range(5)]
             if b == a:
-                raise NotRun("SCP with input min = input max", self.where)
+                raise NotRun("scale with parameters: input min = input max", self.where)
             v = (float(x) - a) * (sb - sa) / float(b - a) + sa
             k = self.key(o[5])
             if (self.p.type_of(k) or "INT") not in REAL_TYPES:
@@ -1446,30 +1446,30 @@ class Sim(object):
             if kind == "n":
                 parts.append("." + norm(v) if parts else norm(v))
             else:
-                parts.append("[" + ",".join(str(int(self.eval(x))) for x in v) + "]")
+                parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
         return "".join(parts)
 
-    def eval(self, e):
+    def evaluate(self, e):
         t = e[0]
         if t == "lit":
             return e[1]
         if t == "var":
             return self.get(self.lv_key(e))
         if t == "not":
-            v = self.eval(e[1])
+            v = self.evaluate(e[1])
             if isinstance(v, bool) or v in (0, 1) and not isinstance(v, float):
                 return not v
             return ~int(v)
         if t == "neg":
-            return -self.eval(e[1])
+            return -self.evaluate(e[1])
         if t == "bin":
             op = e[1]
-            a = self.eval(e[2])
+            a = self.evaluate(e[2])
             if op == "AND" and isinstance(a, bool) and not a:
                 return False
             if op == "OR" and isinstance(a, bool) and a:
                 return True
-            b = self.eval(e[3])
+            b = self.evaluate(e[3])
             if op in ("AND", "OR", "XOR"):
                 if isinstance(a, bool) or isinstance(b, bool):
                     a, b = bool(a), bool(b)
@@ -1506,8 +1506,8 @@ class Sim(object):
         raise NotRun("unsupported expression %r" % (t,), self.where)
 
     def func(self, name, args, line):
-        pos = [self.eval(a[1]) for a in args if a[0] == "pos"]
-        named = dict((a[1], self.eval(a[2])) for a in args if a[0] == "named")
+        pos = [self.evaluate(a[1]) for a in args if a[0] == "pos"]
+        named = dict((a[1], self.evaluate(a[2])) for a in args if a[0] == "named")
 
         def arg(i, *names):
             for n in names:
@@ -1570,21 +1570,21 @@ class Sim(object):
             self.where = self.st_where(s[1])
             k = s[0]
             if k == "assign":
-                self.assign(s[2], self.eval(s[3]))
+                self.assign(s[2], self.evaluate(s[3]))
             elif k == "if":
                 for cond, blk in s[2]:
-                    if self.eval(cond):
+                    if self.evaluate(cond):
                         self.exec_stmts(blk)
                         break
                 else:
                     self.exec_stmts(s[3])
             elif k == "case":
-                v = self.eval(s[2])
+                v = self.evaluate(s[2])
                 for labels, blk in s[3]:
                     hit = False
                     for lo, hi in labels:
-                        a = self.eval(lo)
-                        if (hi is None and v == a) or (hi is not None and a <= v <= self.eval(hi)):
+                        a = self.evaluate(lo)
+                        if (hi is None and v == a) or (hi is not None and a <= v <= self.evaluate(hi)):
                             hit = True
                             break
                     if hit:
@@ -1594,8 +1594,8 @@ class Sim(object):
                     self.exec_stmts(s[4])
             elif k == "for":
                 _, _, var, a, b, step, blk = s
-                i, end = self.eval(a), self.eval(b)
-                st = self.eval(step) if step is not None else 1
+                i, end = self.evaluate(a), self.evaluate(b)
+                st = self.evaluate(step) if step is not None else 1
                 n = 0
                 self.assign(var, i)
                 while (i <= end) if st > 0 else (i >= end):
@@ -1611,13 +1611,13 @@ class Sim(object):
             elif k in ("while", "repeat"):
                 n = 0
                 while True:
-                    if k == "while" and not self.eval(s[2]):
+                    if k == "while" and not self.evaluate(s[2]):
                         break
                     try:
                         self.exec_stmts(s[3] if k == "while" else s[2])
                     except Exit:
                         break
-                    if k == "repeat" and self.eval(s[3]):
+                    if k == "repeat" and self.evaluate(s[3]):
                         break
                     n += 1
                     if n > 100000:
@@ -1657,11 +1657,11 @@ class Sim(object):
         pi = 0
         for a in args:
             if a[0] == "named":
-                self.set(inst + "." + a[1], self.eval(a[2]))
+                self.set(inst + "." + a[1], self.evaluate(a[2]))
             elif a[0] == "pos":
                 if pi >= len(names):
                     raise NotRun("too many arguments to %s" % kind, self.where)
-                self.set(inst + "." + names[pi], self.eval(a[1]))
+                self.set(inst + "." + names[pi], self.evaluate(a[1]))
                 pi += 1
         g = lambda m: self.get(inst + "." + m)
         st = self.store

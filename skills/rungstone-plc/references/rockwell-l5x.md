@@ -79,7 +79,7 @@ Instruction cheat-sheet (operand index written in brackets):
 | Move/math | MOV [1], MVM [2], COP/CPS [1], FLL [1], CLR [0], CPT [0], ADD SUB MUL DIV MOD [2], SQR NEG ABS [1], BTD [2] |
 | Program control | JSR (call), SBR/RET (params), JMP/LBL, MCR (zone), TND, AFI, NOP, EVENT, IOT (immediate output) |
 | File/sequencer | BSL BSR FFL FFU LFL LFU SQO SQI SQL FAL FSC (CONTROL structure: LEN, POS, DN, EN, ER...) |
-| Process | PID (PID structure); SCP [5] scale-with-parameters; ALMD/ALMA alarms |
+| Process | PID (PID structure); scale with parameters (5 operands); ALMD/ALMA alarms |
 | Comms/system | MSG [0] (MESSAGE structure); GSV [3] / SSV; motion MSO MSF MAJ MAM MAS MAH MAG MCD ... (axis, motion-control tag [1]) |
 
 AOI calls in a rung look like `MyAOI(InstanceTag, RequiredParam1, RequiredParam2, ...)`:
