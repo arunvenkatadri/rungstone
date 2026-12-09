@@ -222,5 +222,200 @@ END_FUNCTION_BLOCK
         self.assertIn("set_never_cleared", found)
 
 
+def depmap(*named_texts):
+    """dependency_map.analyse on temp files given as (name, text) pairs."""
+    import dependency_map as dm
+    with tempfile.TemporaryDirectory() as d:
+        paths = []
+        for name, text in named_texts:
+            p = os.path.join(d, name)
+            with open(p, "w") as f:
+                f.write(text)
+            paths.append(p)
+        return dm.analyse(dm.load_projects(paths, []), [])
+
+
+def tag_row(res, name):
+    return next(t for t in res["tags"] if t["tag"].split(".")[-1].lower() == name.lower())
+
+
+QUEUE_ST = """FUNCTION_BLOCK FB_Queue
+VAR_INPUT
+  bIn : BOOL;
+  iDest : INT;
+END_VAR
+VAR_OUTPUT
+  iOut : INT;
+END_VAR
+VAR
+  aQ : ARRAY[0..7] OF INT;
+  iHead : INT;
+  iCnt : INT;
+END_VAR
+IF bIn THEN
+  aQ[(iHead + iCnt) MOD 8] := iDest;
+  iCnt := iCnt + 1;
+END_IF;
+IF iCnt > 0 THEN
+  iOut := aQ[iHead];
+  iHead := (iHead + 1) MOD 8;
+  iCnt := iCnt - 1;
+END_IF;
+END_FUNCTION_BLOCK
+"""
+
+
+class Bug5ArraySubscript(unittest.TestCase):
+    """dependency_map: each index expression became its own tag, so aQ[iHead] was 'read, never written'."""
+
+    def test_no_false_read_never_written(self):
+        res = depmap(("q.st", QUEUE_ST))
+        self.assertEqual([c for c in res["conflicts"] if c["type"] == "read_never_written"], [])
+        self.assertEqual(res["open_questions"], [])
+
+    def test_array_is_one_tag_with_reader_and_writer(self):
+        res = depmap(("q.st", QUEUE_ST))
+        arrays = [t for t in res["tags"] if t["tag"].split(".")[-1].lower().startswith("aq")]
+        self.assertEqual(len(arrays), 1, [t["tag"] for t in arrays])
+        self.assertTrue(arrays[0]["readers"] and arrays[0]["writers"])
+
+    def test_index_variables_are_read(self):
+        res = depmap(("q.st", QUEUE_ST))
+        self.assertEqual(tag_row(res, "iHead")["readers"], ["FB_Queue line 15", "FB_Queue line 19", "FB_Queue line 20"])
+
+    def test_unwritten_array_still_reported(self):
+        st = QUEUE_ST.replace("  aQ[(iHead + iCnt) MOD 8] := iDest;\n", "")
+        res = depmap(("q.st", st))
+        self.assertEqual([c["tag"].split(".")[-1].lower() for c in res["conflicts"] if c["type"] == "read_never_written"],
+                         ["aq"])
+
+
+class Bug6CompetingWritersInsideOnePou(unittest.TestCase):
+    """dependency_map: competing_writers (low) on every ST variable assigned in more than one place in one POU."""
+
+    def test_not_reported_inside_one_pou(self):
+        res = depmap(("q.st", QUEUE_ST))
+        self.assertEqual([c for c in res["conflicts"] if c["type"] == "competing_writers"], [])
+
+    def test_still_reported_across_pous(self):
+        st = """VAR_GLOBAL
+  gMode : INT;
+END_VAR
+PROGRAM P_A
+VAR_INPUT
+  a : BOOL;
+END_VAR
+IF a THEN gMode := 1; END_IF;
+END_PROGRAM
+PROGRAM P_B
+VAR_INPUT
+  b : BOOL;
+END_VAR
+IF b THEN gMode := 2; END_IF;
+END_PROGRAM
+"""
+        res = depmap(("g.st", st))
+        self.assertIn("gmode", [c["tag"].lower() for c in res["conflicts"] if c["type"] == "competing_writers"])
+
+
+CELL_ST = """FUNCTION_BLOCK CellCtl
+VAR_INPUT
+  PE_Pick : BOOL;     (* box at the robot pick position *)
+  Lane_Full : BOOL;   (* lane chute full *)
+  Start_PB : BOOL;    (* start push button *)
+END_VAR
+VAR_OUTPUT
+  Belt_Run : BOOL;    (* belt motor contactor *)
+END_VAR
+Belt_Run := Start_PB AND NOT PE_Pick AND NOT Lane_Full;
+END_FUNCTION_BLOCK
+"""
+IO_CSV = """Tag,Address,Description
+PE_Pick,%IX3.0,"Pick position eye, output wired NC; beam clear: no box at the pick position"
+Lane_Full,%IX3.1,"Lane chute level switch, wired NC; chute not full"
+Start_PB,%IX0.0,"Start push button, NO contact; start push button pressed"
+Belt_Run,%QX0.0,"Belt motor contactor"
+"""
+
+
+class Bug7IoListJoinedToFbInterface(unittest.TestCase):
+    """dependency_map: I/O-list rows were never joined to an IEC FB's inputs and outputs."""
+
+    def test_io_list_reaches_fb_inputs(self):
+        res = depmap(("cell.st", CELL_ST), ("io.csv", IO_CSV))
+        row = tag_row(res, "PE_Pick")
+        self.assertEqual(row.get("address"), "%IX3.0")
+        self.assertIn("io map", [d["source"] for d in row["descriptions"]])
+
+    def test_agreeing_labels_not_flagged(self):
+        res = depmap(("cell.st", CELL_ST), ("io.csv", IO_CSV))
+        flagged = {c["tag"].split(".")[-1] for c in res["conflicts"] if c["type"] == "label_mismatch"}
+        self.assertNotIn("Belt_Run", flagged)
+        self.assertNotIn("Start_PB", flagged)
+
+    def test_ambiguous_name_not_joined(self):
+        # two FBs both have an input called PE_Pick: the I/O row can't say which one it is
+        other = CELL_ST.replace("CellCtl", "OtherCtl")
+        res = depmap(("cell.st", CELL_ST), ("other.st", other), ("io.csv", IO_CSV))
+        rows = [t for t in res["tags"] if t["tag"].split(".")[-1] == "PE_Pick"]
+        self.assertTrue(rows)
+        for r in rows:
+            self.assertNotIn("io map", [d["source"] for d in r.get("descriptions", [])])
+
+
+class Bug8NegationAndWiring(unittest.TestCase):
+    """dependency_map: 'box at ...' vs 'no box at ...' and 'full' vs 'not full' passed as agreeing."""
+
+    def test_contradiction_helper(self):
+        import dependency_map as dm
+        self.assertTrue(dm.contradiction("box at the robot pick position", "beam clear: no box at the pick position"))
+        self.assertTrue(dm.contradiction("lane chute full", "chute not full"))
+        self.assertTrue(dm.contradiction("level switch, NO contact", "level switch, wired NC"))
+        self.assertTrue(dm.contradiction("normally open contact", "normally closed contact"))
+        self.assertIsNone(dm.contradiction("start push button", "Start push button, NO contact; start push button pressed"))
+        self.assertIsNone(dm.contradiction("no box present", "no box at the eye"))
+        self.assertIsNone(dm.contradiction("not ready", "drive not ready"))
+
+    def test_polarity_flip_flagged_with_io_list(self):
+        res = depmap(("cell.st", CELL_ST), ("io.csv", IO_CSV))
+        high = {c["tag"].split(".")[-1] for c in res["conflicts"] if c["type"] == "label_mismatch" and c["severity"] == "high"}
+        self.assertIn("PE_Pick", high)
+        self.assertIn("Lane_Full", high)
+
+
+class Bug10LineNumbersOfPrefixNames(unittest.TestCase):
+    """dependency_map: Pusher_Extend matched inside Pusher_Extended, so lines and read/write were wrong."""
+
+    ST = """FUNCTION_BLOCK FB_Push
+VAR_INPUT
+  Pusher_Extended : BOOL;
+  bGo : BOOL;
+END_VAR
+VAR_OUTPUT
+  Pusher_Extend : BOOL;
+  Horn : BOOL;
+END_VAR
+IF Pusher_Extended THEN
+  Horn := FALSE;
+END_IF;
+IF bGo AND NOT Pusher_Extended THEN
+  Pusher_Extend := TRUE;
+ELSIF Pusher_Extended THEN
+  Pusher_Extend := FALSE;
+END_IF;
+IF bGo THEN Horn := TRUE; END_IF;
+END_FUNCTION_BLOCK
+"""
+
+    def test_writer_lines(self):
+        res = depmap(("p.st", self.ST))
+        row = tag_row(res, "Pusher_Extend")
+        self.assertEqual(row["writers"], ["FB_Push line 14 [assign]", "FB_Push line 16 [assign]"])
+        self.assertNotIn("readers", {k for k, v in row.items() if v})
+        ext = tag_row(res, "Pusher_Extended")
+        self.assertEqual(ext["readers"], ["FB_Push line 10", "FB_Push line 13", "FB_Push line 15"])
+        self.assertEqual(tag_row(res, "Horn")["writers"], ["FB_Push line 11 [assign]", "FB_Push line 18 [assign]"])
+
+
 if __name__ == "__main__":
     unittest.main()
