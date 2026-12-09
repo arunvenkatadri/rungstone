@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rungstone Workbench (beta)</title>
+<style>
+:root{
+  --bg:#0e1116;--panel:#151a21;--panel2:#1b212a;--line:#2a323d;--text:#d8dee7;--muted:#8d98a7;
+  --amber:#f5a524;--amber-bg:#3a2a0b;--red:#f2554f;--red-bg:#3b1414;--green:#3fb950;--green-bg:#10301a;
+  --blue:#6cb6ff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
+  padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+.brand{font-weight:700;letter-spacing:.04em}.brand small{color:var(--muted);font-weight:400;margin-left:8px;font-family:var(--mono)}
+.pills{display:flex;gap:8px;flex-wrap:wrap}
+.pill{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;font-family:var(--mono);white-space:nowrap}
+.pill.block{border-color:var(--red);color:#ffd6d4;background:var(--red-bg)}
+.pill.ok{border-color:var(--green);color:#c9f5d2;background:var(--green-bg)}
+.pill.warn{border-color:var(--amber);color:#ffe3b0;background:var(--amber-bg)}
+.banner{margin:12px 20px 0;padding:10px 14px;border-radius:6px;border:1px solid var(--amber);background:var(--amber-bg);color:#ffe3b0}
+.banner.safety{border-color:var(--amber)}
+.banner b{color:var(--amber)}
+.banner.static{border-color:var(--blue);background:#0f2236;color:#cfe6ff}
+nav{display:flex;gap:2px;padding:0 20px;border-bottom:1px solid var(--line);overflow-x:auto;background:var(--bg)}
+nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);padding:10px 12px;
+  font:inherit;cursor:pointer;white-space:nowrap}
+nav button[aria-selected=true]{color:var(--text);border-bottom-color:var(--amber)}
+nav button:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+main{padding:16px 20px 60px;max-width:1400px}
+section{display:none}section.active{display:block}
+h2{font-size:15px;margin:22px 0 8px;color:#eef2f7}h2:first-child{margin-top:4px}
+h3{font-size:14px;margin:16px 0 6px}
+.muted{color:var(--muted)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:8px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.stat b{display:block;font-size:20px;font-family:var(--mono)}.stat span{color:var(--muted);font-size:12px}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;margin:8px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--line)}
+th{background:var(--panel2);color:var(--muted);font-weight:600;position:sticky;top:0}
+tr:last-child td{border-bottom:0}
+code,.mono,td.mono{font-family:var(--mono);font-size:12.5px}
+pre{background:#0a0d11;border:1px solid var(--line);border-radius:6px;padding:10px;overflow-x:auto;font:12.5px/1.45 var(--mono)}
+.chip{display:inline-block;border-radius:4px;padding:1px 7px;font:600 11.5px var(--mono);text-transform:uppercase;border:1px solid var(--line)}
+.chip.high,.chip.differs,.chip.blocked{color:#ffd6d4;background:var(--red-bg);border-color:var(--red)}
+.chip.medium,.chip.notrun{color:#ffe3b0;background:var(--amber-bg);border-color:var(--amber)}
+.chip.low{color:var(--muted)}
+.chip.match,.chip.approved{color:#c9f5d2;background:var(--green-bg);border-color:var(--green)}
+.chip.rejected{color:var(--muted);text-decoration:line-through}
+.chip.edited{color:#cfe6ff;border-color:var(--blue)}
+.chip.open{color:var(--text)}
+.label-sim{display:inline-block;margin:4px 0 10px;padding:6px 10px;border:1px dashed var(--amber);border-radius:6px;
+  color:var(--amber);font:600 13px var(--mono);letter-spacing:.02em}
+button.act{font:inherit;font-size:12.5px;padding:4px 10px;border-radius:5px;border:1px solid var(--line);
+  background:var(--panel2);color:var(--text);cursor:pointer;margin:2px 4px 2px 0}
+button.act:hover{border-color:var(--muted)}
+button.act.approve{border-color:#2d6a3a}button.act.reject{border-color:#7a2d2a}
+button.act[disabled]{opacity:.45;cursor:not-allowed}
+textarea,input[type=text],input[type=search],select{font:13px var(--mono);background:#0a0d11;color:var(--text);
+  border:1px solid var(--line);border-radius:5px;padding:6px 8px;width:100%}
+textarea{min-height:64px;resize:vertical}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.toolbar input[type=search]{max-width:340px}
+.err{color:#ffd6d4}
+.md table{margin:8px 0}.md p{margin:6px 0}.md ul,.md ol{margin:6px 0 6px 20px;padding:0}
+.md blockquote{margin:6px 0;padding:4px 12px;border-left:3px solid var(--amber);color:#e9d8b5}
+.md h1{font-size:18px}.md h2{font-size:15.5px}.md h3{font-size:14px}
+.md a{color:var(--blue)}
+.instr{display:flex;gap:8px;align-items:stretch}.instr input{flex:1}
+.empty{color:var(--muted);font-style:italic;padding:8px 0}
+.row-high td:first-child{box-shadow:inset 3px 0 0 var(--red)}
+.row-medium td:first-child{box-shadow:inset 3px 0 0 var(--amber)}
+@media (max-width:640px){header,main,nav{padding-left:12px;padding-right:12px}.banner{margin:10px 12px 0}th,td{padding:6px}}
+.pick{cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;padding:4px 8px;margin:-4px -8px;border-radius:6px}.pick:hover{background:var(--panel2)}.pick input{width:16px;height:16px;margin:0}.pick input{accent-color:var(--amber,#f5a524)}.beta{display:inline-block;font:700 10px var(--mono);letter-spacing:.06em;padding:2px 6px;border-radius:4px;border:1px solid var(--blue,#58a6ff);color:var(--blue,#58a6ff);vertical-align:2px}.job{max-width:760px}.out summary{cursor:pointer}.out pre.code{max-height:420px;overflow:auto;margin:8px 0 0;font-size:12.5px}.pill.live{border-color:var(--green);color:#c9f5d2}.newres{position:fixed;right:20px;bottom:20px;z-index:10;box-shadow:0 4px 16px rgba(0,0,0,.5)}.chg{margin-top:6px}.chg summary{cursor:pointer;color:var(--muted);font-size:13px}.chg select{margin-top:6px;background:var(--panel2);color:inherit;border:1px solid var(--line);border-radius:6px;padding:5px 8px}.jobrow{display:grid;grid-template-columns:90px 1fr;gap:10px;align-items:center;margin:8px 0}.jobrow select{max-width:360px;background:var(--panel2);color:inherit;border:1px solid var(--line);border-radius:6px;padding:5px 8px}.cmd{display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:6px 0 2px 100px}.cmd code{flex:1;white-space:normal;word-break:break-all}.cmd button{flex:none}button.primary{background:var(--amber,#f5a524);color:#1a1300;border-color:var(--amber,#f5a524);font-weight:600}.job .banner{margin:8px 0}.banner.ok{border-color:#5fb35f;background:#1f2a1f;color:#cfe8cf}.addsrc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 4px}.addsrc select{min-width:280px;max-width:100%;background:var(--panel,#161b22);color:inherit;border:1px solid var(--line,#30363d);border-radius:6px;padding:5px 8px}.addsrc .muted{flex-basis:100%}
+.rate{display:inline-block;border-radius:4px;padding:1px 6px;font:600 11px var(--mono);border:1px solid var(--line);white-space:nowrap}
+.rate.portable{color:#c9f5d2;background:var(--green-bg);border-color:var(--green)}.rate.rework{color:#ffe3b0;background:var(--amber-bg);border-color:var(--amber)}
+.rate.no_equivalent{color:#ffd6d4;background:var(--red-bg);border-color:var(--red)}
+pre.diff{padding:0;overflow-x:auto}pre.diff div{padding:1px 10px;white-space:pre}pre.diff .del{background:#3b1414;color:#ffd6d4}pre.diff .add{background:#10301a;color:#c9f5d2}pre.diff .ctx{color:var(--muted)}
+.lk summary{cursor:pointer}.lk dl{display:grid;grid-template-columns:180px 1fr;gap:4px 12px;margin:8px 0}.lk dt{color:var(--muted)}.lk dd{margin:0}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">RUNGSTONE <span class="beta" title="The workbench is in beta. Every approval can also be made in chat.">BETA</span> <small id="projname">workbench</small></div>
+  <div class="pills" id="pills"></div>
+</header>
+<div id="banners"></div>
+<nav role="tablist" id="tabs"></nav>
+<main id="main"></main>
+<script>
+"use strict";
+var BOOT = /*__BOOT__*/null;
+var LABEL = "simulated, not hardware-tested";
+var TABS = [
+  ["files","Project files"],["understand","Understand"],["check","Check & tests"],["translate","Translate"],["verify","Verify"],
+  ["deps","Dependency map"],["lockin","Lock-in"],["diff","Diff"],["hmi","HMI/SCADA"],["ops","Operations"]];
+var REPORT_TAB = [
+  [/^understand/i,"understand"],[/^(check|lint|tests?)[-_.]/i,"check"],[/^(portability|lock-?in)/i,"lockin"],[/^diff/i,"diff"],[/^(translate|review|mapping)/i,"translate"],[/^(verify|scenario|sim)/i,"verify"],
+  [/^(dep|conflict)/i,"deps"],[/^(hmi|scada|alarm|retarget|binding)/i,"hmi"],
+  [/^(ops|operation|troubleshoot|report|shift|downtime|trend)/i,"ops"]];
+var S = null, LIVE = BOOT && BOOT.mode === "live", CSRF = BOOT && BOOT.csrf;
+// Which assistant hosts the skills: "claude" (Claude Code, /rungstone: commands), "codex" or "grok" (plain prompts).
+var APP = (BOOT && BOOT.app) || "claude";
+var HOST = {codex:"Codex",grok:"Grok Build"}[APP] || "Claude Code", ASSIST = {codex:"Codex",grok:"Grok"}[APP] || "Claude";
+var SKILL_OF = {understand:"rungstone-plc",translate:"rungstone-plc",verify:"rungstone-plc",dependencies:"rungstone-plc",portability:"rungstone-plc",check:"rungstone-plc",tests:"rungstone-plc",diff:"rungstone-plc",
+  hmi:"rungstone-hmi-scada",alarms:"rungstone-hmi-scada",troubleshoot:"rungstone-ops",report:"rungstone-ops"};
+var VERB = {understand:"explain what %s does",translate:"translate %s",verify:"verify the translation of %s",
+  dependencies:"map the readers, writers and conflicts in %s",portability:"write a lock-in report for %s",check:"run a static analysis of %s",tests:"generate unit tests for a function block in %s",diff:"compare two versions of the same project, old then new: %s",hmi:"explain %s",alarms:"run alarm cleanup on %s",
+  troubleshoot:"find why the equipment stopped, using %s",report:"build a shift and downtime report from %s"};
+function commandFor(wf, file, extra){
+  if(APP === "claude") return "/rungstone:"+wf+" "+file+(extra||"");
+  return "Use the "+SKILL_OF[wf]+" skill to "+VERB[wf].replace("%s",file)+(extra||"")+".";
+}
+var current = "files", staticDecisions = {};
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function el(id){return document.getElementById(id);}
+function chip(v){var k=String(v||"").toLowerCase().replace(/[^a-z]/g,"");return '<span class="chip '+esc(k)+'">'+esc(v||"-")+'</span>';}
+function table(cols,rows,rowClass){
+  if(!rows.length) return '<div class="empty">None.</div>';
+  var h='<div class="tablewrap"><table><thead><tr>'+cols.map(function(c){return '<th>'+esc(c[0])+'</th>';}).join("")+'</tr></thead><tbody>';
+  rows.forEach(function(r){h+='<tr class="'+(rowClass?esc(rowClass(r)):"")+'">'+cols.map(function(c){
+    var v=c[1](r);return '<td'+(c[2]?' class="mono"':'')+'>'+v+'</td>';}).join("")+'</tr>';});
+  return h+'</tbody></table></div>';
+}
+
+/* ---- safe markdown: escape everything, then add a small set of tags ---- */
+function inline(s){
+  s=esc(s);
+  s=s.replace(/`([^`]+)`/g,function(_,c){return '<code>'+c+'</code>';});
+  s=s.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g,'$1<i>$2</i>');
+  s=s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,function(_,t,u){return '<a href="'+u+'" rel="noopener noreferrer" target="_blank">'+t+'</a>';});
+  return s;
+}
+function md(src){
+  var lines=String(src||"").replace(/\r\n?/g,"\n").split("\n"),out=[],i=0;
+  function isRow(l){return /^\s*\|.*\|\s*$/.test(l);}
+  function cells(l){return l.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(function(c){return c.replace(/\\\|/g,"|").trim();});}
+  while(i<lines.length){
+    var l=lines[i];
+    if(/^```/.test(l)){var buf=[];i++;while(i<lines.length&&!/^```/.test(lines[i])){buf.push(lines[i]);i++;}i++;
+      out.push('<pre>'+esc(buf.join("\n"))+'</pre>');continue;}
+    var m=l.match(/^(#{1,4})\s+(.*)$/);
+    if(m){var n=Math.min(m[1].length+1,4);out.push('<h'+n+'>'+inline(m[2])+'</h'+n+'>');i++;continue;}
+    if(/^\s*(-{3,}|\*{3,})\s*$/.test(l)){out.push('<hr>');i++;continue;}
+    if(isRow(l)&&i+1<lines.length&&/^\s*\|?\s*:?-{2,}/.test(lines[i+1])){
+      var head=cells(l);i+=2;var rows=[];while(i<lines.length&&isRow(lines[i])){rows.push(cells(lines[i]));i++;}
+      out.push('<div class="tablewrap"><table><thead><tr>'+head.map(function(c){return '<th>'+inline(c)+'</th>';}).join("")+
+        '</tr></thead><tbody>'+rows.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+inline(c)+'</td>';}).join("")+'</tr>';}).join("")+
+        '</tbody></table></div>');continue;}
+    if(/^\s*([-*]|\d+\.)\s+/.test(l)){var ordered=/^\s*\d+\./.test(l),items=[];
+      while(i<lines.length&&/^\s*([-*]|\d+\.)\s+/.test(lines[i])){items.push(lines[i].replace(/^\s*([-*]|\d+\.)\s+/,""));i++;}
+      var t=ordered?"ol":"ul";out.push('<'+t+'>'+items.map(function(x){return '<li>'+inline(x)+'</li>';}).join("")+'</'+t+'>');continue;}
+    if(/^>\s?/.test(l)){var q=[];while(i<lines.length&&/^>\s?/.test(lines[i])){q.push(lines[i].replace(/^>\s?/,""));i++;}
+      out.push('<blockquote>'+inline(q.join(" "))+'</blockquote>');continue;}
+    if(!l.trim()){i++;continue;}
+    var p=[];while(i<lines.length&&lines[i].trim()&&!/^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s)/.test(lines[i])&&!isRow(lines[i])){p.push(lines[i]);i++;}
+    if(!p.length){p.push(l);i++;}
+    out.push('<p>'+inline(p.join(" "))+'</p>');
+  }
+  return '<div class="md">'+out.join("\n")+'</div>';
+}
+
+function reportsFor(tab){
+  var r=S.reports||{},names=Object.keys(r).sort(),h="";
+  names.forEach(function(n){
+    var t="files";for(var k=0;k<REPORT_TAB.length;k++){if(REPORT_TAB[k][0].test(n)){t=REPORT_TAB[k][1];break;}}
+    if(t===tab) h+='<div class="card"><div class="muted mono">.rungstone/reports/'+esc(n)+'</div>'+md(r[n])+'</div>';
+  });
+  return h;
+}
+
+/* ---- header, banners ---- */
+function renderChrome(){
+  var p=S.project||{};
+  el("projname").textContent=(p.name||"project")+(p.target?"  ->  "+p.target:"");
+  var q=S.queue||[],open=q.filter(function(i){return i.status==="open";}).length;
+  var pills='';
+  pills+= S.export.blocked ? '<span class="pill block" title="Open high-risk items: '+esc(S.export.open_high.join(", "))+'">EXPORT BLOCKED: '+S.export.open_high.length+' high-risk open</span>'
+                           : '<span class="pill ok">export gate clear</span>';
+  pills+='<span class="pill">'+open+' open review item'+(open===1?"":"s")+'</span>';
+  pills+='<span class="pill warn">'+esc(LABEL)+'</span>';
+  if(!LIVE) pills+='<span class="pill">static snapshot</span>';
+  else pills+='<span class="pill live" id="livepill" title="The page checks for new results every few seconds">'+esc(window.__updated?"updated "+window.__updated:"live")+'</span>';
+  el("pills").innerHTML=pills;
+  var b='';
+  if(!LIVE) b+='<div class="banner static"><b>Static snapshot.</b> Buttons build an instruction line instead of saving. Copy it into the chat (for example <code>approve R1, R3; reject R2: reason</code>) and '+ASSIST+' will apply it to the project state.</div>';
+  var sf=S.excluded_safety||[];
+  if(sf.length){
+    var seen={},items=[];sf.forEach(function(e){var k=(e.name||"")+"|"+(e.kind||"");if(!seen[k]){seen[k]=1;items.push(e);}});
+    b+='<div class="banner safety"><b>Safety logic excluded.</b> '+items.length+' safety-rated item'+(items.length===1?" was":"s were")+
+      ' detected and excluded from every workflow (not analysed, translated, simulated or mapped): '+
+      items.slice(0,8).map(function(e){return '<code>'+esc(e.name)+'</code>'+(e.confidence?' <span class="muted">('+esc(e.confidence)+')</span>':'');}).join(", ")+
+      (items.length>8?" and "+(items.length-8)+" more":"")+'. Safety functions must be engineered and validated by a qualified safety engineer in the vendor safety tooling.</div>';
+  }
+  el("banners").innerHTML=b;
+}
+
+/* ---- tabs ---- */
+function renderTabs(){
+  el("tabs").innerHTML=TABS.map(function(t){return '<button role="tab" id="tab-'+t[0]+'" aria-selected="'+(t[0]===current)+'" data-tab="'+t[0]+'">'+esc(t[1])+'</button>';}).join("");
+  Array.prototype.forEach.call(el("tabs").querySelectorAll("button"),function(b){b.onclick=function(){current=b.getAttribute("data-tab");renderTabs();renderMain();};});
+}
+
+function viewFiles(){
+  var p=S.project||{},h='<h2>Project</h2><div class="grid">'+
+    '<div class="stat"><b>'+esc((p.sources||[]).length)+'</b><span>source files</span></div>'+
+    '<div class="stat"><b>'+esc(Object.keys((S.tagmap||{}).tags||{}).length)+'</b><span>tag map entries</span></div>'+
+    '<div class="stat"><b>'+esc((S.mapping||[]).length)+'</b><span>mapping rows</span></div>'+
+    '<div class="stat"><b>'+esc((S.queue||[]).length)+'</b><span>review items</span></div></div>';
+  h+='<div class="muted mono" style="margin-top:6px">state: '+esc(S.state_dir||"")+'</div>';
+  var sel=p.selected||(p.sources||[]).map(function(s){return s.path;});
+  var srcs=p.sources||[];
+  if(!LIVE){
+    h+='<h2>Source files</h2>'+table([["In use",function(s){return sel.indexOf(s.path)>=0?'<span class="chip approved">in use</span>':'';}],
+       ["Path",function(s){return esc(s.path);},1],["Format",function(s){return esc(s.format||"");},1],
+       ["SHA-256",function(s){return '<span title="'+esc(s.sha256)+'">'+esc(String(s.sha256||"").slice(0,12))+'…</span>';},1],
+       ["Added",function(s){return esc(s.added||"");},1]],srcs);
+    h+='<div class="muted">To add or choose source files, ask '+ASSIST+' in chat (for example "use plc/Line2.L5X").</div>';
+  } else {
+    var pend=window.__pending;
+    if(!pend||!srcs.some(function(s){return s.path===pend;})) pend=window.__pending=sel[0]||"";
+    h+='<h2>1. Pick the file to work on</h2>';
+    h+=table([["",function(s){return '<label class="pick"><input type="radio" name="srcuse" data-src-sel="'+esc(s.path)+'"'+(s.path===pend?' checked':'')+'></label>';}],
+       ["Path",function(s){return '<label class="pick" for="" data-src-lbl="'+esc(s.path)+'">'+esc(s.path)+'</label>'+(sel.indexOf(s.path)>=0?' <span class="chip approved">in use</span>':'');},1],
+       ["Format",function(s){return esc(s.format||"");},1],
+       ["SHA-256",function(s){return '<span title="'+esc(s.sha256)+'">'+esc(String(s.sha256||"").slice(0,12))+'…</span>';},1],
+       ["",function(s){return '<button class="act" data-src-rm="'+esc(s.path)+'">Remove</button>';}]],srcs);
+    h+='<div class="addsrc"><select id="srcpick" aria-label="File to add"><option value="">Loading project files…</option></select>'+
+       '<button class="act" id="srcadd">Add to list</button><div class="err" id="srcerr"></div></div>';
+    h+='<h2>2. Choose what to do with it</h2><div class="card job">'+
+       '<div class="jobrow"><span class="muted">File</span><span><code id="jobfile">'+(pend?esc(pend):'(pick a file above)')+'</code> <span class="muted" id="jobkind"></span></span></div>'+
+       '<div class="jobrow"><span class="muted">Workflow</span><select id="jobwf"></select></div>'+
+       '<div class="jobrow" id="tgtrow"><span class="muted">Target</span><select id="jobtgt">'+
+         [["siemens-scl","Siemens S7-1500 SCL"],["rockwell","Rockwell Logix (L5X)"],["iec-st","IEC 61131-3 Structured Text"],["openplc","OpenPLC / Beremiz"],["iec61499","IEC 61499 (Eclipse 4diac)"]]
+         .map(function(o){return '<option value="'+o[0]+'"'+((window.__tgt||(S.project||{}).target||"siemens-scl")===o[0]?' selected':'')+'>'+esc(o[1])+'</option>';}).join("")+'</select></div>'+
+       '<div class="jobrow" id="oldrow"><span class="muted">Older version</span><select id="jobold"></select></div>'+
+       '<div class="jobrow"><span></span><div><button class="act primary" id="jobgo">Use this file</button> <span class="err" id="joberr"></span></div></div>'+
+       '<div id="jobout">'+(window.__jobHTML||"")+'</div></div>';
+  }
+  h+='<h2>Cost estimate</h2>'+viewEstimate();
+  h+=reportsFor("files");
+  h+='<h2>Decisions log</h2>'+((S.decisions||[]).length?'<pre>'+esc(S.decisions.slice(-60).join("\n"))+'</pre>':'<div class="empty">No decisions yet.</div>');
+  return h;
+}
+function viewEstimate(){
+  var e=S.estimate;
+  if(!e||e.error) return '<div class="empty">No estimate yet. Run <code>estimate.py --json &gt; .rungstone/estimate.json</code> before large jobs.</div>';
+  var h='';
+  if(e.confirm_before_running) h+='<div class="banner" style="margin:6px 0"><b>Large job.</b> Confirm scope with the engineer before running.</div>';
+  var sc=e.scope||{};
+  var priced=!!e.price_per_mtok;
+  h+='<div class="muted">'+(priced?'Model <code>'+esc(e.model)+'</code> at $'+esc(e.price_per_mtok.input)+' / $'+esc(e.price_per_mtok.output)+
+     ' per MTok (prices as of '+esc(e.prices_as_of)+'). ':'Token counts only; what they cost depends on your AI plan. ')+
+     'Scope: '+esc(sc.routines)+' routines, '+esc(sc.items)+' rungs/lines, '+esc(sc.signals)+' tags.</div>';
+  h+=table([["Job",function(j){return esc(j.job);}],["Input tok",function(j){return esc((j.input_tokens||0).toLocaleString());},1],
+    ["Output tok",function(j){return esc((j.output_tokens||0).toLocaleString());},1],["Passes",function(j){return esc(j.passes);},1],
+    ["Cost (mid, band)",function(j){return '$'+esc(j.usd_mid)+' <span class="muted">('+esc(j.usd_low)+'–'+esc(j.usd_high)+')</span>';},1],
+    ["Notes",function(j){return esc(j.note||"");}]].filter(function(c){return priced||c[0].indexOf("Cost")<0;}),e.jobs||[]);
+  if(e.total&&priced) h+='<div class="mono">Total ≈ $'+esc(e.total.usd_mid)+' ('+esc(e.total.usd_low)+'–'+esc(e.total.usd_high)+')</div>';
+  return h;
+}
+
+var TARGETS=[["siemens-scl","Siemens S7-1500 SCL (TIA Portal)"],["rockwell","Rockwell Logix L5X (Studio 5000)"],["iec-st","IEC 61131-3 Structured Text (CODESYS, TwinCAT, PLCopen)"],["openplc","OpenPLC Runtime / Beremiz (MatIEC)"],["iec61499","IEC 61499 function blocks (Eclipse 4diac)"]];
+var FORMAT_NAMES={"rockwell-l5x":"Rockwell Logix (Studio 5000 L5X)","l5x":"Rockwell Logix (Studio 5000 L5X)","l5k":"Rockwell Logix (L5K)",
+  "ladder-text":"Rockwell ladder text (RSLogix 500 / PLC-5 ASCII, or neutral rung text)","text":"Text (ladder or ST; confirmed when parsed)",
+  "siemens-scl":"Siemens S7 SCL source","simaticml":"Siemens TIA Portal (SimaticML XML)","siemens-stl":"Siemens STL/AWL source",
+  "plcopen":"PLCopen XML (CODESYS, Beckhoff, Beremiz)","plcopen-xml":"PLCopen XML (CODESYS, Beckhoff, Beremiz)","twincat":"Beckhoff TwinCAT (TcPOU/TcGVL)",
+  "iec-st":"IEC 61131-3 Structured Text","codesys-export":"CODESYS export","iec61499":"IEC 61499 function block type (4diac .fbt)","xml":"XML (vendor confirmed when parsed)"};
+function targetName(t){var m=TARGETS.filter(function(x){return x[0]===t;})[0];return m?m[1]:(t||"");}
+function inUse(){var p=S.project||{},sel=p.selected||(p.sources||[]).map(function(s){return s.path;});
+  return (p.sources||[]).filter(function(s){return s.path===sel[0];})[0]||null;}
+var PLATFORMS=[["rockwell-logix","Rockwell ControlLogix / CompactLogix (Studio 5000)"],["rockwell-slc500","Rockwell SLC 500 (RSLogix 500)"],
+  ["rockwell-plc5","Rockwell PLC-5 (RSLogix 5)"],["rockwell-micrologix","Rockwell MicroLogix (RSLogix 500)"],["siemens-tia","Siemens S7-1200/1500 (TIA Portal)"],
+  ["siemens-step7","Siemens S7-300/400 (STEP 7 classic)"],["codesys","CODESYS"],["beckhoff-twincat","Beckhoff TwinCAT"],["iec-st","IEC 61131-3 (generic)"],["iec61499","IEC 61499 (4diac)"],["other","Other"]];
+function platformName(k){var m=PLATFORMS.filter(function(x){return x[0]===k;})[0];return m?m[1]:(k||"unknown");}
+function platformOf(src){
+  if(!src) return null;
+  var sn=(S.sniffed||{})[src.path]||{},hit=(S.platforms||[]).filter(function(x){return x.file===src.path;})[0],c=(hit&&hit.controller)||{};
+  var detail=sn.detail||[c.processor,c.revision?"v"+c.revision:""].filter(Boolean).join(", ");
+  if(src.platform) return {key:src.platform,name:platformName(src.platform),detail:detail,conf:"set by engineer",evidence:"chosen in the workbench",plc:src.platform!=="other"};
+  if(!sn.platform) return {key:"",name:sn.kind?"Not a PLC program ("+KIND_NAMES[sn.kind]+")":"Not detected",detail:"",conf:sn.kind?"detected":"unknown",evidence:sn.evidence||"not a recognised PLC export",plc:false};
+  return {key:sn.platform,name:platformName(sn.platform),detail:detail,conf:sn.confidence,evidence:sn.evidence,plc:true};
+}
+function viewTranslateSetup(){
+  var src=inUse(),pf=platformOf(src),t=(S.project||{}).target||"";
+  var h='<h2>Translation</h2><div class="card job">';
+  var confChip={"detected":"approved","inferred":"medium","unsure":"high","unknown":"high","set by engineer":"approved"}[pf?pf.conf:""]||"low";
+  h+='<div class="jobrow"><span class="muted">From</span><div>'+(src?'<code>'+esc(src.path)+'</code><br><b>'+esc(pf.name)+'</b>'+
+     (pf.detail?' &middot; '+esc(pf.detail):'')+' <span class="chip '+confChip+'">'+esc(pf.conf)+'</span>'+
+     '<div class="muted">'+esc(pf.evidence)+(pf.conf==="unsure"||pf.conf==="unknown"?'. Please confirm below.':'')+'</div>'+
+     (LIVE?'<details class="chg"'+(pf.conf==="unsure"||pf.conf==="unknown"?' open':'')+'><summary>Not right? Change the source platform</summary>'+
+       '<select id="srcplat"><option value="">Use the detected platform</option>'+PLATFORMS.map(function(o){
+         return '<option value="'+o[0]+'"'+(src.platform===o[0]?' selected':'')+'>'+esc(o[1])+'</option>';}).join("")+'</select> '+
+       '<button class="act" id="srcplatset">Save</button></details>':'')
+     :'<span class="err">No file in use. Pick one on the Project files tab.</span>')+'</div></div>';
+  if(LIVE){
+    var cur=window.__tgt||t||"";
+    h+='<div class="jobrow"><span class="muted">To</span><div><select id="trtgt"><option value="">Choose the target platform…</option>'+
+       TARGETS.map(function(o){return '<option value="'+o[0]+'"'+(o[0]===cur?' selected':'')+'>'+esc(o[1])+'</option>';}).join("")+'</select> '+
+       '<button class="act primary" id="trset">Set target</button> <span class="err" id="trerr"></span></div></div>';
+    h+='<div class="jobrow"><span class="muted">Saved</span><div>'+(t?'<span class="chip approved">'+esc(targetName(t))+'</span>':'<span class="muted">no target set yet</span>')+'</div></div>';
+    if(src&&t&&pf.plc){var cmd=commandFor("translate",src.path," from "+pf.key+" to "+t);
+      h+='<div class="jobrow"><span class="muted">Next</span><span>Paste this into '+HOST+' to run the translation. Nothing runs until you do.</span></div>'+folderLine()+
+         '<div class="cmd"><code id="trcmd">'+esc(cmd)+'</code><button class="act" id="trcopy" data-cmd="'+esc(cmd)+'">Copy</button></div>';}
+  } else {
+    h+='<div class="jobrow"><span class="muted">To</span><div>'+(t?'<b>'+esc(targetName(t))+'</b>':'<span class="muted">not set; tell '+ASSIST+' the target in chat</span>')+'</div></div>';
+  }
+  return h+'</div>';
+}
+function wireTranslateSetup(){
+  var ps=el("srcplatset");if(ps) ps.onclick=function(){var src=inUse();if(!src) return;ps.disabled=true;
+    post({path:src.path,platform:el("srcplat").value},"trerr","/api/source/platform");};
+  var sel=el("trtgt"),btn=el("trset");if(!sel) return;
+  sel.onchange=function(){window.__tgt=sel.value;el("trerr").textContent="";};
+  btn.onclick=function(){if(!sel.value){el("trerr").textContent="Choose a target first.";return;}
+    btn.disabled=true;post({target:sel.value},"trerr","/api/project/target");};
+  var c=el("trcopy");if(c) c.onclick=function(){var cmd=c.getAttribute("data-cmd");
+    (navigator.clipboard?navigator.clipboard.writeText(cmd):Promise.reject()).then(function(){c.textContent="Copied";},
+      function(){var r=document.createRange();r.selectNodeContents(el("trcmd"));var x=getSelection();x.removeAllRanges();x.addRange(r);c.textContent="Press Cmd/Ctrl+C";});};
+}
+function viewOutputs(){
+  var o=(S.outputs||[]).filter(function(x){return !x.workflow||x.workflow==="translate";});
+  if(!o.length) return '<h2>Translated files</h2><div class="empty">None yet. They appear here as soon as '+ASSIST+' writes them.</div>';
+  var open=window.__openOut||{};
+  return '<h2>Translated files <span class="muted">(drafts; import into the vendor IDE)</span></h2>'+o.map(function(x){
+    var meta=[x.size!=null?(x.size/1024).toFixed(1)+" KB":"",x.added||""].filter(Boolean).join(" · ");
+    var warn=!x.exists?'<span class="chip high">missing</span>':(x.changed_since_recorded?'<span class="chip medium">edited since recorded</span>':'');
+    var body=x.text!=null?'<pre class="code">'+esc(x.text)+'</pre>':'<div class="muted">Too large to show here; open it in the vendor tool.</div>';
+    return '<details class="card out" data-out="'+esc(x.path)+'"'+(open[x.path]?' open':'')+'><summary><code>'+esc(x.path)+'</code> <span class="muted">'+esc(meta)+'</span> '+warn+'</summary>'+body+'</details>';
+  }).join("");
+}
+function viewTranslate(){
+  var q=S.queue||[],filt=window.__qfilter||"open";
+  var rows=q.filter(function(i){return filt==="all"||i.status===filt;}).sort(function(a,b){
+    var r={high:0,medium:1,low:2};return (r[a.risk]-r[b.risk])||String(a.id).localeCompare(String(b.id),undefined,{numeric:true});});
+  var h=viewTranslateSetup()+viewOutputs()+'<h2>Review queue</h2><div class="muted">Nothing is final until the engineer approves it. Export stays blocked while any high-risk item is open.</div>';
+  h+='<div class="toolbar"><label class="muted">Show <select id="qfilter">'+["open","approved","edited","rejected","all"].map(function(o){
+    return '<option'+(o===filt?" selected":"")+'>'+o+'</option>';}).join("")+'</select></label></div>';
+  h+=table([["ID",function(i){return '<b class="mono">'+esc(i.id)+'</b>';}],["Risk",function(i){return chip(i.risk);}],
+    ["Status",function(i){return chip(i.status);}],["Location",function(i){return '<span class="mono">'+esc(i.location)+'</span>';}],
+    ["Issue",function(i){return esc(i.issue);}],
+    ["Proposed fix",function(i){return '<div id="fix-'+esc(i.id)+'">'+esc(i.proposed_fix)+'</div>'+(i.resolution?'<div class="muted">note: '+esc(i.resolution)+'</div>':'');}],
+    ["Decision",function(i){return actions(i);}]],rows,function(i){return "row-"+i.risk;});
+  if(!LIVE) h+='<h3>Instruction for chat</h3><div class="instr"><input type="text" id="instr" readonly value="'+esc(instructionLine())+'"><button class="act" id="copyinstr">Copy</button></div>';
+  h+='<h2>Mapping table <span class="muted">(mapping.csv)</span></h2>';
+  var m=S.mapping||[];
+  h+='<div class="toolbar"><input type="search" id="mapq" placeholder="filter old/new address, symbol, description"></div><div id="maptable">'+mappingTable(m)+'</div>';
+  h+=reportsFor("translate");
+  return h;
+}
+function mappingTable(m){
+  return table([["Old address",function(r){return esc(r.old_address);},1],["Old symbol",function(r){return esc(r.old_symbol);},1],
+    ["Description",function(r){return esc(r.old_description);}],["Old type",function(r){return esc(r.old_type);},1],
+    ["New symbol",function(r){return esc(r.new_symbol);},1],["New address",function(r){return esc(r.new_address);},1],
+    ["New type",function(r){return esc(r.new_type);},1],["Basis",function(r){return chip(r.basis);}],["Notes",function(r){return esc(r.notes);}]],m);
+}
+function actions(i){
+  var id=esc(i.id);
+  if(LIVE){
+    if(i.status!=="open") return '<span class="muted">'+esc(i.decided_by||"")+' '+esc(i.decided_at||"")+'</span>';
+    return '<button class="act approve" data-act="approve" data-id="'+id+'">Approve</button>'+
+      '<button class="act" data-act="edit" data-id="'+id+'">Edit</button>'+
+      '<button class="act reject" data-act="reject" data-id="'+id+'">Reject</button>'+
+      '<div id="form-'+id+'"></div><div class="err" id="aerr-'+id+'"></div>';
+  }
+  var d=staticDecisions[i.id]||{};
+  return '<button class="act approve" data-sact="approve" data-id="'+id+'">'+(d.a==="approve"?"✓ ":"")+'Approve</button>'+
+    '<button class="act" data-sact="edit" data-id="'+id+'">'+(d.a==="edit"?"✓ ":"")+'Edit</button>'+
+    '<button class="act reject" data-sact="reject" data-id="'+id+'">'+(d.a==="reject"?"✓ ":"")+'Reject</button>'+
+    '<div id="form-'+id+'"></div>';
+}
+function instructionLine(){
+  var ap=[],parts=[];
+  Object.keys(staticDecisions).sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});}).forEach(function(id){
+    var d=staticDecisions[id];
+    if(d.a==="approve") ap.push(id);
+    else if(d.a==="reject") parts.push("reject "+id+": "+(d.text||"<reason>"));
+    else if(d.a==="edit") parts.push("edit "+id+": "+(d.text||"<new fix>"));
+  });
+  if(ap.length) parts.unshift("approve "+ap.join(", "));
+  return parts.join("; ")||"(choose Approve / Edit / Reject above)";
+}
+function inlineForm(id,kind,initial,onSave){
+  var f=el("form-"+id);if(!f) return;
+  f.innerHTML='<textarea id="ta-'+esc(id)+'" placeholder="'+(kind==="reject"?"Reason (required)":"New proposed fix")+'">'+esc(initial||"")+'</textarea>'+
+    '<button class="act" id="save-'+esc(id)+'">'+(kind==="reject"?"Confirm reject":"Save edit")+'</button><button class="act" id="cancel-'+esc(id)+'">Cancel</button><div class="err" id="err-'+esc(id)+'"></div>';
+  el("ta-"+id).focus();
+  el("cancel-"+id).onclick=function(){f.innerHTML="";};
+  el("save-"+id).onclick=function(){var v=el("ta-"+id).value.trim();if(!v){el("err-"+id).textContent=kind==="reject"?"A reason is required.":"Enter the new fix.";return;}onSave(v);};
+}
+function post(body,errId,url){
+  return fetch(url||"/api/queue/decide",{method:"POST",headers:{"Content-Type":"application/json","X-Rungstone-CSRF":CSRF},
+    body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.status);return j;});})
+    .then(function(){return load();}).catch(function(e){var x=errId&&el(errId);if(x) x.textContent=String(e.message||e);});
+}
+function wireTranslate(){
+  var qf=el("qfilter");if(qf) qf.onchange=function(){window.__qfilter=qf.value;renderMain();};
+  var mq=el("mapq");if(mq) mq.oninput=function(){var t=mq.value.toLowerCase();el("maptable").innerHTML=mappingTable((S.mapping||[]).filter(function(r){
+    return !t||Object.keys(r).some(function(k){return String(r[k]||"").toLowerCase().indexOf(t)>=0;});}));};
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-act]"),function(b){
+    var id=b.getAttribute("data-id"),a=b.getAttribute("data-act");
+    b.onclick=function(){
+      if(a==="approve"){b.disabled=true;post({ids:[id],action:"approve"},"aerr-"+id);}
+      else if(a==="reject") inlineForm(id,"reject","",function(v){post({ids:[id],action:"reject",note:v},"err-"+id);});
+      else if(a==="edit"){var it=(S.queue||[]).filter(function(x){return x.id===id;})[0]||{};
+        inlineForm(id,"edit",it.proposed_fix,function(v){post({ids:[id],action:"edit",fix:v},"err-"+id);});}
+    };
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-sact]"),function(b){
+    var id=b.getAttribute("data-id"),a=b.getAttribute("data-sact");
+    b.onclick=function(){
+      if(a==="approve"){staticDecisions[id]={a:"approve"};renderMain();}
+      else{var it=(S.queue||[]).filter(function(x){return x.id===id;})[0]||{};
+        inlineForm(id,a,a==="edit"?it.proposed_fix:"",function(v){staticDecisions[id]={a:a,text:v.replace(/[;\n]+/g," ")};renderMain();});}
+    };
+  });
+  var c=el("copyinstr");if(c) c.onclick=function(){var i=el("instr");i.select();try{navigator.clipboard.writeText(i.value);}catch(e){document.execCommand("copy");}c.textContent="Copied";};
+}
+
+function findVerdictRows(obj,out,ctx){
+  if(Array.isArray(obj)) obj.forEach(function(x){findVerdictRows(x,out,ctx);});
+  else if(obj&&typeof obj==="object"){
+    if("verdict" in obj) out.push({ctx:ctx,r:obj});
+    Object.keys(obj).forEach(function(k){if(k!=="verdict"&&typeof obj[k]==="object") findVerdictRows(obj[k],out,obj.name||obj.run||obj.id||ctx);});
+  }
+}
+function viewVerify(){
+  var v=S.verify||{},rows=[];findVerdictRows(v.runs||v.results||v,rows,"");
+  var h='<div class="label-sim">'+esc(LABEL).toUpperCase()+'</div>';
+  h+='<div class="muted">Results come only from simulation runs that actually executed. Scenarios that could not run are shown as NOT RUN with the reason.</div>';
+  var c={match:0,differs:0,notrun:0};rows.forEach(function(x){var k=String(x.r.verdict||"").toLowerCase().replace(/[^a-z]/g,"");if(k in c) c[k]++;});
+  h+='<div class="grid" style="margin-top:8px"><div class="stat"><b>'+c.match+'</b><span>match</span></div><div class="stat"><b>'+c.differs+'</b><span>differs</span></div><div class="stat"><b>'+c.notrun+'</b><span>not run</span></div></div>';
+  h+='<h2>Scenarios</h2>'+table([["Scenario",function(x){var r=x.r;return '<span class="mono">'+esc(r.scenario||r.name||r.id||x.ctx||"")+'</span>';}],
+    ["Category",function(x){return esc(x.r.category||"");}],["Verdict",function(x){return chip(x.r.verdict);}],
+    ["Detail",function(x){var r=x.r,d=r.reason||r.detail||r.first_difference||r.diff||"";return esc(typeof d==="string"?d:JSON.stringify(d));}]],rows,
+    function(x){var k=String(x.r.verdict||"").toLowerCase();return k==="differs"?"row-high":(k.indexOf("not")===0?"row-medium":"");});
+  h+=reportsFor("verify");
+  return h;
+}
+
+function viewDeps(){
+  var d=S.dependencies||{},h='';
+  if(!d.summary&&!d.conflicts) return '<div class="empty">No dependency map yet. Run <code>dependency_map.py -o .rungstone/dependencies.json</code>.</div>'+reportsFor("deps");
+  var s=d.summary||{};
+  h+='<div class="grid"><div class="stat"><b>'+esc(s.tags)+'</b><span>tags</span></div><div class="stat"><b>'+esc(s.references)+'</b><span>references</span></div>'+
+     '<div class="stat"><b>'+esc(s.conflicts)+'</b><span>conflicts</span></div><div class="stat"><b>'+esc(s.open_questions)+'</b><span>open questions</span></div></div>';
+  h+='<h2>Conflicts</h2>'+table([["Severity",function(c){return chip(c.severity);}],["Type",function(c){return '<span class="mono">'+esc(c.type)+'</span>';}],
+    ["Tag",function(c){return '<span class="mono">'+esc(c.tag)+'</span>';}],["Detail",function(c){return esc(c.detail);}],
+    ["Evidence",function(c){return '<span class="mono">'+esc((c.evidence||[]).join("; "))+'</span>';}]],d.conflicts||[],function(c){return "row-"+c.severity;});
+  h+='<h2>Open questions for the plant</h2>'+((d.open_questions||[]).length?'<ol>'+d.open_questions.map(function(q){return '<li>'+esc(q.question)+'</li>';}).join("")+'</ol>':'<div class="empty">None.</div>');
+  h+='<h2>Cross-reference</h2><div class="toolbar"><input type="search" id="tagq" placeholder="filter tags"></div><div id="tagtable">'+tagTable(d.tags||[])+'</div>';
+  h+=reportsFor("deps");
+  return h;
+}
+function tagTable(t){
+  return table([["Tag",function(r){return '<b class="mono">'+esc(r.tag)+'</b>'+(r.safety?' '+chip("safety"):'');}],["Type",function(r){return esc(r.data_type||"");},1],
+    ["Address",function(r){return esc(r.address||"");},1],["Descriptions",function(r){return esc((r.descriptions||[]).map(function(x){return x.text+" ("+x.source+")";}).join("; "));}],
+    ["Readers",function(r){return esc((r.readers||[]).join("; "));},1],["Writers",function(r){return esc((r.writers||[]).join("; "));},1]],t.slice(0,2000));
+}
+function wireDeps(){var q=el("tagq");if(q) q.oninput=function(){var s=q.value.toLowerCase();el("tagtable").innerHTML=tagTable(((S.dependencies||{}).tags||[]).filter(function(r){
+  return !s||JSON.stringify(r).toLowerCase().indexOf(s)>=0;}));};}
+
+var RATE_NAMES={portable:"as-is",rework:"rework",no_equivalent:"no equivalent"};
+function rate(r){return '<span class="rate '+esc(r)+'">'+esc(RATE_NAMES[r]||r||"-")+'</span>';}
+function hrs(h){return h&&h[1]?esc(h[0])+"–"+esc(h[1])+" h":"";}
+function noneYet(what,cmd,tab){return '<div class="empty">No '+what+' yet. Pick a PLC file on the Project files tab and choose this workflow, or run <code>'+esc(commandFor(cmd,"<file>"))+'</code>.</div>'+reportsFor(tab);}
+function viewLockin(){
+  var p=S.portability;
+  if(!p||p.error) return noneYet("lock-in report","portability","lockin");
+  var h='<h2>Lock-in report: '+esc(p.source_platform_name||p.source_platform||"")+' project</h2>';
+  if(p.supported===false) return h+'<div class="banner" style="margin:0">'+esc(p.message||"This source platform is not scored.")+'</div>'+reportsFor("lockin");
+  h+='<div class="muted">'+esc(p.basis||"")+'</div>';
+  if((p.not_assessed||[]).length) h+='<div class="banner safety" style="margin:10px 0"><b>Not assessed (safety logic, excluded):</b> '+
+    p.not_assessed.map(function(n){return '<code>'+esc(n.name)+'</code> <span class="muted">('+esc(n.reason)+')</span>';}).join(", ")+'</div>';
+  var T=p.targets||[],sm=p.summary||{};
+  h+='<h2>What moving costs, per target</h2>'+table([["Target",function(t){return '<b>'+esc(sm[t].name)+'</b>';}],
+    ["Moves as-is",function(t){return esc(sm[t].portable_line_pct)+'% of code lines <span class="muted">('+esc(sm[t].portable_units)+' POU'+(sm[t].portable_units===1?'':'s')+')</span>';}],
+    ["Needs rework",function(t){return esc(sm[t].rework_units)+' POU'+(sm[t].rework_units===1?'':'s');}],
+    ["No equivalent",function(t){var b=sm[t].blockers||[];return b.length?b.map(function(x){return rate("no_equivalent")+' '+esc(x.replace(/\s*\(.*$/,""));}).join("<br>"):'<span class="muted">none</span>';}],
+    ["Rough effort",function(t){return '<span class="mono">'+hrs(sm[t].hours)+'</span>';}]],T.filter(function(t){return sm[t];}));
+  var F=p.findings||[];
+  h+='<h2>What ties it to '+esc(p.source_platform_name||"the platform")+' <span class="muted">('+F.length+' findings, costliest first)</span></h2>';
+  h+=table([["#",function(f){return esc(F.indexOf(f)+1);},1],["Finding",function(f){return esc(f.title);}],
+    ["Found in",function(f){return '<span class="mono">'+esc((f.units||[]).map(function(u){return u.name+" ("+u.count+")";}).join(", "))+'</span>';}]]
+    .concat(T.map(function(t){return [(sm[t]||{}).name||t,function(f){return rate((f.ratings||{})[t])+'<br><span class="muted mono">'+hrs((f.hours||{})[t])+'</span>';}];})),F);
+  var openLk=window.__openLk||{};
+  if(F.length) h+='<h2>How to move each one <span class="muted">(click to open)</span></h2>';
+  h+=F.map(function(f,i){
+    return '<details class="card lk" data-lk="'+esc(f.rule)+'"'+(openLk[f.rule]?' open':'')+'><summary><b>'+(i+1)+'. '+esc(f.title)+'</b> <span class="muted">'+esc(f.category||"")+'</span></summary><dl>'+
+      T.map(function(t){return '<dt>'+esc((sm[t]||{}).name||t)+'</dt><dd>'+rate((f.ratings||{})[t])+' '+esc((f.advice||{})[t]||"")+'</dd>';}).join("")+
+      '</dl><div class="muted">Found at:</div><pre>'+esc((f.units||[]).map(function(u){return (u.where||[]).join("\n");}).join("\n"))+'</pre></details>';}).join("");
+  var U=p.units||[];
+  if(U.length) h+='<h2>Per POU</h2>'+table([["POU",function(u){return '<span class="mono">'+esc(u.name)+'</span>';}],["Kind",function(u){return esc(u.kind||"");}],["Lines",function(u){return esc(u.lines);},1]]
+    .concat(T.map(function(t){return [(sm[t]||{}).name||t,function(u){return rate((u.ratings||{})[t]);}];})),U);
+  if((p.tasks||[]).length) h+='<h2>Tasks</h2>'+table([["Task",function(t){return '<span class="mono">'+esc(t.name)+'</span>';}],["Interval",function(t){return esc(t.interval||"");},1],
+    ["Priority",function(t){return esc(t.priority||"");},1],["Programs",function(t){return esc((t.programs||[]).join(", "));},1]],p.tasks);
+  if((p.warnings||[]).length) h+='<h2>Warnings</h2><ul>'+p.warnings.map(function(w){return '<li>'+esc(typeof w==="string"?w:(w.message||JSON.stringify(w)))+'</li>';}).join("")+'</ul>';
+  if((p.limits||[]).length) h+='<h2>Limits</h2><ul class="muted">'+p.limits.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
+  return h+reportsFor("lockin");
+}
+function checkTable(f){
+  return table([["Severity",function(x){return chip(x.severity);}],["Finding",function(x){return '<b>'+esc(x.title)+'</b><div class="muted mono">'+esc(x.rule)+'</div>';}],
+    ["Where",function(x){return '<span class="mono">'+esc(x.where)+'</span>';}],["Detail",function(x){return esc(x.detail||"");}],
+    ["Why it matters / fix",function(x){return esc(x.why||"")+(x.fix?'<div><b>Fix:</b> '+esc(x.fix)+'</div>':'');}]],f,function(x){return "row-"+x.severity;});
+}
+function viewCheck(){
+  var c=S.check,h='';
+  if(!c||c.error) h+='<h2>Check: static analysis</h2>'+noneYet("check results","check","none");
+  else {
+    var sm=c.summary||{},r={high:0,medium:1,low:2};
+    var f=(c.findings||[]).slice().sort(function(a,b){return (r[a.severity]-r[b.severity]);});
+    h+='<h2>Check: static analysis</h2><div class="muted">Things to check, not proof of a bug. Nothing was run.</div>'+
+      '<div class="grid" style="margin-top:8px"><div class="stat"><b>'+esc(sm.high||0)+'</b><span>high</span></div><div class="stat"><b>'+esc(sm.medium||0)+'</b><span>medium</span></div><div class="stat"><b>'+esc(sm.low||0)+'</b><span>low</span></div></div>';
+    if((c.not_assessed||[]).length) h+='<div class="banner safety" style="margin:10px 0"><b>Not assessed (safety logic, excluded):</b> '+c.not_assessed.map(function(n){return '<code>'+esc(n.name||n)+'</code>';}).join(", ")+'</div>';
+    h+='<div class="toolbar"><input type="search" id="chkq" placeholder="filter findings"></div><div id="chktable">'+checkTable(f)+'</div>';
+    if((c.limits||[]).length) h+='<ul class="muted">'+c.limits.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
+    window.__chk=f;
+  }
+  var o=(S.outputs||[]).filter(function(x){return x.workflow==="tests";});
+  h+='<h2>Unit tests <span class="muted">(characterisation tests: they lock in what the code does today)</span></h2>';
+  h+=o.length?o.map(function(x){
+    var warn=!x.exists?'<span class="chip high">missing</span>':(x.changed_since_recorded?'<span class="chip medium">edited since recorded</span>':'');
+    return '<details class="card out"><summary><code>'+esc(x.path)+'</code> '+warn+'</summary>'+(x.text!=null?'<pre class="code">'+esc(x.text)+'</pre>':'<div class="muted">Too large to show here.</div>')+'</details>';}).join("")
+    :'<div class="empty">No tests yet. Run <code>'+esc(commandFor("tests","<file>"))+'</code>.</div>';
+  return h+reportsFor("check");
+}
+function wireCheck(){var q=el("chkq");if(q) q.oninput=function(){var s=q.value.toLowerCase();el("chktable").innerHTML=checkTable((window.__chk||[]).filter(function(x){
+  return !s||JSON.stringify(x).toLowerCase().indexOf(s)>=0;}));};}
+function diffBlock(hk){
+  var L=[],T=function(l){return l.text!=null?l.text:"(* comment *) "+(l.comment||"");};(hk.context_before||[]).forEach(function(l){L.push(['ctx',"  "+l.number+"  "+T(l)]);});
+  (hk.old||[]).forEach(function(l){L.push(['del',"- "+l.number+"  "+T(l)]);});
+  (hk.new||[]).forEach(function(l){L.push(['add',"+ "+l.number+"  "+T(l)]);});
+  (hk.context_after||[]).forEach(function(l){L.push(['ctx',"  "+l.number+"  "+T(l)]);});
+  return '<pre class="diff">'+L.map(function(x){return '<div class="'+x[0]+'">'+esc(x[1])+'</div>';}).join("")+'</pre>';
+}
+function viewDiff(){
+  var d=S.diff;
+  if(!d||d.error) return '<h2>Diff</h2>'+noneYet("diff","diff","diff");
+  var sm=d.summary||{},R=d.routines||{},base=function(p){return String(p||"").split(/[\\/]/).pop();};
+  var h='<h2>Diff: <code>'+esc(base(d.old))+'</code> → <code>'+esc(base(d.new))+'</code></h2>';
+  h+='<div class="grid"><div class="stat"><b>'+esc(sm.routines_changed||0)+'</b><span>routines changed</span></div><div class="stat"><b>'+esc(sm.items_changed||0)+'</b><span>rungs/lines changed</span></div>'+
+    '<div class="stat"><b>'+esc((sm.routines_added||0)+" / "+(sm.routines_removed||0))+'</b><span>routines added / removed</span></div>'+
+    '<div class="stat"><b>'+esc((sm.tags_added||0)+" / "+(sm.tags_removed||0)+" / "+(sm.tags_changed||0))+'</b><span>tags added / removed / changed</span></div></div>';
+  if((d.safety||[]).length) h+='<div class="banner safety" style="margin:10px 0"><b>Safety logic not compared:</b> '+d.safety.map(function(x){return '<code>'+esc(x.name)+'</code> <span class="muted">('+esc(x.change)+')</span>';}).join(", ")+'</div>';
+  (R.added||[]).length&&(h+='<h2>Routines added</h2><ul>'+R.added.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
+  (R.removed||[]).length&&(h+='<h2>Routines removed</h2><ul>'+R.removed.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
+  if((R.changed||[]).length){
+    h+='<h2>Changed logic</h2>';
+    R.changed.forEach(function(r){
+      h+='<div class="card"><b class="mono">'+esc(r.routine)+'</b>';
+      (r.hunks||[]).forEach(function(hk){
+        h+='<div class="muted" style="margin-top:8px">'+esc(hk.op)+' '+esc(hk.kind||"")+(hk.writes&&hk.writes.length?' · writes <code>'+esc(hk.writes.join(", "))+'</code>':'')+
+          (hk.reads&&hk.reads.length?' · reads <code>'+esc(hk.reads.join(", "))+'</code>':'')+
+          ((hk.writes_added||[]).length?' · <b>new writes</b> <code>'+esc(hk.writes_added.join(", "))+'</code>':'')+
+          ((hk.writes_removed||[]).length?' · <b>no longer writes</b> <code>'+esc(hk.writes_removed.join(", "))+'</code>':'')+'</div>'+diffBlock(hk);});
+      if((r.interface||[]).length) h+='<div class="muted">Interface: '+esc(r.interface.map(function(x){return typeof x==="string"?x:JSON.stringify(x);}).join("; "))+'</div>';
+      h+='</div>';});
+  }
+  if((d.affects||[]).length) h+='<h2>What else it affects</h2><div class="muted">Tags written by changed logic, and the other places that read them.</div>'+
+    table([["Tag",function(a){return '<b class="mono">'+esc(a.tag)+'</b>';}],["Changed in",function(a){return '<span class="mono">'+esc((a.changed_in||[]).join("; "))+'</span>';}],
+      ["Read by",function(a){return '<span class="mono">'+esc((a.read_by||[]).join("; "))+'</span>';}]],d.affects);
+  var tg=d.tags||{},trow=[];
+  (tg.added||[]).forEach(function(t){trow.push({c:"added",t:t});});(tg.removed||[]).forEach(function(t){trow.push({c:"removed",t:t});});(tg.changed||[]).forEach(function(t){trow.push({c:"changed",t:t});});
+  if(trow.length) h+='<h2>Tags</h2>'+table([["Change",function(x){return chip(x.c);}],["Tag",function(x){return '<span class="mono">'+esc(x.t.name)+'</span>';}],["Scope",function(x){return esc(x.t.scope||"");}],
+    ["Type",function(x){return esc(x.t.data_type||"");},1],["Detail",function(x){return esc(x.t.description||(x.t.changes?JSON.stringify(x.t.changes):""));}]],trow);
+  var dt=d.data_types||{},dn=(dt.added||[]).length+(dt.removed||[]).length+(dt.changed||[]).length;
+  if(dn) h+='<h2>Data types</h2><ul>'+["added","removed","changed"].map(function(k){return (dt[k]||[]).map(function(x){return '<li>'+esc(k)+': <code>'+esc(x.name||x)+'</code></li>';}).join("");}).join("")+'</ul>';
+  if((d.tasks||[]).length) h+='<h2>Tasks</h2><ul>'+d.tasks.map(function(x){return '<li><code>'+esc(x.name||"")+'</code> '+esc(x.change||JSON.stringify(x))+'</li>';}).join("")+'</ul>';
+  if((d.not_compared||[]).length) h+='<h2>Not compared</h2><ul class="muted">'+d.not_compared.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
+  return h+reportsFor("diff");
+}
+
+function viewReports(tab,title,empty){
+  var r=reportsFor(tab);
+  return '<h2>'+esc(title)+'</h2>'+(r||'<div class="empty">'+empty+'</div>');
+}
+function viewOps(){
+  return '<div class="banner" style="margin:0 0 10px">Offline analysis of exported data only. Live monitoring is not part of this version.</div>'+
+    viewReports("ops","Operations reports","No operations reports yet. Troubleshooting and shift/downtime reports saved to <code>.rungstone/reports/</code> appear here.");
+}
+
+function renderMain(){
+  var v;
+  if(current==="files") v=viewFiles();
+  else if(current==="understand") v=viewReports("understand","Understand","No understanding report yet. Save it as <code>.rungstone/reports/understand-*.md</code>.");
+  else if(current==="translate") v=viewTranslate();
+  else if(current==="verify") v=viewVerify();
+  else if(current==="deps") v=viewDeps();
+  else if(current==="lockin") v=viewLockin();
+  else if(current==="check") v=viewCheck();
+  else if(current==="diff") v=viewDiff();
+  else if(current==="hmi") v=viewReports("hmi","HMI / SCADA","No HMI/SCADA reports yet. Save them as <code>.rungstone/reports/hmi-*.md</code> or <code>alarms-*.md</code>.");
+  else v=viewOps();
+  el("main").innerHTML='<section class="active" role="tabpanel" aria-labelledby="tab-'+current+'">'+v+'</section>';
+  if(current==="translate"){wireTranslate();wireTranslateSetup();
+    Array.prototype.forEach.call(document.querySelectorAll("details[data-out]"),function(d){
+      d.ontoggle=function(){(window.__openOut=window.__openOut||{})[d.getAttribute("data-out")]=d.open;};});}
+  if(current==="deps") wireDeps();
+  if(current==="check") wireCheck();
+  Array.prototype.forEach.call(document.querySelectorAll("details[data-lk]"),function(d){
+    d.ontoggle=function(){(window.__openLk=window.__openLk||{})[d.getAttribute("data-lk")]=d.open;};});
+  if(current==="files"&&LIVE) wireFiles();
+}
+var WORKFLOWS={understand:"Understand: explain what it does",translate:"Translate to another platform",verify:"Verify the translation (simulator)",
+  dependencies:"Dependency map (PLC + HMI readers and writers)",portability:"Lock-in report (what ties it to its platform)",check:"Check: static analysis (likely bugs)",tests:"Unit tests for a function block",diff:"Diff: compare with an older version",hmi:"HMI/SCADA: explain or rebind",alarms:"Alarm cleanup (ISA-18.2 style)",
+  troubleshoot:"Troubleshoot a stop",report:"Shift / downtime report"};
+var KIND_WORKFLOWS={plc:["understand","check","translate","verify","dependencies","portability","diff","tests"],hmi:["hmi","dependencies"],
+  alarms:["alarms","troubleshoot","report"],historian:["troubleshoot","report"]};
+var KIND_NAMES={plc:"PLC program",hmi:"HMI/SCADA export",alarms:"alarm/event log",historian:"historian data"};
+function kindOf(path){var k=((S.sniffed||{})[path]||{}).kind;return k||null;}
+function fillWorkflows(){
+  var wf=el("jobwf");if(!wf) return;
+  var k=kindOf(window.__pending),list=KIND_WORKFLOWS[k]||Object.keys(WORKFLOWS);
+  if(list.indexOf(window.__wf)<0) window.__wf=list[0];
+  wf.innerHTML=list.map(function(o){return '<option value="'+o+'"'+(window.__wf===o?' selected':'')+'>'+esc(WORKFLOWS[o])+'</option>';}).join("");
+  el("jobkind").textContent=k?"("+KIND_NAMES[k]+")":"(file type not recognised; all workflows shown)";
+}
+function fillOld(){  // diff: the picked file is the new version; choose the old one from the other PLC sources
+  var row=el("oldrow"),sel=el("jobold");if(!row) return;
+  var on=el("jobwf").value==="diff";row.style.display=on?"":"none";if(!on) return;
+  var others=((S.project||{}).sources||[]).map(function(x){return x.path;}).filter(function(p){return p!==window.__pending&&kindOf(p)!=="hmi"&&kindOf(p)!=="alarms"&&kindOf(p)!=="historian";});
+  var fmt=function(p){var x=(((S.project||{}).sources||[]).filter(function(q){return q.path===p;})[0]||{});return x.format||"";};
+  var near=function(p){var a=String(p).split("/").pop(),b=String(window.__pending).split("/").pop(),n=0;while(n<a.length&&a[n]===b[n]) n++;
+    return (fmt(p)===fmt(window.__pending)?1000:0)+n;};  // likeliest older export first: same format, longest shared name
+  others.sort(function(x,y){return near(y)-near(x);});
+  if(others.indexOf(window.__old)<0) window.__old=others[0]||"";
+  sel.innerHTML=others.length?others.map(function(p){return '<option value="'+esc(p)+'"'+(p===window.__old?' selected':'')+'>'+esc(p)+'</option>';}).join("")
+    :'<option value="">No other PLC file in the list: add the older export in step 1</option>';
+}
+function folderLine(){
+  return '<div class="jobrow"><span class="muted">Where</span><span>Run it in '+HOST+' started in <code>'+esc(S.project_root||"the project folder")+
+    '</code>. The path in the command is relative to that folder.</span></div>';
+}
+function jobCommand(){
+  var f=window.__pending||"",wf=el("jobwf").value,t=el("jobtgt").value;
+  if(wf==="diff") return commandFor(wf,el("jobold").value+" "+f);
+  return commandFor(wf,f,wf==="translate"?" to "+t:"");
+}
+function wireJobCopy(){
+  var b=el("jobcopy");if(!b) return;
+  b.onclick=function(){var cmd=window.__jobCmd||"";
+    (navigator.clipboard?navigator.clipboard.writeText(cmd):Promise.reject()).then(function(){b.textContent="Copied";},
+      function(){var r=document.createRange();r.selectNodeContents(el("jobcmd"));var x=getSelection();x.removeAllRanges();x.addRange(r);b.textContent="Press Cmd/Ctrl+C";});};
+}
+function wireFiles(){
+  var pick=el("srcpick"),add=el("srcadd");if(!pick) return;
+  fetch("/api/candidates",{}).then(function(r){return r.json();}).then(function(j){
+    var f=j.files||[],keep=window.__srcpick||"";
+    pick.innerHTML=f.length?'<option value="">Add another file from the project folder…</option>'+f.map(function(x){
+      return '<option value="'+esc(x.path)+'" data-fmt="'+esc(x.format)+'">'+esc(x.path)+'  ('+esc(x.format)+')</option>';}).join("")
+      :'<option value="">No other PLC/HMI/historian files found in the project folder</option>';
+    if(keep&&f.some(function(x){return x.path===keep;})) pick.value=keep;  // survive re-renders
+  }).catch(function(e){el("srcerr").textContent=String(e.message||e);});
+  pick.onchange=function(){window.__srcpick=pick.value;el("srcerr").textContent="";};
+  add.onclick=function(){var o=pick.options[pick.selectedIndex];if(!o||!o.value){el("srcerr").textContent="Choose a file in the list first.";return;}
+    add.disabled=true;window.__srcpick="";window.__pending=o.value;post({path:o.value,format:o.getAttribute("data-fmt")},"srcerr","/api/source/add");};
+  function choose(path){window.__pending=path;el("jobfile").textContent=path;el("jobout").innerHTML=window.__jobHTML="";fillWorkflows();syncTarget();
+    Array.prototype.forEach.call(document.querySelectorAll("input[data-src-sel]"),function(c){c.checked=c.getAttribute("data-src-sel")===path;});}
+  Array.prototype.forEach.call(document.querySelectorAll("input[data-src-sel]"),function(c){c.onchange=function(){if(c.checked) choose(c.getAttribute("data-src-sel"));};});
+  Array.prototype.forEach.call(document.querySelectorAll("[data-src-lbl]"),function(l){l.onclick=function(e){e.preventDefault();choose(l.getAttribute("data-src-lbl"));};});
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-src-rm]"),function(b){
+    b.onclick=function(){b.disabled=true;post({path:b.getAttribute("data-src-rm")},"srcerr","/api/source/remove");};});
+  var wf=el("jobwf"),tgt=el("jobtgt"),go=el("jobgo");
+  fillWorkflows();
+  function syncTarget(){el("tgtrow").style.display=wf.value==="translate"?"":"none";fillOld();}
+  wf.onchange=function(){window.__wf=wf.value;syncTarget();el("jobout").innerHTML=window.__jobHTML="";};
+  el("jobold").onchange=function(){window.__old=el("jobold").value;el("jobout").innerHTML=window.__jobHTML="";};
+  tgt.onchange=function(){window.__tgt=tgt.value;el("jobout").innerHTML=window.__jobHTML="";};
+  syncTarget();
+  wireJobCopy();
+  go.onclick=function(){
+    if(!window.__pending){el("joberr").textContent="Pick a file in step 1 first.";return;}
+    if(wf.value==="diff"&&!el("jobold").value){el("joberr").textContent="Add the older export to the list in step 1, then choose it as the older version.";return;}
+    el("joberr").textContent="";go.disabled=true;
+    var cmd=jobCommand();
+    fetch("/api/source/select",{method:"POST",headers:{"Content-Type":"application/json","X-Rungstone-CSRF":CSRF},body:JSON.stringify({path:window.__pending})})
+      .then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.status);return j;});})
+      .then(function(){if(el("jobwf").value!=="translate") return;
+        return fetch("/api/project/target",{method:"POST",headers:{"Content-Type":"application/json","X-Rungstone-CSRF":CSRF},body:JSON.stringify({target:el("jobtgt").value})});})
+      .then(function(){return load();})
+      .then(function(){
+        window.__jobCmd=cmd;
+        el("jobout").innerHTML=window.__jobHTML='<div class="banner ok"><b>Saved.</b> <code>'+esc(window.__pending)+'</code> is now the file in use.</div>'+
+          '<div class="jobrow"><span class="muted">Next</span><span>Paste this into '+HOST+' to run it. The workbench can\'t start '+ASSIST+' by itself, so nothing runs until you do.</span></div>'+
+          folderLine()+
+          '<div class="cmd"><code id="jobcmd">'+esc(cmd)+'</code><button class="act" id="jobcopy">Copy</button></div>';
+        wireJobCopy();
+      }).catch(function(e){el("joberr").textContent=String(e.message||e);go.disabled=false;});
+  };
+}
+function render(){renderChrome();renderTabs();renderMain();}
+function load(){
+  return fetch("/api/state",{}).then(function(r){return r.json();}).then(function(j){S=j;render();})
+    .catch(function(e){el("main").innerHTML='<div class="err">Could not load state: '+esc(e)+'</div>';});
+}
+function busy(){  // don't redraw while the engineer is typing or choosing
+  var a=document.activeElement;
+  if(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)&&a.type!=="radio"&&a.type!=="button") return true;
+  return !!document.querySelector("#main textarea");
+}
+function refresh(){
+  var y=window.scrollY;
+  return load().then(function(){window.scrollTo(0,y);});
+}
+function poll(){
+  if(document.visibilityState!=="visible") return;
+  fetch("/api/version",{}).then(function(r){return r.json();}).then(function(j){
+    if(!S||j.version===S.version) return;
+    if(busy()){var n=el("newres");if(!n){n=document.createElement("button");n.id="newres";n.className="act primary newres";
+      n.textContent="New results: click to show";n.onclick=function(){n.remove();refresh();};document.body.appendChild(n);}return;}
+    var n2=el("newres");if(n2) n2.remove();
+    window.__updated=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    refresh();
+  }).catch(function(){var p=el("livepill");if(p) p.textContent="offline";});
+}
+if(LIVE){load();setInterval(poll,3000);document.addEventListener("visibilitychange",poll);window.addEventListener("focus",poll);}
+else if(BOOT&&BOOT.state){S=BOOT.state;render();}
+else el("main").innerHTML='<div class="err">No state embedded. Open this page through server.py or generate it with static.py.</div>';
+</script>
+</body>
+</html>
