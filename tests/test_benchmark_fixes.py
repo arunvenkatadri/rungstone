@@ -417,5 +417,41 @@ END_FUNCTION_BLOCK
         self.assertEqual(tag_row(res, "Horn")["writers"], ["FB_Push line 11 [assign]", "FB_Push line 18 [assign]"])
 
 
+OPLC_CFG = ("\nCONFIGURATION Config0\n  RESOURCE Res0 ON PLC\n    TASK Main(INTERVAL := T#20ms,PRIORITY := 0);\n"
+            "    PROGRAM Inst0 WITH Main : prog0;\n  END_RESOURCE\nEND_CONFIGURATION\n")
+
+
+def oplc(body, decls):
+    import openplc_check
+    st = "PROGRAM prog0\n  VAR\n%s  END_VAR\n%sEND_PROGRAM%s" % (decls, body, OPLC_CFG)
+    return openplc_check.check(st)
+
+
+class Bug9OpenplcStrictTypesAndEmptyStatement(unittest.TestCase):
+    """openplc_check: MatIEC rejects an INT expression assigned to a DINT and an empty statement; neither was checked."""
+
+    DECLS = "    a : INT;\n    b : INT;\n    d : DINT;\n    r : REAL;\n    mode : INT;\n    x : BOOL;\n"
+
+    def rules(self, body):
+        return {e["rule"] for e in oplc(body, self.DECLS)["errors"]}
+
+    def test_int_expression_into_dint(self):
+        self.assertIn("type_mismatch", self.rules("  d := a + b;\n"))
+        self.assertIn("type_mismatch", self.rules("  d := a;\n"))
+        self.assertIn("type_mismatch", self.rules("  r := a * 2;\n"))
+        self.assertIn("type_mismatch", self.rules("  a := d + a;\n"))
+
+    def test_matching_types_pass(self):
+        self.assertTrue(oplc("  a := a + b * 2;\n  d := INT_TO_DINT(a) + d;\n  d := 5;\n  x := a > b;\n",
+                             self.DECLS)["ok"])
+
+    def test_empty_statement(self):
+        case = "  CASE mode OF\n    1: x := TRUE;\n  ELSE\n    ;\n  END_CASE;\n"
+        self.assertIn("empty_statement", self.rules(case))
+        self.assertIn("empty_statement", self.rules("  IF x THEN ; END_IF;\n"))
+        self.assertIn("empty_statement", self.rules("  a := 1;;\n"))
+        self.assertTrue(oplc("  IF x THEN\n    a := 1;\n  END_IF;\n", self.DECLS)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
