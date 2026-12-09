@@ -453,5 +453,113 @@ class Bug9OpenplcStrictTypesAndEmptyStatement(unittest.TestCase):
         self.assertTrue(oplc("  IF x THEN\n    a := 1;\n  END_IF;\n", self.DECLS)["ok"])
 
 
+USER_FB_ST = """FUNCTION_BLOCK FB_Debounce
+VAR_INPUT
+  bIn : BOOL;
+  tDelay : TIME := T#50MS;
+END_VAR
+VAR_OUTPUT
+  bOut : BOOL;
+  iEdges : INT;
+END_VAR
+VAR
+  tOn : TON;
+  bPrev : BOOL;
+  iStep : INT := 10;
+END_VAR
+tOn(IN := bIn, PT := tDelay);
+IF tOn.Q AND NOT bPrev THEN
+  iEdges := iEdges + iStep;
+END_IF;
+bPrev := tOn.Q;
+bOut := tOn.Q;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_Pair
+VAR_INPUT
+  a : BOOL;
+  b : BOOL;
+END_VAR
+VAR_OUTPUT
+  both : BOOL;
+END_VAR
+VAR
+  dA : FB_Debounce;
+  dB : FB_Debounce;
+END_VAR
+dA(bIn := a, tDelay := T#30MS);
+dB(bIn := b);
+both := dA.bOut AND dB.bOut;
+END_FUNCTION_BLOCK
+
+PROGRAM Main
+VAR
+  in1 : BOOL;
+  in2 : BOOL;
+  out1 : BOOL;
+  out2 : BOOL;
+  edges1 : INT;
+  pairOut : BOOL;
+  bOut : BOOL;
+  first : FB_Debounce;
+  second : FB_Debounce;
+  pair : FB_Pair;
+END_VAR
+first(bIn := in1, bOut => out1, iEdges => edges1);
+second(bIn := in2);
+out2 := second.bOut;
+pair(a := in1, b := in2);
+pairOut := pair.both;
+END_PROGRAM
+"""
+
+
+class UserFunctionBlocks(unittest.TestCase):
+    """simulate: calls to user-written function blocks were 'not run'."""
+
+    def run_main(self, events, observe, duration=400):
+        import simulate as sim
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "fb.st")
+            with open(p, "w") as f:
+                f.write(USER_FB_ST)
+            prog = sim.Program(p, "Main")
+            trace, err = sim.run_scenario(prog, {"id": "T", "scan_ms": 10, "duration_ms": duration, "events": events,
+                                                 "observe": observe})
+        self.assertIsNone(err, err and (err.reason, err.where))
+        return trace
+
+    def test_instances_keep_separate_state(self):
+        t = self.run_main([{"at_ms": 100, "set": {"in1": True}}, {"at_ms": 300, "set": {"in1": False}}],
+                          ["out1", "out2", "edges1", "first.bOut", "second.bOut", "bOut"])
+        self.assertFalse(t["out1"][14])   # 140 ms: debounce (50 ms, the declared default) still running
+        self.assertTrue(t["out1"][16])    # 160 ms
+        self.assertFalse(t["out1"][31])   # input dropped at 300 ms
+        self.assertEqual(t["edges1"][-1], 10)  # iStep's initial value is per instance
+        self.assertFalse(any(t["out2"]))  # second instance never saw an input
+        self.assertFalse(any(t["second.bOut"]))
+        self.assertFalse(any(t["bOut"]))  # the program's own bOut is not the FB's
+
+    def test_nested_instances_and_input_defaults(self):
+        t = self.run_main([{"at_ms": 0, "set": {"in1": True, "in2": True}}], ["pairOut", "pair.dA.bOut", "pair.dB.bOut"])
+        self.assertTrue(t["pair.dA.bOut"][4])    # 40 ms: dA uses the 30 ms passed in
+        self.assertFalse(t["pair.dB.bOut"][4])   # dB keeps its 50 ms default
+        self.assertTrue(t["pair.dB.bOut"][6])
+        self.assertEqual(t["pairOut"].index(True), 5)
+
+    def test_user_function_still_not_run(self):
+        import simulate as sim
+        st = "FUNCTION F_Add : INT\nVAR_INPUT\n  a : INT;\nEND_VAR\nF_Add := a + 1;\nEND_FUNCTION\n" \
+             "PROGRAM Main\nVAR\n  x : INT;\nEND_VAR\nx := F_Add(a := 1);\nEND_PROGRAM\n"
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f.st")
+            with open(p, "w") as f:
+                f.write(st)
+            _, err = sim.run_scenario(sim.Program(p, "Main"), {"id": "T", "scan_ms": 10, "duration_ms": 20,
+                                                               "events": [], "observe": ["x"]})
+        self.assertIsNotNone(err)
+        self.assertIn("F_ADD", err.reason.upper())
+
+
 if __name__ == "__main__":
     unittest.main()
