@@ -1,0 +1,42 @@
+# Builds the Claude plugin directory edition (tools/build_directory.py) and, on main only,
+# pushes it to the `directory` branch that the directory tracks. Pull requests run the
+# tests and the build without pushing anything.
+name: directory edition
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: directory-edition
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Build the directory edition
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          git fetch origin directory:directory || true
+          python tools/build_directory.py --branch
+      - name: Push the directory branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: git push origin directory

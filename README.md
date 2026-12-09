@@ -101,7 +101,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
 | `mcp/historian` | **Full edition only, optional.** Read-only historian connector (SQLite, CSV, ODBC, OPC UA). **Off until you configure it** in the plugin settings. See below. |
-| `evals/`, `fixtures/`, `tests/` | Test cases per skill, small sample files, and the unit tests. |
+| `evals/`, `fixtures/`, `tests/` | Test cases per skill, small sample files, and the unit tests. Repository only, not in the directory edition. |
 
 ## Supported formats
 
@@ -124,7 +124,10 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 
 **Claude Code** comes in two editions. Both have the same skills and commands.
 
-- **Directory edition** (this branch, `main`; also in the Claude plugin directory):
+- **Directory edition** (this branch, `main`; also in the Claude plugin directory). The directory listing is
+  built from `main` into the `directory` branch, which holds only what the plugin needs at run time: the
+  skills, the commands, this README, the license and the privacy note. Fixtures, evals, tests and maintainer
+  tools stay on `main`.
 
   ```
   /plugin marketplace add arunvenkatadri/rungstone

@@ -6,6 +6,10 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
 - **Shared code** lives in `shared/`. `tools/sync_shared.py` copies it into each skill's `scripts/_shared/` folder
   (its `--check` option only reports stale copies). Never edit `scripts/_shared/` directly.
 - **Standalone `.skill` packages** are built into `dist/` by `tools/build_skills.py`.
+- **Directory edition.** `tools/build_directory.py` writes the files the plugin directory receives to
+  `dist/directory/` (its `--branch` option also commits them to the local `directory` branch). On every push to
+  `main`, `.github/workflows/directory.yml` runs the unit tests, builds it and pushes the `directory` branch,
+  which the directory tracks. `tests/test_directory_lint.py` holds that tree to the directory's file rules.
 - **Manifests** are checked with the Claude Code plugin validator in strict mode.
 - **OpenPLC compile check (optional, needs Docker).** `tools/matiec/Dockerfile` builds OpenPLC's own copy of the
   MatIEC compiler into an image named `rungstone-matiec`. `tools/compile_openplc.py` then compiles OpenPLC
