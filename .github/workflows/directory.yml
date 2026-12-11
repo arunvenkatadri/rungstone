@@ -1,4 +1,5 @@
-# Builds the Claude plugin directory edition (tools/build_directory.py) and, on main only,
+# Builds the skills-only Claude plugin directory edition (tools/build_directory.py; it exits 1 if the tree
+# breaks a directory file rule) and, on main only,
 # pushes it to the `directory` branch that the directory tracks. Pull requests run the
 # tests and the build without pushing anything.
 name: directory edition

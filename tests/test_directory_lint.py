@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # What ships in the directory edition and is read by reviewers. fixtures/ (sample customer
 # exports), tests/ and tools/ (maintainer-only) are not checked.
-CHECKED_DIRS = ("skills", "commands", "docs", "shared", "evals", ".claude-plugin")
+CHECKED_DIRS = ("skills", "commands", "docs", "shared", "evals", ".claude-plugin", "editions")
 CHECKED_FILES = ("README.md", "PRIVACY.md", "CONTRIBUTING.md")
 TEXT_EXT = (".md", ".py", ".json", ".html", ".txt", ".csv")
 
@@ -111,8 +111,6 @@ BUILD = load_build()
 IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
                ".gif": (b"GIF87a", b"GIF89a"), ".webp": (b"RIFF",)}
 IMAGE_END = {".png": b"IEND\xaeB`\x82", ".jpg": b"\xff\xd9", ".jpeg": b"\xff\xd9", ".gif": b"\x3b"}
-PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]+)")
-SKILL_DIR_PATH = re.compile(r"\$\{CLAUDE_SKILL_DIR\}/([\w./-]+)")
 
 
 def ext(path):
@@ -126,9 +124,13 @@ class DirectoryLintTests(unittest.TestCase):
 
 
 class DirectoryEditionTests(unittest.TestCase):
-    """The files tools/build_directory.py ships must pass the directory's file rules without a
-    review hold, because holds are refused outright for unverified organizations:
+    """The files tools/build_directory.py ships must pass the directory's file rules for an organization
+    that isn't verified: anything outside them is refused, not held for review.
     https://claude.com/docs/plugins/pre-submission-checklist#files-in-the-plugin-folder"""
+
+    ALLOWED_EXT = (".md", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico")
+    IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico")
+    TEXT_TOTAL_CAP = 450 * 1024  # the directory allows 500 KiB of non-image files; keep a margin
 
     @classmethod
     def setUpClass(cls):
@@ -138,19 +140,84 @@ class DirectoryEditionTests(unittest.TestCase):
         self.assertLessEqual(len(self.files), BUILD.MAX_FILES)
 
     def test_allowed_types(self):
-        allowed = BUILD.TEXT_EXT + BUILD.IMAGE_EXT + BUILD.FONT_EXT
-        bad = [p for p in self.files if not (ext(p) in allowed or os.path.basename(p) in BUILD.TEXT_NAMES)]
+        bad = [p for p in self.files if not (ext(p) in self.ALLOWED_EXT or os.path.basename(p) == "LICENSE")]
         self.assertEqual(bad, [], "outside the directory's allowed file list")
+        self.assertFalse([p for p in self.files if ext(p) in (".py", ".html", ".htm", ".js", ".sh")])
 
     def test_size_limits(self):
         for p, data in self.files.items():
             self.assertLessEqual(len(data), BUILD.MAX_ANY_BYTES, p)
-            if ext(p) not in BUILD.IMAGE_EXT + BUILD.FONT_EXT:
+            if ext(p) not in self.IMAGE_EXT:
                 self.assertLessEqual(len(data), BUILD.MAX_TEXT_BYTES, "%s > 256 KiB" % p)
+        total = sum(len(d) for p, d in self.files.items() if ext(p) not in self.IMAGE_EXT)
+        self.assertLessEqual(total, self.TEXT_TOTAL_CAP, "non-image files total %d bytes" % total)
+
+    def test_build_validation_is_clean(self):
+        self.assertEqual(BUILD.problems(self.files), [])
+
+    def test_build_validation_catches_breaks(self):
+        """problems() is what stops the workflow from pushing a bad branch: make sure it bites."""
+        def broken(**extra):
+            f = dict(self.files)
+            f.update(extra)
+            return BUILD.problems(f)
+        self.assertTrue(broken(**{"skills/rungstone-plc/scripts/lint.py": b"x = 1\n"}))
+        self.assertTrue(broken(**{"skills/x/app.html": b"<p>x</p>\n"}))
+        self.assertTrue(broken(**{"skills/rungstone-plc/references/big.md": b"x" * 300 * 1024}))
+        self.assertTrue(broken(**{"skills/rungstone-plc/SKILL.md": b"Run scripts/lint.py\n"}))
+
+    def test_skills_name_no_scripts(self):
+        """Every SKILL.md is the directory variant: it never sends Claude to a script, because none ship."""
+        scripts = BUILD.script_names()
+        skills = [p for p in self.files if p.endswith("/SKILL.md")]
+        self.assertEqual(sorted(skills), sorted("skills/%s/SKILL.md" % s for s in BUILD.SKILLS))
+        for p in skills:
+            text = self.files[p].decode("utf-8")
+            self.assertNotRegex(text, r"scripts/|python3?\s|CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT|_shared/", p)
+            named = [n for n in scripts if re.search(r"\b" + re.escape(n) + r"\b", text)]
+            self.assertEqual(named, [], "%s names scripts that do not ship" % p)
+            self.assertIn(BUILD.REPO, text, "%s must point to the repository for the scripted tools" % p)
+
+    def test_no_script_paths_anywhere(self):
+        for p, data in self.files.items():
+            if ext(p) in self.IMAGE_EXT:
+                continue
+            text = data.decode("utf-8")
+            self.assertNotRegex(text, r"<skill>/scripts/|\$\{CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}|python3 \S+\.py", p)
+
+    def test_references_flag_full_edition_tools(self):
+        """A reference that still names a script says, at the top, that the tool is not in this edition."""
+        scripts = BUILD.script_names()
+        for p, data in self.files.items():
+            if "/references/" not in p or not p.endswith(".md"):
+                continue
+            text = data.decode("utf-8")
+            if any(re.search(r"(?<![\w/])" + re.escape(n) + r"\b", text) for n in scripts):
+                self.assertIn("**Skills-only edition.**", text.split("\n\n", 2)[1], p)
+
+    def test_directory_skills_keep_the_rules(self):
+        """The directory variants keep the frontmatter and the read-only and safety-exclusion rules of main's
+        SKILL.md word for word, and the source-protection rule."""
+        def rules(text):
+            body = text.split("## Non-negotiable rules", 1)[1].split("\n## ", 1)[0]
+            items = re.split(r"\n(?=\d+\. \*\*)", body)
+            return {i.split(".", 1)[0].strip(): i.strip() for i in items if re.match(r"\s*\d+\. \*\*", i)}
+        protect = ("**Never open, decrypt or work around source protection or know-how protection, and never "
+                   "explain how to:** report a protected routine or block as \"cannot be read\" and stop there.")
+        for s in BUILD.SKILLS:
+            with open(os.path.join(ROOT, "skills", s, "SKILL.md"), encoding="utf-8") as f:
+                main = f.read()
+            ship = self.files["skills/%s/SKILL.md" % s].decode("utf-8")
+            self.assertEqual(main.split("\n---\n", 1)[0], ship.split("\n---\n", 1)[0], "%s frontmatter" % s)
+            m, d = rules(main), rules(ship)
+            for n in ("1", "2"):
+                self.assertEqual(m[n], d[n], "%s rule %s differs from main" % (s, n))
+            self.assertIn(protect, ship, s)
+            self.assertLessEqual(len(ship.splitlines()), 500, s)
 
     def test_text_is_plain_text(self):
         for p, data in self.files.items():
-            if ext(p) in BUILD.IMAGE_EXT + BUILD.FONT_EXT:
+            if ext(p) in self.IMAGE_EXT:
                 continue
             data.decode("utf-8")  # raises on anything that is not UTF-8 text
             self.assertFalse(data.startswith(b"\xef\xbb\xbf"), "%s starts with a byte-order mark" % p)
@@ -170,7 +237,9 @@ class DirectoryEditionTests(unittest.TestCase):
                                  check=True).stdout.splitlines()
         self.assertEqual(len(out), len(paths))
         for p, kind in zip(paths, out):
-            if ext(p) in BUILD.IMAGE_EXT:
+            if ext(p) == ".ico":
+                self.assertIn("icon", kind.lower(), p)
+            elif ext(p) in self.IMAGE_EXT:
                 self.assertIn(ext(p).lstrip(".").replace("jpg", "jpeg").upper(), kind.upper(), p)
             else:
                 self.assertRegex(kind, r"\btext\b|^JSON\b", "%s sniffed as %r" % (p, kind))
@@ -204,31 +273,20 @@ class DirectoryEditionTests(unittest.TestCase):
         self.assertFalse(set(m) & {"hooks", "mcpServers", "lspServers", "userConfig"})
 
     def test_plugin_is_complete(self):
-        """Everything the plugin loads ships: every tracked skill and command file, and every path that a
-        command or skill names under ${CLAUDE_PLUGIN_ROOT} or ${CLAUDE_SKILL_DIR}."""
-        tracked = BUILD.tracked()
-        for p in tracked:
-            if p.startswith(("skills/", "commands/")) and "__pycache__" not in p:
-                self.assertIn(p, self.files)
+        """The skills-only edition: manifest, README, LICENSE, every skill with every reference doc main has,
+        every reference path a SKILL.md names, and nothing from commands/, scripts/ or the workbench."""
         for p in ("README.md", "LICENSE", ".claude-plugin/plugin.json"):
             self.assertIn(p, self.files)
-        dirs = set()
-        for f in self.files:
-            while f:
-                f = os.path.dirname(f)
-                dirs.add(f)
+        for p in BUILD.tracked():
+            if re.match(r"skills/[^/]+/references/", p):
+                self.assertIn(p, self.files)
+        self.assertFalse([p for p in self.files if p.startswith(("commands/", "shared/", "hooks/", "mcp/"))
+                          or "/scripts/" in p])
         for p, data in self.files.items():
-            if ext(p) not in (".md", ".py", ".json", ".html"):
-                continue
-            text = data.decode("utf-8")
-            for ref in PLUGIN_ROOT_PATH.findall(text):
-                ref = os.path.normpath(ref.rstrip("."))
-                self.assertTrue(ref in self.files or ref.rstrip("/") in dirs, "%s: %s does not ship" % (p, ref))
-            if p.startswith("skills/"):
+            if p.endswith("/SKILL.md"):
                 skill = "/".join(p.split("/")[:2])
-                for ref in SKILL_DIR_PATH.findall(text):
-                    ref = os.path.normpath(skill + "/" + ref.rstrip("."))
-                    self.assertTrue(ref in self.files or ref.rstrip("/") in dirs, "%s: %s does not ship" % (p, ref))
+                for ref in re.findall(r"`(references/[\w./-]+)`", data.decode("utf-8")):
+                    self.assertIn(skill + "/" + ref, self.files, "%s names %s, which does not ship" % (p, ref))
 
     def test_readme_links_ship(self):
         text = self.files["README.md"].decode("utf-8")

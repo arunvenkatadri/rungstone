@@ -6,10 +6,15 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
 - **Shared code** lives in `shared/`. `tools/sync_shared.py` copies it into each skill's `scripts/_shared/` folder
   (its `--check` option only reports stale copies). Never edit `scripts/_shared/` directly.
 - **Standalone `.skill` packages** are built into `dist/` by `tools/build_skills.py`.
-- **Directory edition.** `tools/build_directory.py` writes the files the plugin directory receives to
-  `dist/directory/` (its `--branch` option also commits them to the local `directory` branch). On every push to
-  `main`, `.github/workflows/directory.yml` runs the unit tests, builds it and pushes the `directory` branch,
-  which the directory tracks. `tests/test_directory_lint.py` holds that tree to the directory's file rules.
+- **Directory edition (skills only).** `tools/build_directory.py` writes the files the plugin directory receives to
+  `dist/directory/` (its `--branch` option also commits them to the local `directory` branch): the manifest, README,
+  license, privacy note, images, and the three skills with their reference docs. Each `SKILL.md` there comes from
+  `editions/directory/skills/`, a variant that does the work by reading instead of running scripts; keep its
+  frontmatter and its read-only and safety rules identical to the main `SKILL.md`. Reference lines that tell
+  Claude to run a script are rewritten by `PATCHES` in the build, which fails when one no longer matches. No
+  `.py` or `.html` file ships, and non-image files stay under 450 KiB. On every push to `main`,
+  `.github/workflows/directory.yml` runs the unit tests, builds it and pushes the `directory` branch, which the
+  directory tracks. `tests/test_directory_lint.py` holds that tree to the directory's file rules.
 - **Manifests** are checked with the Claude Code plugin validator in strict mode.
 - **OpenPLC compile check (optional, needs Docker).** `tools/matiec/Dockerfile` builds OpenPLC's own copy of the
   MatIEC compiler into an image named `rungstone-matiec`. `tools/compile_openplc.py` then compiles OpenPLC

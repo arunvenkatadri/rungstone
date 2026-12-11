@@ -122,12 +122,18 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 
 ## Install
 
-**Claude Code** comes in two editions. Both have the same skills and commands.
+**Claude Code** comes in three editions.
 
-- **Directory edition** (this branch, `main`; also in the Claude plugin directory). The directory listing is
-  built from `main` into the `directory` branch, which holds only what the plugin needs at run time: the
-  skills, the commands, this README, the license and the privacy note. Fixtures, evals, tests and maintainer
-  tools stay on `main`.
+- **Skills-only edition** (the Claude plugin directory listing, branch `directory`). Until the publisher
+  account is a verified organization, the directory accepts only Markdown, text, JSON and images, so this
+  edition holds the three skills, their reference docs, this README, the license and the privacy note.
+  There are no scripts, commands or workbench: Claude does the analysis by reading the files you give it and
+  following the reference docs, and labels anything it traces "traced by reading, not simulated or
+  hardware-tested". The branch is generated from `main` by `tools/build_directory.py`.
+
+- **Standard edition** (this branch, `main`): the skills with their scripts (parser, scan-cycle simulator,
+  static analysis, diff, dependency map, OpenPLC and IEC 61499 checks, unit-test generator, lock-in report),
+  the `/rungstone:*` commands and the workbench (beta). No hooks and no MCP server.
 
   ```
   /plugin marketplace add arunvenkatadri/rungstone
