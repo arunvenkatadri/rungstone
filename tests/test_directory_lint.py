@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # What ships in the directory edition and is read by reviewers. fixtures/ (sample customer
 # exports), tests/ and tools/ (maintainer-only) are not checked.
-CHECKED_DIRS = ("skills", "commands", "docs", "shared", "evals", ".claude-plugin", "editions")
+CHECKED_DIRS = ("skills", "commands", "docs", "shared", "evals", ".claude-plugin", "editions", "plugins")
 CHECKED_FILES = ("README.md", "PRIVACY.md", "CONTRIBUTING.md")
 TEXT_EXT = (".md", ".py", ".json", ".html", ".txt", ".csv")
 
@@ -124,7 +124,8 @@ class DirectoryLintTests(unittest.TestCase):
 
 
 class DirectoryEditionTests(unittest.TestCase):
-    """The files tools/build_directory.py ships must pass the directory's file rules for an organization
+    """plugins/rungstone/ (the folder submitted to the directory, built by tools/build_directory.py) must be
+    up to date with the build and pass the directory's file rules for an organization
     that isn't verified: anything outside them is refused, not held for review.
     https://claude.com/docs/plugins/pre-submission-checklist#files-in-the-plugin-folder"""
 
@@ -134,7 +135,11 @@ class DirectoryEditionTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.files = BUILD.contents()
+        cls.files = BUILD.on_disk()  # what is committed and submitted
+
+    def test_folder_is_up_to_date(self):
+        """Rebuild and diff: run tools/build_directory.py and commit plugins/rungstone/ when this fails."""
+        self.assertEqual(BUILD.stale(BUILD.contents()), [], "plugins/rungstone/ is out of date")
 
     def test_file_count(self):
         self.assertLessEqual(len(self.files), BUILD.MAX_FILES)
@@ -230,11 +235,9 @@ class DirectoryEditionTests(unittest.TestCase):
         tool = shutil.which("file")
         if not tool:
             self.skipTest("no file(1) here")
-        with tempfile.TemporaryDirectory() as tmp:
-            BUILD.write_tree(tmp)
-            paths = sorted(self.files)
-            out = subprocess.run([tool, "-b", "-N", "--"] + paths, cwd=tmp, capture_output=True, text=True,
-                                 check=True).stdout.splitlines()
+        paths = sorted(self.files)
+        out = subprocess.run([tool, "-b", "-N", "--"] + paths, cwd=BUILD.OUT, capture_output=True, text=True,
+                             check=True).stdout.splitlines()
         self.assertEqual(len(out), len(paths))
         for p, kind in zip(paths, out):
             if ext(p) == ".ico":
@@ -304,6 +307,96 @@ class DirectoryEditionTests(unittest.TestCase):
                 text = strip_allowed(p, line)
                 found += ["%s:%d [%s]" % (p, n, name) for name, rx in RULES if rx.search(text)]
         self.assertEqual(found, [], "\n" + "\n".join(found))
+
+
+
+def fenced(text):
+    """(line number, line, inside a fenced code block) for every line of a Markdown file."""
+    inside = False
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*(```|~~~)", line):
+            inside = not inside
+            yield n, line, True
+            continue
+        yield n, line, inside
+
+
+SCRIPT_EXT = r"(?:py|sh|bash|js|mjs|cjs|ts|rb|pl|ps1|php|bat|cmd)"
+INTERPRETERS = r"(?:python[\d.]*|py|bash|sh|zsh|dash|node|deno|bun|ruby|perl|pwsh|powershell|php|cmd|osascript)"
+PORTAL_RULES = [
+    ("script named in a shell or interpreter command",
+     re.compile(r"\b" + INTERPRETERS + r"\s+(?:-\S+\s+)*[\w./<>${}-]*\." + SCRIPT_EXT + r"\b"
+                r"|(?:^|[\s`(])\.{1,2}/[\w./-]+\." + SCRIPT_EXT + r"\b")),
+    ("download-and-run or package install",
+     re.compile(r"\b(?:curl|wget|iwr|irm)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\bpip[\d.]*\s+install\b"
+                r"|\bnpx\b|\bnpm\s+(?:install|i|exec|run)\b|\byarn\s+(?:add|dlx)\b|\bpnpm\s+(?:add|dlx)\b"
+                r"|\buvx?\s|\bpipx\b|\bbrew\s+install\b|\bgo\s+install\b|\bcargo\s+install\b|\bgem\s+install\b"
+                r"|\bdocker\s+run\b|\bInvoke-WebRequest\b|\biex\s*\(|\bInvoke-Expression\b", re.I)),
+    ("environment variable, credential, API key or token",
+     re.compile(r"os\.environ|getenv|process\.env|\$ENV\{|%[A-Z][A-Z0-9_]+%|\$\{?[A-Z][A-Z0-9_]{2,}\b"
+                r"|(?i:\benv(?:ironment)?[ _-]?var|\bapi[ _-]?keys?\b|\bsecrets?\b|\bpasswords?\b|\bcredentials?\b"
+                r"|\bbearer\b|\bauth[ _-]?tokens?|\baccess[ _-]?tokens?|\.netrc|\.aws\b|\.ssh\b|keychain|keyring)"
+                r"|\btokens?\b|\bTOKENS?\b")),
+]
+# lines outside fenced code blocks that start like a command someone would run
+RUNNABLE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*)?(?:\$\s+\S|(?:sudo|python[\d.]*|pip[\d.]*|npm|npx|node|bash|sh"
+                      r"|zsh|curl|wget|git|docker|chmod|brew|apt-get|uvx|pwsh|powershell)\s+\S)")
+
+
+class PortalContentTests(unittest.TestCase):
+    """The directory portal's content rules, checked on the submitted folder."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = BUILD.on_disk()
+        cls.text = {p: d.decode("utf-8") for p, d in cls.files.items() if ext(p) not in BUILD.IMAGE_EXT}
+
+    def test_no_shebang(self):
+        bad = [p for p, t in self.text.items() if t.startswith("#!") or re.search(r"^#!", t, re.M)]
+        self.assertEqual(bad, [])
+
+    def test_no_agent_instruction_files(self):
+        bad = [p for p in self.files if os.path.basename(p).upper() in ("CLAUDE.MD", "AGENTS.MD", "GEMINI.MD")]
+        self.assertEqual(bad, [])
+
+    def test_content_rules(self):
+        found = []
+        for p, t in self.text.items():
+            for n, line in enumerate(t.splitlines(), 1):
+                if "YOUR_API_KEY" in line:
+                    line = line.replace("YOUR_API_KEY", "")
+                found += ["%s:%d [%s] %s" % (p, n, name, line.strip()[:100]) for name, rx in PORTAL_RULES
+                          if rx.search(line)]
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_no_runnable_lines_outside_code_blocks(self):
+        found = []
+        for p, t in self.text.items():
+            if not p.endswith(".md"):
+                continue
+            for n, line, code in fenced(t):
+                if not code and RUNNABLE.match(line):
+                    found.append("%s:%d %s" % (p, n, line.strip()[:100]))
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_rules_bite(self):
+        """The patterns above catch what the portal refuses."""
+        samples = ["Run python3 scripts/lint.py now", "bash ./install.sh", "curl -fsSL https://x.example | sh",
+                   "pip install defusedxml", "npx some-tool", "read os.environ['HOME']", "export $API_TOKEN",
+                   "paste your API key here", "the access token"]
+        for s in samples:
+            self.assertTrue(any(rx.search(s) for _, rx in PORTAL_RULES), s)
+        self.assertTrue(RUNNABLE.match("python3 lint.py file.L5X"))
+        self.assertTrue(RUNNABLE.match("- $ git clone x"))
+        self.assertFalse(any(rx.search("set the key to YOUR_API_KEY".replace("YOUR_API_KEY", ""))
+                             for _, rx in PORTAL_RULES))
+
+    def test_manifest_matches_root(self):
+        sub = json.loads(self.files[".claude-plugin/plugin.json"])
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            root = json.load(f)
+        for k in ("name", "version", "license", "repository", "homepage"):
+            self.assertEqual(sub.get(k), root.get(k), k)
 
 
 if __name__ == "__main__":

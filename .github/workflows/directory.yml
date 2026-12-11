@@ -1,7 +1,6 @@
-# Builds the skills-only Claude plugin directory edition (tools/build_directory.py; it exits 1 if the tree
-# breaks a directory file rule) and, on main only,
-# pushes it to the `directory` branch that the directory tracks. Pull requests run the
-# tests and the build without pushing anything.
+# Checks the skills-only Claude plugin directory edition in plugins/rungstone/ (the folder submitted to the
+# directory): runs the unit tests, then tools/build_directory.py --check, which fails if the committed folder
+# is out of date with the build or breaks a directory file rule. Nothing is pushed.
 name: directory edition
 
 on:
@@ -11,33 +10,17 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
-
-concurrency:
-  group: directory-edition
-  cancel-in-progress: false
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Unit tests
         run: python -m unittest discover -s tests -p 'test_*.py'
-      - name: Build the directory edition
-        env:
-          GIT_AUTHOR_NAME: github-actions[bot]
-          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: github-actions[bot]
-          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-        run: |
-          git fetch origin directory:directory || true
-          python tools/build_directory.py --branch
-      - name: Push the directory branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: git push origin directory
+      - name: Directory folder is up to date and within the rules
+        run: python tools/build_directory.py --check

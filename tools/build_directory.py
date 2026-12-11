@@ -1,48 +1,50 @@
-"""Build the Claude plugin directory edition: the three skills and their reference docs, nothing else.
+"""Build the Claude plugin directory edition into plugins/rungstone/, a folder committed on main.
 
-The directory scans every file in the submitted plugin folder (here the repository root of the
-tracked branch). For an organization that isn't verified it accepts only Markdown, text, JSON, YAML
-and PNG/JPEG/GIF/WebP/ICO images, with all non-image files together at most 500 KiB. Scripts (.py)
-and web pages (.html) are refused outright. So the directory tracks the generated `directory` branch,
-a skills-only edition:
+The directory portal reads main and accepts one submission per repository and path, so the plugin it
+lists lives in its own subfolder, and that folder is what gets submitted. For an organization that
+isn't verified the portal accepts only Markdown, text, JSON, YAML and PNG/JPEG/GIF/WebP/ICO images, with
+all non-image files together at most 500 KiB, and refuses scripts and web pages. So the folder is a
+skills-only edition:
 
-- .claude-plugin/ (manifest, marketplace, icon), README.md, LICENSE, PRIVACY.md, the README images;
-- skills/<skill>/SKILL.md from editions/directory/skills/<skill>/SKILL.md: directory variants that do
-  every analysis by reading the user's files and the reference docs, and point to the open source
-  repository for the scripted tools;
-- skills/<skill>/references/*.md, with the few lines that tell Claude to run a script rewritten
-  (PATCHES) and a note on every page that still names a full-edition tool;
-- skills/<skill>/references/schemas/*.json from shared/schemas/.
+- .claude-plugin/plugin.json (the root manifest with a skills-only description) and the icon;
+- README.md and PRIVACY.md from editions/directory/, and LICENSE;
+- skills/<skill>/SKILL.md from editions/directory/skills/<skill>/SKILL.md: variants that do every
+  analysis by reading the user's files and the reference docs, and point to the repository for the
+  scripted tools;
+- skills/<skill>/references/*.md, with the lines that tell Claude to run a script rewritten (PATCHES)
+  and a note on every page that still names a full-edition tool;
+- the PLC scenario schema.
 
-No commands (they drive the scripts), no scripts, no workbench, no hooks, no MCP server. main, the
-`full` branch, the .skill packages and the Codex plugin keep everything.
+No commands, scripts, workbench, hooks or MCP server. The rest of main (the standard edition at the
+repository root, the `full` branch, the .skill packages and the Codex plugin) is untouched.
 
-    tools/build_directory.py              write the tree to dist/directory/
-    tools/build_directory.py --branch     also commit that tree to the local `directory` branch
+    tools/build_directory.py           rebuild plugins/rungstone/ (commit the result)
+    tools/build_directory.py --check   exit 1 if plugins/rungstone/ is out of date or breaks a rule
 
-The build refuses to finish (exit 1) if the tree breaks a directory rule (validate()). The branch
-commit uses a temporary index, so the working tree and the current branch are not touched.
-Publishing the branch is a separate, explicit step (git push origin directory), done by
-.github/workflows/directory.yml after the tests pass on main.
+tests/test_directory_lint.py runs the same checks, plus the portal's content rules.
 """
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "dist", "directory")
-BRANCH = "directory"
+FOLDER = "plugins/rungstone"
+OUT = os.path.join(ROOT, FOLDER)
 REPO = "https://github.com/arunvenkatadri/rungstone"
-REPO_URL = REPO + "/blob/main/"
 OVERLAY = "editions/directory/"
 
 SKILLS = ("rungstone-plc", "rungstone-hmi-scada", "rungstone-ops")
-SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/icon.png",
-              "README.md", "LICENSE", "PRIVACY.md")
-SHIP_DIRS = ("docs/images/",) + tuple("skills/%s/references/" % s for s in SKILLS)
+SHIP_FILES = (".claude-plugin/icon.png", "LICENSE")
+SHIP_DIRS = tuple("skills/%s/references/" % s for s in SKILLS)
+OVERLAY_FILES = ("README.md", "PRIVACY.md")
+DESCRIPTION = ("Read-only toolkit for controls engineers, skills only: understand, check, diff, translate and "
+               "dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); "
+               "lock-in reports; unit-test drafts; HMI/SCADA screens, tags and alarms; troubleshoot stops from "
+               "exported historian data. Safety-rated logic is always excluded. Works by reading the files you "
+               "give it; no scripts, commands or connections.")
 SCHEMAS = "shared/schemas/"
 # JSON schemas a directory SKILL.md points to (the format the full edition's tools read).
 SCHEMA_FILES = (("rungstone-plc", "scenario.schema.json"),)
@@ -56,8 +58,6 @@ TARGET_TEXT_TOTAL = 450 * 1024     # what we hold ourselves to, for margin
 MAX_TEXT_BYTES = 256 * 1024        # any single non-image file
 MAX_ANY_BYTES = 5 * 1024 * 1024
 MAX_FILES = 512
-
-LINK = re.compile(r"(\]\()([^)#\s]+)(\))")
 
 # Reference lines that tell Claude to run a script, rewritten for the skills-only edition. Each old text
 # must be present: when a reference changes on main, the build (and the tests) fail until this is updated.
@@ -154,6 +154,11 @@ PATCHES = {
         ("`parse_project.py` refuses binaries and explains how to export.",
          "Binaries can't be read: explain how to export instead."),
     ],
+    "skills/rungstone-plc/references/siemens-scl.md": [
+        ("(SCL tokens: Token, Blank", "(SCL text pieces: Token, Blank"),
+        ("The parser reconstructs SCL text from tokens and summarizes LAD/FBD networks as",
+         "Rebuild the SCL text from those pieces in order, and summarize LAD/FBD networks as"),
+    ],
     "skills/rungstone-plc/references/translation-pitfalls.md": [
         ("rebind. `dependency_map.py --target` flags these.",
          "rebind. Check every HMI reference against the mapping for these."),
@@ -226,16 +231,6 @@ def read(p):
         return f.read()
 
 
-def rewrite_links(text, shipped):
-    """Point relative Markdown links at GitHub when their target does not ship."""
-    def fix(m):
-        target = m.group(2)
-        if "://" in target or target.startswith("mailto:") or target in shipped:
-            return m.group(0)
-        return m.group(1) + REPO_URL + target + m.group(3)
-    return LINK.sub(fix, text)
-
-
 def patch_reference(path, text, scripts):
     for old, new in PATCHES.get(path, ()):
         if old not in text:
@@ -249,41 +244,48 @@ def patch_reference(path, text, scripts):
     return text
 
 
-README_NOTE = (
-    "> **Skills-only edition (Claude plugin directory).** This copy holds the three skills and their reference\n"
-    "> docs only: no scripts, commands, workbench or hooks. Claude does the analysis by reading the files you\n"
-    "> give it and following the references, and labels traced behaviour \"traced by reading, not simulated or\n"
-    "> hardware-tested\". The scripted tools described below (scan-cycle simulator, static analysis, export\n"
-    "> diff, dependency map, OpenPLC and IEC 61499 checks, unit-test generator, workbench) ship in the open\n"
-    "> source repository and the Codex plugin: " + REPO + ".\n")
-
-
-def readme(text, shipped):
-    text = rewrite_links(text, shipped)
-    head, sep, rest = text.partition("\n\n")
-    return head + sep + README_NOTE + "\n" + rest
+def manifest():
+    m = json.loads(read(".claude-plugin/plugin.json").decode("utf-8"))
+    m["description"] = DESCRIPTION
+    return (json.dumps(m, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def contents():
-    """{path: bytes} for every shipped file, as it is written to the directory edition."""
+    """{path: bytes} for every file of the directory edition, relative to plugins/rungstone/."""
     paths = tracked()
-    out = {}
+    out = {".claude-plugin/plugin.json": manifest()}
     for p in paths:
-        if p in SHIP_FILES or p.startswith(SHIP_DIRS):
-            if "__pycache__/" not in p:
-                out[p] = read(p)
+        if (p in SHIP_FILES or p.startswith(SHIP_DIRS)) and "__pycache__/" not in p:
+            out[p] = read(p)
+    for p in OVERLAY_FILES:
+        out[p] = read(OVERLAY + p)
     for s in SKILLS:
         out["skills/%s/SKILL.md" % s] = read(OVERLAY + "skills/%s/SKILL.md" % s)
     for s, name in SCHEMA_FILES:
         out["skills/%s/references/schemas/%s" % (s, name)] = read(SCHEMAS + name)
-    shipped = set(out)
     scripts = script_names()
     for p in list(out):
-        if p == "README.md":
-            out[p] = readme(out[p].decode("utf-8"), shipped).encode("utf-8")
-        elif "/references/" in p and p.endswith(".md"):
+        if "/references/" in p and p.endswith(".md"):
             out[p] = patch_reference(p, out[p].decode("utf-8"), scripts).encode("utf-8")
     return dict(sorted(out.items()))
+
+
+def on_disk(dest=OUT):
+    """{path: bytes} of what is in the committed folder now."""
+    found = {}
+    for base, dirs, names in os.walk(dest):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for n in names:
+            full = os.path.join(base, n)
+            with open(full, "rb") as f:
+                found[os.path.relpath(full, dest).replace(os.sep, "/")] = f.read()
+    return found
+
+
+def stale(files, dest=OUT):
+    """Paths where the folder differs from the build (missing, extra or changed)."""
+    disk = on_disk(dest)
+    return sorted(p for p in set(files) | set(disk) if files.get(p) != disk.get(p))
 
 
 def text_total(files):
@@ -320,45 +322,19 @@ def write_tree(dest=OUT):
     return files
 
 
-def git(*args, env=None, inp=None, cwd=ROOT):
-    p = subprocess.run(["git"] + list(args), cwd=cwd, capture_output=True, env=env, input=inp)
-    if p.returncode:
-        raise SystemExit("git %s failed: %s" % (" ".join(args), p.stderr.decode()))
-    return p.stdout.decode().strip()
-
-
-def commit_branch(dest=OUT):
-    """Commit dest as the next commit on the local `directory` branch (temporary index)."""
-    src = git("rev-parse", "HEAD")
-    parent = subprocess.run(["git", "rev-parse", "--verify", "-q", "refs/heads/" + BRANCH],
-                            cwd=ROOT, capture_output=True).stdout.decode().strip()
-    with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"), GIT_WORK_TREE=dest,
-                   GIT_DIR=git("rev-parse", "--absolute-git-dir"))
-        git("add", "-A", "-f", ".", env=env, cwd=dest)
-        tree = git("write-tree", env=env, cwd=dest)
-    if parent and git("rev-parse", parent + "^{tree}") == tree:
-        print("directory branch already up to date (%s)" % parent[:7])
-        return parent
-    msg = "Directory edition (skills only) built from main %s\n" % src[:12]
-    args = ["commit-tree", tree] + (["-p", parent] if parent else [])
-    commit = git(*args, inp=msg.encode())
-    git("update-ref", "refs/heads/" + BRANCH, commit)
-    print("directory branch -> %s (from %s)" % (commit[:7], src[:7]))
-    return commit
-
-
 def main():
-    files = write_tree()
+    files = contents()
     bad = problems(files)
-    print("wrote %d files to %s: non-image %d bytes (%.1f KiB, cap %d KiB), images %d bytes" % (
-        len(files), os.path.relpath(OUT, ROOT), text_total(files), text_total(files) / 1024.0,
-        TARGET_TEXT_TOTAL // 1024, sum(len(d) for p, d in files.items() if is_image(p))))
+    if "--check" in sys.argv:
+        bad += ["%s/%s: out of date (rebuild with tools/build_directory.py)" % (FOLDER, p) for p in stale(files)]
+    else:
+        write_tree()
+    print("%s: %d files, non-image %d bytes (%.1f KiB, limit %d KiB), images %d bytes" % (
+        FOLDER, len(files), text_total(files), text_total(files) / 1024.0, TARGET_TEXT_TOTAL // 1024,
+        sum(len(d) for p, d in files.items() if is_image(p))))
     if bad:
-        print("directory rules broken:\n  " + "\n  ".join(bad))
+        print("problems:\n  " + "\n  ".join(bad))
         return 1
-    if "--branch" in sys.argv:
-        commit_branch()
     return 0
 
 

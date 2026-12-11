@@ -1,0 +1,33 @@
+{
+  "name": "rungstone",
+  "displayName": "Rungstone",
+  "version": "0.1.8",
+  "description": "Read-only toolkit for controls engineers, skills only: understand, check, diff, translate and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; unit-test drafts; HMI/SCADA screens, tags and alarms; troubleshoot stops from exported historian data. Safety-rated logic is always excluded. Works by reading the files you give it; no scripts, commands or connections.",
+  "author": {
+    "name": "Arun Venkatadri"
+  },
+  "homepage": "https://github.com/arunvenkatadri/rungstone",
+  "repository": "https://github.com/arunvenkatadri/rungstone",
+  "license": "MIT",
+  "keywords": [
+    "plc",
+    "ladder-logic",
+    "structured-text",
+    "rockwell",
+    "siemens",
+    "tia-portal",
+    "codesys",
+    "twincat",
+    "plcopen",
+    "scada",
+    "hmi",
+    "industrial-automation",
+    "migration",
+    "alarm-management",
+    "openplc",
+    "iec-61499",
+    "4diac",
+    "static-analysis",
+    "unit-testing"
+  ]
+}
