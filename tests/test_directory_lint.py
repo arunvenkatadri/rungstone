@@ -288,6 +288,12 @@ class DirectoryEditionTests(unittest.TestCase):
                 for ref in re.findall(r"`(references/[\w./-]+)`", data.decode("utf-8")):
                     self.assertIn(skill + "/" + ref, self.files, "%s names %s, which does not ship" % (p, ref))
 
+    def test_no_workbench_screenshots(self):
+        """The directory scanner read a workbench screenshot's bytes as a download-and-run command, and the
+        workbench doesn't ship here: the only image is the plugin icon, and the README doesn't show the others."""
+        self.assertEqual([p for p in self.files if ext(p) in self.IMAGE_EXT], [".claude-plugin/icon.png"])
+        self.assertNotIn("docs/images/", self.files["README.md"].decode("utf-8"))
+
     def test_readme_links_ship(self):
         text = self.files["README.md"].decode("utf-8")
         for target in re.findall(r"\]\(([^)#\s]+)\)", text):
