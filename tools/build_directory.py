@@ -6,7 +6,8 @@ and PNG/JPEG/GIF/WebP/ICO images, with all non-image files together at most 500 
 and web pages (.html) are refused outright. So the directory tracks the generated `directory` branch,
 a skills-only edition:
 
-- .claude-plugin/ (manifest, marketplace, icon), README.md, LICENSE, PRIVACY.md (not the README's workbench screenshots);
+- .claude-plugin/ (manifest and marketplace, no icon), README.md, LICENSE, PRIVACY.md. No images at all: the
+  portal refused the icon as an image it can't check, and the README's workbench screenshots don't apply;
 - skills/<skill>/SKILL.md from editions/directory/skills/<skill>/SKILL.md: directory variants that do
   every analysis by reading the user's files and the reference docs, and point to the open source
   repository for the scripted tools;
@@ -40,7 +41,7 @@ REPO_URL = REPO + "/blob/main/"
 OVERLAY = "editions/directory/"
 
 SKILLS = ("rungstone-plc", "rungstone-hmi-scada", "rungstone-ops")
-SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/icon.png",
+SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
               "README.md", "LICENSE", "PRIVACY.md")
 SHIP_DIRS = tuple("skills/%s/references/" % s for s in SKILLS)
 SCHEMAS = "shared/schemas/"
@@ -180,6 +181,9 @@ PATCHES = {
         ("- Run `historian.py summary` first and quote its scope", "- Work out the scope first and quote it"),
     ],
     "skills/rungstone-ops/references/report-formats.md": [
+        ("![chart title](path to chart.png or .svg)\nOne line saying what the chart shows and what the numbered"
+         " markers are.\n",
+         "| Time | Signal | Value |   (the rows the answer is based on; no chart in the skills-only edition)\n"),
         ("- Totals come from `downtime.py`; do not recompute by hand.",
          "- Totals come from the stop list built from the rows; show the working."),
     ],
@@ -303,12 +307,15 @@ def problems(files):
     if len(files) > MAX_FILES:
         bad.append("%d files > %d" % (len(files), MAX_FILES))
     for p, data in files.items():
-        if not (ext(p) in TEXT_EXT + IMAGE_EXT or os.path.basename(p) in TEXT_NAMES):
-            bad.append("%s: file type not allowed" % p)
+        if not (ext(p) in TEXT_EXT or os.path.basename(p) in TEXT_NAMES):
+            bad.append("%s: file type not allowed (no images or fonts ship)" % p)
         if len(data) > MAX_ANY_BYTES or (not is_image(p) and len(data) > MAX_TEXT_BYTES):
             bad.append("%s: %d bytes, too large" % (p, len(data)))
         if p.endswith("SKILL.md") and re.search(rb"scripts/|python3|CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT", data):
             bad.append("%s: names a script path" % p)
+    for p in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
+        if p in files and re.search(rb'"(?:icon|logo|image)\w*"\s*:', files[p]):
+            bad.append("%s: names an image" % p)
     total = text_total(files)
     if total > TARGET_TEXT_TOTAL:
         bad.append("non-image files total %d bytes > %d" % (total, TARGET_TEXT_TOTAL))
