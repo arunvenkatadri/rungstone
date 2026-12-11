@@ -864,8 +864,22 @@ def parse_decls(text):
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6),
                                           "retain": "RETAIN" in section or None,
                                           "persistent": "PERSISTENT" in section or None,
-                                          "constant": "CONSTANT" in section or None})))
+                                          "constant": "CONSTANT" in section or None,
+                                          "nonzero_init": nonzero_literal_init(line) or None})))
     return out
+
+
+def nonzero_literal_init(line):
+    """True if a declaration line initialises to a non-zero numeric literal. Only this flag is kept, never the value."""
+    m = re.search(r":=\s*([^;]*);", line)
+    if not m:
+        return False
+    v = re.sub(r"^(?:[A-Z]*INT|[A-Z]*REAL|[BDL]?WORD|BYTE)#", "", m.group(1).strip(), flags=re.I).replace("_", "")
+    try:
+        b = re.fullmatch(r"(2|8|16)#([0-9A-F]+)", v, re.I)
+        return (int(b.group(2), int(b.group(1))) if b else float(v)) != 0
+    except ValueError:
+        return False
 
 
 def text_block_safety(project, ctx, kind, name, body):

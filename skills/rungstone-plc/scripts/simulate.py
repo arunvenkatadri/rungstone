@@ -18,8 +18,11 @@ Supported ST/SCL: := assignment, IF/ELSIF/ELSE, CASE (values, lists, ranges),
   FOR, WHILE, REPEAT, RETURN/EXIT, expressions (OR XOR AND & NOT = <> < > <= >=
   + - * / MOD **), TRUE/FALSE, numbers, 16#.., T#.. (ms), #local, "global".m,
   IEC FBs TON TOF TP R_TRIG F_TRIG CTU CTD CTUD (inst(IN:=..) and
-  "DB".TON(..) / #t.TON(..) forms), ABS MIN MAX LIMIT SEL NORM_X SCALE_X SQRT
-  TRUNC ROUND and *_TO_* conversions.
+  "DB".TON(..) / #t.TON(..) forms), instances of user FUNCTION_BLOCKs in the
+  same file (each instance keeps its own variables, nested instances too;
+  VAR_IN_OUT is copied in and back), ABS MIN MAX LIMIT SEL NORM_X SCALE_X SQRT
+  TRUNC ROUND and *_TO_* conversions. User FUNCTIONs and arrays of FB
+  instances are not simulated.
 Anything else on an executed path -> verdict "not run" with the reason.
 
 Integer division (documented vendor behaviour):
@@ -677,11 +680,22 @@ class Program(object):
             self.declare(t.get("name"), t.get("data_type"), t.get("retain"))
             if t.get("usage") == "Input":
                 self.decl_inputs.add(norm(t["name"]))
-        for r in pr.get("routines", []):
+        # user function blocks that are instantiated somewhere: their variables live per instance (inst.member)
+        self.user_fbs = dict((r["name"].lower(), r) for r in pr.get("routines", [])
+                             if (r.get("kind") or "").lower() in ("functionblock", "function_block") and r.get("lines"))
+        used = set((m.get("data_type") or "").strip('"').lower() for r in pr.get("routines", [])
+                   for sec in r.get("interface", []) for m in sec["members"])
+        used.update((t.get("data_type") or "").strip('"').lower() for t in pr.get("tags", []))
+        self.user_fbs = dict((n, r) for n, r in self.user_fbs.items() if n in used)
+        self.fb_init, self.instances = {}, {}
+        # instantiated FBs first, so a POU's own variables win where names repeat
+        for r in sorted(pr.get("routines", []), key=lambda r: r["name"].lower() not in self.user_fbs):
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
                     self.declare(m["name"], m.get("data_type"), m.get("retain") or "RETAIN" in s)
+                    if r["name"].lower() in self.user_fbs:
+                        continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
                         self.decl_inputs.add(norm(m["name"]))
         try:
@@ -691,6 +705,9 @@ class Program(object):
             self.entries, self.startup = [], []
             self.load_error = e
         self.read_initial_values()
+        for k, t in list(self.types.items()):
+            if "." not in k and t.lower() in self.user_fbs:
+                self.add_instance(k, t.lower(), 0)
         if self.platform == "rockwell" and self.load_error is None:
             for rid in list(self.routines):
                 r = self.routines[rid]
@@ -724,6 +741,27 @@ class Program(object):
             self.types[k] = base
         if retain:
             self.retain.add(k)
+
+    def fb_members(self, fb):
+        """(name, type, section, retain) of an FB's own variables; VAR_EXTERNAL stays global."""
+        return [(norm(m["name"]), m.get("data_type"), sec["section"].upper(), m.get("retain"))
+                for sec in self.user_fbs[fb].get("interface", []) for m in sec["members"]
+                if not sec["section"].upper().startswith("VAR_EXTERNAL")]
+
+    def add_instance(self, k, fb, depth):
+        """Declare the variables of user FB instance k as k.member, with the FB's initial values."""
+        if depth > 16:
+            raise NotRun("user FB instances nested deeper than 16 (recursive FB types?)")
+        self.instances[k] = fb
+        self.types[k] = fb.upper()
+        for name, dtype, sec, retain in self.fb_members(fb):
+            mk = "%s.%s" % (k, name)
+            self.declare(mk, dtype, retain or "RETAIN" in sec)
+            if name in self.fb_init.get(fb, {}):
+                self.init[mk] = coerce(self.fb_init[fb][name], self.types.get(mk))
+            sub = (dtype or "").strip('"').lower()
+            if sub in self.user_fbs:
+                self.add_instance(mk, sub, depth + 1)
 
     # ---- entry selection ----
     def pick_entries(self, entry):
@@ -798,7 +836,19 @@ class Program(object):
                         self.set_init(v.attrib["Name"], v.attrib["InitialValue"])
             elif self.fmt in ("siemens-scl", "iec-st", "beckhoff-twincat"):
                 text = pp.read_text(self.path)
+                spans = [(m.start(), m.end(), m.group(1).lower()) for m in re.finditer(
+                    r"(?ims)^\s*FUNCTION_BLOCK\s+(\w+).*?^\s*END_FUNCTION_BLOCK\b", text)
+                    if m.group(1).lower() in self.user_fbs]
+                entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
                 for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
+                    fb = next((n for a, b, n in spans if a <= m.start() < b), None)
+                    if fb:
+                        try:
+                            self.fb_init.setdefault(fb, {})[norm(m.group(1))] = eval_const(m.group(2).strip())
+                        except NotRun:
+                            pass
+                        if fb not in entry_names:
+                            continue
                     self.set_init(m.group(1), m.group(2).strip())
         except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError):
             pass
@@ -965,6 +1015,7 @@ class Sim(object):
         self.first_scan = True
         self.where = None
         self.call_depth = 0
+        self.scope = None  # (instance key, member names) while a user FB body runs
 
     # ---- store ----
     def get(self, k):
@@ -1447,6 +1498,8 @@ class Sim(object):
                 parts.append("." + norm(v) if parts else norm(v))
             else:
                 parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
+        if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
+            return self.scope[0] + "." + "".join(parts)
         return "".join(parts)
 
     def evaluate(self, e):
@@ -1631,6 +1684,51 @@ class Sim(object):
             elif k == "continue":
                 raise NotRun("CONTINUE is not simulated", self.where)
 
+    def call_user_fb(self, inst, fb, args):
+        """Run a user FB body on instance inst: inputs copied in, the body run in the instance's scope, outputs out."""
+        members = self.p.fb_members(fb)
+        names = set(n for n, _, _, _ in members)
+        inputs = [n for n, _, sec, _ in members if sec in ("VAR_INPUT", "VAR_IN_OUT")]
+        in_out = dict((n, None) for n, _, sec, _ in members if sec == "VAR_IN_OUT")
+        pi = 0
+        for a in args:
+            if a[0] == "named":
+                if a[1] in ("en", "eno"):
+                    continue
+                if a[1] not in names:
+                    raise NotRun("%s has no input %s" % (fb, a[1]), self.where)
+                self.set(inst + "." + a[1], self.evaluate(a[2]))
+                if a[1] in in_out:
+                    if a[2][0] != "var":
+                        raise NotRun("VAR_IN_OUT %s of %s needs a variable" % (a[1], fb), self.where)
+                    in_out[a[1]] = a[2]
+            elif a[0] == "pos":
+                if pi >= len(inputs):
+                    raise NotRun("too many arguments to %s" % fb, self.where)
+                self.set(inst + "." + inputs[pi], self.evaluate(a[1]))
+                pi += 1
+        c = self.p.compile_routine(self.p.user_fbs[fb]["id"].lower())
+        saved = (self.scope, getattr(self, "st_linenos", None), getattr(self, "st_rid", None), self.where)
+        self.call_depth += 1
+        if self.call_depth > 32:
+            raise NotRun("FB call nesting deeper than 32 (recursion?)", self.where)
+        try:
+            _, body, linenos, rid_disp = c
+            self.scope, self.st_linenos, self.st_rid = (inst, names), linenos, rid_disp
+            try:
+                self.exec_stmts(body)
+            except Return:
+                pass
+        finally:
+            self.call_depth -= 1
+            self.scope, self.st_linenos, self.st_rid, self.where = saved
+        for n, lv in in_out.items():
+            if lv is not None:
+                self.assign(lv, self.get(inst + "." + n))
+        for a in args:
+            if a[0] == "out":
+                self.assign(a[2], self.get(inst + "." + a[1]))
+
     def call_fb(self, lv, args, line):
         parts = lv[1]
         last = parts[-1][1].lstrip("#").upper() if parts[-1][0] == "n" else None
@@ -1643,9 +1741,11 @@ class Sim(object):
             dt = self.p.types.get(inst, "")
             if kind is None and dt.upper() in IEC_FBS:
                 kind = dt.upper()
+        if kind is None and inst in self.p.instances:
+            return self.call_user_fb(inst, self.p.instances[inst], args)
         if kind is None:
-            raise NotRun("call to %s: user function blocks/functions are not simulated (only IEC standard FBs)"
-                         % self.lv_key(lv), self.where)
+            raise NotRun("call to %s: not a declared function block instance (user functions and FB arrays are "
+                         "not simulated)" % self.lv_key(lv), self.where)
         kind = kind.split("_")[0] if kind not in ("R_TRIG", "F_TRIG") else kind
         if kind in ("CTU", "CTD", "CTUD") and (self.p.types.get(inst, "").upper().endswith("DINT")):
             ctype = "DINT"
