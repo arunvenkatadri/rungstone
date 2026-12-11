@@ -20,6 +20,9 @@ Checks:
                %IX/%QX a.b (b 0-7), %IB/%IW/%ID/%IL, %QB/%QW/%QD/%QL, %MW/%MD/%ML, index 0-1023; no
                %MX/%MB; type width matches the size letter; no duplicates; only in PROGRAM or
                CONFIGURATION (not in FUNCTION_BLOCK/FUNCTION)
+  types        an assignment whose right side mixes or differs from the target's elementary type
+               (INT expression into a DINT): MatIEC never converts implicitly
+  statements   empty statements (a lone ';', 'ELSE ;', ';;'), which MatIEC rejects
   behaviour    VAR RETAIN is not kept by OpenPLC (only %MW/%MD/%ML with Persistent Storage on);
                more than one task; missing DRAFT header
 
@@ -362,11 +365,82 @@ def check(text):
             if rx.search(ln):
                 errors.append({"line": no, "rule": rule, "message": msg})
 
+    strict_rules(lines, errors)
+
     if "DRAFT" not in text[:600].upper():
         warnings.append({"line": 1, "rule": "header", "message": "No DRAFT header comment at the top of the file."})
     errors.sort(key=lambda e: e["line"])
     return {"ok": not errors, "errors": errors, "warnings": warnings, "located": located,
             "tasks": list(tasks.values()), "instances": instances}
+
+
+ELEMENTARY = {"SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "REAL", "LREAL",
+              "BYTE", "WORD", "DWORD", "LWORD", "TIME"}
+DECL_LINE_RE = re.compile(r"^\s*(\w+(?:\s*,\s*\w+)*)\s*(?:AT\s+\S+\s*)?:\s*(\w+)\s*(?::=[^;]*)?;", re.I)
+ASSIGN_STMT_RE = re.compile(r"(?:^|;|\bTHEN\b|\bELSE\b|\bDO\b)\s*(\w+)\s*:=\s*([^;]+);", re.I)
+EXPR_TOKEN_RE = re.compile(r"\s*(?:(\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|([-+*/()]))")
+
+
+def expr_type(expr, types):
+    """Elementary type of an arithmetic expression of variables and literals, or None if it can't be told.
+
+    Returns a set of the variable types it uses (literals adapt to any type). Function calls, members,
+    array elements and comparisons give None."""
+    seen, pos = set(), 0
+    while pos < len(expr):
+        m = EXPR_TOKEN_RE.match(expr, pos)
+        if not m or m.end() == pos:
+            return None if expr[pos:].strip() else seen
+        num, name, op = m.groups()
+        pos = m.end()
+        if name:
+            if name.upper() == "MOD":
+                continue
+            if expr[pos:].lstrip().startswith("(") or name.lower() not in types:
+                return None
+            seen.add(types[name.lower()])
+    return seen
+
+
+def strict_rules(lines, errors):
+    """MatIEC type rules and statements that other compilers let through."""
+    types, in_var, in_body = {}, False, False
+    for no, ln in enumerate(lines, 1):
+        if BLOCK_RE.match(ln) and re.match(r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\b", ln, re.I) and "WITH" not in ln.upper():
+            types, in_body = {}, True
+            continue
+        if END_RE.match(ln):
+            in_body = False
+            continue
+        if re.match(r"^\s*VAR", ln, re.I):
+            in_var = True
+            continue
+        if re.match(r"^\s*END_VAR\b", ln, re.I):
+            in_var = False
+            continue
+        if in_var:
+            dm = DECL_LINE_RE.match(ln)
+            if dm and dm.group(2).upper() in ELEMENTARY:
+                for n in re.split(r"\s*,\s*", dm.group(1)):
+                    types[n.lower()] = dm.group(2).upper()
+            continue
+        if not in_body:
+            continue
+        if re.search(r"(^|;|\bTHEN\b|\bELSE\b|\bDO\b|\bOF\b)\s*;", ln, re.I) or re.match(r"^\s*\d+(\s*,\s*\d+)*\s*:\s*;", ln):
+            errors.append({"line": no, "rule": "empty_statement",
+                           "message": "Empty statement (a ';' with nothing before it). MatIEC rejects it; remove the ';' "
+                                      "or, for an intentionally empty branch, remove the branch."})
+        for am in ASSIGN_STMT_RE.finditer(ln):
+            target = types.get(am.group(1).lower())
+            used = expr_type(am.group(2), types)
+            if not target or used is None or not used:
+                continue
+            if used != {target}:
+                errors.append({"line": no, "rule": "type_mismatch",
+                               "message": "%s (%s) := an expression of %s. MatIEC does not convert types implicitly; "
+                                          "convert explicitly, e.g. %s_TO_%s(...), or change a declaration."
+                                          % (am.group(1), target, "/".join(sorted(used)), sorted(used - {target} or used)[0],
+                                             target)})
 
 
 def compile_iec2c(path, iec2c, lib):

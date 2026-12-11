@@ -153,7 +153,35 @@ def base_type(t):
     return re.sub(r"\s*\(.*$", "", t)
 
 
-def lint_st(r, extra_types, stateful_fbs=()):
+ASSIGN_RE = re.compile(r"(?<![\w.#\]])(#?[A-Za-z_][\w.]*)\s*:=\s*([^;]*)")
+
+
+def line_assignments(ln):
+    """(position, target, right-hand side) for each statement assignment on one line of stripped ST code.
+
+    Assignments inside parentheses are FB-call parameters (tmr(IN := x)) and are skipped."""
+    out = []
+    for m in ASSIGN_RE.finditer(ln):
+        before = ln[:m.start()]
+        if before.count("(") > before.count(")"):
+            continue
+        out.append((m.start(), m.group(1), m.group(2)))
+    return out
+
+
+def fixed_nonzero(r):
+    """Lower-case names declared with a non-zero literal initial value in a local or constant section."""
+    out = set()
+    for sec in r.get("interface") or []:
+        if (sec.get("section") or "").upper() in ("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT", "INPUTVARS", "OUTPUTVARS"):
+            continue
+        for m in sec.get("members") or []:
+            if m.get("name") and m.get("nonzero_init"):
+                out.add(m["name"].lower())
+    return out
+
+
+def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     out = []
     rid = r.get("id") or r.get("name")
     lines = r.get("lines") or []
@@ -174,36 +202,73 @@ def lint_st(r, extra_types, stateful_fbs=()):
     user_stateful = {n for n, (t, _) in types.items() if base_type(t) in stateful_fbs}
     reals = {n for n, (t, _) in types.items() if base_type(t) in REAL_TYPES}
 
-    # nesting of IF / CASE for conditional FB calls
-    depth = []
-    calls = {}
+    # nesting of IF / CASE for conditional FB calls. Each call records its path: (block id, branch) per level.
+    stack, blocks, nblock = [], {}, [0]
+    calls, user_calls = {}, {}
     for i, ln in enumerate(code):
-        for m in re.finditer(r"\b(IF|CASE|END_IF|END_CASE|ELSIF)\b|(#?[A-Za-z_]\w*)\s*\(", ln, re.I):
+        for m in re.finditer(r"\b(IF|CASE|END_IF|END_CASE|ELSIF|ELSE)\b|(#?[A-Za-z_]\w*)\s*\(", ln, re.I):
             kw = (m.group(1) or "").upper()
             if kw in ("IF", "CASE"):
-                depth.append(kw)
+                nblock[0] += 1
+                blocks[nblock[0]] = {"kind": kw, "branches": 1, "else": False, "parent": tuple(stack)}
+                stack.append((nblock[0], 0))
             elif kw in ("END_IF", "END_CASE"):
-                if depth:
-                    depth.pop()
+                if stack:
+                    stack.pop()
+            elif kw in ("ELSIF", "ELSE"):
+                if stack and blocks[stack[-1][0]]["kind"] == "IF":
+                    b = blocks[stack[-1][0]]
+                    b["branches"] += 1
+                    b["else"] = b["else"] or kw == "ELSE"
+                    stack[-1] = (stack[-1][0], b["branches"] - 1)
+                elif stack and kw == "ELSE":
+                    blocks[stack[-1][0]]["else"] = True
             elif m.group(2):
                 n = clean(m.group(2))
-                if n in user_stateful and depth:
-                    out.append(finding("user_fb_call_conditional", "medium", loc(i),
-                                       "%s (%s) is called inside %s." % (m.group(2), types[n][0], depth[-1])))
+                if n in user_stateful:
+                    user_calls.setdefault(n, []).append((i, tuple(stack), m.group(2)))
                 if n in stateful:
-                    calls.setdefault(n, []).append(i)
-                    if depth:
-                        out.append(finding("fb_call_conditional", "high", loc(i),
-                                           "%s (%s) is called inside %s." % (m.group(2), base_type(types[n][0]), depth[-1])))
-    for n, idxs in calls.items():
-        if len(idxs) > 1:
-            out.append(finding("fb_called_twice", "medium", loc(idxs[1]),
-                               "%s is called on lines %s." % (n, ", ".join(str(nums[i]) for i in idxs))))
+                    calls.setdefault(n, []).append((i, tuple(stack), m.group(2)))
+
+    def every_scan(paths, prefix=()):
+        """True if some call runs on every scan: unconditional, or in every branch of an IF with ELSE."""
+        if prefix in paths:
+            return True
+        for bid, b in blocks.items():
+            if b["parent"] == prefix and b["kind"] == "IF" and b["else"]:
+                if all(every_scan(paths, prefix + ((bid, k),)) for k in range(b["branches"])):
+                    return True
+        return False
+
+    def exclusive(p, q):
+        for a, b in zip(p, q):
+            if a != b:
+                return a[0] == b[0]
+        return False
+
+    for n, cs in user_calls.items():
+        if every_scan({p for _, p, _ in cs}):
+            continue
+        for i, p, disp in cs:
+            if p:
+                out.append(finding("user_fb_call_conditional", "medium", loc(i),
+                                   "%s (%s) is called inside %s." % (disp, types[n][0], blocks[p[-1][0]]["kind"])))
+    for n, cs in calls.items():
+        if not every_scan({p for _, p, _ in cs}):
+            for i, p, disp in cs:
+                if p:
+                    out.append(finding("fb_call_conditional", "high", loc(i), "%s (%s) is called inside %s." % (
+                        disp, base_type(types[n][0]), blocks[p[-1][0]]["kind"])))
+        if any(not exclusive(cs[a][1], cs[b][1]) for a in range(len(cs)) for b in range(a + 1, len(cs))):
+            out.append(finding("fb_called_twice", "medium", loc(cs[1][0]),
+                               "%s is called on lines %s." % (n, ", ".join(str(nums[i]) for i, _, _ in cs))))
     for n in stateful:
         if n not in calls and re.search(r"(?<![\w.])#?%s\s*\.\s*(Q|ET|CV|QU|QD)\b" % re.escape(n), body, re.I):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
             out.append(finding("fb_never_called", "high", loc(i), "%s outputs are read but %s is never called." % (n, n)))
 
+    written = {clean(t) for ln in code for _, t, _ in line_assignments(ln)}
+    fixed = fixed_nonzero(r).union(extra_fixed).difference(written)
     for i, ln in enumerate(code):
         for m in re.finditer(r"(#?[\w.]+|\d+\.\d+)\s*(=|<>)\s*(#?[\w.]+|\d+\.\d+)", ln):
             if ln[max(0, m.start() - 1):m.start() + 1].endswith(":") or ln[m.end(1):m.end(1) + 3].lstrip().startswith(":="):
@@ -213,7 +278,7 @@ def lint_st(r, extra_types, stateful_fbs=()):
                 out.append(finding("real_equality", "medium", loc(i), "%s %s %s" % (m.group(1), m.group(2), m.group(3))))
         for m in re.finditer(r"(?:/|\bMOD\b)\s*(#?[A-Za-z_][\w.]*)", ln, re.I):
             d = clean(m.group(1))
-            if d.upper() in KEYWORDS:
+            if d.upper() in KEYWORDS or d in fixed:
                 continue
             guard = re.compile(r"(?<![\w.])#?%s\s*(<>|>|<|=)\s*0(?![.\d])|\b0\s*(<>|<|>)\s*#?%s(?![\w.])" % (
                 re.escape(d), re.escape(d)), re.I)
@@ -228,12 +293,20 @@ def lint_st(r, extra_types, stateful_fbs=()):
             out.append(finding("self_assignment", "low", loc(i), ln.strip()))
 
     # top-level assignments overwritten later with no read in between; BOOLs only ever set TRUE
-    depth_n, top_assign, assigns, shown = 0, {}, {}, {}
+    depth_n, top_assign, assigns, shown, first_line = 0, {}, {}, {}, {}
     for i, ln in enumerate(code):
-        am = re.match(r"^\s*(#?[A-Za-z_][\w.]*)\s*:=\s*(.*)$", ln)
-        if am:
-            n, rhs = clean(am.group(1)), am.group(2)
-            shown.setdefault(n, am.group(1).lstrip("#"))
+        events = [(m.start(), "kw", m.group(1)) for m in re.finditer(
+            r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT)\b", ln, re.I)]
+        events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln)]
+        for _, kind, val in sorted(events, key=lambda e: e[0]):
+            if kind == "kw":
+                depth_n += -1 if val.upper().startswith("END_") else 1
+                depth_n = max(depth_n, 0)
+                continue
+            target, rhs = val
+            n = clean(target)
+            shown.setdefault(n, target.lstrip("#"))
+            first_line.setdefault(n, i)
             assigns.setdefault(n, []).append(rhs.strip().rstrip(";").strip().upper())
             if depth_n == 0 and n in top_assign:
                 prev = top_assign[n]
@@ -242,17 +315,16 @@ def lint_st(r, extra_types, stateful_fbs=()):
                         not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
                                       code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
                     out.append(finding("overwritten_assignment", "high", loc(i),
-                                       "%s is assigned on line %s and again on line %s." % (am.group(1), nums[prev], nums[i])))
+                                       "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])))
             if depth_n == 0:
                 top_assign[n] = i
-        for m in re.finditer(r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT)\b", ln, re.I):
-            depth_n += -1 if m.group(1).upper().startswith("END_") else 1
-            depth_n = max(depth_n, 0)
     for n, rhss in assigns.items():
         t = types.get(n, ("", ""))[0]
         if base_type(t) == "BOOL" and rhss and all(x == "TRUE" for x in rhss) and n not in reals:
-            i = next(j for j, ln in enumerate(code) if re.match(r"^\s*#?%s\s*:=" % re.escape(n), ln, re.I))
-            out.append(finding("set_never_cleared", "medium", loc(i), "%s is only ever assigned TRUE." % shown[n]))
+            # first-scan flag: IF NOT init THEN init := TRUE; ... It is meant to stay set.
+            if re.search(r"\bIF\s+(NOT\s+#?%s|#?%s\s*=\s*FALSE)\s+THEN\b" % (re.escape(n), re.escape(n)), body, re.I):
+                continue
+            out.append(finding("set_never_cleared", "medium", loc(first_line[n]), "%s is only ever assigned TRUE." % shown[n]))
 
     # CASE without ELSE, empty branches
     for i, ln in enumerate(code):
@@ -371,12 +443,13 @@ def analyse(projects):
             if not r.get("lines"):
                 continue
             parent = r.get("program")
-            extra = dict(globals_)
+            extra, extra_fixed = dict(globals_), set()
             if parent:  # methods/actions see the parent POU's variables
                 for p in pr["routines"]:
                     if p.get("name") == parent and not p.get("program"):
                         extra.update(var_types(p))
-            findings += lint_st(r, extra, stateful_fbs)
+                        extra_fixed.update(fixed_nonzero(p))
+            findings += lint_st(r, extra, stateful_fbs, extra_fixed)
     findings += lint_ladder(projects)
 
     # Cross-reference findings only for controller/global tags and SLC data files: inside ST POUs, several
