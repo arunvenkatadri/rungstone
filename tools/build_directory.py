@@ -6,7 +6,7 @@ and PNG/JPEG/GIF/WebP/ICO images, with all non-image files together at most 500 
 and web pages (.html) are refused outright. So the directory tracks the generated `directory` branch,
 a skills-only edition:
 
-- .claude-plugin/ (manifest, marketplace, icon), README.md, LICENSE, PRIVACY.md, the README images;
+- .claude-plugin/ (manifest, marketplace, icon), README.md, LICENSE, PRIVACY.md (not the README's workbench screenshots);
 - skills/<skill>/SKILL.md from editions/directory/skills/<skill>/SKILL.md: directory variants that do
   every analysis by reading the user's files and the reference docs, and point to the open source
   repository for the scripted tools;
@@ -42,7 +42,7 @@ OVERLAY = "editions/directory/"
 SKILLS = ("rungstone-plc", "rungstone-hmi-scada", "rungstone-ops")
 SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".claude-plugin/icon.png",
               "README.md", "LICENSE", "PRIVACY.md")
-SHIP_DIRS = ("docs/images/",) + tuple("skills/%s/references/" % s for s in SKILLS)
+SHIP_DIRS = tuple("skills/%s/references/" % s for s in SKILLS)
 SCHEMAS = "shared/schemas/"
 # JSON schemas a directory SKILL.md points to (the format the full edition's tools read).
 SCHEMA_FILES = (("rungstone-plc", "scenario.schema.json"),)
@@ -258,7 +258,14 @@ README_NOTE = (
     "> source repository and the Codex plugin: " + REPO + ".\n")
 
 
+README_IMAGE = re.compile(r"^!\[[^\]]*\]\(docs/images/[^)]*\)\n(?:\n(?=!\[))?", re.M)
+
+
 def readme(text, shipped):
+    # The workbench screenshots don't ship (no workbench in this edition, and the directory scanner read one
+    # PNG's bytes as a download-and-run pattern), so their Markdown goes too, rather than linking to GitHub.
+    text = README_IMAGE.sub("", text).replace("the changed tags):\n\n", "the changed tags).\n\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
     text = rewrite_links(text, shipped)
     head, sep, rest = text.partition("\n\n")
     return head + sep + README_NOTE + "\n" + rest
