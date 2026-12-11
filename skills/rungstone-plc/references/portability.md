@@ -1,4 +1,4 @@
-# Lock-in report (portability.py)
+# Lock-in report
 
 Read before presenting a lock-in report.
 

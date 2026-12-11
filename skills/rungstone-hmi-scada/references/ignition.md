@@ -51,7 +51,7 @@ journal). Useful properties: `setpointA/B`, `deadband`, `timeOnDelaySeconds`, `t
 `displayPath`, `notes`, `ackMode`, shelving.
 
 Journal export columns typically include `eventtime`, `source`, `displaypath`, `priority`, `eventtype`
-(0 active, 1 clear, 2 ack), `eventflags`. `alarm_analysis.py` maps the numeric event types.
+(0 active, 1 clear, 2 ack), `eventflags`. Map the numeric event types as listed.
 
 ## Scripts
 

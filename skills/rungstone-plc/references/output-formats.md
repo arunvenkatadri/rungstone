@@ -5,8 +5,8 @@ consistent headings and columns matter more than prose.
 
 ## Common blocks
 
-**Scope & estimate** (before any job that `estimate.py` marks CONFIRM, or > ~20 routines):
-paste the estimator table, then one line: "Proceed with all of it, or narrow the scope
+**Scope & estimate** (before any job over ~20 routines):
+paste the counts per program and routine, then one line: "Proceed with all of it, or narrow the scope
 (e.g. one program / routine list)?" Wait for the answer.
 
 **Safety notice** — the block from `safety-exclusion.md`, at the top of every output,
@@ -53,31 +53,29 @@ statements in narrative text.
 1. <question> — why it matters — where (location).
 ```
 Order open questions by impact. Always include: signals read but never written
-(from `dependency_map.py`), unknown meanings, ambiguous normally-open / normally-closed wiring, analog ranges,
+(from your cross-reference), unknown meanings, ambiguous normally-open / normally-closed wiring, analog ranges,
 anything you inferred that changes behavior if wrong.
 
 ## 2. Translate
 
 Deliverables (write files; do not paste huge code blocks into chat — show a short excerpt):
 1. Target code file(s): `.scl` (S7-1500), `.L5X` partial export (Logix), `.st` (IEC), or for
-   OpenPLC/Beremiz one `.st` file with `CONFIGURATION Config0` plus `plc.xml` (from
-   `st_to_plcopen.py`) and a Modbus register table, each with the DRAFT header from the platform
-   reference. OpenPLC output must be clean in `openplc_check.py` before you present it. IEC 61499: the
-   scan-body `.st`, `<Name>.fbt` and `<Name>_App.fbt` from `st_to_61499.py`, clean in
-   `iec61499_check.py`, plus the list of HMI tags that need communication FBs.
-2. `mapping.csv` in `.rungstone/` (and a copy next to the code) with columns:
+   OpenPLC/Beremiz one `.st` file with `CONFIGURATION Config0` and a Modbus register table, each with the DRAFT header from the platform
+   reference, checked against `openplc.md` before you present it. IEC 61499: the
+   scan-body `.st`, `<Name>.fbt` and `<Name>_App.fbt`, checked against `iec61499.md`, plus the list of HMI tags that need communication FBs.
+2. `mapping.csv` next to the code with columns:
    `old_address,old_symbol,old_description,old_type,new_symbol,new_address,new_type,basis,notes`
    — one row per source signal, including internal bits/registers, timers, counters.
    Every source signal appears exactly once. Unused or excluded signals get a row with
    `notes` = "not used" / "safety - excluded".
-3. Review queue items in `.rungstone/review_queue.json` (via `state.py queue add`).
+3. The review queue (in chat; `review_queue.md` next to the code when the user wants it saved).
 
 Chat summary format:
 
 ```
 # Translation: <source> → <target>   (DRAFT — nothing is final until you approve the review queue)
 <Safety notice>
-Files: out/FB_TwoTank.scl, out/TwoTank_tags.csv, .rungstone/mapping.csv
+Files: out/FB_TwoTank.scl, out/TwoTank_tags.csv, out/mapping.csv
 
 ## Mapping (excerpt or full if ≤ 40 rows)
 | Old | Meaning (basis) | New symbol | New address | Type old→new | Notes |
@@ -110,7 +108,9 @@ Categories to cover: normal cycle, each fault/permissive loss, reset, power cycl
 overflow/limits, missing or stuck inputs, edge timing (one-shots, timer boundaries).
 Write the plan as `scenarios.json` (schema `scenario.schema.json`) when a simulator will run it.
 
-Results (only when `simulate.py compare` or another simulator actually ran):
+Results (only when a simulator actually ran, which never happens in the skills-only edition: there,
+hand traces are titled "Verification plan — traced by reading, not simulated or hardware-tested"
+and each scenario is `match (traced)`, `differs (traced)` or `not traced`):
 
 ```
 # Verification results — simulated, not hardware-tested
@@ -119,14 +119,14 @@ Results (only when `simulate.py compare` or another simulator actually ran):
 | S1 | match | 500 scans, all observed signals equal |
 | S4 | differs | first at 3010 ms: Fill_Timer elapsed source 3000, target 0 (power cycle: TON not retained) |
 | S6 | not run | PID instruction at rung 9 not supported by simulator |
-Simulator approximations: <list from simulate.py output>
+Simulator approximations: <list from the simulator's output>
 ```
 If nothing ran: title the section "Verification plan — NOT RUN (no simulator available)" and
 give no verdicts at all. Never write "verified", "passes", or "equivalent" without a run.
 
 ## 4. Dependency map
 
-Use `dependency_map.py --md` output as the base, then add interpretation:
+Build it from your cross-reference of readers and writers, then add interpretation:
 
 ```
 # Dependency map: <files>
@@ -145,7 +145,7 @@ translation that value no longer exists — rebind to Fill_Elapsed_ms").
 
 ## 5. Lock-in report
 
-Use `portability.py --md` output as the base, then put your reading on top:
+Build it from your reading of the export (see `portability.md`):
 
 ```
 # Lock-in report: <project>
@@ -195,12 +195,12 @@ Summary line: n high, n medium, n low.
 ## 8. Unit tests
 
 List the files written, the FB under test, per scenario the number of assertions and what it
-checks, any notes from `make_tests.py` (signals not observable, values still changing at a
-checkpoint), how to add and run the tests, and the "simulated, not hardware-tested" label for the
-expected values.
+checks, any notes (signals not observable, values still changing at a
+checkpoint), how to add and run the tests, and the "traced by reading, not simulated or hardware-tested" label for
+the expected values.
 
 ## Export
 
-`/rungstone:export` (or `export.py`) copies approved deliverables to `export/<timestamp>/`
-with a `MANIFEST.md` listing files, sha256, approved/rejected review items, open medium/low
-items, and the verification label. Refused while any high-risk item is open.
+Before handing deliverables over, list them with the approved/rejected review items, open
+medium/low items, and the verification label. Don't call them ready while any high-risk item
+is open.

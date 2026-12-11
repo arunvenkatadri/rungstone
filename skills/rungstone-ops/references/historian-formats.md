@@ -48,8 +48,8 @@ ISO 8601 (`2025-06-12T02:29:44`, `2025-06-12 02:29:44.123`, with `Z` or `+02:00`
 
 ## Size and scope
 
-- The scripts stream files; tens of MB are fine. Ask for the narrowest useful
+- Read big files in parts. Ask for the narrowest useful
   window (the event +/- 1 h) and the relevant tags rather than whole-plant exports.
-- Run `historian.py summary` first and quote its scope (tags, time range, sample
+- Work out the scope first and quote it (tags, time range, sample
   interval, gaps) before analysis, so the user can see what the data can and
   cannot show.

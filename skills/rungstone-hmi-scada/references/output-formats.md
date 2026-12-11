@@ -11,7 +11,7 @@ description, PLC comment), `io_map` (I/O list / module point comment), `inferred
 > **Rungstone - HMI/SCADA <workflow>** | Files: <list> | PLC project: <file or "not supplied">
 > Read-only analysis of exported files. Nothing was connected to or written to a live HMI, SCADA or controller.
 > Safety: <"No safety-rated logic detected" | "Excluded: <items> (reason) - not analysed">
-> <Verify only:> Results are **simulated, not hardware-tested** | <or> Scenario plan only - **not run**.
+> <Verify only:> Results are **traced by reading, not simulated or hardware-tested** | <or> Scenario plan only - **not run**.
 ```
 
 ## 1. Understand HMI/SCADA
@@ -32,7 +32,7 @@ description, PLC comment), `io_map` (I/O list / module point comment), `inferred
 1. <question> - why it matters - where it comes from (object/script/alarm)
 ```
 
-## 2. Retarget (output of retarget.py, explained)
+## 2. Retarget
 
 ```
 ## Retarget summary   N rebound, N unmapped, N manual, N review items; rebound copies in <out>/ (originals untouched)
@@ -58,7 +58,7 @@ description, PLC comment), `io_map` (I/O list / module point comment), `inferred
 ```
 ## Binding check      N bindings: resolved N, broken N, member_invalid N, not_plc N
 | Where | Reference | Status | Why |      (only non-resolved rows)
-## Scenarios          heading must include "(simulated, not hardware-tested)" or "(plan only - not run)"
+## Scenarios          heading must include "(traced by reading, not simulated or hardware-tested)" or "(plan only - not run)"
 | Scenario | Stimulus | Expected (from PLC logic) | Observed | Verdict ran / not run | Reason |
 ```
 

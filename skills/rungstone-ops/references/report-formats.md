@@ -101,6 +101,6 @@ One line saying what the chart shows and what the numbered markers are.
 ```
 
 Rules:
-- Totals come from `downtime.py`; do not recompute by hand.
+- Totals come from the stop list built from the rows; show the working.
 - Say which shift definition was used.
 - "Recurring" claims need counts; a pattern (e.g. night shift) is **inferred** until the plant confirms why.

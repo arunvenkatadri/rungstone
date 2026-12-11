@@ -13,6 +13,9 @@ read the files you give them, and write results to your project folder (`.rungst
 full edition of the Claude plugin (not the directory edition), which stays off unless you configure
 it, and then only queries the historian you point it at.
 
+The skills-only edition in the Claude plugin directory has no scripts at all: the assistant reads only
+the files you give it and writes results only where you ask.
+
 The workbench is a local web page served from your own computer on `127.0.0.1`. It is not reachable
 from other machines and sends nothing anywhere.
 

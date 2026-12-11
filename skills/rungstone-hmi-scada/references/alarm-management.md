@@ -31,7 +31,7 @@ required, it is an event or a status message, not an alarm.
 
 These are the commonly quoted ISA-18.2 values; the site philosophy may set its own. Say which you used.
 
-## Nuisance categories (as detected by `alarm_analysis.py`)
+## Nuisance categories
 
 | Category | Default rule | Typical fix to propose |
 |---|---|---|

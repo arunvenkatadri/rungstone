@@ -118,7 +118,7 @@ Pitfalls:
 - **HMI/SCADA reads `.ACC` (elapsed time display) or `.TT`:** no direct IEC equivalent. ET is a
   TIME; HMI numeric objects usually need a DINT. Create an explicit `xxx_Elapsed_ms : DInt :=
   TIME_TO_DINT(tmr.ET)` (and `xxx_Timing := tmr.IN AND NOT tmr.Q` for `.TT`) and queue an HMI
-  rebind. `dependency_map.py --target` flags these.
+  rebind. Check every HMI reference against the mapping for these.
 - **HMI writes `.PRE`:** create a DINT setpoint tag (retentive), convert with `DINT_TO_TIME`,
   clamp to sane limits; rebind HMI.
 - **SLC time base:** `TON T4:0 0.01 500 0` = 5.00 s; `1.0 100` = 100 s. Wrong base = 100x error.
@@ -160,7 +160,7 @@ Pitfalls:
 - **Integer division:** SLC `DIV` with an integer destination **rounds** (the unrounded quotient
   goes to `S:13/S:14`). Logix `DIV` with integer operands truncates, but rounds when a REAL
   operand feeds an integer destination. IEC/SCL `/` on integers **truncates**. SLC `7/2` -> 4 vs IEC 3.
-  This is how `simulate.py` models it. Confirm against the controller's instruction reference
+  Trace it that way. Confirm against the controller's instruction reference
   for the firmware in use, and put every integer DIV in the review queue (medium).
 - **REAL -> INT:** Logix MOV rounds to nearest; IEC `REAL_TO_INT` rounds (implementation
   dependent at .5), `TRUNC` truncates. State which you used.

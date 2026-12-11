@@ -22,8 +22,8 @@ that condition into a stop, what to check first, and what was not checked.
   command drops first and the feedback follows it by the starter/drive delay.
   If only feedback is logged, say so: the command could have stayed on (trip at the
   MCC, overload relay, contactor failure) and the PLC may not have stopped it at all.
-- **Find it in the data**, do not trust a reported time: `historian.py trip` finds
-  every 1 -> 0 of the signal. If the user said "around 2:30" and the data shows one
+- **Find it in the data**, do not trust a reported time: find
+  every 1 -> 0 of the signal in the rows. If the user said "around 2:30" and the data shows one
   trip at 02:29:44, use 02:29:44 and mention it.
 - **Lookback**: start with 15 min (default). Slow process causes (tank draining,
   filter loading, temperature creep) need 30-60 min; fast electrical causes need
@@ -40,7 +40,7 @@ that condition into a stop, what to check first, and what was not checked.
 
 ## 2. First-out logic
 
-`historian.py trip` sorts what it finds into three buckets:
+Sort what changed around the trip into these buckets:
 
 | Bucket | Meaning | How to use it |
 |---|---|---|
@@ -56,7 +56,7 @@ say where.
 
 ## 3. Cite the logic
 
-Run `logic_trace.py --plc <project> --tag <stopped signal>`. It returns every rung
+In the PLC project, find every rung
 that writes the signal, what each condition requires (XIC = must be 1, XIO = must
 be 0), and recursively what writes those conditions. Then:
 
@@ -90,7 +90,7 @@ be 0), and recursively what writes those conditions. Then:
 ## 5. Safety stops
 
 If the first-out is an e-stop, safety relay, light curtain, guard switch, safety
-PLC status, or any signal `logic_trace.py` marks as `safety`:
+PLC status, or any signal the PLC project marks as safety-rated:
 
 - State plainly: **"A safety function tripped (signal X at time T)."**
 - Do not analyse, trace or explain the safety logic, and do not speculate about

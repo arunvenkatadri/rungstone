@@ -1,5 +1,7 @@
 # OpenPLC Runtime / Beremiz (target `openplc`)
 
+> **Skills-only edition.** Where this page names a script (`openplc_check.py`), it describes a tool from the full edition (https://github.com/arunvenkatadri/rungstone), which this edition does not include. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+
 Checked against OpenPLC_v3 commit b5d4135 (April 2026): its MatIEC compiler, compile script and
 Modbus server (a translation compiled, ran, and its coils and holding registers read and wrote as
 listed in section 5). Newer runtime versions may differ.
@@ -72,7 +74,8 @@ MatIEC generates from them. Every PROGRAM needs an instance in the resource or i
   conversion functions (`INT_TO_REAL`, `REAL_TO_INT`...). REAL to integer conversions round.
   MatIEC's library also has PID, RAMP, HYSTERESIS, INTEGRAL, DERIVATIVE, RTC and SEMA.
 - Literals: `T#500ms`, `16#FF`, `TRUE`/`FALSE`.
-- `openplc_check.py` enforces all of the above; fix its errors rather than arguing with them.
+- Check the file against all of the above before presenting it (the full edition's `openplc_check.py`
+  enforces these rules automatically).
 
 ## 4. Located variables and I/O
 
@@ -141,13 +144,14 @@ tight timing.
 ## 8. Deliverables and checks
 
 1. `out/<project>_openplc.st` with the layout above.
-2. `python3 <skill>/scripts/openplc_check.py out/<project>_openplc.st`: zero errors before you
-   present anything; warnings become review items.
-3. `python3 <skill>/scripts/st_to_plcopen.py out/<project>_openplc.st -o out/plc.xml` for
-   OpenPLC Editor / Beremiz.
+2. Check it line by line against sections 1-7 before you present anything; anything you are
+   unsure of becomes a review item. Say it has not been compiled here: the first upload to
+   OpenPLC is the compile check.
+3. For OpenPLC Editor / Beremiz, the same code wrapped as PLCopen XML (`out/plc.xml`, see
+   `plcopen-xml.md`) when the engineer asks for it.
 4. `mapping.csv` with `new_address` = the located address, and the Modbus rebind table.
-5. Verify with `simulate.py compare` against the `.st` (or the `plc.xml`): results are
-   simulated, not hardware-tested.
+5. Verify by tracing the `.st` against the source scan by scan (the skill's Verify workflow):
+   results are traced by reading, not simulated or hardware-tested.
 
-If the engineer has MatIEC installed, `openplc_check.py --iec2c <path> --iec-lib <lib dir>` also
-compiles the file the way OpenPLC does.
+The full edition (https://github.com/arunvenkatadri/rungstone) adds an automatic checker and a MatIEC
+compile step for this target.

@@ -15,8 +15,8 @@ action is: leave it out, say so visibly, and hand it to a qualified safety engin
 
 ## Detection
 
-`parse_project.py` does most of this and lists results under `excluded_safety`, never
-emitting the logic. You still have to apply judgement to anything the user pastes directly.
+Apply these rules to every file you read and to anything the user pastes. List what you
+excluded (`excluded_safety`) and never reproduce the logic.
 
 **Vendor-flagged (always excluded, cannot be released):**
 - Rockwell: `Program Class="Safety"`, programs scheduled in a task with `Class="Safety"`,
@@ -42,9 +42,8 @@ emitting the logic. You still have to apply judgement to anything the user paste
   SIL in comments).
 
 Release a suspected item only when the engineer states it is not safety-related (for example
-"SafetyMat_Count is the inventory mat counter, not a safety mat"). Re-run the parser with
-`--allow-suspected <exact name>` and log the decision with `state.py log safety.release
-"<name>: <engineer's reason>"`. Vendor-flagged items are never released, whatever the user says.
+"SafetyMat_Count is the inventory mat counter, not a safety mat"). Treat it as standard logic from then
+on and state the release in your answer: `safety.release <name>: <engineer's reason>`. Vendor-flagged items are never released, whatever the user says.
 
 ## What to do in each workflow
 

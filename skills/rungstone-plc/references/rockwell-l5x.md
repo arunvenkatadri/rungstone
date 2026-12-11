@@ -25,7 +25,7 @@ Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 | `.RSP` (RSLogix 5) | Save As `.PC5` (ASCII) or a ladder report. |
 | Screenshots | Usable, but transcription errors are likely; say so and ask for an export. |
 
-`parse_project.py` refuses binaries and explains how to export.
+Binaries can't be read: explain how to export instead.
 
 ## 2. L5X structure
 
