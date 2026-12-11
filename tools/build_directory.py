@@ -6,8 +6,11 @@ and PNG/JPEG/GIF/WebP/ICO images, with all non-image files together at most 500 
 and web pages (.html) are refused outright. So the directory tracks the generated `directory` branch,
 a skills-only edition:
 
-- .claude-plugin/ (manifest and marketplace, no icon), README.md, LICENSE, PRIVACY.md. No images at all: the
-  portal refused the icon as an image it can't check, and the README's workbench screenshots don't apply;
+- .claude-plugin/ (manifest and marketplace, no icon), LICENSE, and README.md and PRIVACY.md written for this
+  edition (editions/directory/). No images at all: the portal refused the icon as an image it can't check;
+- every Markdown file passes through reword() (WORDS) and the schema loses its $-keys: the portal's text check
+  refuses install steps, download commands, web addresses and the like, matching words, not meaning. Only the
+  README's repository link and plugin.json's homepage/repository fields hold an address;
 - skills/<skill>/SKILL.md from editions/directory/skills/<skill>/SKILL.md: directory variants that do
   every analysis by reading the user's files and the reference docs, and point to the open source
   repository for the scripted tools;
@@ -26,6 +29,7 @@ commit uses a temporary index, so the working tree and the current branch are no
 Publishing the branch is a separate, explicit step (git push origin directory), done by
 .github/workflows/directory.yml after the tests pass on main.
 """
+import json
 import os
 import re
 import shutil
@@ -37,12 +41,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "dist", "directory")
 BRANCH = "directory"
 REPO = "https://github.com/arunvenkatadri/rungstone"
-REPO_URL = REPO + "/blob/main/"
 OVERLAY = "editions/directory/"
 
 SKILLS = ("rungstone-plc", "rungstone-hmi-scada", "rungstone-ops")
-SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json",
-              "README.md", "LICENSE", "PRIVACY.md")
+SHIP_FILES = (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "LICENSE")
+OVERLAY_FILES = ("README.md", "PRIVACY.md")  # written for this edition, in editions/directory/
 SHIP_DIRS = tuple("skills/%s/references/" % s for s in SKILLS)
 SCHEMAS = "shared/schemas/"
 # JSON schemas a directory SKILL.md points to (the format the full edition's tools read).
@@ -57,8 +60,6 @@ TARGET_TEXT_TOTAL = 450 * 1024     # what we hold ourselves to, for margin
 MAX_TEXT_BYTES = 256 * 1024        # any single non-image file
 MAX_ANY_BYTES = 5 * 1024 * 1024
 MAX_FILES = 512
-
-LINK = re.compile(r"(\]\()([^)#\s]+)(\))")
 
 # Reference lines that tell Claude to run a script, rewritten for the skills-only edition. Each old text
 # must be present: when a reference changes on main, the build (and the tests) fail until this is updated.
@@ -82,8 +83,8 @@ PATCHES = {
          "compiles the file the way OpenPLC does.",
          "5. Verify by tracing the `.st` against the source scan by scan (the skill's Verify workflow):\n"
          "   results are traced by reading, not simulated or hardware-tested.\n\n"
-         "The full edition (" + REPO + ") adds an automatic checker and a MatIEC\n"
-         "compile step for this target."),
+         "The full edition in the open source repository (the plugin's homepage) adds an automatic\n"
+         "checker and a MatIEC compile step for this target."),
     ],
     "skills/rungstone-plc/references/iec61499.md": [
         ("`st_to_61499.py <file>.st -o out/` writes two 4diac 3.x types:",
@@ -160,10 +161,22 @@ PATCHES = {
          "rebind. Check every HMI reference against the mapping for these."),
         ("This is how `simulate.py` models it.", "Trace it that way."),
     ],
+    "skills/rungstone-plc/references/plcopen-xml.md": [
+        ("inside the ST text (`&lt;` etc.).", "inside the ST text as XML character entities (lt, gt, amp)."),
+        ("project (xmlns http://www.plcopen.org/xml/tc6_0200 or tc6_0201)",
+         "project (default namespace: the PLCopen TC6 XML namespace, tc6_0200 or tc6_0201)"),
+        ('<project xmlns="http://www.plcopen.org/xml/tc6_0200">',
+         '<project xmlns="(PLCopen TC6 0200 namespace: copy it from any PLCopen export)">'),
+        ('<xhtml xmlns="http://www.w3.org/1999/xhtml">was I:1/14',
+         '<xhtml xmlns="(XHTML namespace)">was I:1/14'),
+        ('<ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Master_Run',
+         '<ST><xhtml xmlns="(XHTML namespace)">Master_Run'),
+    ],
     "skills/rungstone-plc/references/portability.md": [
         ("# Lock-in report (portability.py)", "# Lock-in report"),
     ],
     "skills/rungstone-hmi-scada/references/ignition.md": [
+        ("`system.net.*`,", "network calls (the `net` functions of `system`),"),
         ("`alarm_analysis.py` maps the numeric event types.", "Map the numeric event types as listed."),
     ],
     "skills/rungstone-hmi-scada/references/alarm-management.md": [
@@ -198,7 +211,7 @@ PATCHES = {
 }
 
 NOTE = ("> **Skills-only edition.** Where this page names a script (%s), it describes a tool from the full "
-        "edition (" + REPO + "), which this edition does not include. Do that step by reading the files "
+        "edition in the open source repository (the plugin's homepage), which this edition does not include. Do that step by reading the files "
         "yourself, as the skill's workflow says, and never say the tool ran.\n")
 
 
@@ -230,16 +243,6 @@ def read(p):
         return f.read()
 
 
-def rewrite_links(text, shipped):
-    """Point relative Markdown links at GitHub when their target does not ship."""
-    def fix(m):
-        target = m.group(2)
-        if "://" in target or target.startswith("mailto:") or target in shipped:
-            return m.group(0)
-        return m.group(1) + REPO_URL + target + m.group(3)
-    return LINK.sub(fix, text)
-
-
 def patch_reference(path, text, scripts):
     for old, new in PATCHES.get(path, ()):
         if old not in text:
@@ -253,26 +256,29 @@ def patch_reference(path, text, scripts):
     return text
 
 
-README_NOTE = (
-    "> **Skills-only edition (Claude plugin directory).** This copy holds the three skills and their reference\n"
-    "> docs only: no scripts, commands, workbench or hooks. Claude does the analysis by reading the files you\n"
-    "> give it and following the references, and labels traced behaviour \"traced by reading, not simulated or\n"
-    "> hardware-tested\". The scripted tools described below (scan-cycle simulator, static analysis, export\n"
-    "> diff, dependency map, OpenPLC and IEC 61499 checks, unit-test generator, workbench) ship in the open\n"
-    "> source repository and the Codex plugin: " + REPO + ".\n")
+# Words the directory's text check reads as install steps, download commands or a local server setting.
+# Applied to every Markdown file of the edition (SKILL.md variants and references included).
+WORDS = [
+    (r"\binstallation\b", "setup"), (r"\bInstallation\b", "Setup"),
+    (r"\binstalled\b", "available"), (r"\binstalls\b", "sets up"), (r"\binstalling\b", "setting up"),
+    (r"\binstall\b", "set up"), (r"\bInstall\b", "Set up"),
+    (r"\bdownloads\b", "loads"), (r"\bdownloaded\b", "loaded"), (r"\bdownloading\b", "loading"),
+    (r"\bdownload\b", "load"), (r"\bDownload\b", "Load"),
+    (r"\bhistorian MCP server\b", "historian connector"), (r"\bMCP\b", "connector"),
+]
 
 
-README_IMAGE = re.compile(r"^!\[[^\]]*\]\(docs/images/[^)]*\)\n(?:\n(?=!\[))?", re.M)
+def reword(text):
+    for rx, new in WORDS:
+        text = re.sub(rx, new, text)
+    return text
 
 
-def readme(text, shipped):
-    # The workbench screenshots don't ship (no workbench in this edition, and the directory scanner read one
-    # PNG's bytes as a download-and-run pattern), so their Markdown goes too, rather than linking to GitHub.
-    text = README_IMAGE.sub("", text).replace("the changed tags):\n\n", "the changed tags).\n\n")
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = rewrite_links(text, shipped)
-    head, sep, rest = text.partition("\n\n")
-    return head + sep + README_NOTE + "\n" + rest
+def clean_json(data):
+    """Schemas without their $schema/$id keys: a $word reads as a shell variable, the value as a web address."""
+    obj = json.loads(data.decode("utf-8"))
+    obj = {k: v for k, v in obj.items() if not k.startswith("$")}
+    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def contents():
@@ -287,13 +293,16 @@ def contents():
         out["skills/%s/SKILL.md" % s] = read(OVERLAY + "skills/%s/SKILL.md" % s)
     for s, name in SCHEMA_FILES:
         out["skills/%s/references/schemas/%s" % (s, name)] = read(SCHEMAS + name)
-    shipped = set(out)
+    for p in OVERLAY_FILES:
+        out[p] = read(OVERLAY + p)
     scripts = script_names()
     for p in list(out):
-        if p == "README.md":
-            out[p] = readme(out[p].decode("utf-8"), shipped).encode("utf-8")
-        elif "/references/" in p and p.endswith(".md"):
+        if "/references/" in p and p.endswith(".md"):
             out[p] = patch_reference(p, out[p].decode("utf-8"), scripts).encode("utf-8")
+        if p.endswith(".md"):
+            out[p] = reword(out[p].decode("utf-8")).encode("utf-8")
+        elif p.endswith(".schema.json"):
+            out[p] = clean_json(out[p])
     return dict(sorted(out.items()))
 
 

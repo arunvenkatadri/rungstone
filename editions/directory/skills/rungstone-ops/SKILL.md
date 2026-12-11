@@ -12,9 +12,9 @@ This is the **skills-only edition** from the Claude plugin directory. It has no 
 read the exports the user gives you and work out the timeline, causes and numbers yourself,
 following the reference docs in `references/`. The scripted tools (streaming historian
 analysis, trip finder, logic trace, downtime statistics, charts, workbench) ship in the open
-source repository and the Codex plugin: https://github.com/arunvenkatadri/rungstone. When a
+source repository (the plugin's homepage). When a
 dataset is too large to read in parts (weeks of second-by-second data, many files), say so
-and link that page.
+and point to that repository.
 
 ## Non-negotiable rules
 
