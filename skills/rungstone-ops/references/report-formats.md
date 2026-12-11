@@ -60,8 +60,7 @@ Rules:
 ```markdown
 **Answer:** one or two sentences, with numbers and a label (evidence-supported / inferred / unknown).
 
-![chart title](path to chart.png or .svg)
-One line saying what the chart shows and what the numbered markers are.
+| Time | Signal | Value |   (the rows the answer is based on; no chart in the skills-only edition)
 
 **Logic that explains it:** `Program/Routine rung N` - rung text - one sentence.
 **Based on:** files, time range, tags. **Not checked:** list.
