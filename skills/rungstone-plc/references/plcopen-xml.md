@@ -72,8 +72,8 @@ follows `executionOrderId` when present — otherwise state that order is approx
   (no equivalent) or older S7 targets.
 - `VAR RETAIN` survives warm restart/power loss (with retain hardware), `VAR PERSISTENT` also
   survives transfer/reset origin on most runtimes — check the runtime docs; flag the choice.
-- TwinCAT I/O: variables declared `AT %I*` / `AT %Q*` are linked to I/O in the System Manager
-  (the link is not in the PLC file — ask for the I/O mapping or `.tsproj` export if needed).
+- TwinCAT I/O: variables declared `AT %I*` / `AT %Q*` are mapped to I/O in the System Manager
+  (the reference is not in the PLC file — ask for the I/O mapping or `.tsproj` export if needed).
   Process image is copied at task start/end per task.
 - TwinCAT `.TcPOU`: `<TcPlcObject><POU Name><Declaration>` (CDATA declaration text) and
   `<Implementation><ST>` (CDATA body); `Method`, `Action`, `Property/Get|Set` children.

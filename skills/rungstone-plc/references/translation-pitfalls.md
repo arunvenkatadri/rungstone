@@ -219,8 +219,8 @@ logic depended on it — and put both in the review queue (high).
 - **Profinet:** S7 native (I-Device for controller-to-controller). Logix targets need a gateway
   or a supported Profinet module — confirm.
 - **OPC UA:** S7-1500 and TwinCAT servers expose symbols; Logix needs an external server.
-  HMI/SCADA connections change — run the dependency map with `--target`.
-- Comms status bits (`MSG.DN/.ER`, `TCON` STATUS, connection faults) gate logic — translate
+  HMI/SCADA connections change — check every HMI reference against the target.
+- Comms status bits (`MSG.DN` and `MSG.ER`, `TCON` STATUS, connection faults) gate logic — translate
   the intent (stale-data handling), not the bit names.
 
 ## 14. Program-control constructs — medium to high

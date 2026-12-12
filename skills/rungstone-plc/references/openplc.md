@@ -1,13 +1,13 @@
 # OpenPLC Runtime / Beremiz (target `openplc`)
 
-> **No scripts here.** Where this page names a script (`openplc_check.py`), it describes a Rungstone script that is not part of these skills. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+> **No scripts here.** Where this page names a script (`openplc_check`), it describes a Rungstone script that is not part of these skills. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
 
 Checked against OpenPLC_v3 commit b5d4135 (April 2026): its MatIEC compiler, compile script and
 Modbus server (a translation compiled, ran, and its coils and holding registers read and wrote as
 listed in section 5). Newer runtime versions may differ.
 
 Read when translating to OpenPLC or Beremiz. Both compile IEC 61131-3 with MatIEC. OpenPLC Runtime
-takes one `.st` file uploaded on its Programs page; OpenPLC Editor and Beremiz keep projects as
+takes one `.st` file added on its Programs page; OpenPLC Editor and Beremiz keep projects as
 PLCopen XML (`plc.xml`).
 
 ## Contents
@@ -74,7 +74,7 @@ MatIEC generates from them. Every PROGRAM needs an instance in the resource or i
   conversion functions (`INT_TO_REAL`, `REAL_TO_INT`...). REAL to integer conversions round.
   MatIEC's library also has PID, RAMP, HYSTERESIS, INTEGRAL, DERIVATIVE, RTC and SEMA.
 - Literals: `T#500ms`, `16#FF`, `TRUE`/`FALSE`.
-- Check the file against all of the above before presenting it (the Rungstone script `openplc_check.py`
+- Check the file against all of the above before presenting it (the Rungstone script `openplc_check`
   enforces these rules automatically).
 
 ## 4. Located variables and I/O
@@ -145,8 +145,8 @@ tight timing.
 
 1. `out/<project>_openplc.st` with the layout above.
 2. Check it line by line against sections 1-7 before you present anything; anything you are
-   unsure of becomes a review item. Say it has not been compiled here: the first upload to
-   OpenPLC is the compile check.
+   unsure of becomes a review item. Say it has not been compiled here: OpenPLC compiles it
+   when the engineer first sends it there, and that is the compile check.
 3. For OpenPLC Editor / Beremiz, the same code wrapped as PLCopen XML (`out/plc.xml`, see
    `plcopen-xml.md`) when the engineer asks for it.
 4. `mapping.csv` with `new_address` = the located address, and the Modbus rebind table.

@@ -41,7 +41,7 @@ P101_OL (overload), PSH_102 (high discharge pressure), SR_EStop_OK (safety relay
 3. Whether a T-100 low-level permissive should stop P-101 before suction is lost (process decision).
 
 ## Not checked
-- Internal timer accumulator and permissive bits that are not historized (link inferred from the logic).
+- Internal timer accumulator and permissive bits that are not historized (relationship inferred from the logic).
 - Whether the exported PLC project matches what was running at 02:29 (export dated 2025-06-12 08:15).
 - Upstream equipment that fills T-100 (no data supplied).
 - Live state: this is an offline analysis of exported data; live monitoring is not part of these skills.

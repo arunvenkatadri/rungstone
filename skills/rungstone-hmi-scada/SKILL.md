@@ -111,7 +111,7 @@ workflows below say.
 
 Go through every HMI and SCADA export plus the PLC project (and the target, if a migration is planned).
 Report label mismatches (HMI caption vs PLC comment vs I/O map - contradictions such as high/low or
-open/closed are high severity), broken links, competing writers (HMI writes a tag the PLC also drives),
+open/closed are high severity), broken references, competing writers (HMI writes a tag the PLC also drives),
 read-never-written tags, HMI writes to inputs/read-only/safety tags, and members that change meaning after
 translation (e.g. Timer `.ACC` has no direct IEC equivalent - propose the HMI rebind to a new DINT tag). Put
 each finding in the conflicts table with evidence, then open questions.

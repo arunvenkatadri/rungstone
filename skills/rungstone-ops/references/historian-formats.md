@@ -27,7 +27,7 @@ ISO 8601 (`2025-06-12T02:29:44`, `2025-06-12 02:29:44.123`, with `Z` or `+02:00`
 `DD-Mon-YYYY hh:mm:ss` (PI), epoch seconds or milliseconds.
 
 - Ambiguous `01/02/2025`: the US order (MM/DD) is tried first. If the site uses
-  DD/MM, the dates will be wrong for days <= 12 - check `summary.start/end` against
+  DD/MM, the dates will be wrong for days <= 12 - check `summary.start` and `summary.end` against
   what the user expects and say which order you assumed.
 - Times with a zone are converted to UTC; times without a zone are left as written
   ("file time"). Every script output carries a `time_note`; repeat it in the answer

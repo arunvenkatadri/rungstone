@@ -49,7 +49,7 @@ description, PLC comment), `io_map` (I/O list / module point comment), `inferred
 ## Tag database       | Old tag | New tag | Type (old -> new, basis) | PLC reference (new) | Notes |
 ## Alarms             | Alarm | Trigger | Condition/limit | Priority old -> new | Message | Notes |
 ## Scripts            | Script | Status: stub only | Port notes |
-## Screens            "Draft layout descriptions only - not importable." + link to DRAFT_screen_*.md/html
+## Screens            "Draft layout descriptions only - not importable." + the names of the DRAFT_screen_* files (Markdown or HTML)
 ## Review items       (rebinds needing judgement, type guesses, priority remaps)
 ```
 
@@ -70,7 +70,7 @@ executed it; it is not a hardware test.
 ```
 ## Conflicts (most severe first)
 | Severity | Type | Tag | Detail | Evidence |
-types: label_mismatch, broken_link, competing_writers, read_never_written, hmi_writes_input,
+types: label_mismatch, broken_reference, competing_writers, read_never_written, hmi_writes_input,
        hmi_writes_readonly, hmi_writes_safety, translation_watch/translation_break, member_invalid
 ## Open questions
 ```

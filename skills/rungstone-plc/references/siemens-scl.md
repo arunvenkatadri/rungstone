@@ -56,7 +56,7 @@ Document
 
 `Access Scope=` `LocalVariable` (render `#name`), `GlobalVariable` (`"name".member`),
 `LiteralConstant`, `TypedConstant`, `LocalConstant`, `GlobalConstant`, `Call`.
-PLC tag tables: `SW.Tags.PlcTagTable/ObjectList/SW.Tags.PlcTag` with `Name`, `DataTypeName`,
+PLC tag tables: `SW.Tags.PlcTagTable` > `ObjectList` > `SW.Tags.PlcTag` with `Name`, `DataTypeName`,
 `LogicalAddress` (`%I0.0`, `%IW64`, `%Q4.1`, `%MW10`) and a `Comment` — this is the I/O map.
 
 The parser reconstructs SCL text from tokens and summarizes LAD/FBD networks as

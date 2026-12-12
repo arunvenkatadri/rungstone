@@ -7,9 +7,9 @@ Read when the SCADA/HMI is Ignition 8.x (Perspective or Vision) or 7.9.
 | Want | Ask for |
 |---|---|
 | Tags + tag alarms | Tag Browser > select provider/folder > Export > JSON (8.x) or XML (7.9). |
-| Perspective screens | Project export (`.zip` of the project) or the `com.inductiveautomation.perspective/views/<View>/view.json` files. |
+| Perspective screens | Project export (`.zip` of the project) or each view's `view.json` file (in the project's Perspective views folder). |
 | Vision windows | Project export; Vision windows are serialized XML inside the project - scanned generically (references found, roles inferred). |
-| Scripts | Project library (`script-python/<pkg>/code.py`), gateway event scripts, tag event scripts - all text. |
+| Scripts | Project library (the Python code file of each script module in the project's script-python folder), gateway event scripts, tag event scripts - all text. |
 | Alarm history | Alarm Journal query export (CSV) or the journal database table - see `alarm-management.md`. |
 
 ## Tags
@@ -34,7 +34,7 @@ change when the Ignition tag keeps its name.
 
 ```
 root.children[]: { type: "ia.display.label" | "ia.input.button" | "ia.input.numeric-entry-field" | ...,
-                   meta.name, props.text, position,
+                   meta: {name}, props: {text}, position,
                    propConfig["props.value"].binding = {type: "tag", config: {tagPath, bidirectional}}
                                                     | {type: "expression", config: {expression: "{[default]A} > 5"}}
                    events.component.onActionPerformed = {type: "script", config: {script: "..."}} | {type: "nav", ...} }

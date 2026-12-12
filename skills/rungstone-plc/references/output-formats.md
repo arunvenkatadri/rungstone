@@ -138,7 +138,7 @@ Summary line (counts by conflict type).
 ## Open questions
 ## Cross-reference (every tag: readers, writers, systems)
 ```
-Conflict types: `label_mismatch`, `competing_writers`, `read_never_written`, `broken_link`,
+Conflict types: `label_mismatch`, `competing_writers`, `read_never_written`, `broken_reference`,
 `translation_break` / `translation_watch`. For each high conflict add one sentence of
 plain-English consequence ("the HMI shows elapsed fill time from Fill_Timer.ACC; after
 translation that value no longer exists — rebind to Fill_Elapsed_ms").

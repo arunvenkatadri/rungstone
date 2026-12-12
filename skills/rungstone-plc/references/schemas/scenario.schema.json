@@ -1,6 +1,6 @@
 {
-  "title": "Rungstone verification scenarios (input to simulate.py)",
-  "description": "Signal names are SOURCE names (old addresses/tags). simulate.py compare renames them for the target through mapping.csv. Results are always labelled 'simulated, not hardware-tested'.",
+  "title": "Rungstone verification scenarios (input to Rungstone's simulator)",
+  "description": "Signal names are SOURCE names (old addresses/tags). Rungstone's simulator renames them for the target through mapping.csv. Results are always labelled 'simulated, not hardware-tested'.",
   "type": "object",
   "required": [
     "scenarios"

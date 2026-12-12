@@ -30,7 +30,7 @@ that condition into a stop, what to check first, and what was not checked.
   only seconds. Widen the lookback when nothing discrete changed before the trip.
 - **Baseline**: the period before the lookback (default 30 min) defines "normal" for
   each analog. If the process was not steady then (startup, grade change), choose
-  another baseline with `--baseline` or say the baseline is unreliable.
+  another baseline or say the baseline is unreliable.
 - **Sample rate matters**: with 1-2 s historian samples you cannot order events that
   happen within one scan. Everything in `simultaneous_with_trip` is unordered. Event
   logs and SOE (sequence of events) records with ms timestamps order better than
@@ -69,7 +69,7 @@ be 0), and recursively what writes those conditions. Then:
    user) and check them against the data: PSL lost at 02:29:38, trip latched at
    02:29:44 = consistent with a 5 s debounce.
 4. If the logic needs a signal that is not in the historian (internal bits, timer
-   accumulators), say that the link is inferred from the logic, not observed.
+   accumulators), say that the relationship is inferred from the logic, not observed.
 5. Confirm the project version matches what was running (export date vs event
    date, online edits). If unknown, say so.
 
@@ -109,7 +109,7 @@ Every cause statement carries exactly one label:
 |---|---|
 | **confirmed** | The plant/engineer confirmed it in this conversation, or the system's own first-out/trip record names it unambiguously (and you say which record). |
 | **evidence-supported** | The data shows the condition occurred before the stop and the logic shows it causes the stop. Most good answers end here. |
-| **inferred** | Plausible from the logic or from typical behavior, but a link in the chain is not in the data (e.g. internal bit not historized, sample rate too coarse). |
+| **inferred** | Plausible from the logic or from typical behavior, but a step in the chain is not in the data (e.g. internal bit not historized, sample rate too coarse). |
 | **unknown** | Not enough data. Say what data would settle it. |
 
 ## 7. Traps
