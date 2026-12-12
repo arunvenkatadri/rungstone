@@ -5,7 +5,7 @@ Modbus server (a translation compiled, ran, and its coils and holding registers 
 listed in section 5). Newer runtime versions may differ.
 
 Read when translating to OpenPLC or Beremiz. Both compile IEC 61131-3 with MatIEC. OpenPLC Runtime
-takes one `.st` file uploaded on its Programs page; OpenPLC Editor and Beremiz keep projects as
+takes one `.st` file added on its Programs page; OpenPLC Editor and Beremiz keep projects as
 PLCopen XML (`plc.xml`).
 
 ## Contents

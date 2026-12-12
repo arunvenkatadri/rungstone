@@ -302,18 +302,10 @@ class DirectoryEditionTests(unittest.TestCase):
             self.assertFalse([k for k in m if re.match(r"(?:icon|logo|image)", k)], p)
         self.assertTrue(BUILD.problems(dict(self.files, **{"x/icon.png": b"\x89PNG\r\n\x1a\n"})))
 
-    # What the portal's text check refuses ("Commands or web addresses in the plugin's text"). It matches
-    # words, not meaning, so harmless text trips it too.
-    COMMAND_WORDS = [
-        ("install step", r"(?i)install"), ("package manager", r"(?i)\b(?:npm|npx|pip\d*|pipx|uvx|brew|yarn|pnpm)\b"),
-        ("download command", r"(?i)\b(?:curl|wget)\b|download"), ("variable", r"\$\{?[A-Za-z_][A-Za-z0-9_]*"),
-        ("settings or credential file", r"(?i)\.mcp\.json|settings\.json|\.env\b|\.netrc"),
-        ("web address", r"(?i)https?:|\bwww\.|\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b"),
-        ("hook name", r"\b(?:SessionStart|SessionEnd|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|PreCompact)\b"),
-        ("agent file", r"(?i)\b(?:CLAUDE|AGENTS|GEMINI)\.md\b"), ("CLI option", r"--allowed|--dangerously"),
-        ("HTML character code", r"&#\w*;?|&[a-z]+;"), ("address-like code", r"\bwindow\.\w"),
-        ("plugin setting", r"user_config"), ("local server", r"\bMCP\b"),
-    ]
+    # What the portal's text check refuses ("Commands or web addresses in the plugin's text", "Files with commands
+    # or web addresses"). The rules live in tools/build_directory.py (TEXT_RULES) so the build and
+    # tools/check_directory_text.py apply the same ones.
+    COMMAND_WORDS = BUILD.TEXT_RULES
 
     def test_listing_description_matches_these_skills(self):
         """plugin.json's description is the listing's short text: it may not promise verification or simulation
@@ -334,23 +326,22 @@ class DirectoryEditionTests(unittest.TestCase):
     def test_no_commands_or_addresses(self):
         """Only README.md may hold the repository link, plugin.json may hold its homepage/repository links, and
         LICENSE is exempt. Nothing else names README, so the README exception holds."""
-        found = []
-        for p, data in self.files.items():
-            if p == "LICENSE":
-                continue
-            text = data.decode("utf-8")
-            if p == "README.md":
-                text = text.replace(BUILD.REPO, "")
-            elif p == ".claude-plugin/plugin.json":
-                m = json.loads(text)
-                self.assertEqual(m.get("homepage"), BUILD.REPO)
-                text = json.dumps({k: v for k, v in m.items() if k not in ("homepage", "repository")})
-            elif "README" in text:
-                found.append("%s names README" % p)
-            for n, line in enumerate(text.splitlines(), 1):
-                found += ["%s:%d [%s] %s" % (p, n, name, line.strip()[:100])
-                          for name, rx in self.COMMAND_WORDS if re.search(rx, line)]
+        m = json.loads(self.files[".claude-plugin/plugin.json"])
+        self.assertEqual(m.get("homepage"), BUILD.REPO)
+        found = ["%s names README" % p for p, data in self.files.items()
+                 if p not in ("README.md", "LICENSE") and "README" in data.decode("utf-8")]
+        found += ["%s:%d [%s] %s" % (p, n, rule, line[:100]) for p, n, rule, line in BUILD.text_findings(self.files)]
         self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_check_script_agrees(self):
+        """tools/check_directory_text.py finds nothing in the edition as built, and the build refuses a flagged line."""
+        spec = importlib.util.spec_from_file_location("check_directory_text",
+                                                      os.path.join(ROOT, "tools", "check_directory_text.py"))
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        self.assertEqual(check.BUILD.text_findings(self.files), [])
+        flagged = dict(self.files, **{"skills/rungstone-plc/references/x.md": b"Run `openplc_check.py` first.\n"})
+        self.assertTrue([b for b in BUILD.problems(flagged) if "script file name" in b])
 
     # The portal's "install" category flagged README.md, PRIVACY.md and all three SKILL.md files although none
     # said "install". These are the distribution and setup words that were removed. The likeliest trigger was
@@ -384,7 +375,11 @@ class DirectoryEditionTests(unittest.TestCase):
     def test_command_words_bite(self):
         for sample in ("pip install x", "npm i", "curl -L x", "$TOKEN", "${HOME}", ".mcp.json", "see https://x.y",
                        "www.example.com", "me@example.com", "SessionStart", "CLAUDE.md", "--allowedTools",
-                       "it&#39;s", "window.top", "${user_config.name}", "download it", "Installed"):
+                       "it&#39;s", "window.top", "${user_config.name}", "download it", "Installed",
+                       # what the portal flagged in the refused 0.1.9 (f85906f)
+                       "uploaded on its Programs page", "`openplc_check.py`", "`com.inductiveautomation.perspective`",
+                       "DRAFT_screen_*.md/html", "`MSG.DN/.ER`", "meta.name", "with `--baseline`", "`broken_link`",
+                       "a link in the chain", "[text](a target)", "[text][ref]", "<https://x.y>", "10.0.0.1"):
             self.assertTrue(any(re.search(rx, sample) for _, rx in self.COMMAND_WORDS), sample)
         for sample in ("the Claude plugin directory", "open source repository", "the plugin's homepage",
                        "skills-only edition", "deploy", "must be enabled"):

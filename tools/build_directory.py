@@ -73,8 +73,8 @@ PATCHES = {
          "3. `python3 <skill>/scripts/st_to_plcopen.py out/<project>_openplc.st -o out/plc.xml` for\n"
          "   OpenPLC Editor / Beremiz.\n",
          "2. Check it line by line against sections 1-7 before you present anything; anything you are\n"
-         "   unsure of becomes a review item. Say it has not been compiled here: the first upload to\n"
-         "   OpenPLC is the compile check.\n"
+         "   unsure of becomes a review item. Say it has not been compiled here: OpenPLC compiles it\n"
+         "   when the engineer first sends it there, and that is the compile check.\n"
          "3. For OpenPLC Editor / Beremiz, the same code wrapped as PLCopen XML (`out/plc.xml`, see\n"
          "   `plcopen-xml.md`) when the engineer asks for it.\n"),
         ("5. Verify with `simulate.py compare` against the `.st` (or the `plc.xml`): results are\n"
@@ -160,6 +160,8 @@ PATCHES = {
         ("rebind. `dependency_map.py --target` flags these.",
          "rebind. Check every HMI reference against the mapping for these."),
         ("This is how `simulate.py` models it.", "Trace it that way."),
+        ("HMI/SCADA connections change — run the dependency map with `--target`.",
+         "HMI/SCADA connections change — check every HMI reference against the target."),
     ],
     "skills/rungstone-plc/references/plcopen-xml.md": [
         ("inside the ST text (`&lt;` etc.).", "inside the ST text as XML character entities (lt, gt, amp)."),
@@ -178,12 +180,19 @@ PATCHES = {
     "skills/rungstone-hmi-scada/references/ignition.md": [
         ("`system.net.*`,", "network calls (the `net` functions of `system`),"),
         ("`alarm_analysis.py` maps the numeric event types.", "Map the numeric event types as listed."),
+        ("or the `com.inductiveautomation.perspective/views/<View>/view.json` files.",
+         "or each view's `view.json` file (in the project's Perspective views folder)."),
+        ("Project library (`script-python/<pkg>/code.py`),",
+         "Project library (the Python code file of each script module in the project's script-python folder),"),
+        ("meta.name, props.text, position,", "meta: {name}, props: {text}, position,"),
     ],
     "skills/rungstone-hmi-scada/references/alarm-management.md": [
         ("## Nuisance categories (as detected by `alarm_analysis.py`)", "## Nuisance categories"),
     ],
     "skills/rungstone-hmi-scada/references/output-formats.md": [
         ("## 2. Retarget (output of retarget.py, explained)", "## 2. Retarget"),
+        ("\"Draft layout descriptions only - not importable.\" + link to DRAFT_screen_*.md/html",
+         "\"Draft layout descriptions only - not importable.\" + the names of the DRAFT_screen_* files (Markdown or HTML)"),
         ("Results are **simulated, not hardware-tested** | <or> Scenario plan only",
          "Results are **traced by reading, not simulated or hardware-tested** | <or> Scenario plan only"),
         ("heading must include \"(simulated, not hardware-tested)\" or",
@@ -207,6 +216,7 @@ PATCHES = {
         ("Run `logic_trace.py --plc <project> --tag <stopped signal>`. It returns every rung",
          "In the PLC project, find every rung"),
         ("any signal `logic_trace.py` marks as `safety`:", "any signal the PLC project marks as safety-rated:"),
+        ("another baseline with `--baseline` or say", "another baseline or say"),
     ],
 }
 
@@ -281,6 +291,11 @@ WORDS = [
     (r"\bdownload\b", "transfer"), (r"\bDownload\b", "Transfer"),
     (r"\bavailable\b", "present"),
     (r"\bhistorian MCP server\b", "historian reader"), (r"\bMCP\b", "local server"),
+    # a script's file name reads as a web address (.py is a country domain), and "link" as a web link
+    (r"\b([A-Za-z_]\w*)\.py\b", r"\1"),
+    (r"\blink (inferred from the logic|is inferred)", r"relationship \1"), (r"\ba link in the chain\b", "a step in the chain"),
+    (r"\bbroken_link\b", "broken_reference"), (r"\blinked\b", "mapped"), (r"\blinks\b", "references"),
+    (r"\blink\b", "reference"),
 ]
 
 
@@ -294,7 +309,10 @@ def clean_json(data):
     """Schemas without their $schema/$id keys: a $word reads as a shell variable, the value as a web address."""
     obj = json.loads(data.decode("utf-8"))
     obj = {k: v for k, v in obj.items() if not k.startswith("$")}
-    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    text = json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+    text = re.sub(r"\bsimulate\.py(?: compare)?", "Rungstone's simulator", text)
+    text = re.sub(r"\b([A-Za-z_]\w*)\.py\b", r"Rungstone's \1 script", text)
+    return text.encode("utf-8")
 
 
 # The listing's short description. main's promises verification and simulation results, which these skills
@@ -312,6 +330,57 @@ def manifest(data):
     obj = json.loads(data.decode("utf-8"))
     obj["description"] = DESCRIPTION
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# What the portal's text check refuses as "Commands or web addresses in the plugin's text" (install steps, download
+# and shell commands, package managers, variables, settings or credential files, web addresses, domains and
+# e-mail addresses) and "Files with commands or web addresses" (download, web address or link; hook names, agent
+# files, command-line options, character codes, address-like code, plugin settings, links that aren't plain
+# [text](target)). It matches words, not meaning, so these rules are deliberately broad: a .py file name reads as
+# a Paraguay domain, window.top as a .top domain. tools/check_directory_text.py prints every finding.
+TEXT_RULES = [
+    ("install step", r"(?i)install"),
+    ("package manager", r"(?i)\b(?:npm|npx|pip\d*|pipx|uvx|brew|yarn|pnpm|apt-get|choco|winget)\b"),
+    ("download or upload", r"(?i)\b(?:curl|wget)\b|download|upload"),
+    ("variable", r"\$\{?[A-Za-z_][A-Za-z0-9_]*"),
+    ("settings or credential file", r"(?i)\.mcp\.json|settings\.json|\.env\b|\.netrc|\.npmrc|\.pypirc"),
+    ("web address", r"(?i)\b[a-z][a-z0-9+.-]*://|\bwww\.|\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b|\blocalhost\b"
+                    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b"),
+    ("domain-like name", r"(?i)\b[\w-]+\.(?:com|org|net|edu|gov|io|ai|app|dev|top|name|zip|mov|info|xyz|site"
+                         r"|online|link|click|biz|me|co|us|uk|py|sh)\b"),
+    ("reverse domain", r"(?i)\b(?:com|org|net|io)\.[a-z]"),
+    ("name and path, read as an address", r"\b[\w*<>-]+\.[A-Za-z][\w-]*/"),
+    ("script file name", r"(?i)\b\w+\.(?:py|sh|bash|ps1|bat|cmd|js|mjs|cjs|ts|rb|pl|exe|ipynb)\b"),
+    ("hook name", r"\b(?:SessionStart|SessionEnd|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|PreCompact)\b"),
+    ("agent file", r"(?i)\b(?:CLAUDE|AGENTS|GEMINI)\.md\b"),
+    ("command-line option", r"(?<![\w-])--[A-Za-z][\w-]*"),
+    ("character code", r"&#\w*;?|&[a-z]+;"),
+    ("address-like code", r"\b(?:window|document|location|navigator)\.\w"),
+    ("plugin setting", r"user_config"),
+    ("local server", r"\bMCP\b"),
+    ("link word", r"(?i)\blink(?:s|ed|ing)?\b|_link\b"),
+    ("link that isn't plain [text](target)", r"\]\[[^\]]*\]|^\s*\[[^\]]+\]:\s|<[a-z]+:|<a\s|\]\([^)]*[\s<>][^)]*\)"),
+]
+
+
+def text_findings(files):
+    """[(path, line number, rule, line)] for every line of shipped text a TEXT_RULES pattern matches. Exempt: LICENSE,
+    the README's repository link, and plugin.json's homepage/repository fields (the portal allows those)."""
+    found = []
+    for p, data in sorted(files.items()):
+        if p == "LICENSE" or is_image(p):
+            continue
+        text = data.decode("utf-8")
+        if p == "README.md":
+            text = text.replace(REPO, "")
+        elif p == ".claude-plugin/plugin.json":
+            m = json.loads(text)
+            text = json.dumps({k: v for k, v in m.items() if k not in ("homepage", "repository")}, indent=2)
+        for n, line in enumerate(text.splitlines(), 1):
+            for name, rx in TEXT_RULES:
+                if re.search(rx, line):
+                    found.append((p, n, name, line.strip()))
+    return found
 
 
 def contents():
@@ -360,6 +429,7 @@ def problems(files):
     for p in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
         if p in files and re.search(rb'"(?:icon|logo|image)\w*"\s*:', files[p]):
             bad.append("%s: names an image" % p)
+    bad += ["%s:%d: %s: %s" % (p, n, rule, line[:100]) for p, n, rule, line in text_findings(files)]
     total = text_total(files)
     if total > TARGET_TEXT_TOTAL:
         bad.append("non-image files total %d bytes > %d" % (total, TARGET_TEXT_TOTAL))
