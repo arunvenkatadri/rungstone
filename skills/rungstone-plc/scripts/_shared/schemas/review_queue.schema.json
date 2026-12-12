@@ -11,7 +11,7 @@
         "rungstone/review_queue@2",
         "rungstone/review_queue@1"
       ],
-      "description": "@1 files are migrated to @2 when loaded (state.migrate_queue): items gain artifacts and, if decided, hashes_seen, both empty."
+      "description": "@1 files are migrated to @2 when loaded (state.migrate_queue): each item is bound to the project's recorded sources and outputs at their recorded sha256, and an item decided under @1 gets hashes_seen [] and legacy_decision true, so it shows as stale until it is decided again."
     },
     "items": {
       "type": "array",
@@ -142,7 +142,23 @@
           "instruction": {
             "type": "string",
             "description": "the engineer's message, verbatim (assistant_on_instruction)"
+          },
+          "legacy_decision": {
+            "type": "boolean",
+            "description": "decided before decisions were bound to file hashes (@1); stale until decided again"
           }
+        }
+      }
+    },
+    "log_head": {
+      "type": "object",
+      "description": "sha256 of decisions.log's last line at the latest decision; log-verify reports a log cut back past it",
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
         }
       }
     }

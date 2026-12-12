@@ -218,8 +218,10 @@ def main(argv=None):
     devices = dict(d.split("=", 1) for d in args.device if "=" in d)
     rb = Rebinder(mapping, args.target, devices)
     written = []
+    read = []
     out_abs = os.path.abspath(args.out)
     for src, rel in gather(args.hmi):
+        read.append(src)
         dst = os.path.join(args.out, rel)
         if os.path.abspath(dst) == os.path.abspath(src) or os.path.abspath(src).startswith(out_abs + os.sep):
             sys.exit("refusing to overwrite an original: %s" % src)
@@ -236,12 +238,18 @@ def main(argv=None):
         d = hc.find_state_dir(args.state)
         if d:
             from _shared import state
+            # the rewritten files are what the engineer reviews: record them and bind every item to them
+            # and to the HMI files they came from, so a later edit to either makes the decision stale
+            for w in written:
+                state.add_output(d, w, "hmi-retarget")
+                state.log(d, "output.added", "%s (hmi-retarget)" % w)
             existing = set((i.get("location"), i.get("issue")) for i in state.queue(d)["items"])
             for r in rb.reviews:
                 issue = "HMI rebind %s -> %s: %s" % (r["old"], r["new"], r["issue"])
                 if (r["location"], issue) in existing:
                     continue
-                item = state.queue_add(d, r["risk"], r["location"], issue, r["fix"], workflow="hmi-retarget")
+                item = state.queue_add(d, r["risk"], r["location"], issue, r["fix"], workflow="hmi-retarget",
+                                       artifacts=written + read)
                 review_ids.append(item["id"])
                 for rec in rb.rebinds:
                     if rec["where"] == r["location"] and rec["new"] == r["new"]:

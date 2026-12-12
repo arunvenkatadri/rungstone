@@ -50,6 +50,10 @@ class WorkbenchServerTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def req(self, path, body=None, headers=None):
+        if path == "/api/queue/decide" and isinstance(body, dict) and "seen" not in body:
+            # what the page does: send back the file hashes it showed for each item
+            shown = dict((i["id"], i.get("artifacts_now", {})) for i in json.loads(self.req("/api/state")[1])["queue"])
+            body = dict(body, seen=dict((i, shown.get(i, {})) for i in body.get("ids") or []))
         data = json.dumps(body).encode() if body is not None else None
         r = urllib.request.Request(self.base + path, data=data, headers=dict({"Content-Type": "application/json"}, **(headers or {})),
                                    method="POST" if data is not None else "GET")
@@ -236,6 +240,23 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertIn("decidedBy", server.load_app())
         self.assertEqual(self.req("/api/queue/decide", {"ids": ["R3"], "action": "approve"}, h)[0], 200)
         self.assertFalse(json.loads(self.req("/api/state")[1])["export"]["blocked"])
+
+    def test_decision_refused_when_files_changed_since_the_page_was_drawn(self):
+        f = os.path.join(self.tmp, "FB_Line.scl")
+        with open(f, "w") as fh:
+            fh.write("FUNCTION_BLOCK FB_Line\nEND_FUNCTION_BLOCK\n")
+        state.queue_add(self.d, "high", "rung 9", "scaling", "SCALE_X", artifacts=[f])
+        h = {"X-Rungstone-CSRF": self.srv.csrf}
+        shown = [i for i in json.loads(self.req("/api/state")[1])["queue"] if i["id"] == "R3"][0]["artifacts_now"]
+        with open(f, "a") as fh:
+            fh.write("// regenerated after the page was drawn\n")
+        code, body = self.req("/api/queue/decide", {"ids": ["R3"], "action": "approve", "seen": {"R3": shown}}, h)
+        self.assertEqual(code, 409, body)
+        self.assertEqual(json.loads(body)["changed"][0]["path"], "FB_Line.scl")
+        self.assertEqual(state.queue(self.d)["items"][2]["status"], "open")
+        self.assertEqual(self.req("/api/queue/decide", {"ids": ["R3"], "action": "approve", "seen": None}, h)[0], 400)
+        self.assertEqual(self.req("/api/queue/decide", {"ids": ["R3"], "action": "approve"}, h)[0], 200)
+        self.assertIn("seenFor", server.load_app())
 
     def test_post_without_csrf_rejected(self):
         code, _ = self.req("/api/queue/decide", {"ids": ["R1"], "action": "approve"})

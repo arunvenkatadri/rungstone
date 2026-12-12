@@ -301,11 +301,13 @@ def build_state(d):
     safety = []
     for name, data in files.items():
         _collect_safety(data, safety, name)
-    queue = state.migrate_queue(files.get("review_queue.json") or {}).get("items", [])
+    queue = state.migrate_queue(files.get("review_queue.json") or {}, d).get("items", [])
     for i in queue:
         stale = state.item_stale(d, i)
         if stale:
             i["stale"] = stale
+        # the bytes this page shows for the item; a decision posts them back (see _decide)
+        i["artifacts_now"] = dict((a["path"], state.file_hash(d, a["path"])) for a in i.get("artifacts", []))
     open_high = [i for i in queue if i.get("status") == "open" and i.get("risk") == "high"]
     stale_high = [i for i in queue if i.get("stale") and i.get("risk") == "high"]
     return {
@@ -434,17 +436,17 @@ class Handler(BaseHTTPRequestHandler):
             rel = os.path.relpath(p, project_root(d))
             with self.server.lock:
                 state.add_source(d, p, fmt)
-                state.log(d, "source.added", rel + " (workbench)")
+                state.log(d, "source.added", rel + " (workbench)", actor_kind="human_ui")
                 if body.get("use") is True:
                     state.set_selected(d, [rel])
-                    state.log(d, "source.selected", rel + " (workbench)")
+                    state.log(d, "source.selected", rel + " (workbench)", actor_kind="human_ui")
         else:
             if not isinstance(rel, str) or not rel:
                 return self._json(400, {"error": "path required"})
             with self.server.lock:
                 if not state.remove_source(d, rel):
                     return self._json(404, {"error": "not a recorded source"})
-                state.log(d, "source.removed", rel + " (workbench)")
+                state.log(d, "source.removed", rel + " (workbench)", actor_kind="human_ui")
         return self._json(200, {"sources": (state.load(d, "project.json", {}) or {}).get("sources", [])})
 
     def _decide(self, body):
@@ -454,6 +456,9 @@ class Handler(BaseHTTPRequestHandler):
         fix = (body.get("fix") or "").strip() or None
         if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
             return self._json(400, {"error": "ids must be a non-empty list of strings"})
+        seen = body.get("seen")
+        if not isinstance(seen, dict) or not all(isinstance(seen.get(i), dict) for i in ids):
+            return self._json(400, {"error": "seen must give, for every id, the file hashes the page showed"})
         if action == "approve":
             status = "approved"
         elif action == "reject":
@@ -467,8 +472,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._json(400, {"error": "action must be approve, reject or edit"})
         with self.server.lock:
-            done, missing = state.queue_decide(self.server.state_dir, set(ids), status, note, fix,
-                                               actor_kind="human_ui")
+            try:
+                done, missing = state.queue_decide(self.server.state_dir, set(ids), status, note, fix,
+                                                   actor_kind="human_ui", expected=seen)
+            except state.HashMismatch as e:
+                return self._json(409, {"error": "files changed since this page was drawn; nothing was recorded. "
+                                                 "Look at the new files and decide again.", "changed": e.args[0]})
         return self._json(200, {"updated": done, "not_found": missing,
                                 "export": build_state(self.server.state_dir)["export"]})
 
@@ -488,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 hit[0].pop("platform", None)
             state.save(d, "project.json", proj)
-            state.log(d, "source.platform", "%s -> %s (workbench)" % (rel, plat or "detected"))
+            state.log(d, "source.platform", "%s -> %s (workbench)" % (rel, plat or "detected"), actor_kind="human_ui")
         return self._json(200, {"path": rel, "platform": plat or None})
 
     def _target(self, body):
@@ -500,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             proj = state.load(d, "project.json")
             proj["target"] = t
             state.save(d, "project.json", proj)
-            state.log(d, "project.target", t + " (workbench)")
+            state.log(d, "project.target", t + " (workbench)", actor_kind="human_ui")
         return self._json(200, {"target": t})
 
     def _select(self, body):
@@ -511,7 +520,7 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             if state.set_selected(d, [rel]):
                 return self._json(404, {"error": "not a recorded source"})
-            state.log(d, "source.selected", rel + " (workbench)")
+            state.log(d, "source.selected", rel + " (workbench)", actor_kind="human_ui")
         return self._json(200, {"selected": state.selected_sources(state.load(d, "project.json", {}))})
 
 

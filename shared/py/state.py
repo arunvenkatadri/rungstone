@@ -37,14 +37,18 @@ Who decided (actor_kind on each decision and log line):
   assistant_on_instruction  the assistant applied what the engineer typed in chat; the message is
                             stored verbatim as "instruction" (required)
   cli                       a person ran this command themselves (--actor-kind cli)
+  assistant                 (log lines that are not decisions) the assistant ran a script
 The skills' copy of this script (scripts/_shared/) defaults to assistant_on_instruction, so a
-decision it applies without --instruction is refused; the repository copy defaults to cli.
+decision it applies without --instruction is refused, and it accepts --actor-kind cli only from a
+terminal a person is typing in; the repository copy defaults to cli. The skills never use
+--actor-kind. `state.py log` refuses the actions Rungstone's own commands write (queue.*, export...).
 
 Review items are bound to file hashes: "artifacts" holds the sha256 of each file the item concerns
 when it was added, "hashes_seen" the sha256 of the same files when it was decided. A decision whose
 files have changed since is stale (computed on read, never stored); re-decide it after looking at the
 new files.  decisions.log lines carry prev_hash, the sha256 of the line before: log-verify finds an
-accidental edit or a deleted line. It is a consistency check, not tamper-proofing.
+edit, insertion or deletion before the last line, and the queue's log_head catches a log cut back past
+the latest decision. It is a consistency check, not tamper-proofing.
 """
 
 import argparse
@@ -133,7 +137,7 @@ def _line_hash(line):
 
 
 def _last_line(path):
-    """The last non-empty line of a file, without its newline ('' if none)."""
+    """The last non-empty line of a file, without its line ending ('' if none)."""
     if not os.path.exists(path):
         return ""
     with open(path, "rb") as f:
@@ -145,29 +149,61 @@ def _last_line(path):
             pos -= step
             f.seek(pos)
             buf = f.read(step) + buf
-            if buf.rstrip(b"\n").count(b"\n") >= 1:
+            if buf.rstrip(b"\r\n").count(b"\n") >= 1:
                 break
-    lines = [l for l in buf.decode("utf-8", errors="replace").split("\n") if l.strip()]
+    lines = [l.rstrip("\r") for l in buf.decode("utf-8", errors="replace").split("\n") if l.strip()]
     return lines[-1] if lines else ""
 
 
-def log(d, action, detail="", item="", actor=None, actor_kind="", instruction=""):
-    """Append one line to decisions.log; prev_hash is the sha256 of the line before it."""
-    actor = actor or "engineer"
+def _read_lines(path):
+    """decisions.log split on \\n only, each without a trailing \\r (a CRLF checkout reads the same)."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return [l.rstrip("\r") for l in f.read().split("\n")]
+
+
+LOG_KINDS = ACTOR_KINDS + ("assistant",)
+RESERVED_ACTIONS = ("queue.", "export", "verify", "output.", "source.", "init", "project.", "hmi.retarget")
+
+
+def default_log_kind():
+    """Who writes a log line that is not a decision: the assistant when the skills' copy runs, else a person."""
+    return "assistant" if default_actor_kind() == "assistant_on_instruction" else "cli"
+
+
+def log(d, action, detail="", item="", actor=None, actor_kind=None, instruction=""):
+    """Append one line to decisions.log; prev_hash is the sha256 of the line before it. Every line names
+    who wrote it (actor_kind: human_ui, assistant_on_instruction, cli, or assistant for a line the
+    assistant's run of a script wrote that is not a decision)."""
+    actor_kind = actor_kind or default_log_kind()
+    if actor_kind not in LOG_KINDS:
+        raise ValueError("actor_kind must be one of %s" % (LOG_KINDS,))
+    actor = actor or ("assistant" if actor_kind == "assistant" else "engineer")
     p = _path(d, "decisions.log")
     prev = _last_line(p)
-    if not prev:
-        with open(p, "a", encoding="utf-8") as f:
+    with open(p, "a", encoding="utf-8", newline="") as f:
+        if not prev:
             f.write(LOG_HEADER + "\n")
-        prev = LOG_HEADER
-    line = "\t".join([now(), actor, action, item, detail.replace("\t", " ").replace("\n", " "), actor_kind or "",
-                      escape_field(instruction), _line_hash(prev)])
-    with open(p, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+            prev = LOG_HEADER
+        f.write("\t".join([now(), escape_field(actor), action, escape_field(item), escape_field(detail), actor_kind,
+                           escape_field(instruction), _line_hash(prev)]) + "\n")
+    ensure_gitattributes(d)
+
+
+def ensure_gitattributes(d):
+    """Keep git from rewriting decisions.log line endings, which would change every line's hash."""
+    p = _path(d, ".gitattributes")
+    if not os.path.exists(p):
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write("decisions.log -text\nverify_history.jsonl -text\n")
 
 
 def log_verify(d):
-    """Walk decisions.log: every chained line's prev_hash must be the sha256 of the line before it.
+    """Walk decisions.log: every chained line's prev_hash must be the sha256 of the line before it, which
+    finds a line edited, inserted or deleted anywhere before the last line. Lines cut from the end leave
+    no trace in the chain itself, so the queue keeps the hash of the log's last line at each decision
+    (log_head): cutting the log back past the latest decision is reported too. Lines written after the
+    latest decision can still be cut unnoticed. This is a consistency check, not tamper-proofing:
+    anyone who can write the files can rewrite the whole chain.
     Lines from before the chain existed (5 columns) are counted, not checked; once the chain has
     started, every later line must be chained."""
     p = _path(d, "decisions.log")
@@ -175,9 +211,8 @@ def log_verify(d):
     if not os.path.exists(p):
         res.update(ok=False, error="no decisions.log")
         return res
-    with open(p, encoding="utf-8") as f:
-        lines = [l.rstrip("\n") for l in f]
-    prev, started = None, False
+    lines = _read_lines(p)
+    prev, started, seen = None, False, set()
     for n, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -199,7 +234,14 @@ def log_verify(d):
             return res
         else:
             res["legacy_lines"] += 1
+        seen.add(_line_hash(line))
         prev = line
+    head = (load(d, "review_queue.json", {}) or {}).get("log_head") or {}
+    if head.get("sha256") and head["sha256"] not in seen:
+        res.update(ok=False, first_break={
+            "line": res["lines"] + 1, "expected": head["sha256"],
+            "reason": "the log was truncated or its last lines edited: the line it ended with at the latest "
+                      "decision (%s) is gone" % head.get("at")})
     return res
 
 
@@ -226,7 +268,7 @@ def init(d, name=None):
     if not os.path.exists(_path(d, "mapping.csv")):
         write_mapping(d, [])
     if not os.path.exists(_path(d, "decisions.log")):
-        with open(_path(d, "decisions.log"), "w", encoding="utf-8") as f:
+        with open(_path(d, "decisions.log"), "w", encoding="utf-8", newline="") as f:
             f.write(LOG_HEADER + "\n")
     log(d, "init", "state initialised")
     return proj
@@ -298,22 +340,27 @@ def read_mapping(d):
 
 # ---- review queue ---------------------------------------------------------
 
-def migrate_queue(q):
-    """review_queue@1 -> @2 in memory: items gain artifacts (and decided items hashes_seen), both empty
-    because @1 recorded no hashes, so a decision made before hash binding never shows as stale."""
+def migrate_queue(q, d=None):
+    """review_queue@1 -> @2 in memory. @1 recorded no hashes, so each item is bound to the project's
+    recorded sources and outputs at their recorded sha256 (what the work was done on), and a decision
+    made before hash binding is marked legacy_decision: it shows as stale until it is made again."""
     q = q or {}
     q.setdefault("items", [])
     if q.get("schema") != QUEUE_SCHEMA:
+        rels = default_artifacts(d) if d else []
+        recorded = recorded_hashes(d) if d else {}
         for item in q["items"]:
-            item.setdefault("artifacts", [])
-            if item.get("status", "open") != "open":
-                item.setdefault("hashes_seen", [])
+            if "artifacts" not in item:
+                item["artifacts"] = [{"path": r, "sha256": recorded.get(r, file_hash(d, r))} for r in rels]
+            if item.get("status", "open") != "open" and "hashes_seen" not in item:
+                item["hashes_seen"] = []
+                item["legacy_decision"] = True
         q["schema"] = QUEUE_SCHEMA
     return q
 
 
 def queue(d):
-    return migrate_queue(load(d, "review_queue.json", {"schema": QUEUE_SCHEMA, "items": []}))
+    return migrate_queue(load(d, "review_queue.json", {"schema": QUEUE_SCHEMA, "items": []}), d)
 
 
 def project_root(d):
@@ -328,6 +375,12 @@ def file_hash(d, rel):
     """sha256 of a project-relative file, or None when it is missing."""
     p = os.path.join(project_root(d), rel)
     return sha256(p) if os.path.isfile(p) else None
+
+
+def recorded_hashes(d):
+    """sha256 of every recorded source and output, as project.json recorded them."""
+    proj = load(d, "project.json", {}) or {}
+    return dict((x["path"], x.get("sha256")) for x in proj.get("sources", []) + proj.get("outputs", []))
 
 
 def default_artifacts(d):
@@ -358,17 +411,38 @@ def queue_add(d, risk, location, issue, fix, workflow="translate", source=None, 
     return item
 
 
-def queue_decide(d, ids, status, note=None, fix=None, by=None, actor_kind="cli", instruction=None):
+class HashMismatch(ValueError):
+    """The files changed after the engineer saw them: the decision is not recorded."""
+
+
+def queue_decide(d, ids, status, note=None, fix=None, by=None, actor_kind="cli", instruction=None, expected=None):
     """Record a decision with who made it (actor_kind) and the sha256 of the item's files as they are now
-    (hashes_seen). assistant_on_instruction needs the engineer's message, stored verbatim."""
+    (hashes_seen). assistant_on_instruction needs the engineer's message, stored verbatim.
+    expected: {item id: {path: sha256}} the decider was shown; if any file differs now, nothing is
+    recorded and HashMismatch is raised."""
     if actor_kind not in ACTOR_KINDS:
         raise ValueError("actor_kind must be one of %s" % (ACTOR_KINDS,))
     if actor_kind == "assistant_on_instruction" and not (instruction or "").strip():
         raise ValueError("assistant_on_instruction needs the engineer's message as instruction")
     q = queue(d)
+    if expected is not None:
+        changed = []
+        for item in q["items"]:
+            if item["id"] in ids:
+                shown = expected.get(item["id"]) or {}
+                for a in item.get("artifacts", []):
+                    cur = file_hash(d, a["path"])
+                    if shown.get(a["path"]) != cur:
+                        changed.append({"id": item["id"], "path": a["path"], "shown": shown.get(a["path"]),
+                                        "now": cur})
+        if changed:
+            raise HashMismatch(changed)
     done = []
     for item in q["items"]:
         if item["id"] in ids:
+            if not item.get("artifacts"):
+                item["artifacts"] = hash_artifacts(d, default_artifacts(d))
+            item.pop("legacy_decision", None)
             item["status"] = status
             item["decided_at"] = now()
             item["decided_by"] = by or "engineer"
@@ -386,21 +460,30 @@ def queue_decide(d, ids, status, note=None, fix=None, by=None, actor_kind="cli",
             done.append(item["id"])
             log(d, "queue." + status, note or fix or "", item["id"], actor=by, actor_kind=actor_kind,
                 instruction=instruction or "")
+    if done:
+        q["log_head"] = {"sha256": _line_hash(_last_line(_path(d, "decisions.log"))), "at": now()}
     save(d, "review_queue.json", q)
     missing = sorted(set(ids) - set(done))
     return done, missing
 
 
 def item_stale(d, item):
-    """Files of a decided item whose sha256 now differs from what the decision saw: [{path, seen, now}]."""
+    """Why a decided item no longer covers its files: [{path, seen, now, reason}]. A file the decision did
+    not see counts as changed, and so does every decision made before decisions were bound to hashes."""
     if item.get("status", "open") == "open":
         return []
+    if item.get("legacy_decision"):
+        return [{"path": None, "seen": None, "now": None,
+                 "reason": "decided before decisions were bound to file hashes; decide it again"}]
     seen = dict((a["path"], a.get("sha256")) for a in item.get("hashes_seen", []))
     out = []
     for a in item.get("artifacts", []):
         cur = file_hash(d, a["path"])
-        if a["path"] in seen and cur != seen[a["path"]]:
-            out.append({"path": a["path"], "seen": seen[a["path"]], "now": cur})
+        if a["path"] not in seen:
+            out.append({"path": a["path"], "seen": None, "now": cur, "reason": "not seen by the decision"})
+        elif cur != seen[a["path"]]:
+            out.append({"path": a["path"], "seen": seen[a["path"]], "now": cur,
+                        "reason": "missing" if cur is None else "changed after the decision"})
     return out
 
 
@@ -506,7 +589,8 @@ def main(argv=None):
                           "selected": selected_sources(load(d, "project.json", {})),
                           "mapping_rows": len(read_mapping(d)),
                           "tagmap_entries": len(load(d, "tagmap.json", {}).get("tags", {})),
-                          "queue": counts, "export_blocked": bool(open_items(d, "high"))}, indent=2))
+                          "queue": counts, "stale_high": [i["id"] for i in stale_items(d, "high")],
+                          "export_blocked": bool(open_items(d, "high") or stale_items(d, "high"))}, indent=2))
         return 0
     if args.cmd == "gate-export":
         hi = open_items(d, "high")
@@ -526,6 +610,10 @@ def main(argv=None):
         print(json.dumps(res, indent=2))
         return 0 if res["ok"] else 1
     if args.cmd == "log":
+        if args.action.startswith(RESERVED_ACTIONS):
+            print(json.dumps({"error": "%r is written by Rungstone's own commands, not by state.py log (decisions go "
+                                       "through state.py queue)" % args.action}))
+            return 1
         log(d, args.action, args.detail)
         return 0
     if args.cmd == "output":
@@ -573,6 +661,11 @@ def main(argv=None):
         elif args.qcmd == "stale":
             print(json.dumps(stale_items(d), indent=2, ensure_ascii=False))
         elif args.qcmd in ("approve", "reject", "edit"):
+            if args.actor_kind == "cli" and default_actor_kind() == "assistant_on_instruction" and \
+                    not sys.stdin.isatty():
+                print(json.dumps({"error": "--actor-kind cli means a person typed this command in a terminal; "
+                                           "none is attached. The assistant applies decisions with --instruction."}))
+                return 1
             if args.actor_kind == "assistant_on_instruction" and not (args.instruction or "").strip():
                 print(json.dumps({"error": "a decision applied for the engineer needs their message: add "
                                            "--instruction \"<what they typed, verbatim>\". A person running this "
