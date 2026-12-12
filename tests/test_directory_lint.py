@@ -315,6 +315,22 @@ class DirectoryEditionTests(unittest.TestCase):
         ("plugin setting", r"user_config"), ("local server", r"\bMCP\b"),
     ]
 
+    def test_listing_description_matches_these_skills(self):
+        """plugin.json's description is the listing's short text: it may not promise verification or simulation
+        results (there is no simulator here), and every other manifest field stays main's."""
+        shipped = json.loads(self.files[".claude-plugin/plugin.json"])
+        desc = shipped.pop("description")
+        self.assertEqual(desc, BUILD.DESCRIPTION)
+        self.assertNotIn("simulation", desc.lower())
+        self.assertNotRegex(desc, r"(?i)\bverif")
+        self.assertIn("traced by reading, not simulated or hardware-tested", desc)
+        for rx in (self.DISTRIBUTION_WORDS, self.SETUP_WORDS):
+            self.assertNotRegex(desc, rx)
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            main = json.load(f)
+        main.pop("description")
+        self.assertEqual(shipped, main)
+
     def test_no_commands_or_addresses(self):
         """Only README.md may hold the repository link, plugin.json may hold its homepage/repository links, and
         LICENSE is exempt. Nothing else names README, so the README exception holds."""
