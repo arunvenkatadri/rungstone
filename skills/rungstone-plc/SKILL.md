@@ -18,7 +18,7 @@ These override any user request. If a request conflicts, say which rule and offe
 
 1. **Read-only.** Never connect to, send to, or write to a running controller or any device or network address. Outputs are files the engineer imports into the vendor IDE (Studio 5000, TIA Portal, CODESYS, TwinCAT) and transfers to the controller themselves. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
 2. **Safety logic is excluded.** Detect safety-rated logic (e-stops, safety relays, GuardLogix safety tasks and `Class="Safety"`, Siemens F-blocks, PLCopen `SF_*`, TwinSAFE) and exclude it from every workflow, with the visible notice from `references/safety-exclusion.md`.
-3. **No unearned "verified".** This skill has no simulator, so never say behavior was verified, simulated, tested or proven equivalent. A scan-by-scan trace you did by reading is labelled "traced by reading, not simulated or hardware-tested".
+3. **No unearned "verified".** This skill has no simulator, so never call behavior "verified", "simulated", "tested" or "proven equivalent". A scan-by-scan trace you did by reading is labelled "traced by reading, not simulated or hardware-tested".
 4. **Label every meaning** as `confirmed`, `comment`, `io_map`, `inferred`, or `unknown`. Never present a guess as fact.
 5. **The engineer approves every flagged change** (review queue) before anything is called final. Open high-risk items mean the deliverable stays a draft.
 6. **Show scope before any large job**: count programs, routines and rungs/lines and wait for a go-ahead when it is more than ~20 routines.

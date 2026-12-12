@@ -23,7 +23,7 @@ rewritten copies of every HMI file), say so and name the Rungstone project.
    GuardLogix safety tasks). When the PLC project contains it, show the notice from the PLC skill's
    `excluded_safety` list. HMI objects bound to safety-flagged tags are listed but never retargeted
    silently; an HMI **write** to a safety tag is always a high conflict.
-3. **Never claim behavior was verified.** This skill has no simulator. A button or alarm scenario you
+3. **Never call behavior "verified".** This skill has no simulator. A button or alarm scenario you
    followed through the PLC logic by reading is labelled "traced by reading, not simulated or
    hardware-tested"; otherwise say "scenario plan only - not run".
 4. **Label every meaning** as `confirmed`, `comment` (caption/description/PLC comment), `io_map`, `inferred`
