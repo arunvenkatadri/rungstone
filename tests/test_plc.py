@@ -174,6 +174,7 @@ class EstimateStateExportTests(unittest.TestCase):
             run(st, "queue", "add", "--risk", "high", "--location", "rung 1", "--issue", "scaling", "--fix", "confirm", cwd=d)
             f = os.path.join(d, "out.scl")
             open(f, "w").write("// draft\n")
+            run(st, "output", f, cwd=d)
             code, out, _ = run(ex, f, cwd=d)
             self.assertEqual(code, 2)
             self.assertTrue(json.loads(out)["blocked"])

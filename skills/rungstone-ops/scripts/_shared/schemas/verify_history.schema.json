@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verification history (.rungstone/verify_history.jsonl), one run set per line, oldest first",
+  "type": "object",
+  "required": [
+    "schema",
+    "label",
+    "runs",
+    "source_sha256",
+    "target_sha256",
+    "scenarios_sha256",
+    "mapping_sha256",
+    "engine",
+    "engine_version",
+    "run_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "rungstone/verify_history@1"
+    },
+    "label": {
+      "const": "simulated, not hardware-tested"
+    },
+    "approximations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "verdict"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "match",
+              "differs",
+              "not run"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "first_divergence": {
+            "type": "object"
+          },
+          "differing_scans": {
+            "type": "integer"
+          },
+          "label": {
+            "const": "simulated, not hardware-tested"
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "mapping": {
+      "type": "string"
+    },
+    "tolerance": {
+      "type": "number"
+    },
+    "source_path": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "simulated source, relative to the project folder (absolute when no state folder was given)"
+    },
+    "target_path": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "simulated target, as source_path"
+    },
+    "source_sha256": {
+      "type": "string",
+      "description": "sha256 of the source bytes that were simulated"
+    },
+    "target_sha256": {
+      "type": "string",
+      "description": "sha256 of the target bytes that were simulated"
+    },
+    "scenarios_sha256": {
+      "type": "string",
+      "description": "sha256 of the scenario file"
+    },
+    "mapping_sha256": {
+      "type": "string",
+      "description": "sha256 of the mapping file"
+    },
+    "engine": {
+      "const": "rungstone-sim"
+    },
+    "engine_version": {
+      "type": "string",
+      "description": "the simulator that ran: the sha256 prefix of simulate.py"
+    },
+    "run_at": {
+      "type": "string",
+      "description": "when the run set ran (ISO 8601)"
+    },
+    "summary": {
+      "type": "object"
+    }
+  }
+}

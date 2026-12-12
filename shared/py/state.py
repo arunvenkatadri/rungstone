@@ -261,7 +261,7 @@ def init(d, name=None):
     save(d, "project.json", proj)
     for fname, default in (("tagmap.json", {"schema": "rungstone/tagmap@1", "tags": {}}),
                            ("review_queue.json", {"schema": QUEUE_SCHEMA, "items": []}),
-                           ("verify_results.json", {"schema": "rungstone/verify_results@1", "label": LABEL, "runs": []}),
+                           ("verify_results.json", {"schema": "rungstone/verify_results@2", "label": LABEL, "runs": []}),
                            ("dependencies.json", {"schema": "rungstone/dependencies@1"})):
         if load(d, fname) is None:
             save(d, fname, default)
@@ -496,6 +496,36 @@ def stale_items(d, risk=None):
             if st:
                 out.append(dict(i, stale=st))
     return out
+
+
+# ---- verify results -------------------------------------------------------
+
+VERIFY_SCHEMA = "rungstone/verify_results@2"
+HISTORY_SCHEMA = "rungstone/verify_history@1"
+RUN_HASHES = ("source_sha256", "target_sha256", "scenarios_sha256", "mapping_sha256")
+
+
+def migrate_verify(vr):
+    """verify_results@1 -> @2 in memory: @1 recorded no file hashes, so they are None and export says the
+    files were not simulated against these exact bytes."""
+    vr = vr or {}
+    if vr and vr.get("schema") != VERIFY_SCHEMA:
+        for k in RUN_HASHES + ("engine", "engine_version", "run_at"):
+            vr.setdefault(k, None)
+        vr["schema"] = VERIFY_SCHEMA
+    return vr
+
+
+def verify_results(d):
+    """The latest compare run set ({} when none was recorded)."""
+    return migrate_verify(load(d, "verify_results.json", {}) or {})
+
+
+def record_verify(d, res):
+    """Save a compare run set: verify_results.json keeps the latest, verify_history.jsonl gets every one."""
+    save(d, "verify_results.json", res)
+    with open(_path(d, "verify_history.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(dict(res, schema=HISTORY_SCHEMA), ensure_ascii=False, sort_keys=True) + "\n")
 
 
 def open_items(d, risk=None):

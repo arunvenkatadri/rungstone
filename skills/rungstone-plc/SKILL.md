@@ -140,7 +140,7 @@ The workbench is **beta**: say so when you open it, and treat chat as the reliab
 - Chat approvals work everywhere: "approve 1, 3; reject 2: keep INT" → apply them with that message as `--instruction`, regenerate, record the regenerated files again with `state.py output`, and show the updated queue.
 - Decisions are bound to the bytes the engineer saw. After any regeneration or edit, run `state.py queue stale`: a stale high-risk decision blocks export until the engineer has looked at the new file and decided again. Show them what changed; don't re-approve for them.
 - Workbench: in Claude Code, `python3 ${CLAUDE_SKILL_DIR}/scripts/_shared/workbench/server.py --state-dir .rungstone` starts a localhost-only UI (review queue with Approve/Edit/Reject, mapping, verify results, conflicts). Elsewhere, `static.py --state-dir .rungstone -o workbench.html` makes one self-contained page; approvals then come back through chat.
-- Export: `_shared/export.py <files>` copies deliverables to `export/<timestamp>/` with a MANIFEST. It refuses while any high-risk item is open or its decision is stale — tell the user which ones.
+- Export: `_shared/export.py <files>` copies deliverables to `export/<timestamp>/` with a MANIFEST. It refuses while any high-risk item is open or its decision is stale, and refuses files that are not recorded outputs or whose bytes (or the sources' bytes) changed since they were recorded — tell the user which ones and why. `simulate.py compare --state-dir .rungstone` binds each run to the sha256 of its inputs (`verify_history.jsonl` keeps every run); MANIFEST says when the exported files were not the ones simulated.
 
 ## When the input is small or pasted
 
