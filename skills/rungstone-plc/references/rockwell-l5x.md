@@ -141,7 +141,7 @@ ignore them.
 
 | File | Type | Example | Notes |
 |---|---|---|---|
-| O0 | Output image | `O:2/15`, `O:4.0` | `O:slot.word/bit`; word 0 may be omitted for bits (`O:2/15` = `O:2.0/15`). |
+| O0 | Output image | `O:2/15`, `O:4.0` | `O:<slot>.<word>/<bit>`; word 0 may be omitted for bits (`O:2/15` = `O:2.0/15`). |
 | I1 | Input image | `I:1/14`, `I:3.0` | Analog channels are words: `I:3.0` = slot 3 channel 0 on a 1746-NI4. |
 | S2 | Status | `S:1/15` first-scan bit, `S:4` free-running clock, `S:5/0` overflow trap, `S:13/S:14` math register | No direct equivalents in IEC; translate intent. |
 | B3 | Bit | `B3:0/5`, `B3/21` (= `B3:1/5`) | Word/bit or flat bit numbering. |
