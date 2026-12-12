@@ -57,7 +57,7 @@ These rules hold in every skill, command and script:
 2. **Safety logic is excluded.** Safety-rated logic is detected and excluded from every workflow,
    with a visible notice. That covers e-stops, safety relays, GuardLogix safety tasks and `Class="Safety"`,
    Siemens F-blocks, PLCopen `SF_*` blocks and TwinSAFE. Standard logic that reads a safety status is kept and flagged.
-3. **No unearned "verified".** Behavior is never called verified unless a simulation actually ran.
+3. **No unearned "verified".** Behavior is never called "verified" unless a simulation actually ran.
    Every result is labelled **"simulated, not hardware-tested."**
 4. **Every meaning is labelled** `confirmed`, `comment`, `io_map`, `inferred` or `unknown`. A guess
    is never presented as fact.
@@ -69,7 +69,7 @@ These rules hold in every skill, command and script:
 
 ## Intended use and responsibility
 
-Rungstone is an engineering aid for **qualified controls engineers**. It is not a certified tool and does
+Rungstone is an engineering aid for **qualified controls engineers**. It carries no safety or quality certification and does
 not replace engineering judgement, testing or commissioning. **Not for use on a production system without review and testing by a qualified engineer.**
 
 - **Everything it produces is a draft.** Translated code, rebinds, alarm rationalizations and troubleshooting
@@ -125,7 +125,7 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 **Claude Code** comes in three editions.
 
 - **Skills-only edition** (the Claude plugin directory listing, branch `directory`). Until the publisher
-  account is a verified organization, the directory accepts only Markdown, text, JSON and images, so this
+  account is a "Verified" organization, the directory accepts only Markdown, text, JSON and images, so this
   edition holds the three skills, their reference docs, this README, the license and the privacy note.
   There are no scripts, commands or workbench: Claude does the analysis by reading the files you give it and
   following the reference docs, and labels anything it traces "traced by reading, not simulated or
@@ -253,7 +253,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   Results are **simulated, not hardware-tested**.
 - SimaticML LAD/FBD and L5X FBD networks are summarized, so topology may be approximate.
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
-- Safety-rated logic is never analysed or translated. It must be engineered and validated by a qualified safety engineer.
+- Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
 
 On a public benchmark of 20 Claude-written PLC programs, the simulator matched the STruC++ compiler on all 826 test runs: see the [benchmark report](docs/benchmarks/nobili-claude-plc-benchmark-2026-12.md).
 

@@ -23,7 +23,7 @@ PLCopen XML (`plc.xml`).
 ## 1. What it is suited to
 
 Machines, test rigs, training and smaller process jobs. It is not a safety platform: safety logic
-stays excluded and must run on certified safety hardware. It has no motion control: axes go to a
+stays excluded and must run on safety-rated hardware. It has no motion control: axes go to a
 drive or motion controller. Say both whenever the source has them.
 
 ## 2. File layout

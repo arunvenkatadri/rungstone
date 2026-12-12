@@ -196,7 +196,7 @@ function renderChrome(){
     b+='<div class="banner safety"><b>Safety logic excluded.</b> '+items.length+' safety-rated item'+(items.length===1?" was":"s were")+
       ' detected and excluded from every workflow (not analysed, translated, simulated or mapped): '+
       items.slice(0,8).map(function(e){return '<code>'+esc(e.name)+'</code>'+(e.confidence?' <span class="muted">('+esc(e.confidence)+')</span>':'');}).join(", ")+
-      (items.length>8?" and "+(items.length-8)+" more":"")+'. Safety functions must be engineered and validated by a qualified safety engineer in the vendor safety tooling.</div>';
+      (items.length>8?" and "+(items.length-8)+" more":"")+'. Safety functions must be engineered and tested by a qualified safety engineer in the vendor safety tooling.</div>';
   }
   el("banners").innerHTML=b;
 }

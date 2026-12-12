@@ -95,7 +95,7 @@ PLC status, or any signal `logic_trace.py` marks as `safety`:
 - State plainly: **"A safety function tripped (signal X at time T)."**
 - Do not analyse, trace or explain the safety logic, and do not speculate about
   why the safety function acted or whether it should have. That belongs to the
-  safety system owner with the safety documentation and validated tools.
+  safety system owner with the safety documentation and safety-rated tooling.
 - You may still report standard-logic facts around it (what the standard program
   did after the safety status dropped) and point to the safety system's own
   diagnostics and event log.
