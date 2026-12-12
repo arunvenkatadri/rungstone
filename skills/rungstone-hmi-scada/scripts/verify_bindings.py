@@ -29,6 +29,8 @@ Usage:
 """
 
 import argparse
+import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -46,6 +48,35 @@ COUNTER_M = {"acc", "pre", "dn", "cu", "cd", "ov", "un"}
 CONTROL_M = {"pos", "len", "dn", "en", "er", "ul", "em", "eu", "in", "fd"}
 IEC_TIMER_M = {"et", "pt", "q", "in"}
 IEC_COUNTER_M = {"cv", "pv", "q", "qu", "qd", "cu", "cd", "r", "ld"}
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+ENGINE = "rungstone-hmi-bindings"
+ENGINE_VERSION = "verify_bindings.py sha256 " + file_sha256(os.path.abspath(__file__))[:16]
+
+
+def hmi_files(paths):
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            for dp, _, fns in os.walk(p):
+                out += [os.path.join(dp, fn) for fn in sorted(fns) if not fn.startswith(".")]
+        elif os.path.isfile(p):
+            out.append(p)
+    return out
+
+
+def input_hashes(hmi, program):
+    """sha256 of the raw bytes of every input, taken before anything is parsed."""
+    return {"targets": [(f, file_sha256(f)) for f in hmi_files(hmi)],
+            "program": (program, file_sha256(program)) if program and os.path.isfile(program) else None}
 
 
 def hmi_bindings(inv):
@@ -370,6 +401,7 @@ def main(argv=None):
     ap.add_argument("-o", "--output")
     ap.add_argument("--md")
     args = ap.parse_args(argv)
+    hashes = input_hashes(args.hmi, args.program or (args.plc[0] if args.plc else None)) if args.simulate else None
     inv = parse_hmi.parse_paths(args.hmi)
     model = PlcModel(args.plc, args.tagmap) if (args.plc or args.tagmap) else None
     res = verify(inv, model, args.target)
@@ -390,9 +422,28 @@ def main(argv=None):
         if d:
             from _shared import state
             vr = state.load(d, "verify_results.json", {"label": LABEL, "runs": []})
-            vr.setdefault("runs", []).append({"source": "rungstone-hmi-scada/verify_bindings", "at": state.now(),
-                                              "label": LABEL, "results": res["simulation"]})
+            if input_hashes(args.hmi, prog) != hashes:
+                sys.exit("verify_bindings.py: an input changed while the run was in progress; nothing was recorded.")
+
+            def rel(p):
+                return state.rel_to_project(d, p)
+            runset = {"tool": "rungstone/verify_bindings", "label": LABEL, "engine": ENGINE,
+                      "engine_version": ENGINE_VERSION,
+                      "run_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                      "source_path": rel(hashes["program"][0]) if hashes["program"] else None,
+                      "source_sha256": hashes["program"][1] if hashes["program"] else None,
+                      "targets": [{"path": rel(f), "sha256": h} for f, h in hashes["targets"]],
+                      "target_path": None, "target_sha256": None, "scenarios_sha256": None, "mapping_sha256": None,
+                      "runs": [dict(((k, v) for k, v in r.items() if v is not None), id="H%d" % (n + 1),
+                                    name=r.get("scenario")) for n, r in enumerate(res["simulation"])]}
+            vr = state.load(d, "verify_results.json", {"label": LABEL, "runs": []})
+            vr.setdefault("runs", []).append({"source": "rungstone-hmi-scada/verify_bindings", "at": runset["run_at"],
+                                              "label": LABEL, "results": res["simulation"],
+                                              "targets": runset["targets"], "source_sha256": runset["source_sha256"]})
             state.save(d, "verify_results.json", vr)
+            state.append_history(d, runset)
+            state.log(d, "verify", "HMI bindings, %d scenario(s): %s" % (
+                len(res["simulation"]), ", ".join("%s sha256 %s" % (t["path"], t["sha256"]) for t in runset["targets"])))
     s = json.dumps(res, indent=2, ensure_ascii=False)
     if args.output:
         open(args.output, "w", encoding="utf-8").write(s)

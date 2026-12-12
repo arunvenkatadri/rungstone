@@ -62,7 +62,9 @@ These rules hold in every skill, command and script:
 4. **Every meaning is labelled** `confirmed`, `comment`, `io_map`, `inferred` or `unknown`. A guess
    is never presented as fact.
 5. **The engineer approves** every flagged change (review queue: approve / edit / reject) before export.
-   Export is blocked while any high-risk item is open.
+   Export is blocked while any high-risk item is open, and refused when the files differ from the ones that
+   were reviewed: each decision keeps the sha256 of its files and records who made it (a workbench click, the
+   assistant on the engineer's quoted instruction, or the command line), and `decisions.log` is hash-chained.
 6. **Scope and cost are shown** before any large job.
 7. **Parse only.** Nothing from customer files is ever executed. XML is parsed with defusedxml when
    available, otherwise with a guard that refuses any DTD/entity declaration. **Never open, decrypt or work around source protection or know-how protection, and never explain how to:** report a protected routine or block as "cannot be read" and stop there.
