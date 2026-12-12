@@ -34,11 +34,28 @@ LINT = _load("directory_lint_for_wording", os.path.join(ROOT, "tests", "test_dir
 
 FORBIDDEN = ("verified", "certified", "validated", "guaranteed", "safe to load", "production-ready",
              "compliant", "approved by Rungstone", "approved by Extelligence")
-OPEN_QUOTE = "[\"'“‘]"
-CLOSE_QUOTE = "\\\\?[\"'”’]"
-# A forbidden phrase, unless the phrase alone sits inside quotes ("verified", \"verified\", 'verified').
-WORDING = re.compile(r"(?<!%s)\b(?:%s)\b(?!%s)" % (OPEN_QUOTE, "|".join(re.escape(w).replace(r"\ ", r"\s+")
-                                                                      for w in FORBIDDEN), CLOSE_QUOTE), re.I)
+BARE = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in FORBIDDEN), re.I)
+QUOTES = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "`": "`"}
+CLOSING = re.compile(r"[.,;:!?]?\\?(.)")
+
+
+class _Wording(object):
+    """A forbidden phrase, unless it alone sits inside one matching pair of quotes or backticks
+    ("verified", \"verified\", 'verified', `verified`, "verified."). One quote on one side is not enough."""
+
+    def finditer(self, line):
+        for m in BARE.finditer(line):
+            before = line[m.start() - 1] if m.start() else ""
+            close = CLOSING.match(line, m.end())
+            if before in QUOTES and close and close.group(1) == QUOTES[before]:
+                continue
+            yield m
+
+    def search(self, line):
+        return next(self.finditer(line), None)
+
+
+WORDING = _Wording()
 
 
 def wording_hits(name, text):
@@ -56,11 +73,13 @@ class WordingLintTests(unittest.TestCase):
     def test_rule_bites(self):
         for bad in ("Behavior verified on the simulator.", "A certified tool", "VALIDATED", "guaranteed to work",
                     "safe  to load", "Production-ready code", "IEC compliant", "approved by Rungstone",
-                    "approved by Extelligence", "never verified"):
+                    "approved by Extelligence", "never verified", 'Hardware verified" stamp',
+                    "Simulation verified'", '"verified', "`verified", "'verified\""):
             self.assertTrue(WORDING.search(bad), bad)
         for ok in ('Never write "verified".', "never say \\\"certified\\\"", "'validated' is banned",
                    "simulated, not hardware-tested", "approved by J. Smith", "signed off by J. Smith",
-                   "verify", "verification", "validation", "unverifiable"):
+                   "verify", "verification", "validation", "unverifiable", "Never write `verified`.",
+                   'never call behavior "verified", "simulated"', 'is not "verified."', "\u201cverified\u201d"):
             self.assertFalse(WORDING.search(ok), ok)
 
     def test_repo_text(self):

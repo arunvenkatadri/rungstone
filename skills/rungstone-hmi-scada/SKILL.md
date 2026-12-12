@@ -54,7 +54,8 @@ Shared with the other Rungstone skills in `.rungstone/` in the project folder (p
 `tagmap.json` holds signal meanings with their basis; `review_queue.json` gets every rebind that needs
 judgement; `verify_results.json` gets simulation runs; `decisions.log` is the audit trail.
 `${CLAUDE_SKILL_DIR}/scripts/_shared/state.py` manages it (`state.py status`, `state.py queue list --open`,
-`state.py queue approve R3`). If `.rungstone/` does not exist and the work produces review items, run
+`state.py queue approve R3 --instruction "<the engineer's chat message, verbatim>"`; never apply a decision
+the engineer did not make). If `.rungstone/` does not exist and the work produces review items, run
 `state.py init` first, then `state.py source FILE ...` for each HMI/SCADA export you read.
 
 If `.rungstone/` exists, save the full answer you showed as `.rungstone/reports/hmi-<subject>.md`

@@ -38,7 +38,7 @@ Why these exist: this skill touches machines that can hurt people and stop produ
 
 ## Review queue
 
-Keep a numbered review queue in the conversation: `R1 high rung 4: <issue>. Proposed fix: <fix>`. The engineer approves, edits or rejects each one in chat ("approve 1, 3; reject 2: keep INT"); apply the decisions, regenerate what they affect and show the revised queue. When the user wants it saved, write it as `review_queue.md` in the output folder.
+Keep a numbered review queue in the conversation: `R1 high rung 4: <issue>. Proposed fix: <fix>`. The engineer approves, edits or rejects each one in chat ("approve 1, 3; reject 2: keep INT"); apply the decisions, regenerate what they affect and show the revised queue. Keep the engineer's message word for word with each decision (quote it in `review_queue.md`), say the decision was applied on that instruction, and never decide an item the engineer did not decide. When a file changes after a decision on it, that decision no longer covers the file: show the change and ask again. When the user wants it saved, write it as `review_queue.md` in the output folder.
 
 ## Start of every job
 
