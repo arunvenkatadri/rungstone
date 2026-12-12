@@ -230,5 +230,135 @@ class VerifyHistoryTests(ExportProject):
         self.assertIn("## Not simulated against these exact files", self.manifest(res))
 
 
+class ReviewFindingTests(ExportProject):
+    """Reproductions of the Milestone 0 review findings for export, each failing before its fix."""
+
+    def other_output(self):
+        f = os.path.join(self.root, "out", "Tags.csv")
+        with open(f, "w") as fh:
+            fh.write("name,type\nLevel,REAL\n")
+        return f
+
+    def test_b2_output_no_decision_saw_is_refused(self):
+        """An item bound to the source only is approved; a later output is edited, recorded, exported."""
+        self.cli(ST, "queue", "add", "--risk", "medium", "--location", "tags", "--issue", "REAL vs INT",
+                 "--fix", "REAL", "--artifact", self.src)
+        self.cli(ST, "queue", "approve", "R2", "--instruction", "approve 2")
+        tags = self.other_output()
+        self.cli(ST, "output", tags)
+        code, res = self.export(self.out, tags, ok=False)
+        self.assertEqual(code, 2)
+        self.assertIn("Tags.csv", res["reason"])
+        self.assertIn("no review decision saw", res["reason"])
+        # deciding again with the file in front of the engineer binds it
+        self.cli(ST, "queue", "approve", "R2", "--instruction", "R2 fine, tags look right")
+        self.cli(ST, "queue", "approve", "R1", "--instruction", "R1 fine too")
+        self.assertEqual(self.export(self.out, tags)[0], 0)
+
+    def test_b3_each_file_checked_against_its_own_latest_run(self):
+        """Two files each simulated in their own run: neither is reported as not simulated."""
+        self.compare()
+        other = self.copy(os.path.join(TANK, "sim", "FB_TwoTank.scl"), os.path.join("out2", "FB_TwoTank_b.scl"))
+        self.append(other, "// second copy, different bytes\n")
+        self.cli(ST, "output", other)
+        self.cli(SIM, "compare", "--source", self.src, "--target", other, "--mapping", self.mapping,
+                 "--scenarios", self.scen, "--tolerance", "1", "--state-dir", self.d)
+        self.cli(ST, "queue", "approve", "R1", "--instruction", "approve R1 with both files")
+        code, res = self.export(self.out, other)
+        self.assertEqual(code, 0, res)
+        self.assertNotIn("Not simulated against these exact files", self.manifest(res))
+
+    def test_b3_warning_names_exactly_the_unsimulated_files(self):
+        self.compare()
+        tags = self.other_output()
+        self.cli(ST, "output", tags)
+        self.cli(ST, "queue", "approve", "R1", "--instruction", "approve R1 with the tag table")
+        code, res = self.export(self.out, tags)
+        self.assertEqual(code, 0, res)
+        section = self.manifest(res).split("## Not simulated against these exact files", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(os.path.join("out", "Tags.csv"), section)
+        self.assertNotIn("FB_TwoTank.scl", section)
+
+    def test_b3_hmi_binding_runs_are_hash_bound(self):
+        hmi = self.copy(os.path.join(ROOT, "fixtures", "hmi", "factorytalk", "Fill_Overview.xml"), "Fill_Overview.xml")
+        plc = self.copy(os.path.join(ROOT, "fixtures", "plc", "timers_hmi", "Fill_Station.L5X"), "Fill_Station.L5X")
+        code, out, err = run(os.path.join(ROOT, "skills", "rungstone-hmi-scada", "scripts", "verify_bindings.py"),
+                             "--hmi", hmi, "--plc", plc, "--simulate", "--state", self.root, cwd=self.root)
+        self.assertEqual(code, 0, out + err)
+        with open(os.path.join(self.d, "verify_history.jsonl"), encoding="utf-8") as f:
+            last = [json.loads(l) for l in f if l.strip()][-1]
+        self.assertEqual(last["engine"], "rungstone-hmi-bindings")
+        self.assertEqual(last["source_sha256"], state.sha256(plc))
+        self.assertEqual(last["targets"], [{"path": "Fill_Overview.xml", "sha256": state.sha256(hmi)}])
+        self.assertEqual(schema_errors(last, load_schema("verify_history.schema.json")), [])
+
+    def test_m5_two_files_with_one_name_refused(self):
+        other = self.copy(os.path.join(TANK, "sim", "FB_TwoTank.scl"), os.path.join("out2", "FB_TwoTank.scl"))
+        with open(other, "a") as f:
+            f.write("// variant\n")
+        self.cli(ST, "output", other)
+        code, res = self.export(self.out, other, ok=False)
+        self.assertEqual(code, 2)
+        self.assertIn("same name", res["reason"])
+
+    def test_m6_exported_bytes_match_checked_bytes(self):
+        import export as exp  # the shared module, patched to change the file between check and copy
+        real = exp.shutil.copy2
+
+        def tampered(src, dst):
+            real(src, dst)
+            with open(dst, "a") as f:
+                f.write("// changed in flight\n")
+        exp.shutil.copy2 = tampered
+        try:
+            cwd = os.getcwd()
+            os.chdir(self.root)
+            try:
+                code = exp.main([self.out])
+            finally:
+                os.chdir(cwd)
+        finally:
+            exp.shutil.copy2 = real
+        self.assertEqual(code, 2)
+        self.assertFalse(os.listdir(os.path.join(self.root, "export")))
+        self.assertIn("export.refused", self.log_text())
+
+    def test_m6_simulate_refuses_inputs_changed_during_run(self):
+        sys.path.insert(0, SCRIPTS)
+        import simulate as sim
+        hashes = [sim.run_set_header]
+        calls = []
+
+        def header(args, root=None):
+            calls.append(1)
+            if len(calls) == 2:
+                with open(self.out, "a") as f:
+                    f.write("// changed while simulating\n")
+            return hashes[0](args, root)
+        sim.run_set_header = header
+        try:
+            with self.assertRaises(SystemExit):
+                sim.main(["compare", "--source", self.src, "--target", self.out, "--mapping", self.mapping,
+                          "--scenarios", self.scen, "--state-dir", self.d, "-o", os.path.join(self.root, "r.json")])
+        finally:
+            sim.run_set_header = hashes[0]
+        self.assertFalse(os.path.exists(os.path.join(self.d, "verify_history.jsonl")))
+
+    def test_m6_skipped_source_check_is_said(self):
+        self.compare()
+        vr = state.load(self.d, "verify_results.json")
+        vr["source_path"] = os.path.join(self.root, "elsewhere", "gone.txt")
+        state.save(self.d, "verify_results.json", vr)
+        os.remove(os.path.join(self.d, "verify_history.jsonl"))
+        code, res = self.export()
+        self.assertEqual(code, 0, res)
+        self.assertTrue([w for w in res["warnings"] if "source check skipped" in w], res["warnings"])
+
+    def test_m3_export_lines_name_rungstone(self):
+        self.export()
+        rows = [l.split("\t") for l in self.log_text().splitlines() if not l.startswith("#")]
+        self.assertTrue(all(r[1] == "rungstone" for r in rows if r[2].startswith("export")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -440,8 +440,11 @@ def queue_decide(d, ids, status, note=None, fix=None, by=None, actor_kind="cli",
     done = []
     for item in q["items"]:
         if item["id"] in ids:
-            if not item.get("artifacts"):
-                item["artifacts"] = hash_artifacts(d, default_artifacts(d))
+            # the decision also covers files recorded since the item was added: the engineer decides with
+            # the current sources and outputs in front of them
+            have = set(a["path"] for a in item.get("artifacts", []))
+            item["artifacts"] = item.get("artifacts", []) + hash_artifacts(
+                d, [r for r in default_artifacts(d) if r not in have])
             item.pop("legacy_decision", None)
             item["status"] = status
             item["decided_at"] = now()
@@ -524,8 +527,32 @@ def verify_results(d):
 def record_verify(d, res):
     """Save a compare run set: verify_results.json keeps the latest, verify_history.jsonl gets every one."""
     save(d, "verify_results.json", res)
-    with open(_path(d, "verify_history.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(dict(res, schema=HISTORY_SCHEMA), ensure_ascii=False, sort_keys=True) + "\n")
+    append_history(d, res)
+
+
+def append_history(d, runset):
+    with open(_path(d, "verify_history.jsonl"), "a", encoding="utf-8", newline="") as f:
+        f.write(json.dumps(dict(runset, schema=HISTORY_SCHEMA), ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def run_targets(runset):
+    """[{path, sha256}] a run set simulated as its target(s)."""
+    if runset.get("targets"):
+        return runset["targets"]
+    if runset.get("target_sha256"):
+        return [{"path": runset.get("target_path"), "sha256": runset["target_sha256"]}]
+    return []
+
+
+def verify_history(d):
+    """Every recorded run set, oldest first. Before verify_history.jsonl existed, the latest set (if it
+    carries hashes) stands in."""
+    p = _path(d, "verify_history.jsonl")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    vr = verify_results(d)
+    return [vr] if run_targets(vr) else []
 
 
 def open_items(d, risk=None):

@@ -119,8 +119,10 @@
     "engine": {
       "enum": [
         "rungstone-sim",
+        "rungstone-hmi-bindings",
         null
-      ]
+      ],
+      "description": "rungstone-sim: simulate.py compare; rungstone-hmi-bindings: verify_bindings.py --simulate"
     },
     "engine_version": {
       "type": [
@@ -138,6 +140,28 @@
     },
     "summary": {
       "type": "object"
+    },
+    "targets": {
+      "type": "array",
+      "description": "every file the run simulated as its target, with the sha256 of the bytes used",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

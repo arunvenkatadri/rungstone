@@ -16,10 +16,17 @@ Refuses (exit 2) unless the bytes being exported are the bytes that were reviewe
   - a recorded output's sha256 differs from the one recorded;
   - a recorded source's sha256 differs from the one recorded (the source
     changed after the work was done);
-  - a decision on a high-risk item is stale (its files changed after it).
-Warns in MANIFEST ("Not simulated against these exact files") when the latest
-simulate.py compare run did not use these bytes.  Every check and its result
-goes to MANIFEST and to decisions.log.
+  - a decision on a high-risk item is stale (its files changed after it);
+  - the project has review decisions but none of them saw an exported
+    output's current bytes;
+  - two files share a name (one would overwrite the other);
+  - a file's copied bytes differ from the bytes checked (nothing is left).
+Warns in MANIFEST, never refuses, about simulation: "Not simulated against
+these exact files" names each exported file whose bytes are not those of the
+latest run that used it (simulate.py compare or verify_bindings.py, from
+verify_history.jsonl), and "Simulation source notes" says when a run's source
+changed or could not be checked.  Every check and its result goes to MANIFEST
+and to decisions.log.
 
 Usage:  export.py FILE [FILE ...] [--dir PROJECT_DIR] [--out export] [--allow-unrecorded]
 """
@@ -109,39 +116,74 @@ def run_checks(d, files, allow_unrecorded):
     add("sources unchanged", "fail" if moved else "pass",
         "; ".join(moved) if moved else "%d recorded source(s) match" % len(proj.get("sources", [])))
 
+    names = {}
+    for r in rels:
+        names.setdefault(os.path.basename(r), []).append(r)
+    dup = ["%s (%s)" % (n, ", ".join(rs)) for n, rs in sorted(names.items()) if len(rs) > 1]
+    add("unique file names", "fail" if dup else "pass",
+        "files with the same name would overwrite each other in the export folder: %s; export them separately"
+        % "; ".join(dup) if dup else "no two files share a name")
+
     stale = state.stale_items(d, "high")
     add("no stale high-risk decisions", "fail" if stale else "pass",
-        "; ".join("%s is stale: %s changed after the decision (decided on sha256 %s, now %s); the engineer "
-                  "must look at the new file and decide again"
-                  % (i["id"], x["path"], x["seen"], x["now"] or "missing") for i in stale for x in i["stale"])
-        if stale else "no decision on a high-risk item is stale")
+        "; ".join("%s is stale: %s" % (i["id"], stale_text(x)) for i in stale for x in i["stale"]) +
+        "; the engineer must look at the files and decide again" if stale else
+        "no decision on a high-risk item is stale")
+
+    decided = [i for i in state.queue(d)["items"] if i.get("status") != "open"]
+    unseen = []
+    if decided:
+        for r in rels:
+            if r in outputs and not any(a.get("path") == r and a.get("sha256") == now[r]
+                                        for i in decided for a in i.get("hashes_seen", [])):
+                unseen.append("%s (sha256 %s): no review decision saw these bytes" % (r, now[r]))
+    add("outputs reviewed", "fail" if unseen else "pass",
+        "; ".join(unseen) + "; decide the review items again with these files in front of the engineer"
+        if unseen else ("every exported output is the one a review decision saw" if decided else
+                        "no review decisions in this project"))
 
     vr = state.verify_results(d)
     facts["verify"] = vr
-    runs = vr.get("runs") or []
-    not_sim = []
-    if not runs:
-        why = "no simulation results recorded"
-        not_sim = [(r, why) for r in rels]
-    elif not vr.get("target_sha256"):
-        why = "the latest simulation run recorded no file hashes"
-        not_sim = [(r, why) for r in rels]
-    else:
-        for r in rels:
-            if now[r] != vr["target_sha256"]:
-                not_sim.append((r, "sha256 %s; the latest run (%s) simulated %s with sha256 %s"
-                                % (now[r], vr.get("run_at"), vr.get("target_path") or vr.get("target"),
-                                   vr["target_sha256"])))
-        src_now = state.file_hash(d, vr["source_path"]) if vr.get("source_path") and \
-            not os.path.isabs(vr["source_path"]) else None
-        if src_now and src_now != vr.get("source_sha256"):
-            not_sim.append((vr["source_path"], "the source changed after the latest run: run used sha256 %s, now %s"
-                            % (vr.get("source_sha256"), src_now)))
+    history = state.verify_history(d)
+    latest = {}
+    for runset in history:  # oldest first: the last run that simulated a path wins
+        for t in state.run_targets(runset):
+            latest[t.get("path")] = (runset, t.get("sha256"))
+    not_sim, src_notes = [], []
+    for r in rels:
+        if r not in latest:
+            not_sim.append((r, "sha256 %s; no recorded simulation run used this file" % now[r]))
+            continue
+        runset, sha = latest[r]
+        if sha != now[r]:
+            not_sim.append((r, "sha256 %s; the latest run on it (%s) simulated sha256 %s"
+                            % (now[r], runset.get("run_at"), sha)))
+        sp = runset.get("source_path")
+        if not sp:
+            src_notes.append("%s: source check skipped: the run recorded no source path" % r)
+        elif os.path.isabs(sp):
+            src_notes.append("%s: source check skipped: the run's source %s is outside the project" % (r, sp))
+        elif state.file_hash(d, sp) is None:
+            src_notes.append("%s: source check skipped: the run's source %s is missing" % (r, sp))
+        elif state.file_hash(d, sp) != runset.get("source_sha256"):
+            src_notes.append("%s: the run's source %s changed after the run: run used sha256 %s, now %s"
+                             % (r, sp, runset.get("source_sha256"), state.file_hash(d, sp)))
     facts["not_simulated"] = not_sim
     add("simulated against these files", "warn" if not_sim else "pass",
         "; ".join("%s: %s" % x for x in not_sim) if not_sim else
-        "the latest run (%s) simulated these exact bytes" % vr.get("run_at"))
+        "each file is the exact bytes of the latest simulation run that used it")
+    simulated = [r for r in rels if r in latest]
+    add("simulation source unchanged", "warn" if src_notes else "pass",
+        "; ".join(src_notes) if src_notes else
+        ("the source of each run matches" if simulated else "no simulated files to check"))
     return checks, facts, rels, now
+
+
+def stale_text(x):
+    if not x.get("path"):
+        return x.get("reason", "")
+    return "%s %s (decided on sha256 %s, now %s)" % (x["path"], x.get("reason", "changed"), x.get("seen"),
+                                                     x.get("now") or "missing")
 
 
 def main(argv=None):
@@ -186,6 +228,16 @@ def main(argv=None):
         dst = os.path.join(out, os.path.basename(f))
         shutil.copy2(f, dst)
         rows.append((os.path.basename(f), rel, state.sha256(dst)))
+    moved = ["%s: checked sha256 %s, copied sha256 %s" % (rel, now[rel], h) for _, rel, h in rows if h != now[rel]]
+    if moved:  # a file changed between the checks and the copy: nothing leaves
+        shutil.rmtree(out)
+        reason = "files changed while exporting: " + "; ".join(moved)
+        state.log(d, "export.check", "fail: " + reason, "copied bytes match checked bytes", actor="rungstone")
+        state.log(d, "export.refused", reason, actor="rungstone")
+        print(json.dumps({"exported": False, "blocked": True, "reason": reason, "checks": checks}))
+        return 2
+    checks.append({"check": "copied bytes match checked bytes", "result": "pass", "detail": "%d file(s)" % len(rows)})
+    state.log(d, "export.check", "pass: %d file(s)" % len(rows), "copied bytes match checked bytes", actor="rungstone")
     q = state.queue(d)["items"]
     proj = state.load(d, "project.json", {})
     vr = facts["verify"]
@@ -213,9 +265,12 @@ def main(argv=None):
         L += ["- %s" % r for r in facts["unrecorded"]]
     if facts["not_simulated"]:
         L += ["", "## %s" % NOT_SIMULATED, "",
-              "The latest simulation run does not cover these bytes. Run simulate.py compare again before relying "
+              "No recorded simulation run used these exact bytes. Run the simulation again before relying "
               "on the verification results.", ""]
         L += ["- %s: %s" % x for x in facts["not_simulated"]]
+    notes = [c["detail"] for c in checks if c["check"] == "simulation source unchanged" and c["result"] == "warn"]
+    if notes:
+        L += ["", "## Simulation source notes", ""] + ["- %s" % n for n in notes[0].split("; ")]
     L += ["", "## Review decisions", "",
           "| ID | Risk | Status | Location | Issue | Resolution | Decided by | How | Instruction |",
           "|---|---|---|---|---|---|---|---|---|"]
@@ -247,7 +302,7 @@ def main(argv=None):
         L += ["", "## Safety logic excluded (not exported)", ""] + ["- %s (%s): %s" % (e.get("name"), e.get("kind"), e.get("reason")) for e in excl]
     with open(os.path.join(out, "MANIFEST.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(L) + "\n")
-    state.log(d, "export", "%d file(s) -> %s" % (len(rows), os.path.relpath(out, root)))
+    state.log(d, "export", "%d file(s) -> %s" % (len(rows), os.path.relpath(out, root)), actor="rungstone")
     print(json.dumps({"exported": True, "folder": out, "files": [r[0] for r in rows], "open_medium_low": len(open_rest),
                       "warnings": [c["detail"] for c in checks if c["result"] == "warn"]}))
     return 0

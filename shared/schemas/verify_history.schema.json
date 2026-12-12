@@ -6,10 +6,7 @@
     "schema",
     "label",
     "runs",
-    "source_sha256",
-    "target_sha256",
-    "scenarios_sha256",
-    "mapping_sha256",
+    "targets",
     "engine",
     "engine_version",
     "run_at"
@@ -49,8 +46,10 @@
             "enum": [
               "match",
               "differs",
-              "not run"
-            ]
+              "not run",
+              "ran"
+            ],
+            "description": "ran: an HMI binding scenario ran on the PLC program (rungstone-hmi-bindings; nothing to compare against)"
           },
           "reason": {
             "type": "string"
@@ -94,23 +93,39 @@
       "description": "simulated target, as source_path"
     },
     "source_sha256": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "sha256 of the source bytes that were simulated"
     },
     "target_sha256": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "sha256 of the target bytes that were simulated"
     },
     "scenarios_sha256": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "sha256 of the scenario file"
     },
     "mapping_sha256": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "sha256 of the mapping file"
     },
     "engine": {
-      "const": "rungstone-sim"
+      "enum": [
+        "rungstone-sim",
+        "rungstone-hmi-bindings"
+      ],
+      "description": "rungstone-sim: simulate.py compare; rungstone-hmi-bindings: verify_bindings.py --simulate"
     },
     "engine_version": {
       "type": "string",
@@ -122,6 +137,28 @@
     },
     "summary": {
       "type": "object"
+    },
+    "targets": {
+      "type": "array",
+      "description": "every file the run simulated as its target, with the sha256 of the bytes used",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

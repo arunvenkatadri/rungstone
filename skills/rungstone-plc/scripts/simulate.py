@@ -2029,29 +2029,36 @@ ENGINE = "rungstone-sim"
 ENGINE_VERSION = "simulate.py sha256 " + file_sha256(os.path.abspath(__file__))[:16]
 
 
+RUN_INPUTS = ("source_sha256", "target_sha256", "scenarios_sha256", "mapping_sha256")
+
+
 def run_set_header(args, root=None):
     """What a compare run set is bound to: the exact bytes of every input, the engine, and when it ran."""
     def where(p):
         return os.path.relpath(os.path.realpath(p), os.path.realpath(root)) if root else os.path.abspath(p)
+    tsha = file_sha256(args.target)
     return {"source_path": where(args.source), "target_path": where(args.target),
-            "source_sha256": file_sha256(args.source), "target_sha256": file_sha256(args.target),
+            "targets": [{"path": where(args.target), "sha256": tsha}],
+            "source_sha256": file_sha256(args.source), "target_sha256": tsha,
             "scenarios_sha256": file_sha256(args.scenarios), "mapping_sha256": file_sha256(args.mapping),
             "engine": ENGINE, "engine_version": ENGINE_VERSION,
             "run_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
 def cmd_compare(args):
-    src = Program(args.source, args.source_entry)
-    tgt = Program(args.target, args.target_entry)
-    mapping = load_mapping(args.mapping)
     d = None
     if args.state_dir:
         from _shared import state
         d = state.find_dir(args.state_dir, create=True)
+    root = os.path.dirname(d) if d else None
+    head = run_set_header(args, root)  # hashed from the raw bytes before anything is parsed
+    src = Program(args.source, args.source_entry)
+    tgt = Program(args.target, args.target_entry)
+    mapping = load_mapping(args.mapping)
     res = {"tool": "rungstone/simulate", "schema": "rungstone/verify_results@2", "label": LABEL,
            "source": os.path.basename(args.source), "target": os.path.basename(args.target),
            "mapping": os.path.basename(args.mapping), "tolerance": args.tolerance}
-    res.update(run_set_header(args, os.path.dirname(d) if d else None))
+    res.update(head)
     res.update(approximations=APPROXIMATIONS, runs=[])
     for sc in load_scenarios(args.scenarios):
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
@@ -2088,6 +2095,11 @@ def cmd_compare(args):
             r["final"] = dict((n, {"source": ts[n][-1], "target": tt[n][-1]}) for n in sc.get("observe", []))
         res["runs"].append(r)
     res["summary"] = dict((v, sum(1 for r in res["runs"] if r["verdict"] == v)) for v in ("match", "differs", "not run"))
+    after = run_set_header(args, root)
+    changed = [k for k in RUN_INPUTS if after[k] != head[k]]
+    if changed:
+        raise SystemExit("simulate.py: %s changed while the run was in progress; nothing was recorded. Run it again."
+                         % ", ".join(changed))
     if d:
         if state.load(d, "project.json") is None:
             state.init(d)
