@@ -11,9 +11,8 @@ connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
 This is the **skills-only edition** from the Claude plugin directory. It has no scripts: you do every
 analysis yourself by reading the files the user gives you and applying the reference docs in
 `references/`. The scripted tools (HMI inventory parser, binding checker with simulation, retarget and
-tag-migration writers, alarm-history statistics, workbench) ship in the open source repository and the Codex
-plugin: https://github.com/arunvenkatadri/rungstone. When a user needs one of them (thousands of tags, large
-alarm histories, rewritten copies of every HMI file), say so and link that page.
+tag-migration writers, alarm-history statistics, workbench) ship in the open source repository (the plugin's homepage). When a user needs one of them (thousands of tags, large
+alarm histories, rewritten copies of every HMI file), say so and point to that repository.
 
 ## Non-negotiable rules
 

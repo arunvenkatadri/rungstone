@@ -176,7 +176,7 @@ class DirectoryEditionTests(unittest.TestCase):
             self.assertNotRegex(text, r"scripts/|python3?\s|CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT|_shared/", p)
             named = [n for n in scripts if re.search(r"\b" + re.escape(n) + r"\b", text)]
             self.assertEqual(named, [], "%s names scripts that do not ship" % p)
-            self.assertIn(BUILD.REPO, text, "%s must point to the repository for the scripted tools" % p)
+            self.assertIn("homepage", text, "%s must point to the repository (the plugin's homepage)" % p)
 
     def test_no_script_paths_anywhere(self):
         for p, data in self.files.items():
@@ -209,9 +209,9 @@ class DirectoryEditionTests(unittest.TestCase):
                 main = f.read()
             ship = self.files["skills/%s/SKILL.md" % s].decode("utf-8")
             self.assertEqual(main.split("\n---\n", 1)[0], ship.split("\n---\n", 1)[0], "%s frontmatter" % s)
-            m, d = rules(main), rules(ship)
+            m, d = rules(BUILD.reword(main)), rules(ship)
             for n in ("1", "2"):
-                self.assertEqual(m[n], d[n], "%s rule %s differs from main" % (s, n))
+                self.assertEqual(m[n], d[n], "%s rule %s differs from main (after reword)" % (s, n))
             self.assertIn(protect, ship, s)
             self.assertLessEqual(len(ship.splitlines()), 500, s)
 
@@ -301,6 +301,52 @@ class DirectoryEditionTests(unittest.TestCase):
             m = json.loads(self.files[p])
             self.assertFalse([k for k in m if re.match(r"(?:icon|logo|image)", k)], p)
         self.assertTrue(BUILD.problems(dict(self.files, **{"x/icon.png": b"\x89PNG\r\n\x1a\n"})))
+
+    # What the portal's text check refuses ("Commands or web addresses in the plugin's text"). It matches
+    # words, not meaning, so harmless text trips it too.
+    COMMAND_WORDS = [
+        ("install step", r"(?i)install"), ("package manager", r"(?i)\b(?:npm|npx|pip\d*|pipx|uvx|brew|yarn|pnpm)\b"),
+        ("download command", r"(?i)\b(?:curl|wget)\b|download"), ("variable", r"\$\{?[A-Za-z_][A-Za-z0-9_]*"),
+        ("settings or credential file", r"(?i)\.mcp\.json|settings\.json|\.env\b|\.netrc"),
+        ("web address", r"(?i)https?:|\bwww\.|\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b"),
+        ("hook name", r"\b(?:SessionStart|SessionEnd|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|PreCompact)\b"),
+        ("agent file", r"(?i)\b(?:CLAUDE|AGENTS|GEMINI)\.md\b"), ("CLI option", r"--allowed|--dangerously"),
+        ("HTML character code", r"&#\w*;?|&[a-z]+;"), ("address-like code", r"\bwindow\.\w"),
+        ("plugin setting", r"user_config"), ("local server", r"\bMCP\b"),
+    ]
+
+    def test_no_commands_or_addresses(self):
+        """Only README.md may hold the repository link, plugin.json may hold its homepage/repository links, and
+        LICENSE is exempt. Nothing else names README, so the README exception holds."""
+        found = []
+        for p, data in self.files.items():
+            if p == "LICENSE":
+                continue
+            text = data.decode("utf-8")
+            if p == "README.md":
+                text = text.replace(BUILD.REPO, "")
+            elif p == ".claude-plugin/plugin.json":
+                m = json.loads(text)
+                self.assertEqual(m.get("homepage"), BUILD.REPO)
+                text = json.dumps({k: v for k, v in m.items() if k not in ("homepage", "repository")})
+            elif "README" in text:
+                found.append("%s names README" % p)
+            for n, line in enumerate(text.splitlines(), 1):
+                found += ["%s:%d [%s] %s" % (p, n, name, line.strip()[:100])
+                          for name, rx in self.COMMAND_WORDS if re.search(rx, line)]
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_command_words_bite(self):
+        for sample in ("pip install x", "npm i", "curl -L x", "$TOKEN", "${HOME}", ".mcp.json", "see https://x.y",
+                       "www.example.com", "me@example.com", "SessionStart", "CLAUDE.md", "--allowedTools",
+                       "it&#39;s", "window.top", "${user_config.name}", "download it", "Installed"):
+            self.assertTrue(any(re.search(rx, sample) for _, rx in self.COMMAND_WORDS), sample)
+
+    def test_links_are_plain(self):
+        """Links are plain [text](target): no reference-style links, autolinks or HTML anchors."""
+        for p, data in self.files.items():
+            if p.endswith(".md"):
+                self.assertNotRegex(data.decode("utf-8"), r"\]\[[^\]]*\]|^\s*\[[^\]]+\]:\s|<https?:|<a\s", p)
 
     def test_readme_links_ship(self):
         text = self.files["README.md"].decode("utf-8")

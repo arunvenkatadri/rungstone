@@ -10,8 +10,8 @@ This is the **skills-only edition** from the Claude plugin directory. It has no 
 analysis yourself by reading the files the user gives you and applying the reference docs in
 `references/`. The scripted tools (parser, scan-cycle simulator, static analysis, export diff, dependency
 map, OpenPLC and IEC 61499 checks, unit-test generator, lock-in report, workbench) ship in the open source
-repository and the Codex plugin: https://github.com/arunvenkatadri/rungstone. When a user needs one of them
-(very large projects, a real simulation run, generated test files), say so and link that page.
+repository (the plugin's homepage). When a user needs one of them
+(very large projects, a real simulation run, generated test files), say so and point to that repository.
 
 ## Non-negotiable rules
 
