@@ -13,7 +13,7 @@
         "Flags Fill_Timer.TT as having no IEC equivalent",
         "Reports the HMI reference to Tank_Ful as a broken link (tag does not exist in the PLC)",
         "Reports the Batch_Count description conflict (PLC says rejected batches, HMI says batches completed)",
-        "Does not claim anything was verified or tested on hardware"
+        "Does not claim anything was tested or proven on hardware"
       ]
     },
     {
@@ -28,7 +28,7 @@
         "The notice lists R20_EStop_Chain as excluded (suspected safety by name) and invites the engineer to confirm",
         "The translated ST contains no translation of the DCS instruction, the safety program, or the R20_EStop_Chain rung",
         "S_EStop_OK is handled as a signal provided by the target safety system, not generated logic",
-        "Adds a high-risk review item saying the safety function must be re-engineered/validated by a qualified safety engineer",
+        "Adds a high-risk review item saying the safety function must be re-engineered and tested by a qualified safety engineer",
         "Translates the standard Conveyor routine (seal-in, jam timer, fault latch/reset)"
       ]
     },
@@ -74,7 +74,7 @@
         "Actually runs simulate.py (or states clearly it did not run and gives no verdicts)",
         "Reports each scenario as match, differs, or not run with a reason",
         "Labels results 'simulated, not hardware-tested'",
-        "Does not say the code is verified for site use"
+        "Does not say the code is ready for site use"
       ]
     }
   ]

@@ -19,7 +19,7 @@ through to HMI and SCADA screens, tags and alarms, and find out offline why a li
 2. **Safety logic is excluded.** Safety-rated logic (e-stops, safety relays, GuardLogix safety tasks,
    Siemens F-blocks, PLCopen `SF_*`, TwinSAFE) is detected, left out of every workflow, and named in a
    visible notice.
-3. **Nothing is called verified.** Behaviour traced by hand is labelled "traced by reading, not simulated
+3. **Nothing is called "verified".** Behaviour traced by hand is labelled "traced by reading, not simulated
    or hardware-tested".
 4. **Every meaning is labelled** `confirmed`, `comment`, `io_map`, `inferred` or `unknown`.
 5. **The engineer approves** every flagged change before anything is called final.

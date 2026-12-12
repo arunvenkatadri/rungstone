@@ -101,7 +101,7 @@ def main(argv=None):
     runs = vr.get("runs") or vr.get("scenarios") or []
     L += ["", "## Verification", "", "Label: **%s**" % state.LABEL,
           "Scenario results recorded: %d" % (len(runs) if isinstance(runs, list) else 0) if runs else
-          "No simulation results recorded: behavior was NOT verified."]
+          "No simulation results recorded: behavior was NOT simulated."]
     excl = deps.get("excluded_safety") or []
     if excl:
         L += ["", "## Safety logic excluded (not exported)", ""] + ["- %s (%s): %s" % (e.get("name"), e.get("kind"), e.get("reason")) for e in excl]
