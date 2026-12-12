@@ -56,5 +56,5 @@ Journal export columns typically include `eventtime`, `source`, `displaypath`, `
 ## Scripts
 
 Jython 2.7. Read as text. Flag side effects that matter for migration and safety review: `system.db.*`
-(database writes), `system.net.*`, `system.util.execute` (runs programs), `system.file.write*`,
+(database writes), network calls (the `net` functions of `system`), `system.util.execute` (runs programs), `system.file.write*`,
 `system.opc.write*` (direct OPC writes that bypass tags).

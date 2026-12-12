@@ -47,7 +47,7 @@ a price or a schedule.
   Count the callers in the dependency map before sizing it.
 - Libraries: the export only shows the calls. The library code isn't there, and its license may
   not allow use on another platform.
-- PERSISTENT/RETAIN: what survives a power cycle and a download differs on every platform. Always
+- PERSISTENT/RETAIN: what survives a power cycle and a load differs on every platform. Always
   a review item when translating.
 - OpenPLC/Beremiz suits machines, test rigs and education. It is not a safety platform and has no
   motion control; say so if the project has either.

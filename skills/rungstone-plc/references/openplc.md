@@ -1,6 +1,6 @@
 # OpenPLC Runtime / Beremiz (target `openplc`)
 
-> **Skills-only edition.** Where this page names a script (`openplc_check.py`), it describes a tool from the full edition (https://github.com/arunvenkatadri/rungstone), which this edition does not include. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+> **Skills-only edition.** Where this page names a script (`openplc_check.py`), it describes a tool from the full edition in the open source repository (the plugin's homepage), which this edition does not include. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
 
 Checked against OpenPLC_v3 commit b5d4135 (April 2026): its MatIEC compiler, compile script and
 Modbus server (a translation compiled, ran, and its coils and holding registers read and wrote as
@@ -153,5 +153,5 @@ tight timing.
 5. Verify by tracing the `.st` against the source scan by scan (the skill's Verify workflow):
    results are traced by reading, not simulated or hardware-tested.
 
-The full edition (https://github.com/arunvenkatadri/rungstone) adds an automatic checker and a MatIEC
-compile step for this target.
+The full edition in the open source repository (the plugin's homepage) adds an automatic
+checker and a MatIEC compile step for this target.

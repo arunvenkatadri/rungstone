@@ -12,15 +12,15 @@ This is the **skills-only edition** from the Claude plugin directory. It has no 
 read the exports the user gives you and work out the timeline, causes and numbers yourself,
 following the reference docs in `references/`. The scripted tools (streaming historian
 analysis, trip finder, logic trace, downtime statistics, charts, workbench) ship in the open
-source repository and the Codex plugin: https://github.com/arunvenkatadri/rungstone. When a
+source repository (the plugin's homepage). When a
 dataset is too large to read in parts (weeks of second-by-second data, many files), say so
-and link that page.
+and point to that repository.
 
 ## Non-negotiable rules
 
 1. **Read-only and offline.** Never connect to, query, or write to a controller, HMI, SCADA
    server or historian. Work only on files the user provides. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure. **Live monitoring is not part of
-   this version.** The only live-ish path is the optional historian MCP server in Rungstone's full edition
+   this version.** The only live-ish path is the optional historian connector in Rungstone's full edition
    (not in the directory edition), which is off by default, read-only, and must be enabled by the
    user with plant IT/OT approval - never suggest enabling it as a shortcut.
 2. **Safety logic is excluded.** If a stop traces to an e-stop, safety relay, light curtain,
