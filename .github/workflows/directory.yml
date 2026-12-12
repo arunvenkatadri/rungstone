@@ -38,6 +38,8 @@ jobs:
         run: |
           git fetch origin directory:directory || true
           python tools/build_directory.py --branch
+      - name: Directory check (what the plugin directory's automatic checks refuse)
+        run: python tools/directory_check.py dist/directory
       - name: Push the directory branch
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: git push origin directory
