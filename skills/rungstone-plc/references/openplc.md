@@ -1,6 +1,6 @@
 # OpenPLC Runtime / Beremiz (target `openplc`)
 
-> **Skills-only edition.** Where this page names a script (`openplc_check.py`), it describes a tool from the full edition in the open source repository (the plugin's homepage), which this edition does not include. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+> **No scripts here.** Where this page names a script (`openplc_check.py`), it describes a Rungstone script that is not part of these skills. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
 
 Checked against OpenPLC_v3 commit b5d4135 (April 2026): its MatIEC compiler, compile script and
 Modbus server (a translation compiled, ran, and its coils and holding registers read and wrote as
@@ -74,7 +74,7 @@ MatIEC generates from them. Every PROGRAM needs an instance in the resource or i
   conversion functions (`INT_TO_REAL`, `REAL_TO_INT`...). REAL to integer conversions round.
   MatIEC's library also has PID, RAMP, HYSTERESIS, INTEGRAL, DERIVATIVE, RTC and SEMA.
 - Literals: `T#500ms`, `16#FF`, `TRUE`/`FALSE`.
-- Check the file against all of the above before presenting it (the full edition's `openplc_check.py`
+- Check the file against all of the above before presenting it (the Rungstone script `openplc_check.py`
   enforces these rules automatically).
 
 ## 4. Located variables and I/O
@@ -153,5 +153,5 @@ tight timing.
 5. Verify by tracing the `.st` against the source scan by scan (the skill's Verify workflow):
    results are traced by reading, not simulated or hardware-tested.
 
-The full edition in the open source repository (the plugin's homepage) adds an automatic
+Rungstone's scripts add an automatic
 checker and a MatIEC compile step for this target.

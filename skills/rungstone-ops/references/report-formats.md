@@ -44,7 +44,7 @@ P101_OL (overload), PSH_102 (high discharge pressure), SR_EStop_OK (safety relay
 - Internal timer accumulator and permissive bits that are not historized (link inferred from the logic).
 - Whether the exported PLC project matches what was running at 02:29 (export dated 2025-06-12 08:15).
 - Upstream equipment that fills T-100 (no data supplied).
-- Live state: this is an offline analysis of exported data; live monitoring is not part of this version.
+- Live state: this is an offline analysis of exported data; live monitoring is not part of these skills.
 ```
 
 Rules:
@@ -60,7 +60,7 @@ Rules:
 ```markdown
 **Answer:** one or two sentences, with numbers and a label (evidence-supported / inferred / unknown).
 
-| Time | Signal | Value |   (the rows the answer is based on; no chart in the skills-only edition)
+| Time | Signal | Value |   (the rows the answer is based on; no chart with these skills)
 
 **Logic that explains it:** `Program/Routine rung N` - rung text - one sentence.
 **Based on:** files, time range, tags. **Not checked:** list.
@@ -96,7 +96,7 @@ Rules:
 - Cause = earliest alarm within 30 s before each stop (first-out); stops with no event are "unknown".
 - Safety stops are counted, not analysed: "a safety function tripped" - see the safety system.
 - Definitions: MTBF = run time / unplanned stops; MTTR = mean unplanned stop duration.
-- Offline analysis of exported data; live monitoring is not part of this version.
+- Offline analysis of exported data; live monitoring is not part of these skills.
 ```
 
 Rules:

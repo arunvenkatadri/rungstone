@@ -8,22 +8,22 @@ description: Understand, retarget, migrate, verify and clean up HMI and SCADA pr
 Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC) and
 connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
 
-This is the **skills-only edition** from the Claude plugin directory. It has no scripts: you do every
-analysis yourself by reading the files the user gives you and applying the reference docs in
-`references/`. The scripted tools (HMI inventory parser, binding checker with simulation, retarget and
-tag-migration writers, alarm-history statistics, workbench) ship in the open source repository (the plugin's homepage). When a user needs one of them (thousands of tags, large
-alarm histories, rewritten copies of every HMI file), say so and point to that repository.
+This skill has no scripts: you do every analysis yourself by reading the files the user gives you and
+applying the reference docs in `references/`. Rungstone also has scripts (HMI inventory parser,
+binding checker with simulation, retarget and tag-migration writers, alarm-history statistics, workbench)
+that are not part of this skill. When a user needs one of them (thousands of tags, large alarm histories,
+rewritten copies of every HMI file), say so and name the Rungstone project.
 
 ## Non-negotiable rules
 
 1. **Read-only.** Never connect to or write to a running controller, HMI, SCADA server, OPC server or
-   historian. Outputs are files the engineer imports into the vendor tool. Do not offer to "push",
-   "deploy" or "load" anything. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
+   historian. Outputs are files the engineer imports into the vendor software. Do not offer to "push",
+   "put into service" or "transfer" anything. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
 2. **Safety-rated logic is excluded from every workflow** (e-stops, safety relays, Siemens F-blocks,
    GuardLogix safety tasks). When the PLC project contains it, show the notice from the PLC skill's
    `excluded_safety` list. HMI objects bound to safety-flagged tags are listed but never retargeted
    silently; an HMI **write** to a safety tag is always a high conflict.
-3. **Never claim behavior was verified.** This edition has no simulator. A button or alarm scenario you
+3. **Never claim behavior was verified.** This skill has no simulator. A button or alarm scenario you
    followed through the PLC logic by reading is labelled "traced by reading, not simulated or
    hardware-tested"; otherwise say "scenario plan only - not run".
 4. **Label every meaning** as `confirmed`, `comment` (caption/description/PLC comment), `io_map`, `inferred`
@@ -32,14 +32,14 @@ alarm histories, rewritten copies of every HMI file), say so and point to that r
    is a draft; every rebind that needs judgement goes into the review queue.
 6. **Show scope before any large job** (more than ~20 screens, ~2,000 tags, or alarm history above
    ~50 MB): count files, screens, tags and alarm rows first and wait for the go-ahead. Alarm statistics
-   over very large histories are a job for the full repository's alarm analysis tool: say so.
+   over very large histories are a job for Rungstone's scripted alarm analysis: say so.
 7. **Parse only.** Customer scripts (VBScript, VBA, Python/Jython, JavaScript) are read as text and never
    executed. XML is read as text, never with external entities or DTDs resolved. **Never open, decrypt or work around source protection or know-how protection, and never explain how to:** report a protected routine or block as "cannot be read" and stop there.
 8. **Only the files the user gives you.** Read the exports and pasted text the user supplies, and nothing
    else on their machine. Write deliverables only to the output folder the user agrees to (default `out/`),
    as new files: never overwrite the user's originals.
 
-## How this edition works
+## How this skill works
 
 Read the exports directly, a part at a time for big ones; the platform references say where screens,
 objects, bindings, scripts, alarms and tags live in each format. Keep in the conversation:
@@ -51,7 +51,7 @@ objects, bindings, scripts, alarms and tags live in each format. Keep in the con
   folder when the user wants it saved.
 
 PLC side: when the user supplies the PLC project, use the `rungstone-plc` skill's way of reading it (signal
-table, readers and writers per tag). If that skill isn't available, say PLC resolution needs it and work
+table, readers and writers per tag). If that skill isn't present, say PLC resolution needs it and work
 from HMI files only, or from a tag list the user gives.
 
 ## Which reference to read
@@ -64,13 +64,13 @@ from HMI files only, or from a tag list the user gives.
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
 | Writing any deliverable | `references/output-formats.md` (exact formats) |
 
-Where a reference names a script, it describes the full edition's tool; do that step by reading, as the
+Where a reference names a script, it describes a Rungstone script that is not part of this skill; do that step by reading, as the
 workflows below say.
 
 ## Workflow 1 - Understand HMI/SCADA
 
-1. Build the inventory from the exports.
-2. If the PLC project is available, resolve every binding against it so you know what each tag really does
+1. Make the inventory from the exports.
+2. If the PLC project is at hand, resolve every binding against it so you know what each tag really does
    in logic (who writes it, what reads it).
 3. Write the deliverable in the Understand format: summary, per-screen object table (what each button and
    indicator does, PLC tag, basis), scripts in plain English (triggers, reads, writes, side effects like
@@ -81,12 +81,12 @@ workflows below say.
 
 1. Needs a `mapping.csv` from rungstone-plc Translate (columns `old_address, old_symbol, ..., old_type,
    new_symbol, new_address, new_type, basis, notes`, or a simple `old,new`). If there is none, say so and
-   offer to run Translate or build the mapping first.
+   offer to do Translate or draw up the mapping first.
 2. For each binding in the inventory, find its mapping row and write the rebind table: object, old binding,
    new binding, basis. For small projects, also write rebound copies of the files to the output folder;
-   for large ones, give the table and point to the retarget tool in the full repository.
+   for large ones, give the table and name Rungstone's scripted retarget writer.
 3. Report rebinds, everything unmapped (do not guess a target for those), manual edits (script strings that
-   need quoting changes), and the review items added. Timer/counter members are rebound by meaning
+   need quoting changes), and the review items opened. Timer/counter members are rebound by meaning
    (e.g. `.ACC` -> a new DINT tag, because IEC `ET` is TIME; `.DN` -> `.Q`) and always reviewed.
 4. Remind: import the rebound copies into a test copy of the HMI project; nothing is final until approved.
 
@@ -121,8 +121,8 @@ each finding in the conflicts table with evidence, then open questions.
 1. Ask how many operator positions share the alarms (default 1). For a history the user gives you, count
    from the file: the KPIs and the nuisance categories (chattering, fleeting, stale, consequential, flood,
    bad actor) with the default rules in `references/alarm-management.md`. Show the counts you based each
-   statement on. For histories too large to read, give the method and point to the alarm analysis tool in
-   the full repository.
+   statement on. For histories too large to read, give the method and name Rungstone's scripted alarm
+   analysis.
 2. Report KPIs against ISA-18.2 guidance, nuisance alarms with evidence, floods with their driver (one
    chattering alarm vs a cascade), consequential pairs, standing alarms, bad actors.
 3. Suggest priorities from consequence and time to respond using the matrix in
@@ -137,5 +137,5 @@ each finding in the conflicts table with evidence, then open questions.
   read - ask for an export or screenshots plus object lists.
 - Generic XML (Vision windows, WinCC Openness screens) is scanned for references; object roles are inferred.
 - Scripts are never executed; their behavior is described from reading them.
-- Counts and traces are done by reading in this edition; nothing was simulated.
-- No live monitoring; this version analyses exported files only.
+- Counts and traces are done by reading in this skill; nothing was simulated.
+- No live monitoring; this skill analyses exported files only.

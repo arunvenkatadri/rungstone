@@ -11,7 +11,7 @@ V7/V8 (classic SCADA).
 | TIA WinCC Unified | Tag export (xlsx/Openness) | Alarm export (xlsx/Openness) | Openness or screen export (XML) | JavaScript (`HMIRuntime.Tags("x").Read()`, `.Write(v)`) |
 | WinCC V7/V8 | Tag Management export (CSV/xlsx) or WinCC Configuration Studio | exported from Alarm Logging | Graphics Designer (PDL, binary - ask for screenshots + object property lists) | VBS (`HMIRuntime.Tags("x").Write`) and C (`SetTagDWord`, `GetTagBit`) |
 
-`.xlsx` exports are read with openpyxl when it is available; otherwise ask the user to save each sheet as CSV.
+`.xlsx` exports are read with openpyxl when it is present; otherwise ask the user to save each sheet as CSV.
 CSV exports are usually `;`-separated.
 
 ## HMI tags

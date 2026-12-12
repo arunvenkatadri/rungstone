@@ -108,7 +108,7 @@ Categories to cover: normal cycle, each fault/permissive loss, reset, power cycl
 overflow/limits, missing or stuck inputs, edge timing (one-shots, timer boundaries).
 Write the plan as `scenarios.json` (schema `scenario.schema.json`) when a simulator will run it.
 
-Results (only when a simulator actually ran, which never happens in the skills-only edition: there,
+Results (only when a simulator actually ran, which never happens with these skills: there,
 hand traces are titled "Verification plan — traced by reading, not simulated or hardware-tested"
 and each scenario is `match (traced)`, `differs (traced)` or `not traced`):
 
@@ -121,7 +121,7 @@ and each scenario is `match (traced)`, `differs (traced)` or `not traced`):
 | S6 | not run | PID instruction at rung 9 not supported by simulator |
 Simulator approximations: <list from the simulator's output>
 ```
-If nothing ran: title the section "Verification plan — NOT RUN (no simulator available)" and
+If nothing ran: title the section "Verification plan — NOT RUN (no simulator present)" and
 give no verdicts at all. Never write "verified", "passes", or "equivalent" without a run.
 
 ## 4. Dependency map
