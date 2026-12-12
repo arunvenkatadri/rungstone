@@ -29,6 +29,7 @@ commit uses a temporary index, so the working tree and the current branch are no
 Publishing the branch is a separate, explicit step (git push origin directory), done by
 .github/workflows/directory.yml after the tests pass on main.
 """
+import importlib.util
 import json
 import os
 import re
@@ -332,35 +333,19 @@ def manifest(data):
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-# What the portal's text check refuses as "Commands or web addresses in the plugin's text" (install steps, download
-# and shell commands, package managers, variables, settings or credential files, web addresses, domains and
-# e-mail addresses) and "Files with commands or web addresses" (download, web address or link; hook names, agent
-# files, command-line options, character codes, address-like code, plugin settings, links that aren't plain
-# [text](target)). It matches words, not meaning, so these rules are deliberately broad: a .py file name reads as
-# a Paraguay domain, window.top as a .top domain. tools/check_directory_text.py prints every finding.
-TEXT_RULES = [
-    ("install step", r"(?i)install"),
-    ("package manager", r"(?i)\b(?:npm|npx|pip\d*|pipx|uvx|brew|yarn|pnpm|apt-get|choco|winget)\b"),
-    ("download or upload", r"(?i)\b(?:curl|wget)\b|download|upload"),
-    ("variable", r"\$\{?[A-Za-z_][A-Za-z0-9_]*"),
-    ("settings or credential file", r"(?i)\.mcp\.json|settings\.json|\.env\b|\.netrc|\.npmrc|\.pypirc"),
-    ("web address", r"(?i)\b[a-z][a-z0-9+.-]*://|\bwww\.|\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b|\blocalhost\b"
-                    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b"),
-    ("domain-like name", r"(?i)\b[\w-]+\.(?:com|org|net|edu|gov|io|ai|app|dev|top|name|zip|mov|info|xyz|site"
-                         r"|online|link|click|biz|me|co|us|uk|py|sh)\b"),
-    ("reverse domain", r"(?i)\b(?:com|org|net|io)\.[a-z]"),
-    ("name and path, read as an address", r"\b[\w*<>-]+\.[A-Za-z][\w-]*/"),
-    ("script file name", r"(?i)\b\w+\.(?:py|sh|bash|ps1|bat|cmd|js|mjs|cjs|ts|rb|pl|exe|ipynb)\b"),
-    ("hook name", r"\b(?:SessionStart|SessionEnd|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStop|PreCompact)\b"),
-    ("agent file", r"(?i)\b(?:CLAUDE|AGENTS|GEMINI)\.md\b"),
-    ("command-line option", r"(?<![\w-])--[A-Za-z][\w-]*"),
-    ("character code", r"&#\w*;?|&[a-z]+;"),
-    ("address-like code", r"\b(?:window|document|location|navigator)\.\w"),
-    ("plugin setting", r"user_config"),
-    ("local server", r"\bMCP\b"),
-    ("link word", r"(?i)\blink(?:s|ed|ing)?\b|_link\b"),
-    ("link that isn't plain [text](target)", r"\]\[[^\]]*\]|^\s*\[[^\]]+\]:\s|<[a-z]+:|<a\s|\]\([^)]*[\s<>][^)]*\)"),
-]
+# What the portal's text check refuses ("Commands or web addresses in the plugin's text" and the rest). The rules live
+# in tools/directory_check.py, so the build, tools/check_directory_text.py and the CI check all apply one list. They
+# match words, not meaning, so they are deliberately broad: a .py file name reads as a Paraguay domain, window.top as
+# a .top domain. Only the error-level rules stop the build; the CI check also prints the warnings.
+def _load_check():
+    spec = importlib.util.spec_from_file_location("directory_check", os.path.join(ROOT, "tools", "directory_check.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+CHECK = _load_check()
+TEXT_RULES = [(name, rx) for name, rx, level, _source in CHECK.TEXT_RULES if level == "error"]
 
 
 def text_findings(files):
