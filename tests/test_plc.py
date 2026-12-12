@@ -178,7 +178,8 @@ class EstimateStateExportTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertTrue(json.loads(out)["blocked"])
             self.assertEqual(run(st, "gate-export", cwd=d)[0], 2)
-            run(st, "queue", "approve", "R1", "--note", "module confirmed 1746-NI4", cwd=d)
+            run(st, "queue", "approve", "R1", "--note", "module confirmed 1746-NI4",
+                "--instruction", "approve R1, the module is a 1746-NI4", cwd=d)
             code, out, _ = run(ex, f, cwd=d)
             self.assertEqual(code, 0, out)
             folder = json.loads(out)["folder"]

@@ -181,7 +181,9 @@ function renderChrome(){
   el("projname").textContent=(p.name||"project")+(p.target?"  ->  "+p.target:"");
   var q=S.queue||[],open=q.filter(function(i){return i.status==="open";}).length;
   var pills='';
-  pills+= S.export.blocked ? '<span class="pill block" title="Open high-risk items: '+esc(S.export.open_high.join(", "))+'">EXPORT BLOCKED: '+S.export.open_high.length+' high-risk open</span>'
+  var stl=S.export.stale_high||[];
+  pills+= S.export.blocked ? '<span class="pill block" title="Open high-risk items: '+esc(S.export.open_high.join(", "))+(stl.length?'; stale decisions: '+esc(stl.join(", ")):'')+'">EXPORT BLOCKED: '+
+                             [S.export.open_high.length?S.export.open_high.length+' high-risk open':'',stl.length?stl.length+' stale':''].filter(Boolean).join(", ")+'</span>'
                            : '<span class="pill ok">export gate clear</span>';
   pills+='<span class="pill">'+open+' open review item'+(open===1?"":"s")+'</span>';
   pills+='<span class="pill warn">'+esc(LABEL)+'</span>';
@@ -360,17 +362,26 @@ function mappingTable(m){
     ["New symbol",function(r){return esc(r.new_symbol);},1],["New address",function(r){return esc(r.new_address);},1],
     ["New type",function(r){return esc(r.new_type);},1],["Basis",function(r){return chip(r.basis);}],["Notes",function(r){return esc(r.notes);}]],m);
 }
+var KINDS={human_ui:"clicked in the workbench",assistant_on_instruction:"applied by the assistant on the engineer's instruction",cli:"run from the command line"};
+function decidedBy(i){
+  var h='<div class="muted">'+esc(i.decided_by||"")+' '+esc(i.decided_at||"")+'</div>';
+  h+='<div class="muted">'+(i.actor_kind?esc(KINDS[i.actor_kind]||i.actor_kind):"how it was decided was not recorded")+'</div>';
+  if(i.instruction) h+='<div class="muted">instruction: <q>'+esc(i.instruction)+'</q></div>';
+  if(i.stale) h+='<div class="err">STALE: '+i.stale.map(function(x){return esc(x.path)+(x.now?' changed':' is missing');}).join(", ")+
+    ' since this decision. Look at the new file and decide again.</div>';
+  return h;
+}
 function actions(i){
   var id=esc(i.id);
   if(LIVE){
-    if(i.status!=="open") return '<span class="muted">'+esc(i.decided_by||"")+' '+esc(i.decided_at||"")+'</span>';
-    return '<button class="act approve" data-act="approve" data-id="'+id+'">Approve</button>'+
+    if(i.status!=="open"&&!i.stale) return decidedBy(i);
+    return (i.status!=="open"?decidedBy(i):'')+'<button class="act approve" data-act="approve" data-id="'+id+'">Approve</button>'+
       '<button class="act" data-act="edit" data-id="'+id+'">Edit</button>'+
       '<button class="act reject" data-act="reject" data-id="'+id+'">Reject</button>'+
       '<div id="form-'+id+'"></div><div class="err" id="aerr-'+id+'"></div>';
   }
   var d=staticDecisions[i.id]||{};
-  return '<button class="act approve" data-sact="approve" data-id="'+id+'">'+(d.a==="approve"?"✓ ":"")+'Approve</button>'+
+  return (i.status!=="open"?decidedBy(i):'')+'<button class="act approve" data-sact="approve" data-id="'+id+'">'+(d.a==="approve"?"✓ ":"")+'Approve</button>'+
     '<button class="act" data-sact="edit" data-id="'+id+'">'+(d.a==="edit"?"✓ ":"")+'Edit</button>'+
     '<button class="act reject" data-sact="reject" data-id="'+id+'">'+(d.a==="reject"?"✓ ":"")+'Reject</button>'+
     '<div id="form-'+id+'"></div>';

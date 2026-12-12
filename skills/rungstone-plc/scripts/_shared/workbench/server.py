@@ -295,12 +295,19 @@ def build_state(d):
     lp = os.path.join(d, "decisions.log")
     if os.path.exists(lp):
         with open(lp, encoding="utf-8", errors="replace") as f:
-            log_tail = [l.rstrip("\n") for l in f.readlines() if not l.startswith("#")][-200:]
+            # shown without prev_hash (the chain is checked by state.py log-verify, not read by people)
+            log_tail = ["\t".join(l.rstrip("\n").split("\t")[:len(state.LOG_COLUMNS) - 1])
+                        for l in f.readlines() if not l.startswith("#")][-200:]
     safety = []
     for name, data in files.items():
         _collect_safety(data, safety, name)
-    queue = (files.get("review_queue.json") or {}).get("items", [])
+    queue = state.migrate_queue(files.get("review_queue.json") or {}).get("items", [])
+    for i in queue:
+        stale = state.item_stale(d, i)
+        if stale:
+            i["stale"] = stale
     open_high = [i for i in queue if i.get("status") == "open" and i.get("risk") == "high"]
+    stale_high = [i for i in queue if i.get("stale") and i.get("risk") == "high"]
     return {
         "state_dir": d,
         "project_root": project_root(d),
@@ -317,7 +324,8 @@ def build_state(d):
         "reports": reports,
         "decisions": log_tail,
         "excluded_safety": safety,
-        "export": {"blocked": bool(open_high), "open_high": [i.get("id") for i in open_high]},
+        "export": {"blocked": bool(open_high or stale_high), "open_high": [i.get("id") for i in open_high],
+                   "stale_high": [i.get("id") for i in stale_high]},
         "platforms": parsed_platforms(d),
         "sniffed": sniff_sources(d),
         "outputs": outputs(d),
@@ -459,7 +467,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._json(400, {"error": "action must be approve, reject or edit"})
         with self.server.lock:
-            done, missing = state.queue_decide(self.server.state_dir, set(ids), status, note, fix)
+            done, missing = state.queue_decide(self.server.state_dir, set(ids), status, note, fix,
+                                               actor_kind="human_ui")
         return self._json(200, {"updated": done, "not_found": missing,
                                 "export": build_state(self.server.state_dir)["export"]})
 

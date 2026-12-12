@@ -209,6 +209,33 @@ class WorkbenchServerTest(unittest.TestCase):
         self.assertFalse(json.loads(body)["export"]["blocked"])
         with open(os.path.join(self.d, "decisions.log")) as f:
             self.assertIn("queue.approved", f.read())
+        item = state.queue(self.d)["items"][0]
+        self.assertEqual(item["actor_kind"], "human_ui")
+        self.assertNotIn("instruction", item)
+        row = [l.split("\t") for l in open(os.path.join(self.d, "decisions.log")) if "\tqueue.approved\t" in l][-1]
+        self.assertEqual(row[5], "human_ui")
+        self.assertTrue(state.log_verify(self.d)["ok"])
+
+    def test_stale_decision_shows_and_blocks(self):
+        f = os.path.join(self.tmp, "FB_Line.scl")
+        with open(f, "w") as fh:
+            fh.write("FUNCTION_BLOCK FB_Line\nEND_FUNCTION_BLOCK\n")
+        state.queue_add(self.d, "high", "rung 9", "scaling", "SCALE_X", artifacts=[f])
+        h = {"X-Rungstone-CSRF": self.srv.csrf}
+        self.assertEqual(self.req("/api/queue/decide", {"ids": ["R1", "R3"], "action": "approve"}, h)[0], 200)
+        st = json.loads(self.req("/api/state")[1])
+        self.assertFalse(st["export"]["blocked"])
+        with open(f, "a") as fh:
+            fh.write("// edited\n")
+        st = json.loads(self.req("/api/state")[1])
+        self.assertEqual(st["export"]["stale_high"], ["R3"])
+        self.assertTrue(st["export"]["blocked"])
+        r3 = [i for i in st["queue"] if i["id"] == "R3"][0]
+        self.assertEqual(r3["stale"][0]["path"], "FB_Line.scl")
+        self.assertEqual(r3["actor_kind"], "human_ui")
+        self.assertIn("decidedBy", server.load_app())
+        self.assertEqual(self.req("/api/queue/decide", {"ids": ["R3"], "action": "approve"}, h)[0], 200)
+        self.assertFalse(json.loads(self.req("/api/state")[1])["export"]["blocked"])
 
     def test_post_without_csrf_rejected(self):
         code, _ = self.req("/api/queue/decide", {"ids": ["R1"], "action": "approve"})
