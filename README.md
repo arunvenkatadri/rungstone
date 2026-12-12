@@ -255,6 +255,8 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and validated by a qualified safety engineer.
 
+On a public benchmark of 20 Claude-written PLC programs, the simulator matched the STruC++ compiler on all 826 test runs: see the [benchmark report](docs/benchmarks/nobili-claude-plc-benchmark-2026-12.md).
+
 ## Development
 
 Tests, the shared-code sync, the standalone `.skill` build and plugin validation are described in
