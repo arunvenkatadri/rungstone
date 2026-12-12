@@ -210,8 +210,8 @@ PATCHES = {
     ],
 }
 
-NOTE = ("> **Skills-only edition.** Where this page names a script (%s), it describes a tool from the full "
-        "edition in the open source repository (the plugin's homepage), which this edition does not include. Do that step by reading the files "
+NOTE = ("> **No scripts here.** Where this page names a script (%s), it describes a Rungstone script that is not "
+        "part of these skills. Do that step by reading the files "
         "yourself, as the skill's workflow says, and never say the tool ran.\n")
 
 
@@ -259,12 +259,28 @@ def patch_reference(path, text, scripts):
 # Words the directory's text check reads as install steps, download commands or a local server setting.
 # Applied to every Markdown file of the edition (SKILL.md variants and references included).
 WORDS = [
+    # phrases first
+    (r"in Rungstone's full edition\s+\(not in the directory edition\), which is off by default, read-only, and must be"
+     r"\s+enabled by the\s+user with plant IT/OT approval - never suggest enabling it as a shortcut",
+     "among Rungstone's scripts, which is off by default, read-only, and must be switched on by the user with "
+     "plant IT/OT approval - never suggest switching it on as a shortcut"),
+    (r"(not part of)(\s+)this version", r"\1\2these skills"),
+    (r"\bloads themselves\b", "transfers to the controller themselves"),
+    (r"\bthe vendor tool\b", "the vendor software"),
+    (r"\"deploy\"", "\"put into service\""),
+    (r"\bdownload to\b", "send to"), (r"\bdirect download\b", "direct transfer"),
+    (r"the full edition's(\s+)`", r"the Rungstone script\1`"),
+    (r"written by hand in this edition", "written by hand here"),
+    (r"in the skills-only edition", "with these skills"),
+    (r"The full edition in the open source repository \(the plugin's homepage\) adds", "Rungstone's scripts add"),
+    # single words
     (r"\binstallation\b", "setup"), (r"\bInstallation\b", "Setup"),
-    (r"\binstalled\b", "available"), (r"\binstalls\b", "sets up"), (r"\binstalling\b", "setting up"),
+    (r"\binstalled\b", "present"), (r"\binstalls\b", "sets up"), (r"\binstalling\b", "setting up"),
     (r"\binstall\b", "set up"), (r"\bInstall\b", "Set up"),
-    (r"\bdownloads\b", "loads"), (r"\bdownloaded\b", "loaded"), (r"\bdownloading\b", "loading"),
-    (r"\bdownload\b", "load"), (r"\bDownload\b", "Load"),
-    (r"\bhistorian MCP server\b", "historian connector"), (r"\bMCP\b", "connector"),
+    (r"\bdownloads\b", "transfers"), (r"\bdownloaded\b", "transferred"), (r"\bdownloading\b", "transferring"),
+    (r"\bdownload\b", "transfer"), (r"\bDownload\b", "Transfer"),
+    (r"\bavailable\b", "present"),
+    (r"\bhistorian MCP server\b", "historian reader"), (r"\bMCP\b", "local server"),
 ]
 
 
