@@ -1,8 +1,8 @@
 {
   "name": "rungstone",
   "displayName": "Rungstone",
-  "version": "0.1.8",
-  "description": "Offline, read-only toolkit for controls engineers: understand, check, diff, translate, verify and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports for CODESYS/TwinCAT projects; unit tests for function blocks; extend to HMI/SCADA screens, tags and alarms; troubleshoot stops from exported historian data. Safety-rated logic is always excluded; simulation results are labelled simulated, not hardware-tested.",
+  "version": "0.1.9",
+  "description": "Read-only skills for controls engineers: understand, translate, check, diff and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; draft unit tests; carry the work to HMI/SCADA tags, bindings and alarms; troubleshoot stops from exported historian data. Works only on the files you give it. Safety-rated logic is always excluded, and traces are labelled traced by reading, not simulated or hardware-tested.",
   "author": {
     "name": "Arun Venkatadri"
   },
