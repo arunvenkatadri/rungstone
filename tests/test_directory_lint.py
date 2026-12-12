@@ -176,7 +176,7 @@ class DirectoryEditionTests(unittest.TestCase):
             self.assertNotRegex(text, r"scripts/|python3?\s|CLAUDE_SKILL_DIR|CLAUDE_PLUGIN_ROOT|_shared/", p)
             named = [n for n in scripts if re.search(r"\b" + re.escape(n) + r"\b", text)]
             self.assertEqual(named, [], "%s names scripts that do not ship" % p)
-            self.assertIn("homepage", text, "%s must point to the repository (the plugin's homepage)" % p)
+            self.assertIn("not part of this skill", text, "%s must say the scripts are not part of it" % p)
 
     def test_no_script_paths_anywhere(self):
         for p, data in self.files.items():
@@ -193,7 +193,7 @@ class DirectoryEditionTests(unittest.TestCase):
                 continue
             text = data.decode("utf-8")
             if any(re.search(r"(?<![\w/])" + re.escape(n) + r"\b", text) for n in scripts):
-                self.assertIn("**Skills-only edition.**", text.split("\n\n", 2)[1], p)
+                self.assertIn("**No scripts here.**", text.split("\n\n", 2)[1], p)
 
     def test_directory_skills_keep_the_rules(self):
         """The directory variants keep the frontmatter and the read-only and safety-exclusion rules of main's
@@ -336,11 +336,43 @@ class DirectoryEditionTests(unittest.TestCase):
                           for name, rx in self.COMMAND_WORDS if re.search(rx, line)]
         self.assertEqual(found, [], "\n" + "\n".join(found))
 
+    # The portal's "install" category flagged README.md, PRIVACY.md and all three SKILL.md files although none
+    # said "install". These are the distribution and setup words that were removed. The likeliest trigger was
+    # "Claude plugin directory", the one phrase in all five flagged files and in no unflagged reference.
+    # DISTRIBUTION_WORDS must not appear in any Markdown file; SETUP_WORDS must not appear in the five flagged
+    # files (the reference docs use some of them as plant terms: alarm load, Machine Edition, EN enable input).
+    DISTRIBUTION_WORDS = (r"(?i)\b(?:plugins?|repository|repositories|homepage|open[ -]source|ships?|shipped"
+                          r"|directory|marketplace|packages?|fetch\w*|download\w*|deploy\w*|claude"
+                          r"|anthropic|install\w*|codex)\b")
+    SETUP_WORDS = (r"(?i)\b(?:published|publish|editions?|available|add|adds|added|set up|setup|loads?|loaded"
+                   r"|enabled?|enabling|connectors?|tools?|update[sd]?|get|gets|build|builds|version|versions|extensions?)\b")
+    FLAGGED = ("README.md", "PRIVACY.md") + tuple("skills/%s/SKILL.md" % s for s in BUILD.SKILLS)
+
+    def test_no_distribution_or_setup_words(self):
+        found = []
+        for p, data in self.files.items():
+            if not p.endswith(".md"):
+                continue
+            text = data.decode("utf-8")
+            if p == "README.md":
+                text = text.replace(BUILD.REPO, "")
+            rules = [("distribution", self.DISTRIBUTION_WORDS)]
+            if p in self.FLAGGED:
+                rules.append(("setup", self.SETUP_WORDS))
+            for n, line in enumerate(text.splitlines(), 1):
+                for name, rx in rules:
+                    found += ["%s:%d [%s: %s] %s" % (p, n, name, m.group(0), line.strip()[:90])
+                              for m in re.finditer(rx, line)]
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
     def test_command_words_bite(self):
         for sample in ("pip install x", "npm i", "curl -L x", "$TOKEN", "${HOME}", ".mcp.json", "see https://x.y",
                        "www.example.com", "me@example.com", "SessionStart", "CLAUDE.md", "--allowedTools",
                        "it&#39;s", "window.top", "${user_config.name}", "download it", "Installed"):
             self.assertTrue(any(re.search(rx, sample) for _, rx in self.COMMAND_WORDS), sample)
+        for sample in ("the Claude plugin directory", "open source repository", "the plugin's homepage",
+                       "skills-only edition", "deploy", "must be enabled"):
+            self.assertTrue(re.search(self.DISTRIBUTION_WORDS, sample) or re.search(self.SETUP_WORDS, sample), sample)
 
     def test_links_are_plain(self):
         """Links are plain [text](target): no reference-style links, autolinks or HTML anchors."""
