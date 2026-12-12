@@ -297,6 +297,23 @@ def clean_json(data):
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+# The listing's short description. main's promises verification and simulation results, which these skills
+# can't produce (no simulator), and the directory policy forbids promising undelivered features. Keep it
+# free of the words the portal's text check flags (see tests/test_directory_lint.py).
+DESCRIPTION = (
+    "Read-only skills for controls engineers: understand, translate, check, diff and dependency-map PLC code "
+    "across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; draft unit "
+    "tests; carry the work to HMI/SCADA tags, bindings and alarms; troubleshoot stops from exported historian "
+    "data. Works only on the files you give it. Safety-rated logic is always excluded, and traces are labelled "
+    "traced by reading, not simulated or hardware-tested.")
+
+
+def manifest(data):
+    obj = json.loads(data.decode("utf-8"))
+    obj["description"] = DESCRIPTION
+    return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def contents():
     """{path: bytes} for every shipped file, as it is written to the directory edition."""
     paths = tracked()
@@ -319,6 +336,8 @@ def contents():
             out[p] = reword(out[p].decode("utf-8")).encode("utf-8")
         elif p.endswith(".schema.json"):
             out[p] = clean_json(out[p])
+        elif p == ".claude-plugin/plugin.json":
+            out[p] = manifest(out[p])
     return dict(sorted(out.items()))
 
 
