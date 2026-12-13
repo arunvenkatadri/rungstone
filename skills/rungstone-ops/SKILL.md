@@ -48,6 +48,7 @@ Run each as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script> ...` (local files only
 | `logic_trace.py --plc PROJECT --tag TAG [--depth 3]` | Rungs/lines that write TAG, what each condition requires (XIC=1, XIO=0), recursively; safety signals marked, not traced |
 | `downtime.py --run FILE --run-tag TAG --events EVENTS.csv` | Stops, first-out cause per stop, top causes, recurring issues, MTBF/MTTR, availability, per shift/day |
 | `chart.py FILE --tags a,b --around T --before 15m --after 3m [--alarms ALARMS.csv] --out chart.png` | Trend chart with numbered event markers (PNG via matplotlib, else SVG) |
+| `bagel_bundle.py --out DIR [--historian FILE --trip-signal TAG] [--alarms FILE] [--around T]` | Bundle for Bagel (format v1): tags, logic citations, historian samples in windows, alarms, trips as typed CSV tables plus manifest.json; reads files only |
 
 `logic_trace.py` reads the PLC project through the sibling `rungstone-plc` skill's parser and
 dependency map (bundled in the same plugin, used read-only). For the full cross-reference (who

@@ -319,8 +319,13 @@ def analog_deviation(s, trip, lookback, baseline):
 
 
 def cmd_trip(a):
+    out(trip_analysis(a))
+
+
+def trip_analysis(a):
+    """The trip report as a dict. `a` carries file, signal, direction, level, lookback, baseline, post,
+    limit, alarms and max_trips, as the trip subcommand parses them (bagel_bundle.py reuses this)."""
     tp = oc.TimeParser()
-    info = oc.sniff(a.file)
     _, tp, sig = load_series(a.file, [a.signal], None, None, tp)
     key = next((k for k in sig if k.lower() == a.signal.lower()), None)
     if key is None:
@@ -418,7 +423,7 @@ def cmd_trip(a):
             "simultaneous_with_trip": at,
             "before": before, "after": after[:30], "unchanged": unchanged, "alarms_in_window": alarms,
         })
-    out({"file": os.path.basename(a.file), "signal": key, "signal_type": kind, "trips_found": len(trips),
+    return ({"file": os.path.basename(a.file), "signal": key, "signal_type": kind, "trips_found": len(trips),
          "sample_interval_s": round(interval, 3) if interval else None,
          "lookback_s": lookback, "baseline_s": baseline, "post_s": post, "trips": results,
          "notes": ["Changes within one sample of the trip are listed under simultaneous_with_trip; their order cannot "
