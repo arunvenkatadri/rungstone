@@ -1,3 +1,5 @@
+![Rungstone](docs/assets/rungstone-banner.png)
+
 # Rungstone
 
 **Rungstone** is a Claude plugin for industrial controls engineers. It reads PLC, HMI and SCADA

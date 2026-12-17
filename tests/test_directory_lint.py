@@ -296,11 +296,24 @@ class DirectoryEditionTests(unittest.TestCase):
         self.assertEqual([p for p in self.files if ext(p) in media], [])
         for p, data in self.files.items():
             text = data.decode("utf-8")
-            self.assertNotRegex(text, r"!\[[^\]]*\]\(|<img\b|docs/images/|icon\.png", p)
+            self.assertNotRegex(text, r"!\[[^\]]*\]\(|<img\b|docs/(?:images|assets)/|icon\.png|rungstone-banner", p)
         for p in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"):
             m = json.loads(self.files[p])
             self.assertFalse([k for k in m if re.match(r"(?:icon|logo|image)", k)], p)
         self.assertTrue(BUILD.problems(dict(self.files, **{"x/icon.png": b"\x89PNG\r\n\x1a\n"})))
+
+    def test_readme_banner_stays_on_main(self):
+        """main's README opens with the banner image; the directory edition ships its own README, so neither the
+        image nor any reference to it may reach the built tree."""
+        banner = "docs/assets/rungstone-banner.png"
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, banner)))
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            self.assertEqual(f.readline().strip(), "![Rungstone](%s)" % banner)
+        self.assertNotIn(banner, self.files)
+        self.assertFalse([p for p in self.files if p.startswith("docs/")])
+        for p, data in self.files.items():
+            self.assertNotIn(b"rungstone-banner", data, p)
+            self.assertNotIn(b"docs/assets", data, p)
 
     # What the portal's text check refuses ("Commands or web addresses in the plugin's text", "Files with commands
     # or web addresses"). The rules live in tools/build_directory.py (TEXT_RULES) so the build and
