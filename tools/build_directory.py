@@ -330,6 +330,8 @@ DESCRIPTION = (
 def manifest(data):
     obj = json.loads(data.decode("utf-8"))
     obj["description"] = DESCRIPTION
+    for key in ("hooks", "mcpServers", "lspServers", "userConfig"):  # full edition only (branch full)
+        obj.pop(key, None)
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
