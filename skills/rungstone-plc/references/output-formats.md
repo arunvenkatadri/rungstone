@@ -183,14 +183,40 @@ Summary line: n high, n medium, n low.
 ## 7. Diff
 
 ```
-# Changes: <old> -> <new>
+# Changes: <old> -> <new>        (file names, folder names or git revisions)
 <Safety line: safety logic is not compared>
 ## In plain English   (one bullet per change: what it does on the machine)
 ## What the changes reach   | Tag | Changed in | Also read by |
-## Logic changes      (per routine: ```diff blocks with the old and new rung/line)
-## Tags / Data types / Tasks / Library code
+## Logic changes      (per POU/routine: ```diff blocks with the old and new rung/line)
+## Tags and global variables / Data types / Tasks / I/O mapping
+## Declarations       (```diff blocks per POU, GVL and DUT: initial values, comments, pragmas)
+## Library code
 ## Not compared
 ```
+
+For git revisions, name the files that changed (added, removed, renamed, changed) under the title.
+
+## 7b. Review a change
+
+```
+# Review questions: <old> -> <new>
+These are questions, not findings: nothing here says the change is right or wrong.
+The engineer who owns the change answers them and decides.
+## The change               (plain English, one bullet per change)
+## Safety-related items and signals
+## Conditions that no longer gate something
+## What drives outputs
+## I/O mapping and addresses
+## Timers and time values
+## Tasks and cycle times
+## Types, sizes and retained data
+## Removed items something may still use
+   **Q<n>** (<where>): <question ending in ?>   + the ```diff lines it is about
+## Not looked at
+```
+
+Leave out empty sections. Questions you add from your own reading say so ("from reading the code").
+Never write a verdict: no "looks good", "fine", "correct", "acceptable" or "ready".
 
 ## 8. Unit tests
 

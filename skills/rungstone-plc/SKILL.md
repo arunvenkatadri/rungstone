@@ -1,6 +1,6 @@
 ---
 name: rungstone-plc
-description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, or verify control logic, even if they never say "translate" and even if they just paste a few rungs.
+description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
 license: MIT
 ---
 
@@ -104,10 +104,16 @@ Goal: the engineer (or their manager) sees what ties a CODESYS, TwinCAT or IEC S
 
 ## Workflow 7 — Diff (what changed between two exports)
 
-1. Both files must be the same project exported at two times. Compare them routine by routine (rungs/lines, tags, data types, tasks).
+1. Both inputs must be the same project at two times: two exports, or two copies of a project folder (for TwinCAT, the POU, GVL, DUT and task files plus the system manager file that holds the real-time tasks and I/O mapping; for CODESYS, the PLCopen XML export). Compare them object by object: POUs (rungs/lines and declarations), global variables, data types, tasks, and the references between PLC variables and device channels. Ignore GUIDs, line-id tables and timestamps: they change on every save and mean nothing.
 2. Start with a plain-English summary of each change: what it does on the machine, the outputs it writes, and what else reads them (the "affects" table). Then the per-routine diffs as ```diff blocks.
 3. Call out anything that changes behaviour in a way the change description may not mention: an output now written from two places, a removed interlock, a timer or task rate change, a type change that can overflow.
 4. Safety logic is never compared. If safety items changed, say the safety team must review any change there.
+
+## Workflow 7b — Review a change (questions, not verdicts)
+
+1. After the Diff, list what an engineer would usually ask about the change, as questions for the engineer who owns it: safety-related items and signals; conditions that no longer gate an output or a state (a permissive or interlock that may have gone); what now drives each changed output; timer presets and TIME initial values; task cycle time, priority and call order; I/O references that are new, gone or moved, and changed addresses; type changes that change size or can overflow, RETAIN/PERSISTENT changes; removed POUs, tags and types something may still use.
+2. Every item is a question. Never say a change is fine, correct, acceptable or ready, and never rank it pass or fail. If nothing came up, say only that there was nothing to ask from these checks.
+3. Safety-related items go to the safety team, whatever the engineer answers.
 
 ## Workflow 8 — Unit tests (CfUnit, TcUnit, plain IEC)
 
