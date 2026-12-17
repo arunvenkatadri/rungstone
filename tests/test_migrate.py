@@ -404,10 +404,52 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertTrue(code and all(l.strip().startswith("(* TODO(") for l in code), case)  # whole CASE commented
         self.assertIn("END_CASE *)", case)
 
+    def test_multiline_header_is_joined_and_disabled_whole(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        self.assertRegex(main, r"IF FALSE THEN TODO_Pending := TRUE; \(\* TODO\(M\d+\): uses fbGate, which was removed\. "
+                               r"CODESYS original: IF NOT bGo OR \( \* door check \* \) fbGate\.bGateOk THEN")
+        after = main.split("fbGate.bGateOk THEN *)")[-1]
+        self.assertRegex(after, r"^[^\n]*\n\s*iVal := 8;\n\s*ELSE\n\s*iVal := 9;\n\s*END_IF;")
+        q = [i for i in self.items if i["construct"] == migrate_codesys.Migration.CTRL_CONSTRUCT
+             and "`IF NOT bGo OR fbGate.bGateOk THEN` became `IF FALSE THEN`" in i["question"]]
+        self.assertEqual(len(q), 1)
+        self.assertIn("this branch no longer runs", q[0]["question"])
+        self.assertIn("ELSIF/ELSE branches", q[0]["question"])
+        self.assertIn("bGo is now ignored", q[0]["question"])
+
+    def test_last_statement_sharing_line_with_end_if(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        self.assertRegex(main, r"IF bGo THEN\n\s*TODO_Pending := TRUE; END_IF; \(\* TODO\(M\d+\): uses fbGate")
+
+    def test_disabled_conditions_first_in_report(self):
+        r = self.m["report"]
+        self.assertLess(r.index("## Read first: conditions disabled in the draft"), r.index("## Summary"))
+        top = r.split("## Read first")[1].split("## Summary")[0]
+        for header in ("`IF fbGate.bGateOk THEN`", "`ELSIF fbGate.bGateOk THEN`", "`CASE pVal^ OF`",
+                       "`IF NOT bGo OR fbGate.bGateOk THEN`"):
+            self.assertIn(header, top)
+        self.assertNotIn("iRes is now ignored", top)
+
+    def test_openplc_check_empty_branch_and_statement_in_condition(self):
+        bad1 = self.st.replace("IF bGo THEN\n  \tTODO_Pending := TRUE; END_IF;", "IF bGo THEN\n  END_IF;", 1)
+        self.assertNotEqual(bad1, self.st)
+        self.assertIn("empty_branch", [e["rule"] for e in openplc_check.check(bad1)["errors"]])
+        bad2 = self.st.replace("IF FALSE THEN TODO_Pending := TRUE; (* TODO(M6): uses fbGate, which was removed. "
+                               "CODESYS original: IF NOT bGo", "IF NOT bGo OR\n  TODO_Pending := TRUE; (* TODO(M6): x. "
+                               "CODESYS original: IF NOT bGo", 1)
+        self.assertNotEqual(bad2, self.st)
+        self.assertIn("statement_in_condition", [e["rule"] for e in openplc_check.check(bad2)["errors"]])
+        ok = openplc_check.check(self.st)["errors"]
+        self.assertEqual(ok, [])
+        fine = ("(* DRAFT *)\nPROGRAM PX\nVAR x : INT; END_VAR\n"
+                "IF LIMIT(MN := 0, IN := x, MX := 5) > 2 THEN x := 0; END_IF;\nEND_PROGRAM\n")
+        self.assertNotIn("statement_in_condition", [e["rule"] for e in openplc_check.check(fine)["errors"]])
+
     def test_lossy_conversion_asked(self):
         self.assertIn("rOut := rScale * DINT_TO_REAL(diTotal);", self.st)
         it = self.item("can lose precision")
         self.assertEqual(it["status"], "check")
+        self.assertEqual(it["where"], ["PRG_Slow line 3: DINT_TO_REAL(diTotal)"])
         self.assertIn("16,777,216", it["question"])
 
     def test_pou_with_todos_is_not_reported_translated(self):

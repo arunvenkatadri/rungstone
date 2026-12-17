@@ -71,9 +71,12 @@ and listed in the report with a question. The `TODO_Pending` assignment keeps ev
 statement list, so the file still compiles; compiling says nothing about completeness. When the
 line is a control header (`IF`, `ELSIF`, `WHILE`, `FOR`, `UNTIL`, `CASE`), the structure is kept so
 no statement slides into another branch: the condition becomes `FALSE` (`UNTIL TRUE`, `FOR v := 1 TO 0`),
-and a `CASE` (or a `FOR` over a removed variable) is commented out up to its `END_`. That raises a
-high-risk question, and the POU is reported as needing manual work. `openplc_check.py` reports any
-body whose IF/CASE/FOR/WHILE/REPEAT do not nest and close.
+and a `CASE` (or a `FOR` over a removed variable) is commented out up to its `END_`. Headers written
+over several lines are joined first, so they are disabled as a whole. Each disabled header raises a
+high-risk question that quotes the original condition, says which branch takes over and names the
+signals now ignored; these questions open PORTABILITY.md ("Read first"), and the POU is reported as
+needing manual work. `openplc_check.py` reports bodies whose IF/CASE/FOR/WHILE/REPEAT do not nest
+and close, empty branches, and statements inside a condition.
 
 - **No equivalent on the open targets:** motion (`MC_*`, `AXIS_REF*`, SoftMotion), file access,
   sockets and serial, dynamic memory (`__NEW`/`__DELETE`), runtime and system libraries. The whole

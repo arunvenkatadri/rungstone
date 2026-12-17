@@ -369,6 +369,7 @@ def check(text):
 
     strict_rules(lines, errors)
     control_rules(lines, errors)
+    body_rules(code, errors)
 
     if "DRAFT" not in text[:600].upper():
         warnings.append({"line": 1, "rule": "header", "message": "No DRAFT header comment at the top of the file."})
@@ -406,6 +407,36 @@ def expr_type(expr, types):
 
 
 CTRL_TOK = re.compile(r"(?i)\b(END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|ELSIF|ELSE|IF|CASE|FOR|WHILE|REPEAT|UNTIL)\b")
+
+
+EMPTY_BODY_RE = re.compile(r"(?i)\b(THEN|ELSE|DO|REPEAT)\s*(?=\b(END_IF|ELSIF|ELSE|END_FOR|END_WHILE|UNTIL)\b)")
+COND_RE = re.compile(r"(?is)\b(ELSIF|IF|WHILE)\b(.*?)(\bTHEN\b|\bDO\b|;|\bEND_\w+\b|$)")
+
+
+def body_rules(code, errors):
+    """Over the whole text (comments blanked), so they see across lines: an empty THEN/ELSE/DO/REPEAT branch, and an
+    assignment or a statement inside an IF/ELSIF/WHILE condition. MatIEC rejects both."""
+    for m in EMPTY_BODY_RE.finditer(code):
+        errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "empty_branch",
+                       "message": "%s followed directly by %s: an empty branch. MatIEC needs at least one statement; "
+                                  "add one or remove the branch." % (m.group(1).upper(), m.group(2).upper())})
+    for m in COND_RE.finditer(code):
+        cond = m.group(2)
+        want = "DO" if m.group(1).upper() == "WHILE" else "THEN"
+        if m.group(3).upper() != want:
+            errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "statement_in_condition",
+                           "message": "%s condition runs into %s before %s: a statement where the condition should "
+                                      "be (often a header split over lines with one line replaced)." % (
+                                          m.group(1).upper(), m.group(3).strip() or "the end of the file", want)})
+            continue
+        prev = None
+        while prev != cond:
+            prev, cond = cond, re.sub(r"\([^()]*\)", "", cond)  # formal parameters of calls are fine
+        if ":=" in cond or ";" in cond:
+            errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "statement_in_condition",
+                           "message": "%s condition contains %s: a statement where the condition should be (often a "
+                                      "header split over lines with one line replaced)." % (
+                                          m.group(1).upper(), "an assignment (:=)" if ":=" in cond else "a ';'")})
 
 
 def control_rules(lines, errors):

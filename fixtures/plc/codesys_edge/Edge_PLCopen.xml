@@ -115,7 +115,15 @@ END_FOR
 REPEAT
 	iVal := iVal - 1;
 UNTIL fbGate.bGateOk
-END_REPEAT</xhtml></ST></body>
+END_REPEAT
+IF NOT bGo OR // door check
+	fbGate.bGateOk THEN
+	iVal := 8;
+ELSE
+	iVal := 9;
+END_IF
+IF bGo THEN
+	fbGate(bDoorClosed := bGo); END_IF</xhtml></ST></body>
       </pou>
       <pou name="PRG_Slow" pouType="program">
         <interface>

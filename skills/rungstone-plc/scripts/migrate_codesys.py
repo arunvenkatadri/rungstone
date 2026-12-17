@@ -168,6 +168,36 @@ STRUCT_TOK = re.compile(r"(?i)\b(END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|EL
                         r"REPEAT|UNTIL|THEN|DO|OF)\b")
 
 
+HEAD_END = {"IF": "THEN", "ELSIF": "THEN", "WHILE": "DO", "FOR": "DO", "CASE": "OF"}
+
+
+def join_headers(lines):
+    """IF/ELSIF/WHILE/FOR/CASE headers written over several lines are joined into one line (comments kept as
+    (* *)), so a header is always rewritten, or disabled, as a whole."""
+    masked = mask_lines(lines)
+    out, i = [], 0
+    while i < len(masked):
+        m = masked[i]
+        hm = re.match(r"^\s*(IF|ELSIF|WHILE|FOR|CASE)\b", m.bare(), re.I)
+        if hm and not (i and masked[i - 1].in_block):
+            end = HEAD_END[hm.group(1).upper()]
+            if not re.search(r"(?i)\b%s\b" % end, m.bare()):
+                j, parts = i + 1, [m.restore().rstrip()]
+                while j < len(masked) and j - i <= 20 and not masked[j - 1].in_block:
+                    parts.append(masked[j].restore().strip())
+                    if re.search(r"(?i)\b%s\b" % end, masked[j].bare()):
+                        break
+                    j += 1
+                if j < len(masked) and j - i <= 20 and not masked[j].in_block and \
+                        re.search(r"(?i)\b%s\b" % end, masked[j].bare()):
+                    out.append(" ".join(p for p in parts if p))
+                    i = j + 1
+                    continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def esc_comment(s):
     return s.replace("(*", "( *").replace("*)", "* )")
 
@@ -812,7 +842,7 @@ class Migration(object):
         """Rewrite CODESYS-specific code in a list of body lines. Returns new lines."""
         pou = ctx["pou"]
         out = []
-        masked = mask_lines(lines)
+        masked = mask_lines(join_headers(lines))
         skip_until_endtry = False
         skip = None  # [kind, depth, id]: a CASE/FOR commented out up to its END_
         for idx, m in enumerate(masked):
@@ -1031,10 +1061,13 @@ class Migration(object):
                 break
         if contained and not stack:
             return (label + TODO_STMT, None) if label else None
-        cid = self.ctrl_item(ctx, where)
+        headers = [t for t in toks if t in ("IF", "ELSIF", "WHILE", "FOR", "CASE", "UNTIL")]
+        cid = self.ctrl_item(ctx, where, code, headers[0]) if headers else None
         parts, i, blocked = [], 0, ctx.get("blocked", {})
         while i < len(toks):
             t = toks[i]
+            if not parts and (t.startswith("END_") or t in ("ELSIF", "ELSE", "UNTIL")):
+                parts.append(TODO_STMT)  # the line's own statement: keeps the branch it closes non-empty
             if t in ("THEN", "DO", "OF"):
                 pass
             elif t == "IF":
@@ -1074,15 +1107,53 @@ class Migration(object):
             i += 1
         return label + " ".join(parts or [TODO_STMT]), cid
 
-    def ctrl_item(self, ctx, where):
-        return self.item("Control structure around code that needs manual work", "manual work", where,
-                         "The structure is kept so no statement moves into another branch: the condition is replaced "
-                         "by FALSE (IF/ELSIF/WHILE), the FOR runs no pass, REPEAT runs once, and a CASE (or a FOR over a "
-                         "removed variable) is commented out up to its END_. Statements under it do not run.",
-                         "manual", "A condition or loop header used something that could not be migrated, so that "
-                         "branch or loop is disabled in the draft (%s). What should the condition be on the target, "
-                         "and is it acceptable that the branch never runs until then?" % ctx["pou"],
-                         risk="high", key=("ctrl", ctx["pou"]))
+    CTRL_CONSTRUCT = "Control structure around code that needs manual work"
+
+    def ctrl_item(self, ctx, where, code, kind):
+        """One high-risk question per disabled header, quoting the original condition in full and naming the
+        signals in it that the draft now ignores."""
+        pats = {"IF": r"\bIF\b(.*?)\bTHEN\b", "ELSIF": r"\bELSIF\b(.*?)\bTHEN\b", "WHILE": r"\bWHILE\b(.*?)\bDO\b",
+                "FOR": r"\bFOR\b(.*?)\bDO\b", "CASE": r"\bCASE\b(.*?)\bOF\b",
+                "UNTIL": r"\bUNTIL\b(.*?)(?:;|\bEND_REPEAT\b|$)"}
+        cm = re.search("(?i)" + pats[kind], code)
+        cond = re.sub(r"\s+", " ", cm.group(1)).strip() if cm else "?"
+        blocked = ctx.get("blocked", {})
+        skip_words = {"AND", "OR", "XOR", "NOT", "MOD", "TRUE", "FALSE", "TO", "BY"}
+        ignored, removed = [], []
+        for sig in re.findall(r"(?<![\w#.])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?!\s*\()", cond):
+            if sig.upper() in skip_words:
+                continue
+            target = removed if sig.split(".")[0].lower() in blocked else ignored
+            if sig not in target:
+                target.append(sig)
+        fm = re.match(r"\s*([A-Za-z_]\w*)\s*:=", cond) if kind == "FOR" else None
+        if fm and fm.group(1) in ignored:
+            ignored.remove(fm.group(1))  # the loop variable is not an input signal
+        if fm and fm.group(1).lower() in blocked:
+            fm = None
+        what = {
+            "IF": "`IF %s THEN` became `IF FALSE THEN`: this branch no longer runs, and whenever the condition would "
+                  "have been TRUE the ELSIF/ELSE branches (if any) run instead." % cond,
+            "ELSIF": "`ELSIF %s THEN` became `ELSIF FALSE THEN`: this branch no longer runs, and the later ELSIF/ELSE "
+                     "branches (if any) take over." % cond,
+            "WHILE": "`WHILE %s DO` became `WHILE FALSE DO`: the loop no longer runs." % cond,
+            "FOR": ("`FOR %s DO` became `FOR %s := 1 TO 0 DO`: the loop no longer runs." % (cond, fm.group(1)) if fm
+                    else "`FOR %s DO` is commented out up to its END_FOR: the loop no longer runs." % cond),
+            "CASE": "`CASE %s OF` is commented out with all its branches up to END_CASE: none of them runs." % cond,
+            "UNTIL": "`UNTIL %s` became `UNTIL TRUE`: the loop body runs once per call." % cond,
+        }[kind]
+        q = "In %s, %s" % (ctx["pou"], what)
+        if removed:
+            q += " The %s used %s, which %s removed." % ("condition" if kind in ("IF", "ELSIF", "WHILE", "UNTIL") else "header",
+                                                ", ".join(removed), "was" if len(removed) == 1 else "were")
+        if ignored:
+            q += " %s now ignored here (for example, if one is a stop or permissive input, it no longer acts)." % (
+                ", ".join(ignored) + (" is" if len(ignored) == 1 else " are"))
+        q += " What should the condition be on the target? Until it is answered, this part of the machine behaves " \
+             "differently from the original."
+        return self.item(self.CTRL_CONSTRUCT, "manual work", where,
+                         "The structure is kept so no statement moves into another branch; the header is disabled "
+                         "(see the question).", "manual", q, risk="high", key=("ctrl", ctx["pou"], where))
 
     def rewrite_method_calls(self, code, ctx, where):
         """inst.M(args); used as a statement (on its own line, or after THEN / ELSE / DO / ; / a CASE label) becomes
@@ -1259,8 +1330,10 @@ class Migration(object):
             a, op, b = mm.group(1), mm.group(2), mm.group(3)
             ta, tb = self.path_type(a, ctx), self.path_type(b, ctx)
             if ta in self.REAL_TYPES and tb in self.INT_TYPES:
+                src = b
                 b, made = "%s_TO_%s(%s)" % (tb, ta, b), (tb, ta)
             elif tb in self.REAL_TYPES and ta in self.INT_TYPES:
+                src = a
                 a, made = "%s_TO_%s(%s)" % (ta, tb, a), (ta, tb)
             else:
                 return mm.group(0)
@@ -1272,7 +1345,7 @@ class Migration(object):
             if lossy:
                 bits = 24 if made[1] == "REAL" else 53
                 self.item("Integer to REAL conversion that can lose precision", "data types",
-                          "%s: %s_TO_%s(%s)" % (where, made[0], made[1], a if a.startswith(made[0]) else b),
+                          "%s: %s_TO_%s(%s)" % (where, made[0], made[1], src),
                           "Conversion written out as CODESYS did it implicitly; the precision loss is the same as on "
                           "CODESYS.", "check",
                           "%s holds exact whole numbers only up to 2^%d (%s). Can the %s value get larger than that "
@@ -2125,6 +2198,15 @@ def report_md(res, mig):
         out += ["**Safety logic: not migrated.** %s. The open runtimes are not safety platforms: the safety team "
                 "re-implements this on safety-rated hardware." % "; ".join(
                     "%s (%s)" % (e["name"], e["reason"]) for e in res["not_migrated_safety"]), ""]
+    ctrl = [i for i in res["items"] if i["construct"] == Migration.CTRL_CONSTRUCT]
+    if ctrl:
+        out += ["## Read first: conditions disabled in the draft", "",
+                "These IF/ELSIF/WHILE/FOR/CASE/UNTIL headers used something that could not be migrated. The structure "
+                "is kept so the file compiles, but the branch or loop no longer behaves as in CODESYS. Each needs the "
+                "engineer's answer before the draft runs anything.", ""]
+        for n, it in enumerate(ctrl, 1):
+            out.append("%d. **%s** (%s). %s" % (n, it["id"], ", ".join(it["where"]), it["question"]))
+        out.append("")
     c = res["counts"]
     out += ["## Summary", "",
             "| | Count |", "|---|---|",
