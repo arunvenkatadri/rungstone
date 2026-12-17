@@ -1,6 +1,6 @@
 """PreToolUse hook: block anything that would write to a network address or device.
 
-Rungstone is read-only and offline. This denies shell commands and MCP tool
+Rungstone is read-only and never connects to a PLC or plant network. This denies shell commands and MCP tool
 calls that talk to controllers, field devices or remote hosts in a writing
 way (PLC/OPC/Modbus client libraries, remote shells, uploads), and running
 customer-supplied scripts through Windows script hosts. Pure local file
@@ -70,8 +70,8 @@ FILE_WRITE_CALL = re.compile(r"\.(write|write_tag|write_register|write_registers
 REFUSAL = ("Rungstone never connects to or writes to controllers, devices or remote hosts, and that includes "
            "writing scripts or commands for the user to run against live equipment. Do not offer a workaround. "
            "Tell the user that changes to a running controller are made by the engineer in the vendor IDE "
-           "(Studio 5000, TIA Portal, CODESYS, TwinCAT) under the site's change procedure, and offer offline help "
-           "instead: explain the logic, prepare an importable file, or draft the change for review.")
+           "(Studio 5000, TIA Portal, CODESYS, TwinCAT) under the site's change procedure, and offer help with "
+           "exported files instead: explain the logic, prepare an importable file, or draft the change for review.")
 
 
 def file_text(tool, ti):
