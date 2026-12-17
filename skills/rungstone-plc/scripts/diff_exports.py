@@ -6,16 +6,27 @@ parse_project.py reads) and reports, per routine/POU, the rungs or lines that we
 changed, with the tags each change reads and writes, plus changes to tags, data types, interfaces,
 tasks and library code. "Affects" lists where else the written tags are read, so the engineer can see
 what a change reaches beyond the lines that moved. For CODESYS and TwinCAT, whose project files are
-binary or noisy in version control, this gives a readable review of a change.
+binary or noisy in version control, this gives a readable review of a change:
+
+- each side can be one file or a project folder (TwinCAT .TcPOU/.TcGVL/.TcDUT/.TcTTO plus the
+  .tsproj or .xti with the real-time tasks and I/O mapping; CODESYS PLCopen XML exports);
+- or two git revisions of a repository (--git), read with `git diff --name-status` and `git show`
+  only: nothing is checked out, written to the repository or changed in it;
+- declarations of TwinCAT and PLCopen POUs, GVLs and DUTs are also compared line by line (the
+  plc_text.py view), so initial values, comments and pragmas that changed show up;
+- TwinCAT I/O mapping links (PLC variable <-> device channel) are compared when the .tsproj or .xti
+  is part of the input.
 
 Safety logic is excluded from both versions and never compared: if anything safety-related was
 added, removed or may have changed, say so and hand it to the safety team.
 
-Not compared: tag values (timer presets in tag data, setpoints, initial values), HMI files, device and
-I/O configuration.
+Not compared: tag data values held outside declarations (L5X tag data, DB start values), HMI files,
+device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
 
 Usage:
   python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1]
+  python3 diff_exports.py --git REV_OLD [REV_NEW] [--repo DIR] [--path P ...] [--md ...] [-o ...]
+      (REV_NEW defaults to the working tree; --path limits the comparison to those folders or files)
 """
 
 import argparse
@@ -23,10 +34,21 @@ import difflib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+import plc_text  # noqa: E402
+
+# Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
+# folder searches (too common); name them directly to include them.
+PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tcpou", ".tcgvl", ".tcdut", ".tctto",
+           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad")
+SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
+DROP_FORMATS = ("unknown", "unknown-xml")
 
 
 def norm(text):
@@ -69,7 +91,7 @@ def index(projects):
         for d in pr.get("data_types", []):
             types[d.get("name")] = d
         for t in pr.get("tasks", []):
-            tasks[t.get("name")] = t
+            tasks["%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name")] = t
         for e in pr.get("excluded_safety", []):
             excluded[e.get("name")] = e
         for e in pr.get("third_party", []):
@@ -121,13 +143,87 @@ def diff_routine(old, new, context, known_types):
     return hunks, iface_changes, meta
 
 
-def compare(old_projects, new_projects, context=1):
+def io_index(projects):
+    out = {}
+    for pr in projects:
+        for l in pr.get("io_links", []):
+            out.setdefault(l.get("plc"), set()).add(l.get("device"))
+    return out
+
+
+def decl_index(objs):
+    out = {}
+    for o in objs or []:
+        if not o.get("excluded") and o.get("declaration"):
+            out["%s %s" % (o["kind"], o["name"])] = o["declaration"]
+    return out
+
+
+def diff_declarations(old_objs, new_objs, context):
+    """Line diffs of declarations present in both versions (initial values, comments, pragmas included)."""
+    a, b = decl_index(old_objs), decl_index(new_objs)
+    out = []
+    for k in sorted(set(a) & set(b)):
+        x, y = a[k], b[k]
+        if [norm(l) for l in x] == [norm(l) for l in y]:
+            continue
+        sm = difflib.SequenceMatcher(a=[norm(l) for l in x], b=[norm(l) for l in y], autojunk=False)
+        hunks = []
+        for op, i1, i2, j1, j2 in sm.get_opcodes():
+            if op == "equal":
+                continue
+            hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op],
+                          "old": [{"number": i + 1, "text": x[i]} for i in range(i1, i2)],
+                          "new": [{"number": j + 1, "text": y[j]} for j in range(j1, j2)],
+                          "context_before": [{"number": i + 1, "text": x[i]} for i in range(max(0, i1 - context), i1)]})
+        kind, name = k.split(" ", 1)
+        out.append({"object": name, "kind": kind, "hunks": hunks})
+    return out
+
+
+OUTPUT_ADDR_RE = re.compile(r"^%Q|^O:|:O[.:]|^Q\d|^A\d|^%A", re.I)
+
+
+def classify_outputs(written, projects, res):
+    """Which written tags are physical outputs (output address or an output I/O link) or FB outputs."""
+    phys, fb_out = set(), set()
+    for pr in projects:
+        for t in pr.get("tags", []):
+            if OUTPUT_ADDR_RE.search(t.get("address") or "") and t.get("name"):
+                scope = (t.get("scope") or "").split(":", 1)[-1]
+                phys.update({t["name"].lower(), ("%s.%s" % (scope, t["name"])).lower()})
+        for l in pr.get("io_links", []):
+            if l.get("direction") == "output" and l.get("plc"):
+                phys.add(l["plc"].lower())
+                phys.add(l["plc"].split(".")[-1].lower())
+        for r in pr.get("routines", []):
+            for sec in r.get("interface") or []:
+                for m in sec.get("members") or []:
+                    if not m.get("name"):
+                        continue
+                    if OUTPUT_ADDR_RE.search(m.get("address") or ""):
+                        phys.add(m["name"].lower())
+                    elif sec.get("section") in ("VAR_OUTPUT", "outputVars", "Output"):
+                        fb_out.add(m["name"].lower())
+    out = []
+    for t in written:
+        k = t.lower().lstrip("#")
+        # a bare name that is also an FB's own VAR_OUTPUT is read as that output (the FB writes its own outputs)
+        if k in fb_out:
+            out.append({"tag": t, "kind": "function block output"})
+        elif k in phys or k.split("[")[0] in phys:
+            out.append({"tag": t, "kind": "physical output"})
+    return out
+
+
+def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None, context_projects=None):
     ro, to, dto, tko, eo, tpo = index(old_projects)
     rn, tn, dtn, tkn, en, tpn = index(new_projects)
     known_types = {n.upper() for n in list(dto) + list(dtn) if n}
     res = {"tool": "rungstone/diff", "routines": {"added": [], "removed": [], "changed": []},
            "tags": {"added": [], "removed": [], "changed": []}, "data_types": {"added": [], "removed": [], "changed": []},
-           "tasks": [], "safety": [], "third_party": [], "affects": []}
+           "tasks": [], "io_links": {"added": [], "removed": [], "changed": []}, "declarations": [],
+           "safety": [], "third_party": [], "affects": []}
     for k in sorted(set(rn) - set(ro), key=str):
         r = rn[k]
         kind, items = items_of(r)
@@ -170,6 +266,18 @@ def compare(old_projects, new_projects, context=1):
         a, b = tko.get(k), tkn.get(k)
         if a != b:
             res["tasks"].append({"name": k, "old": a, "new": b})
+    io_a, io_b = io_index(old_projects), io_index(new_projects)
+    for k in sorted(set(io_a).union(io_b), key=str):
+        a, b = sorted(io_a.get(k, ())), sorted(io_b.get(k, ()))
+        if a == b:
+            continue
+        if not a:
+            res["io_links"]["added"].append({"plc": k, "device": b})
+        elif not b:
+            res["io_links"]["removed"].append({"plc": k, "device": a})
+        else:
+            res["io_links"]["changed"].append({"plc": k, "old": a, "new": b})
+    res["declarations"] = diff_declarations(old_objs, new_objs, context)
     for k in sorted(set(eo).union(en), key=str):
         if k not in eo:
             res["safety"].append({"name": k, "change": "added", "reason": en[k].get("reason")})
@@ -195,24 +303,39 @@ def compare(old_projects, new_projects, context=1):
             shown.setdefault(t.lower(), t)
             written.setdefault(t.lower(), set()).add(c["routine"])
     if written:
-        dep = dm.analyse(new_projects, [])
+        dep = dm.analyse(context_projects or new_projects, [])
         readers = {t["tag"].lower(): t.get("readers") or [] for t in dep["tags"]}
         readers.update({t.get("key", "").lower(): t.get("readers") or [] for t in dep["tags"]})
         for tag, srcs in sorted(written.items()):
-            cands = [tag, tag.split(".")[0]] + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))]
+            cands = [tag] + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
             rd = next((readers[c] for c in cands if readers.get(c)), [])
+            member = tag[len(tag.split(".")[0]):]
+            if member and not readers.get(tag):
+                # fell back to the base name: keep readers of the whole thing or of this member only
+                rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
             res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
+    res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written), old_projects + new_projects, res)
     n = res["routines"]
     res["summary"] = {"routines_added": len(n["added"]), "routines_removed": len(n["removed"]),
                       "routines_changed": len(n["changed"]),
                       "items_changed": sum(len(c["hunks"]) for c in n["changed"]),
                       "tags_added": len(res["tags"]["added"]), "tags_removed": len(res["tags"]["removed"]),
                       "tags_changed": len(res["tags"]["changed"]), "tasks_changed": len(res["tasks"]),
+                      "data_types_changed": sum(len(v) for v in res["data_types"].values()),
+                      "declarations_changed": len(res["declarations"]),
+                      "io_links_changed": sum(len(v) for v in res["io_links"].values()),
                       "safety_items": len(res["safety"])}
     res["not_compared"] = ["Safety logic (excluded from both versions).",
-                           "Tag values: timer presets held in tag data, setpoints, initial values.",
-                           "HMI/SCADA files, device, I/O and network configuration."]
+                           "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
+                           "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
+                           "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
+                           "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
+                           "than AT addresses (the device tree is not in a PLCopen export)."]
     return res
+
+
+def tag_detail(x):
+    return " ".join(str(v) for v in (x.get("data_type") or x.get("alias_for"), x.get("address") and "AT " + x["address"]) if v)
 
 
 def code(lines, sign):
@@ -223,8 +346,12 @@ def to_markdown(res, old_name, new_name):
     s = res["summary"]
     out = ["# Changes: %s -> %s" % (old_name, new_name), "",
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
-           "%d task change(s)." % (s["routines_changed"], s["items_changed"], s["routines_added"], s["routines_removed"],
-                                   s["tags_added"], s["tags_removed"], s["tags_changed"], s["tasks_changed"]), ""]
+           "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s)."
+           % (s["routines_changed"], s["items_changed"], s["routines_added"], s["routines_removed"],
+              s["tags_added"], s["tags_removed"], s["tags_changed"], s.get("data_types_changed", 0),
+              s.get("declarations_changed", 0), s["tasks_changed"], s.get("io_links_changed", 0)), ""]
+    if res.get("files"):
+        out += ["Files compared: " + "; ".join("%s %s" % (f["status"], f["path"]) for f in res["files"]), ""]
     if res["safety"]:
         out += ["**Safety logic is not compared.** " + "; ".join("%s: %s" % (x["name"], x["change"]) for x in res["safety"]) +
                 ". If it may have changed, the safety team reviews it.", ""]
@@ -265,21 +392,23 @@ def to_markdown(res, old_name, new_name):
             out.append("")
     t = res["tags"]
     if t["added"] or t["removed"] or t["changed"]:
-        out += ["## Tags", "", "| Change | Tag | Detail |", "|---|---|---|"]
+        out += ["## Tags and global variables", "", "| Change | Tag | Scope | Detail |", "|---|---|---|---|"]
         for x in t["added"]:
-            out.append("| added | %s | %s |" % (x["name"], x.get("data_type") or x.get("alias_for") or ""))
+            out.append("| added | %s | %s | %s |" % (x["name"], x.get("scope") or "", tag_detail(x)))
         for x in t["removed"]:
-            out.append("| removed | %s | %s |" % (x["name"], x.get("data_type") or x.get("alias_for") or ""))
+            out.append("| removed | %s | %s | %s |" % (x["name"], x.get("scope") or "", tag_detail(x)))
         for x in t["changed"]:
-            out.append("| changed | %s | %s |" % (x["name"], "; ".join("%s: %s -> %s" % (k, v["old"], v["new"])
-                                                                       for k, v in sorted(x["changes"].items()))))
+            out.append("| changed | %s | %s | %s |" % (x["name"], x.get("scope") or "",
+                                                       "; ".join("%s: %s -> %s" % (k, v["old"], v["new"])
+                                                                 for k, v in sorted(x["changes"].items()))))
         out.append("")
     d = res["data_types"]
     if d["added"] or d["removed"] or d["changed"]:
         out += ["## Data types", ""]
         out += ["- added: %s" % x for x in d["added"]] + ["- removed: %s" % x for x in d["removed"]]
         for x in d["changed"]:
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (m["name"], m["old"], m["new"]) for m in x["members"])))
+            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (m["name"], m["old"] or "(none)", m["new"] or "(removed)")
+                                                         for m in x["members"])))
         out.append("")
     if res["tasks"]:
         out += ["## Tasks", ""]
@@ -291,27 +420,187 @@ def to_markdown(res, old_name, new_name):
                                                           for k in sorted(set(x["old"]).union(x["new"]))
                                                           if x["old"].get(k) != x["new"].get(k))))
         out.append("")
+    io = res.get("io_links") or {}
+    if any(io.values()):
+        out += ["## I/O mapping", "", "| Change | PLC variable | Device channel |", "|---|---|---|"]
+        for x in io["added"]:
+            out.append("| linked | %s | %s |" % (x["plc"], "; ".join(x["device"])))
+        for x in io["removed"]:
+            out.append("| unlinked | %s | %s |" % (x["plc"], "; ".join(x["device"])))
+        for x in io["changed"]:
+            out.append("| moved | %s | %s -> %s |" % (x["plc"], "; ".join(x["old"]), "; ".join(x["new"])))
+        out.append("")
+    if res.get("declarations"):
+        out += ["## Declarations", "", "Line-level changes in POU, GVL and DUT declarations, initial values and comments included.", ""]
+        for d in res["declarations"]:
+            out += ["### %s %s" % (d["kind"], d["object"]), "```diff"]
+            for h in d["hunks"]:
+                if h["old"]:
+                    out.append(code(h["old"], "-"))
+                if h["new"]:
+                    out.append(code(h["new"], "+"))
+            out += ["```", ""]
     if res["third_party"]:
         out += ["## Library / OEM code", ""] + ["- %s %s" % (x["name"], x["change"]) for x in res["third_party"]] + [""]
     out += ["## Not compared", ""] + ["- " + x for x in res["not_compared"]]
     return "\n".join(out) + "\n"
 
 
+def expand(paths):
+    """Files to read for one side: files as given, folders searched for PLC project files."""
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            for dp, dns, fns in os.walk(p):
+                dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+                out += [os.path.join(dp, f) for f in sorted(fns) if f.lower().endswith(PLC_EXT)]
+        else:
+            out.append(p)
+    return out
+
+
+def load_side(files, allow):
+    """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
+    projects = [pr for pr in dm.load_projects(files, allow) if pr.get("format") not in DROP_FORMATS]
+    ctx = dm.pp.Ctx(allow)
+    objs = []
+    for f in files:
+        try:
+            objs += plc_text.objects(f, ctx)[1] or []
+        except Exception:  # the declaration view is extra detail; the main comparison does not depend on it
+            pass
+    return projects, objs
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode:
+        raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
+    return r.stdout
+
+
+def git_changes(repo, rev_old, rev_new, paths):
+    """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions."""
+    args = ["diff", "--name-status", "-z", "-M", rev_old] + ([rev_new] if rev_new else []) + ["--"] + list(paths)
+    parts = git(repo, *args).decode("utf-8", "replace").split("\0")
+    out, i = [], 0
+    while i < len(parts) and parts[i]:
+        st = parts[i]
+        if st[0] in "RC":
+            a, b = parts[i + 1], parts[i + 2]
+            i += 3
+        else:
+            a = b = parts[i + 1]
+            i += 2
+        if not (a.lower().endswith(PLC_EXT) or b.lower().endswith(PLC_EXT)):
+            continue
+        out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
+    return out
+
+
+def git_files(repo, rev, paths):
+    """Every PLC project file at a revision (None = working tree), for the "affects" lookup."""
+    if rev:
+        names = git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths).decode("utf-8", "replace").split("\0")
+    else:
+        names = git(repo, "ls-files", "-z", "--", *paths).decode("utf-8", "replace").split("\0")
+    return [n for n in names if n and n.lower().endswith(PLC_EXT)]
+
+
+def git_write(repo, rev, name, dest_root):
+    dest = os.path.join(dest_root, name)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if rev:
+        data = git(repo, "show", "%s:%s" % (rev, name))
+    else:
+        with open(os.path.join(repo, name), "rb") as f:
+            data = f.read()
+    with open(dest, "wb") as f:
+        f.write(data)
+    return dest
+
+
+def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
+    """Copies the changed files of each side into tmp (never into the repository) and returns
+    (old files, new files, new-side context files, change list)."""
+    top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
+    changes = git_changes(top, rev_old, rev_new, paths)
+    old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
+    old_files = [git_write(top, rev_old, a, old_root) for _, a, _ in changes if a]
+    new_files = [git_write(top, rev_new, b, new_root) for _, _, b in changes if b]
+    ctx_files = []
+    if changes:
+        for n in git_files(top, rev_new, paths)[:max_context]:
+            if not rev_new and not os.path.isfile(os.path.join(top, n)):
+                continue
+            ctx_files.append(git_write(top, rev_new, n, ctx_root))
+    listing = [{"status": st, "path": b or a, "old_path": a if a and a != b else None} for st, a, b in changes]
+    return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
+
+
+def compact_entry(d):
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def run(old_files, new_files, allow, context, ctx_files=None):
+    po, oo = load_side(old_files, allow)
+    pn, on = load_side(new_files, allow)
+    cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
+    res = compare(po, pn, context, oo, on, cp)
+    mark_safety_changes(res, oo, on)
+    return res
+
+
+def mark_safety_changes(res, old_objs, new_objs):
+    """For safety items in both versions, say whether their content changed, from the text view's
+    fingerprint only (the content itself is never read into the result)."""
+    def fps(objs):
+        out = {}
+        for o in objs or []:
+            if o.get("excluded"):
+                out.setdefault(o.get("parent") or o["name"], []).append(o["fingerprint"])
+        return out
+    a, b = fps(old_objs), fps(new_objs)
+    for s in res["safety"]:
+        n = s["name"].split("/")[-1]
+        if s["change"].startswith("present in both") and n in a and n in b:
+            s["change"] = "changed (content not compared)" if sorted(a[n]) != sorted(b[n]) else "unchanged (content not compared)"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("old")
-    ap.add_argument("new")
+    ap.add_argument("old", nargs="?", help="older export: a file or a project folder")
+    ap.add_argument("new", nargs="?", help="newer export: a file or a project folder")
+    ap.add_argument("--git", nargs="+", metavar="REV", help="compare two git revisions (one: against the working tree)")
+    ap.add_argument("--repo", default=".", help="repository for --git (default: current folder)")
+    ap.add_argument("--path", action="append", default=[], help="with --git: only these folders or files")
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
     ap.add_argument("--context", type=int, default=1)
     ap.add_argument("--allow-suspected", action="append", default=[])
     a = ap.parse_args(argv)
-    res = compare(dm.load_projects([a.old], a.allow_suspected), dm.load_projects([a.new], a.allow_suspected), a.context)
-    res["old"], res["new"] = a.old, a.new
+    if a.git:
+        if len(a.git) > 2 or a.old or a.new:
+            ap.error("--git takes one or two revisions and no OLD/NEW files")
+        rev_old, rev_new = a.git[0], (a.git[1] if len(a.git) > 1 else None)
+        tmp = tempfile.mkdtemp(prefix="rungstone-diff-")
+        try:
+            of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp)
+            res = run(of, nf, a.allow_suspected, a.context, cf)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing
+        old_name, new_name = rev_old, rev_new or "working tree"
+    else:
+        if not (a.old and a.new):
+            ap.error("give OLD and NEW (files or folders), or --git REV [REV]")
+        res = run(expand([a.old]), expand([a.new]), a.allow_suspected, a.context)
+        res["old"], res["new"] = a.old, a.new
+        old_name, new_name = os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))
     if a.md:
         os.makedirs(os.path.dirname(os.path.abspath(a.md)), exist_ok=True)
         with open(a.md, "w", encoding="utf-8") as f:
-            f.write(to_markdown(res, os.path.basename(a.old), os.path.basename(a.new)))
+            f.write(to_markdown(res, old_name, new_name))
     text = json.dumps(res, indent=1)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:

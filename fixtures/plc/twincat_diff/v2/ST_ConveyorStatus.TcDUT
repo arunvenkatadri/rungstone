@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <DUT Name="ST_ConveyorStatus" Id="{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d8e9}">
+    <Declaration><![CDATA[TYPE ST_ConveyorStatus :
+STRUCT
+	bRunning : BOOL;
+	bJammed : BOOL;
+	bHornOn : BOOL;
+	nParts : DINT;
+END_STRUCT
+END_TYPE]]></Declaration>
+  </DUT>
+</TcPlcObject>

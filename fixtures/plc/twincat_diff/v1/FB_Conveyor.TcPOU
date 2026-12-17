@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_Conveyor" Id="{6b0f3c11-2a7e-4c55-9d1e-0a5b7c3e9f21}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Conveyor
+VAR_INPUT
+	bRunCmd : BOOL; // Run request from MAIN
+	bJamSensor : BOOL; // Photo eye at the transfer, TRUE = blocked
+	bDownstreamFull : BOOL; // Accumulation table full
+END_VAR
+VAR_OUTPUT
+	bMotorRun : BOOL; // Conveyor motor contactor
+	bJam : BOOL;
+END_VAR
+VAR
+	tJam : TON;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// jam detection: eye blocked for longer than the preset while running
+tJam(IN := bMotorRun AND bJamSensor, PT := T#3S);
+IF tJam.Q THEN
+	bJam := TRUE;
+END_IF
+IF NOT bRunCmd THEN
+	bJam := FALSE;
+END_IF
+bMotorRun := bRunCmd AND NOT bJam AND NOT bDownstreamFull;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>
