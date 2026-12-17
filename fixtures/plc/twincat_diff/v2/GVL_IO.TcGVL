@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <GVL Name="GVL_IO" Id="{2e5f9b31-6c4d-4078-9ba1-d2e3f4a5b6c7}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL
+	bStartButton AT %I* : BOOL; // Start push button, normally open
+	bStopButton AT %I* : BOOL; // Stop push button
+	bJamEye AT %I* : BOOL; // Transfer photo eye
+	bPartEye AT %I* : BOOL; // Part counting eye
+	bTableFull AT %I* : BOOL; // Accumulation table full switch
+	bMotor AT %Q* : BOOL; // Conveyor motor contactor
+	bHorn AT %Q* : BOOL; // Jam horn
+	nPartCount : DINT; // Parts conveyed this shift
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

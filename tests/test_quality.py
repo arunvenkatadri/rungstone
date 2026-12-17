@@ -154,7 +154,7 @@ class DiffTests(unittest.TestCase):
         res = json.loads(run("diff_exports.py", PAL, PAL))
         self.assertEqual(res["summary"]["items_changed"], 0)
         self.assertEqual(res["summary"]["tags_changed"], 0)
-        self.assertEqual(res["safety"][0]["change"], "present in both (not compared)")
+        self.assertEqual(res["safety"][0]["change"], "unchanged (content not compared)")
 
     def test_st_diff_affects_and_tasks(self):
         with open(PAL) as f:

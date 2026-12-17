@@ -85,7 +85,9 @@ class WorkbenchServerTest(unittest.TestCase):
         state.save(self.d, "portability.json", {"supported": True, "targets": ["openplc"], "findings": []})
         state.save(self.d, "check.json", {"summary": {"high": 1}, "findings": []})
         state.save(self.d, "diff.json", {"summary": {"routines_changed": 1}})
+        state.save(self.d, "review.json", {"questions": [{"id": "Q1", "category": "timer", "where": "FB", "question": "?"}]})
         st = json.loads(self.req("/api/state")[1])
+        self.assertEqual(st["review"]["questions"][0]["id"], "Q1")
         self.assertEqual(st["portability"]["targets"], ["openplc"])
         self.assertEqual(st["check"]["summary"]["high"], 1)
         self.assertEqual(st["diff"]["summary"]["routines_changed"], 1)
@@ -93,6 +95,7 @@ class WorkbenchServerTest(unittest.TestCase):
         for tab in ('["lockin","Lock-in"]', '["check","Check & tests"]', '["diff","Diff"]'):
             self.assertIn(tab, html)
         self.assertIn('"dependencies","portability","diff","tests"]', html)
+        self.assertIn("Questions for the engineer", html)
 
     def test_sources_add_select_remove(self):
         h = {"X-Rungstone-CSRF": self.srv.csrf}

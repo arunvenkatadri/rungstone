@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <GVL Name="GVL_Param" Id="{3f6a0c42-7d5e-4189-acb2-e3f4a5b6c7d8}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL CONSTANT
+	tJamClear : TIME := T#5S; // Time the eye must be clear before a restart
+	nMaxParts : DINT := 5000; // Parts per shift before a counter reset is requested
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

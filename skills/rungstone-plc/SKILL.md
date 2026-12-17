@@ -1,6 +1,6 @@
 ---
 name: rungstone-plc
-description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, or verify control logic, even if they never say "translate" and even if they just paste a few rungs.
+description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
 license: MIT
 ---
 
@@ -34,7 +34,9 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `st_to_plcopen.py FILE.st -o plc.xml` | wraps generated ST as PLCopen XML for OpenPLC Editor / Beremiz |
 | `st_to_61499.py FILE.st -o DIR` / `iec61499_check.py FILES.fbt` | IEC 61499 / 4diac: wraps a scan body as a Basic FB plus an E_CYCLE composite, and checks .fbt types (structure, ECC, With sampling, ST) |
 | `lint.py FILES --md out.md -o out.json` | static analysis: likely bugs and risky patterns (ST and ladder), each with where, why and a fix |
-| `diff_exports.py OLD NEW --md out.md -o out.json` | what changed between two exports, the tags each change writes, and where else those tags are read |
+| `diff_exports.py OLD NEW --md out.md -o out.json` | what changed between two exports or project folders (or `--git REV [REV]`: two git revisions): POUs, lines, declarations, tags, types, tasks, TwinCAT I/O links, and where else written tags are read |
+| `review_change.py --diff diff.json --md out.md -o out.json` | questions for the engineer about a change (safety-related items, removed conditions, outputs, timers, tasks, I/O, types); never verdicts |
+| `plc_text.py FILE` / `git_setup.py [--write]` | readable text view of a TwinCAT or PLCopen file, and the git textconv setup that makes plain `git diff` use it |
 | `make_tests.py --program F --entry FB --scenarios S.json --framework cfunit\|tcunit\|plain` | unit tests for a function block, expected values from the simulator |
 | `portability.py FILES [--targets ...] --md out.md -o out.json` | lock-in report for CODESYS, TwinCAT and IEC ST sources: what ties the code to its platform, rated per target with rough hours |
 | `_shared/state.py` | `.rungstone/` project state: init, review queue (add/approve/edit/reject), export gate, decision log |
@@ -109,12 +111,22 @@ Goal: the engineer (or their manager) sees what ties a CODESYS, TwinCAT or IEC S
 2. Present in the Check format from `references/output-formats.md`: high findings first, each with the location, one sentence on what goes wrong on the machine, and the fix. Read the code around each high and medium finding before presenting it; drop or downgrade one you can show is fine (say why), and add anything serious you notice that the rules missed, labelled as your reading.
 3. Findings are things to check, not proof. Say what static analysis can't see (HMI and comms writes, indirect addressing).
 
-## Workflow 7 — Diff (what changed between two exports)
+## Workflow 7 — Diff (what changed between two exports or two git revisions)
 
-1. `diff_exports.py <old> <new> --md .rungstone/reports/diff-<new name>.md -o .rungstone/diff.json`. Both files must be the same project exported at two times (rename the old one if needed).
-2. Start with a plain-English summary of each change: what it does on the machine, the outputs it writes, and what else reads them (the "affects" table). Then the per-routine diffs.
+1. Pick the inputs. Two files, or two project folders (a TwinCAT project: .TcPOU/.TcGVL/.TcDUT/.TcTTO plus the .tsproj or .xti for tasks and I/O mapping; CODESYS: the PLCopen XML export, since .project files are binary), or two git revisions of the engineer's repository. Then run `diff_exports.py <old> <new> --md .rungstone/reports/diff-<new name>.md -o .rungstone/diff.json`, or for git `diff_exports.py --git <old rev> [<new rev>] [--path <folder>] --md ... -o ...` (no second revision: the working tree). Git mode only reads (`git diff --name-status`, `git show`): it never checks out, commits or changes anything in the repository. Files must be the same project at two times (rename an old export if needed).
+2. Start with a plain-English summary of each change: what it does on the machine, the outputs it writes, and what else reads them (the "affects" table). Then the per-POU diffs, declarations, tags, types, tasks and I/O mapping, as in the Diff format.
 3. Call out anything that changes behaviour in a way the change description may not mention: an output now written from two places, a removed interlock, a timer or task rate change, a type change that can overflow. Run `lint.py` on the new version if the changes are substantial.
-4. Safety logic is never compared. If the diff lists safety items, say the safety team must review any change there.
+4. Safety logic is never compared. If the diff lists safety items, say the safety team must review any change there; "changed (content not compared)" means its fingerprint differs, nothing more.
+5. **Readable `git diff`.** If the engineer keeps the project in git, offer `git_setup.py --repo <repo>`: it prints the `.gitattributes` lines and the repository-local textconv setting that make `git diff`, `git log -p` and git GUIs show TwinCAT files (and PLCopen exports they name with `--pattern`) as text. Show what it would change, and run it with `--write` only after the engineer says yes. `--remove` shows what it would undo; `--remove --write` undoes it.
+
+## Workflow 7b — Review a change (questions, not verdicts)
+
+Goal: the engineer reviews a PLC change the way a software team reviews code, with the edits that deserve a second look in front of them.
+
+1. Run the Diff (Workflow 7) first, then `review_change.py --diff .rungstone/diff.json --md .rungstone/reports/diff-review-<new name>.md -o .rungstone/review.json` (or give it the same OLD NEW / `--git` inputs).
+2. Present the diff summary in plain English, then the questions in the script's order: safety-related items and signals, conditions that no longer gate something, what drives outputs, I/O mapping, timers, tasks, types and retained data, removed items. Read the code around each one and add questions the rules missed, marked as your reading.
+3. Every item is a question for the engineer who owns the change. Never say a change is fine, correct, acceptable or ready, and never rank it pass or fail. If no questions came up, say only that the rules found nothing to ask, not that the change is good.
+4. Safety-related items go to the safety team, whatever the engineer answers. Offer to turn questions the engineer wants tracked into review-queue items (`state.py queue add`), with the engineer's words as the issue.
 
 ## Workflow 8 — Unit tests (CfUnit, TcUnit, plain IEC)
 
@@ -129,9 +141,9 @@ For deeper HMI/SCADA work (screens, scripts, alarms, rebinding), the `rungstone-
 ## Results for the workbench
 
 The workbench is **beta**: say so when you open it, and treat chat as the reliable path for approvals if it misbehaves. It (`/rungstone:workbench`) shows whatever is in `.rungstone/` and refreshes itself, so save every result there as you finish it:
-- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md` or `diff-<new name>.md` (overwrite on a rerun);
+- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md`, `diff-<new name>.md` or `diff-review-<new name>.md` (overwrite on a rerun);
 - every translated file you wrote: `state.py output out/<file> [...] --workflow translate` (the Translate tab shows the code), and generated tests with `--workflow tests` (the Check & tests tab);
-- the JSON from Lock-in, Check and Diff at the paths in their workflows (`.rungstone/portability.json`, `check.json`, `diff.json`): the Lock-in, Check & tests and Diff tabs draw their tables from them;
+- the JSON from Lock-in, Check, Diff and Review at the paths in their workflows (`.rungstone/portability.json`, `check.json`, `diff.json`, `review.json`): the Lock-in, Check & tests and Diff tabs draw their tables from them;
 - the queue, mapping, verify results and dependency map through the scripts as above.
 
 ## Approvals and export

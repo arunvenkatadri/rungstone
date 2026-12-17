@@ -560,6 +560,12 @@ function viewDiff(){
   h+='<div class="grid"><div class="stat"><b>'+esc(sm.routines_changed||0)+'</b><span>routines changed</span></div><div class="stat"><b>'+esc(sm.items_changed||0)+'</b><span>rungs/lines changed</span></div>'+
     '<div class="stat"><b>'+esc((sm.routines_added||0)+" / "+(sm.routines_removed||0))+'</b><span>routines added / removed</span></div>'+
     '<div class="stat"><b>'+esc((sm.tags_added||0)+" / "+(sm.tags_removed||0)+" / "+(sm.tags_changed||0))+'</b><span>tags added / removed / changed</span></div></div>';
+  var rv=S.review;
+  if(rv&&!rv.error&&(rv.questions||[]).length){
+    h+='<h2>Questions for the engineer</h2><div class="muted">'+esc(rv.note||"")+'</div>'+
+      table([["#",function(q){return '<b class="mono">'+esc(q.id)+'</b>';}],["About",function(q){return esc(q.category);}],
+        ["Where",function(q){return '<span class="mono">'+esc(q.where)+'</span>';}],["Question",function(q){return esc(q.question);}]],rv.questions);
+  }
   if((d.safety||[]).length) h+='<div class="banner safety" style="margin:10px 0"><b>Safety logic not compared:</b> '+d.safety.map(function(x){return '<code>'+esc(x.name)+'</code> <span class="muted">('+esc(x.change)+')</span>';}).join(", ")+'</div>';
   (R.added||[]).length&&(h+='<h2>Routines added</h2><ul>'+R.added.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
   (R.removed||[]).length&&(h+='<h2>Routines removed</h2><ul>'+R.removed.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
@@ -585,6 +591,16 @@ function viewDiff(){
   var dt=d.data_types||{},dn=(dt.added||[]).length+(dt.removed||[]).length+(dt.changed||[]).length;
   if(dn) h+='<h2>Data types</h2><ul>'+["added","removed","changed"].map(function(k){return (dt[k]||[]).map(function(x){return '<li>'+esc(k)+': <code>'+esc(x.name||x)+'</code></li>';}).join("");}).join("")+'</ul>';
   if((d.tasks||[]).length) h+='<h2>Tasks</h2><ul>'+d.tasks.map(function(x){return '<li><code>'+esc(x.name||"")+'</code> '+esc(x.change||JSON.stringify(x))+'</li>';}).join("")+'</ul>';
+  var io=d.io_links||{},iorow=[];
+  (io.added||[]).forEach(function(x){iorow.push({c:"linked",p:x.plc,d:(x.device||[]).join("; ")});});
+  (io.removed||[]).forEach(function(x){iorow.push({c:"unlinked",p:x.plc,d:(x.device||[]).join("; ")});});
+  (io.changed||[]).forEach(function(x){iorow.push({c:"moved",p:x.plc,d:(x.old||[]).join("; ")+" → "+(x.new||[]).join("; ")});});
+  if(iorow.length) h+='<h2>I/O mapping</h2>'+table([["Change",function(x){return chip(x.c);}],["PLC variable",function(x){return '<span class="mono">'+esc(x.p)+'</span>';}],
+    ["Device channel",function(x){return '<span class="mono">'+esc(x.d)+'</span>';}]],iorow);
+  if((d.declarations||[]).length){
+    h+='<h2>Declarations</h2><div class="muted">Line-level changes in declarations, initial values and comments included.</div>';
+    d.declarations.forEach(function(x){h+='<div class="card"><b class="mono">'+esc(x.kind+" "+x.object)+'</b>'+(x.hunks||[]).map(diffBlock).join("")+'</div>';});
+  }
   if((d.not_compared||[]).length) h+='<h2>Not compared</h2><ul class="muted">'+d.not_compared.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
   return h+reportsFor("diff");
 }
