@@ -67,7 +67,7 @@ LISTING = {
         "Translate this SLC 500 ladder to Siemens S7-1500 SCL",
         "Why did the pump trip? The historian and alarm exports are in this folder",
     ],
-    "brandColor": "#F5A524",
+    "brandColor": "#00F1FE",
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png",
 }
