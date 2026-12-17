@@ -228,7 +228,7 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
   task rates, I/O links and addresses, type changes and retained data. It never says a change is fine; the
   engineer decides.
 
-Safety-related POUs are never shown or compared: the diff and the git text view say only that they changed (by
+Safety-related POUs are never shown or compared: the diff and the git text view say only whether they changed (by
 a fingerprint), so the safety team can review them in the vendor tool.
 
 ## What runs, and data handling

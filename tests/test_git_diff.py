@@ -16,6 +16,7 @@ TC1 = os.path.join(FIX, "twincat_diff", "v1")
 TC2 = os.path.join(FIX, "twincat_diff", "v2")
 CS1 = os.path.join(FIX, "codesys_diff", "Dosing_v1_PLCopen.xml")
 CS2 = os.path.join(FIX, "codesys_diff", "Dosing_v2_PLCopen.xml")
+PAL = os.path.join(FIX, "codesys_palletizer", "Palletizer_PLCopen.xml")
 HAVE_GIT = shutil.which("git") is not None
 # safety content in the fixtures that must never reach any output
 SAFETY_CONTENT = ("bEStopChannelA", "bEStopChannelB", "bTrip")
@@ -30,6 +31,50 @@ def run(script, *args, cwd=None):
     if r.returncode:
         raise AssertionError("%s failed: %s" % (script, r.stderr.decode()))
     return r.stdout.decode("utf-8")
+
+
+def run_rc(script, *args, cwd=None):
+    r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script)] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, cwd=cwd)
+    return r.returncode, r.stdout.decode("utf-8"), r.stderr.decode("utf-8")
+
+
+LD_POU = """<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="{name}" Id="{{{guid}}}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK {name}
+VAR_INPUT
+	A : BOOL;
+	B : BOOL;
+END_VAR
+VAR_OUTPUT
+	Q : BOOL;
+END_VAR]]></Declaration>
+    <Implementation>
+      <NWL>
+        <XmlArchive>
+          <Data>
+            <o xml:space="preserve" t="NWL"><v n="Expr">"A {op} B"</v><v n="Output">"Q"</v></o>
+          </Data>
+        </XmlArchive>
+      </NWL>
+    </Implementation>
+    <LineIds Name="{name}"><LineId Id="{line}" Count="0" /></LineIds>
+  </POU>
+</TcPlcObject>
+"""
+
+
+def write_ld(folder, name, op, guid="11111111-2222-3333-4444-555555555555", line=1):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name + ".TcPOU"), "w") as f:
+        f.write(LD_POU.format(name=name, op=op, guid=guid, line=line))
+
+
+def repo_snapshot(repo):
+    """Everything a read-only run must leave alone: working tree status, refs, local config."""
+    return (git(repo, "status", "--porcelain", "--untracked-files=all"), git(repo, "for-each-ref"),
+            git(repo, "config", "--local", "--list"))
 
 
 def git(repo, *args):
@@ -241,9 +286,10 @@ class GitTests(unittest.TestCase):
 
     def test_two_revisions(self):
         self.commit_v2()
-        before = git(self.repo, "status", "--porcelain")
+        before = repo_snapshot(self.repo)
         res = json.loads(run("diff_exports.py", "--git", "HEAD~1", "HEAD", "--repo", self.repo))
-        self.assertEqual(git(self.repo, "status", "--porcelain"), before)  # read-only
+        run("review_change.py", "--git", "HEAD~1", "HEAD", "--repo", self.repo)
+        self.assertEqual(repo_snapshot(self.repo), before)  # read-only: tree, refs and config untouched
         paths = {f["path"]: f["status"] for f in res["files"]}
         self.assertEqual(paths["Line/FB_StackLight.TcPOU"], "added")
         self.assertNotIn("docs/notes.txt", paths)
@@ -290,9 +336,209 @@ class GitTests(unittest.TestCase):
         # running it again adds nothing
         again = json.loads(run("git_setup.py", "--repo", self.repo))
         self.assertEqual(again["add_lines"], [])
-        run("git_setup.py", "--repo", self.repo, "--remove")
+        self.assertNotIn("cachetextconv", git(self.repo, "config", "--local", "--list"))
+        # an older setup's textconv cache ref is cleaned up too
+        git(self.repo, "update-ref", "refs/notes/textconv/rungstone", "HEAD")
+        before = repo_snapshot(self.repo)
+        dry = json.loads(run("git_setup.py", "--repo", self.repo, "--remove"))
+        self.assertFalse(dry["written"])
+        self.assertTrue(dry["delete_empty_gitattributes"])
+        self.assertEqual(repo_snapshot(self.repo), before)  # --remove alone changes nothing
+        run("git_setup.py", "--repo", self.repo, "--remove", "--write")
         self.assertFalse(json.loads(run("git_setup.py", "--repo", self.repo, "--check"))["ready"])
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".gitattributes")))
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/notes"), "")
+        self.assertNotIn("diff.rungstone", git(self.repo, "config", "--local", "--list"))
         self.assertIn("CDATA", git(self.repo, "diff", "--", "Line/FB_Conveyor.TcPOU"))
+
+    def test_remove_keeps_a_tracked_gitattributes(self):
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("*.L5X -text\n")
+        git(self.repo, "add", ".gitattributes")
+        git(self.repo, "commit", "-qm", "attrs")
+        run("git_setup.py", "--repo", self.repo, "--write")
+        run("git_setup.py", "--repo", self.repo, "--remove", "--write")
+        with open(os.path.join(self.repo, ".gitattributes")) as f:
+            self.assertEqual(f.read(), "*.L5X -text\n")
+
+    def test_option_injection_refused(self):
+        target = os.path.join(self.repo, "..", os.path.basename(self.repo) + "_pwned.txt")
+        before = repo_snapshot(self.repo)
+        for script in ("diff_exports.py", "review_change.py"):
+            for args in (["--git=--output=%s" % target], ["--git", "HEAD", "--output=%s" % target],
+                         ["--git", "-p"], ["--git", "HEAD", "--", "--output=x"]):
+                rc, out, err = run_rc(script, *args, "--repo", self.repo)
+                self.assertNotEqual(rc, 0, (script, args))
+                self.assertFalse(os.path.exists(target), (script, args))
+        self.assertEqual(repo_snapshot(self.repo), before)
+        rc, out, err = run_rc("diff_exports.py", "--git", "no-such-rev", "--repo", self.repo)
+        self.assertNotEqual(rc, 0)
+
+    def test_review_rejects_mixed_inputs(self):
+        rc, out, err = run_rc("review_change.py", "--git", "HEAD", TC1, TC2, "--repo", self.repo)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("no OLD/NEW", err)
+
+    def test_only_a_pou_changed_outputs_still_classified(self):
+        # only MAIN changes: the GVL with AT %Q* and the .tsproj are unchanged context
+        main = os.path.join(self.repo, "Line", "MAIN.TcPOU")
+        shutil.copy(os.path.join(TC1, "MAIN.TcPOU"), main)
+        git(self.repo, "checkout", "--", "Line")
+        with open(main) as f:
+            text = f.read()
+        with open(main, "w") as f:
+            f.write(text.replace("GVL_IO.bMotor := fbConveyor.bMotorRun;",
+                                 "GVL_IO.bMotor := fbConveyor.bMotorRun AND NOT GVL_IO.bTableFull;"))
+        for n in os.listdir(os.path.join(self.repo, "Line")):
+            if not os.path.exists(os.path.join(TC1, n)):
+                os.remove(os.path.join(self.repo, "Line", n))
+        res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
+        self.assertEqual([f["path"] for f in res["files"]], ["Line/MAIN.TcPOU"])
+        self.assertIn({"tag": "GVL_IO.bMotor", "kind": "physical output"}, res["outputs_written"])
+        rv = json.loads(run("review_change.py", "--git", "HEAD", "--repo", self.repo))
+        self.assertTrue(any(q["category"] == "output" and "GVL_IO.bMotor" in q["question"] for q in rv["questions"]))
+
+    def test_untracked_new_file_in_working_tree_mode(self):
+        shutil.copy(os.path.join(TC2, "FB_StackLight.TcPOU"), os.path.join(self.repo, "Line", "FB_StackLight.TcPOU"))
+        res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
+        self.assertIn({"status": "added (untracked)", "path": "Line/FB_StackLight.TcPOU"}, res["files"])
+        self.assertIn("FB_StackLight", [r["routine"] for r in res["routines"]["added"]])
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    def test_symlink_out_of_repo_not_read(self):
+        outside = tempfile.mkdtemp()
+        try:
+            write_ld(outside, "FB_Outside", "AND")
+            os.symlink(os.path.join(outside, "FB_Outside.TcPOU"), os.path.join(self.repo, "Line", "FB_Outside.TcPOU"))
+            res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
+            self.assertNotIn("FB_Outside", json.dumps(res["routines"]))
+        finally:
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_graphical_changes_in_git(self):
+        write_ld(os.path.join(self.repo, "Line"), "FB_ConvLD", "AND")
+        write_ld(os.path.join(self.repo, "Line"), "FB_EStopLD", "AND")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "ld v1")
+        write_ld(os.path.join(self.repo, "Line"), "FB_ConvLD", "OR")
+        write_ld(os.path.join(self.repo, "Line"), "FB_EStopLD", "OR")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "ld v2")
+        run("git_setup.py", "--repo", self.repo, "--write")
+        out = git(self.repo, "diff", "HEAD~1", "HEAD", "--", "Line/FB_ConvLD.TcPOU", "Line/FB_EStopLD.TcPOU")
+        self.assertIn("-graphical content digest:", out)
+        self.assertIn("+graphical content digest:", out)
+        self.assertIn("Fingerprint", out)
+        self.assertNotIn("A OR B", out.split("FB_EStopLD")[-1])
+        res = json.loads(run("diff_exports.py", "--git", "HEAD~1", "HEAD", "--repo", self.repo))
+        self.assertEqual({x["name"]: x["change"] for x in res["safety"]}["FB_EStopLD"], "changed (content not compared)")
+        self.assertIn("content_digest", res["routines"]["changed"][0]["meta"])
+
+
+class GraphicalTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_changed_graphical_safety_pou_is_not_called_unchanged(self):
+        a, b = os.path.join(self.d, "a"), os.path.join(self.d, "b")
+        write_ld(a, "FB_EStopLD", "AND")
+        write_ld(b, "FB_EStopLD", "OR")
+        res = json.loads(run("diff_exports.py", a, b))
+        self.assertEqual(res["safety"][0]["change"], "changed (content not compared)")
+        rv = json.loads(run("review_change.py", a, b))
+        self.assertTrue(any(q["category"] == "safety" and "FB_EStopLD" in q["question"] for q in rv["questions"]))
+        self.assertNotIn("A OR B", json.dumps(res) + json.dumps(rv))
+
+    def test_guid_and_line_ids_only_stay_unchanged(self):
+        a, b = os.path.join(self.d, "a"), os.path.join(self.d, "b")
+        write_ld(a, "FB_EStopLD", "AND")
+        write_ld(b, "FB_EStopLD", "AND", guid="99999999-8888-7777-6666-555555555555", line=7)
+        write_ld(a, "FB_ConvLD", "AND")
+        write_ld(b, "FB_ConvLD", "AND", guid="99999999-8888-7777-6666-555555555555", line=7)
+        res = json.loads(run("diff_exports.py", a, b))
+        self.assertEqual(res["safety"][0]["change"], "unchanged (content not compared)")
+        self.assertEqual(res["routines"]["changed"], [])
+
+    def test_graphical_standard_pou_changes_are_shown(self):
+        a, b = os.path.join(self.d, "a"), os.path.join(self.d, "b")
+        write_ld(a, "FB_ConvLD", "AND")
+        write_ld(b, "FB_ConvLD", "OR")
+        ta = run("plc_text.py", os.path.join(a, "FB_ConvLD.TcPOU"))
+        tb = run("plc_text.py", os.path.join(b, "FB_ConvLD.TcPOU"))
+        self.assertNotEqual(ta, tb)
+        self.assertIn("open it in the vendor tool", tb)
+        with tempfile.TemporaryDirectory() as d:
+            run("review_change.py", a, b, "--md", os.path.join(d, "r.md"))
+            with open(os.path.join(d, "r.md")) as f:
+                md = f.read()
+        self.assertIn("## Graphical logic not shown as text", md)
+        self.assertIn("`FB_ConvLD`", md)
+
+    def test_plcopen_cfc_layout_change_detected(self):
+        with open(PAL) as f:
+            v1 = f.read()
+        v2 = v1.replace('<outVariable localId="3"><position x="16" y="2" />', '<outVariable localId="3"><position x="17" y="2" />')
+        self.assertNotEqual(v1, v2)
+        p = os.path.join(self.d, "v2.xml")
+        with open(p, "w") as f:
+            f.write(v2)
+        res = json.loads(run("diff_exports.py", PAL, p))
+        ch = {c["routine"]: c for c in res["routines"]["changed"]}
+        self.assertIn("content_digest", ch["PRG_Lamps"]["meta"])
+
+    def test_unreadable_safety_named_file_not_printed(self):
+        p = os.path.join(self.d, "FB_EStop_Chain.TcPOU")
+        with open(p, "w") as f:
+            f.write("<TcPlcObject><POU Name=\"FB_EStop_Chain\"> bSecretTrip := A AND B")
+        out = run("plc_text.py", p)
+        self.assertNotIn("bSecretTrip", out)
+        self.assertIn("safety-related by its name", out)
+
+
+class TextconvCommandTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        import git_setup
+        self.gs = git_setup
+
+    def test_windows_paths_survive_the_shell(self):
+        import shlex
+        cmd = self.gs.textconv_command("C:\\Program Files\\Python 3.12\\python.exe",
+                                       "C:\\Users\\eng $HOME`x`\\rungstone\\plc_text.py")
+        self.assertNotIn("\\", cmd)
+        self.assertEqual(shlex.split(cmd), ["C:/Program Files/Python 3.12/python.exe",
+                                            "C:/Users/eng $HOME`x`/rungstone/plc_text.py"])
+
+    def test_check_reads_quoted_paths(self):
+        self.assertEqual(self.gs.command_script("'/opt/My Python/python3' '/x/plc_text.py'"), "/x/plc_text.py")
+        self.assertEqual(self.gs.command_script('"/opt/My Python/python3" /x/plc_text.py'), "/x/plc_text.py")
+
+    @unittest.skipUnless(HAVE_GIT and os.name != "nt", "git and a POSIX shell needed")
+    def test_end_to_end_from_a_path_with_spaces_and_dollar(self):
+        base = tempfile.mkdtemp()
+        try:
+            scripts = os.path.join(base, "my tools $HOME `x`", "scripts")
+            shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+            repo = os.path.join(base, "repo")
+            os.makedirs(repo)
+            git(repo, "init", "-q")
+            shutil.copytree(TC1, os.path.join(repo, "Line"))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "v1")
+            shutil.copy(os.path.join(TC2, "FB_Conveyor.TcPOU"), os.path.join(repo, "Line", "FB_Conveyor.TcPOU"))
+            r = subprocess.run([sys.executable, os.path.join(scripts, "git_setup.py"), "--repo", repo, "--write"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = subprocess.run([sys.executable, os.path.join(scripts, "git_setup.py"), "--repo", repo, "--check"],
+                               stdout=subprocess.PIPE)
+            self.assertTrue(json.loads(r.stdout)["ready"])
+            out = git(repo, "diff", "--", "Line/FB_Conveyor.TcPOU")
+            self.assertIn("+tJam(IN := bMotorRun AND bJamSensor, PT := T#5S);", out)
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
 
 
 if __name__ == "__main__":

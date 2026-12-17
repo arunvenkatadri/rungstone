@@ -68,7 +68,8 @@ def tc_impl(el):
     lang = pp.lname(lang_el)
     if lang == "ST":
         return "ST", clean(pp.text_of(lang_el))
-    return lang, ["(%s implementation: graphical, not shown as text; export as PLCopen XML to read it)" % lang]
+    return lang, ["(%s implementation: graphical, not shown as text; open it in the vendor tool or export as PLCopen XML to read it)" % lang,
+                  "graphical content digest: %s (changes whenever the graphical content changes)" % pp.content_digest(impl)]
 
 
 def tc_objects(root):
@@ -176,9 +177,11 @@ def po_body_lines(body):
     lang, content = pp.po_body(body)
     if lang in ("ST", "IL"):
         return lang, [x["text"] for x in content or []]
-    if content:
-        return lang, ["network %s: %s" % (n.get("number"), " ".join((n.get("text") or "").split())) for n in content]
-    return lang, []
+    lines = ["network %s: %s" % (n.get("number"), " ".join((n.get("text") or "").split())) for n in content or []]
+    if body is not None and len(body):
+        # the network summaries leave out layout and some connections: the digest catches every change
+        lines.append("graphical content digest: %s (changes whenever the graphical content changes)" % pp.content_digest(body))
+    return lang, lines
 
 
 def po_header(name, ptype, meta):
@@ -315,6 +318,12 @@ def main(argv=None):
     if objs is None:
         with open(a.file, "rb") as f:
             data = f.read()
+        stem = os.path.splitext(os.path.basename(a.file))[0]
+        if pp.SAFETY_NAME_RE.search(stem):
+            # unreadable, but its name marks it as safety-related: never print the content
+            data = ("# %s (Rungstone text view)\n\n(safety-related by its name and not readable here, so not shown. "
+                    "Fingerprint %s changes whenever the file changes; the safety team reviews it in the vendor tool.)\n"
+                    % (os.path.basename(a.file), hashlib.sha256(data).hexdigest()[:16])).encode("utf-8")
         if out:
             out.write(data)
         else:

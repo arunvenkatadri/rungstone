@@ -17,6 +17,7 @@ setup below.
 | Tasks: cycle time, priority, called POUs | `.TcTTO` and the `.tsproj` real-time tasks | `<task>` |
 | I/O mapping: which PLC variable is linked to which device channel | `.tsproj` / `.xti` | AT addresses only (the device tree is not in a PLCopen export) |
 | Safety-related POUs | never compared; a fingerprint shows whether they changed | same |
+| Graphical implementations (LD, FBD, SFC, CFC) | not shown as text; a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool | network summaries plus the same digest |
 
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 
@@ -40,18 +41,21 @@ git can run a "textconv" filter on chosen files before it diffs them. `/rungston
 
 ```
 .gitattributes                 *.TcPOU diff=rungstone   (and .TcGVL .TcDUT .TcTTO .TcIO .tsproj .xti)
-.git/config (this repo only)   [diff "rungstone"] textconv = <python> <path>/plc_text.py
-                                                  cachetextconv = true
+.git/config (this repo only)   [diff "rungstone"] textconv = '<python>' '<path>/plc_text.py'
 ```
 
 It prints these changes first and makes them only with `--write`. Patterns for CODESYS PLCopen exports are
 added by name (for example `--pattern "plc/*.xml"`), because a bare `*.xml` would catch unrelated files.
-`--check` reports whether the repository is ready and `--remove` undoes it.
+`--check` reports whether the repository is ready. `--remove` shows what it would undo, and `--remove --write`
+undoes it: the lines in `.gitattributes` (the file itself if it is left empty and git does not track it) and the
+config section. The command is written with forward slashes and single quotes, because git runs it through a
+POSIX shell, also on Windows; text views are not cached, so an updated `plc_text.py` takes effect at once.
 
 The filter changes only what diffs display. The files in the repository stay as they are, and
 `git diff --no-textconv` shows the raw XML. Each person sets it up in their own clone (git config is not
 shared through the repository), and runs it again after Rungstone is updated, since the setting names the
-script's path. Pull request pages on hosted git services do not run textconv filters; use
+script's path. In working-tree mode (`git <rev>` with no second revision), new files that git does not
+track yet are included. Pull request pages on hosted git services do not run textconv filters; use
 `/rungstone:diff` with the two branches for those.
 
 Example, a jam-timer and permissive change in a TwinCAT function block:

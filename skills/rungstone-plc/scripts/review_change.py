@@ -39,6 +39,7 @@ import parse_project as pp  # noqa: E402
 
 CATEGORIES = [
     ("safety", "Safety-related items and signals"),
+    ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
     ("output", "What drives outputs"),
     ("io", "I/O mapping and addresses"),
@@ -107,6 +108,10 @@ class Review(object):
 def review_logic(rv, res, outputs):
     for c in res["routines"]["changed"]:
         r = c["routine"]
+        if "content_digest" in (c.get("meta") or {}):
+            rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
+                   "which conditions or outputs moved. Has someone compared both versions network by network in the "
+                   "vendor tool?" % (c.get("language") or "LD/FBD/SFC", r))
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
@@ -412,12 +417,14 @@ def main(argv=None):
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
     a = ap.parse_args(argv)
+    if a.diff and (a.git or a.old or a.new):
+        ap.error("--diff takes no other inputs")
     if a.diff:
         with open(a.diff, encoding="utf-8") as f:
             res = json.load(f)
     elif a.git:
-        if len(a.git) > 2:
-            ap.error("--git takes one or two revisions")
+        if len(a.git) > 2 or a.old or a.new:
+            ap.error("--git takes one or two revisions and no OLD/NEW files")
         tmp = tempfile.mkdtemp(prefix="rungstone-review-")
         try:
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)

@@ -117,7 +117,7 @@ Goal: the engineer (or their manager) sees what ties a CODESYS, TwinCAT or IEC S
 2. Start with a plain-English summary of each change: what it does on the machine, the outputs it writes, and what else reads them (the "affects" table). Then the per-POU diffs, declarations, tags, types, tasks and I/O mapping, as in the Diff format.
 3. Call out anything that changes behaviour in a way the change description may not mention: an output now written from two places, a removed interlock, a timer or task rate change, a type change that can overflow. Run `lint.py` on the new version if the changes are substantial.
 4. Safety logic is never compared. If the diff lists safety items, say the safety team must review any change there; "changed (content not compared)" means its fingerprint differs, nothing more.
-5. **Readable `git diff`.** If the engineer keeps the project in git, offer `git_setup.py --repo <repo>`: it prints the `.gitattributes` lines and the repository-local textconv setting that make `git diff`, `git log -p` and git GUIs show TwinCAT files (and PLCopen exports they name with `--pattern`) as text. Show what it would change, and run it with `--write` only after the engineer says yes. `--remove` undoes it.
+5. **Readable `git diff`.** If the engineer keeps the project in git, offer `git_setup.py --repo <repo>`: it prints the `.gitattributes` lines and the repository-local textconv setting that make `git diff`, `git log -p` and git GUIs show TwinCAT files (and PLCopen exports they name with `--pattern`) as text. Show what it would change, and run it with `--write` only after the engineer says yes. `--remove` shows what it would undo; `--remove --write` undoes it.
 
 ## Workflow 7b — Review a change (questions, not verdicts)
 

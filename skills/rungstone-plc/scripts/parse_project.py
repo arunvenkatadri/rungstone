@@ -1213,6 +1213,8 @@ def parse_plcopen(path_, root, ctx):
             entry["lines"] = content
         elif content:
             entry["networks"] = content
+        if lang not in (None, "ST", "IL"):
+            entry["content_digest"] = content_digest(kid(pou, "body"))
         project["routines"].append(compact(entry))
         # CODESYS properties: Get/Set accessors
         for prop in descendants(pou, "Property"):
@@ -1243,6 +1245,8 @@ def parse_plcopen(path_, root, ctx):
                     se["lines"] = scontent
                 elif scontent:
                     se["networks"] = scontent
+                if slang not in (None, "ST", "IL"):
+                    se["content_digest"] = content_digest(b)
                 project["routines"].append(compact(se))
 
     # CODESYS interfaces (INTERFACE objects) live in vendor addData, outside <pous>
@@ -1404,6 +1408,7 @@ def parse_twincat(path_, root, ctx):
                 e["lines"] = [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate((text_of(st) or "").splitlines())]
             elif impl is not None and len(impl):
                 e["language"] = lname(list(impl)[0])
+                e["content_digest"] = content_digest(impl)
                 project["warnings"].append("%s: %s implementation not decoded; export as PLCopen XML for graphical languages." % (rid, e["language"]))
             project["routines"].append(compact(e))
 
@@ -1417,6 +1422,38 @@ def parse_twincat(path_, root, ctx):
                     acc.attrib.setdefault("Name", "%s.%s" % (sub.attrib.get("Name"), lname(acc)))
                     add(acc, "%s.%s.%s" % (name, sub.attrib.get("Name"), lname(acc)), "property")
     return project
+
+
+GUID_VALUE_RE = re.compile(r"^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$")
+DIGEST_SKIP_ELEMENTS = {"LineIds", "LineId", "ObjectProperties"}
+DIGEST_SKIP_ATTRS = {"Id", "Guid", "GUID", "ObjectId", "creationDateTime", "modificationDateTime"}
+
+
+def content_digest(el):
+    """sha256 (first 16 hex) of an XML subtree's real content: element names, attributes and text, in
+    document order, without line-id tables, GUIDs and timestamps (they change on every save). Used for
+    implementations Rungstone cannot show as text (LD/FBD/SFC/CFC), so that any change to them is seen."""
+    import hashlib
+    h = hashlib.sha256()
+
+    def walk(e):
+        n = lname(e)
+        if n in DIGEST_SKIP_ELEMENTS:
+            return
+        h.update(("<%s" % n).encode("utf-8"))
+        for k in sorted(e.attrib):
+            v = e.attrib[k]
+            kn = k.split("}", 1)[-1]
+            if kn in DIGEST_SKIP_ATTRS or GUID_VALUE_RE.match(v or ""):
+                continue
+            h.update((" %s=%s" % (kn, v)).encode("utf-8"))
+        h.update((">" + " ".join((e.text or "").split())).encode("utf-8"))
+        for c in list(e):
+            walk(c)
+            h.update(" ".join((c.tail or "").split()).encode("utf-8"))
+        h.update(("</%s>" % n).encode("utf-8"))
+    walk(el)
+    return h.hexdigest()[:16]
 
 
 def twincat_tto_task(obj):

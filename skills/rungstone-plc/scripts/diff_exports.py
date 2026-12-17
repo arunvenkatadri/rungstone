@@ -137,7 +137,7 @@ def diff_routine(old, new, context, known_types):
         if io.get(n) != inew.get(n):
             iface_changes.append({"name": n, "old": io.get(n), "new": inew.get(n)})
     meta = {}
-    for k in ("language", "extends", "implements", "kind"):
+    for k in ("language", "extends", "implements", "kind", "content_digest"):
         if old.get(k) != new.get(k):
             meta[k] = {"old": old.get(k), "new": new.get(k)}
     return hunks, iface_changes, meta
@@ -237,7 +237,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
         if hunks or ifc or meta:
-            res["routines"]["changed"].append({"routine": k, "hunks": hunks, "interface": ifc, "meta": meta})
+            res["routines"]["changed"].append({"routine": k, "hunks": hunks, "interface": ifc, "meta": meta,
+                                               "language": rn[k].get("language") or ro[k].get("language")})
 
     def tag_view(t):
         return {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant")
@@ -314,7 +315,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                 # fell back to the base name: keep readers of the whole thing or of this member only
                 rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
             res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
-    res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written), old_projects + new_projects, res)
+    # unchanged files (an unchanged GVL with AT %Q, an unchanged .tsproj) say what is an output: in git mode
+    # they come in as context_projects
+    res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written),
+                                              old_projects + new_projects + list(context_projects or []), res)
     n = res["routines"]
     res["summary"] = {"routines_added": len(n["added"]), "routines_removed": len(n["removed"]),
                       "routines_changed": len(n["changed"]),
@@ -365,6 +369,10 @@ def to_markdown(res, old_name, new_name):
         for c in res["routines"]["changed"]:
             out.append("### %s" % c["routine"])
             for k, v in c["meta"].items():
+                if k == "content_digest":
+                    out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
+                               "both versions in the vendor tool." % (c.get("language") or "LD/FBD/SFC", v["old"], v["new"]))
+                    continue
                 out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
             for i in c["interface"]:
                 out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
@@ -479,8 +487,17 @@ def git(repo, *args):
     return r.stdout
 
 
+def resolve_rev(repo, rev):
+    """The commit SHA for a revision the user named. A value starting with "-" is refused, so it can never
+    reach git as an option (for example --output=FILE, which would write a file)."""
+    if not rev or rev.startswith("-"):
+        raise SystemExit("not a revision: %r (revisions may not start with '-')" % rev)
+    return git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}").decode().strip()
+
+
 def git_changes(repo, rev_old, rev_new, paths):
-    """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions."""
+    """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions
+    (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs."""
     args = ["diff", "--name-status", "-z", "-M", rev_old] + ([rev_new] if rev_new else []) + ["--"] + list(paths)
     parts = git(repo, *args).decode("utf-8", "replace").split("\0")
     out, i = [], 0
@@ -495,26 +512,42 @@ def git_changes(repo, rev_old, rev_new, paths):
         if not (a.lower().endswith(PLC_EXT) or b.lower().endswith(PLC_EXT)):
             continue
         out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
+    if not rev_new:
+        new = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
+        out += [("added (untracked)", None, n) for n in new if n and n.lower().endswith(PLC_EXT)]
     return out
 
 
 def git_files(repo, rev, paths):
-    """Every PLC project file at a revision (None = working tree), for the "affects" lookup."""
+    """Every PLC project file at a revision (None = working tree, untracked files included), for the
+    "affects" lookup and the output classification."""
     if rev:
         names = git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths).decode("utf-8", "replace").split("\0")
     else:
-        names = git(repo, "ls-files", "-z", "--", *paths).decode("utf-8", "replace").split("\0")
+        names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
     return [n for n in names if n and n.lower().endswith(PLC_EXT)]
 
 
+def inside(path, root):
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def git_write(repo, rev, name, dest_root):
+    """Copy one file of a revision (None = working tree) to dest_root. Returns None for a path that would
+    leave dest_root, or a working-tree file that is a link to somewhere outside the repository."""
     dest = os.path.join(dest_root, name)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if not inside(dest, dest_root):
+        return None
     if rev:
         data = git(repo, "show", "%s:%s" % (rev, name))
     else:
-        with open(os.path.join(repo, name), "rb") as f:
+        src = os.path.join(repo, name)
+        if not inside(src, repo) or not os.path.isfile(src):
+            return None
+        with open(src, "rb") as f:
             data = f.read()
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as f:
         f.write(data)
     return dest
@@ -522,18 +555,20 @@ def git_write(repo, rev, name, dest_root):
 
 def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     """Copies the changed files of each side into tmp (never into the repository) and returns
-    (old files, new files, new-side context files, change list)."""
+    (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first."""
     top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
+    rev_old = resolve_rev(top, rev_old)
+    rev_new = resolve_rev(top, rev_new) if rev_new else None
     changes = git_changes(top, rev_old, rev_new, paths)
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
-    old_files = [git_write(top, rev_old, a, old_root) for _, a, _ in changes if a]
-    new_files = [git_write(top, rev_new, b, new_root) for _, _, b in changes if b]
+    old_files = [f for f in (git_write(top, rev_old, a, old_root) for _, a, _ in changes if a) if f]
+    new_files = [f for f in (git_write(top, rev_new, b, new_root) for _, _, b in changes if b) if f]
     ctx_files = []
     if changes:
         for n in git_files(top, rev_new, paths)[:max_context]:
-            if not rev_new and not os.path.isfile(os.path.join(top, n)):
-                continue
-            ctx_files.append(git_write(top, rev_new, n, ctx_root))
+            f = git_write(top, rev_new, n, ctx_root)
+            if f:
+                ctx_files.append(f)
     listing = [{"status": st, "path": b or a, "old_path": a if a and a != b else None} for st, a, b in changes]
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
