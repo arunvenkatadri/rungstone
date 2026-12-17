@@ -48,6 +48,8 @@ LISTING = {
         "- Verify translations in a scan-cycle simulator (results are labelled simulated, not hardware-tested).\n"
         "- Lock-in report for CODESYS and TwinCAT projects: what ties the code to its platform, rated per target "
         "with rough hours.\n"
+        "- Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac in a new folder, with "
+        "a portability report of questions for the engineer and a test harness for original vs migrated blocks.\n"
         "- Check (static analysis for likely bugs), diff two exports of the same project in plain English, and "
         "generate unit tests (CfUnit, TcUnit or plain IEC) from the code's current behaviour.\n"
         "- Map readers, writers and conflicts across PLC and HMI/SCADA, retarget HMI tags, and clean up alarms.\n"

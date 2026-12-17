@@ -39,6 +39,7 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `plc_text.py FILE` / `git_setup.py [--write]` | readable text view of a TwinCAT or PLCopen file, and the git textconv setup that makes plain `git diff` use it |
 | `make_tests.py --program F --entry FB --scenarios S.json --framework cfunit\|tcunit\|plain` | unit tests for a function block, expected values from the simulator |
 | `portability.py FILES [--targets ...] --md out.md -o out.json` | lock-in report for CODESYS, TwinCAT and IEC ST sources: what ties the code to its platform, rated per target with rough hours |
+| `migrate_codesys.py EXPORT.xml --out NEW_DIR [--scenarios FB=S.json]` | CODESYS PLCopen XML → plain IEC 61131-3 for OpenPLC, Beremiz and 4diac, written to a new folder only: ST, PLCopen XML, 4diac types, a portability report of constructs and questions, and an original-vs-migrated test harness per FB |
 | `_shared/state.py` | `.rungstone/` project state: init, review queue (add/approve/edit/reject), export gate, decision log |
 | `_shared/export.py FILES` | package approved deliverables + MANIFEST; refuses while high-risk items are open |
 | `_shared/workbench/server.py` / `static.py` | local workbench UI (beta) (Claude Code) or one self-contained HTML page (elsewhere) |
@@ -52,7 +53,7 @@ Large exports (tens of MB) are streamed and their tag data dropped while parsing
 3. **Parse:** `parse_project.py <files> -o .rungstone/parsed.json`. Check `warnings` (source-protected routines, unknown formats) and `excluded_safety`.
 4. **Safety notice:** if anything was excluded, show the notice block now — before any other output. If a name-based exclusion looks wrong (e.g. "SafetyMat_Count" is an inventory counter), the engineer may release it; see `references/safety-exclusion.md`.
 5. **Estimate:** `estimate.py .rungstone/parsed.json --target <t> --json > .rungstone/estimate.json`. If `confirm_before_running` is true (or more than ~20 routines), show the table and ask whether to proceed or narrow scope. Small jobs: one line with the estimate is enough.
-6. **Read the right reference** for the source/target platform: `references/rockwell-l5x.md`, `references/siemens-scl.md`, `references/plcopen-xml.md`, `references/openplc.md`, `references/iec61499.md`. For Translate and Verify, also `references/translation-pitfalls.md`. Output layout is in `references/output-formats.md` — follow it exactly.
+6. **Read the right reference** for the source/target platform: `references/rockwell-l5x.md`, `references/siemens-scl.md`, `references/plcopen-xml.md`, `references/openplc.md`, `references/iec61499.md`, `references/codesys-migration.md`. For Translate and Verify, also `references/translation-pitfalls.md`. Output layout is in `references/output-formats.md` — follow it exactly.
 
 ## Workflow 1 — Understand
 
@@ -136,12 +137,22 @@ Goal: the engineer reviews a PLC change the way a software team reviews code, wi
 4. Plain IEC (`--openplc --with-source` for OpenPLC): runs anywhere; pass/fail counters on %MW0-%MW2 (holding registers 1024-1026).
 5. Results are "simulated, not hardware-tested" until the engineer runs the tests on their runtime.
 
+## Workflow 9 — Migrate CODESYS to open IEC 61131-3
+
+Goal: a draft of the CODESYS project in plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, every CODESYS-specific construct accounted for, and a way to hold the original and migrated blocks to the same tests. The engineer decides every question and owns testing and deployment.
+
+1. Input is the PLCopen XML export only. Pick a **new** output folder with the engineer (default `migrated/<project name>/`); the script refuses a folder that has files in it, and never changes the source.
+2. `migrate_codesys.py <export.xml> --out <new folder> [--scenarios <FB>=<scenarios.json>]` (pass scenarios the engineer already has; otherwise the harness writes starter ones). Read `references/codesys-migration.md` before presenting: what each construct became, what is left, and how to read the harness.
+3. Present it in the Migrate format from `references/output-formats.md`: safety notice, counts, the questions for the engineer high risk first, the harness table with its "simulated, not hardware-tested" label and every "not run" reason, then what is left per target. Read the generated ST around each `TODO(Mn)` and each "needs a decision" item before presenting, and add anything the rules missed, labelled as your reading.
+4. Record the generated files with `state.py output` and add each high-risk question as a review item (`--artifact <draft file> --artifact <export>`). Offer to write real scenarios for the blocks that matter and rerun the comparison (Workflow 3) or regenerate tests (Workflow 8).
+5. Never call the draft finished, matching the original or ready to run. Motion, file access, sockets and safety stay with the engineer: say where each one usually goes (drive or motion controller, HMI, historian, safety platform), not where it must go.
+
 For deeper HMI/SCADA work (screens, scripts, alarms, rebinding), the `rungstone-hmi-scada` skill takes over using the same `.rungstone/` state; for "why did it stop" questions with historian data, `rungstone-ops`.
 
 ## Results for the workbench
 
 The workbench is **beta**: say so when you open it, and treat chat as the reliable path for approvals if it misbehaves. It (`/rungstone:workbench`) shows whatever is in `.rungstone/` and refreshes itself, so save every result there as you finish it:
-- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md`, `diff-<new name>.md` or `diff-review-<new name>.md` (overwrite on a rerun);
+- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md`, `diff-<new name>.md`, `diff-review-<new name>.md` or `migrate-<source name>.md` (overwrite on a rerun);
 - every translated file you wrote: `state.py output out/<file> [...] --workflow translate` (the Translate tab shows the code), and generated tests with `--workflow tests` (the Check & tests tab);
 - the JSON from Lock-in, Check, Diff and Review at the paths in their workflows (`.rungstone/portability.json`, `check.json`, `diff.json`, `review.json`): the Lock-in, Check & tests and Diff tabs draw their tables from them;
 - the queue, mapping, verify results and dependency map through the scripts as above.

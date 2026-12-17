@@ -5,7 +5,7 @@ historian exports that you give them and help you understand, translate, check a
 control logic across vendors (Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC, IEC 61499), carry that work
 through to HMI and SCADA screens, tags and alarms, and find out offline why a line stopped.
 
-- `rungstone-plc`: understand, translate, trace, check and compare PLC code; lock-in reports; unit-test drafts.
+- `rungstone-plc`: understand, translate, trace, check and compare PLC code; lock-in reports; CODESYS to open IEC 61131-3 migration drafts; unit-test drafts.
 - `rungstone-hmi-scada`: explain screens, rebind tags, draft tag and alarm databases, alarm cleanup.
 - `rungstone-ops`: why a line stopped, plant questions, shift and downtime reports from exported data.
 
