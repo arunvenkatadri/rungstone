@@ -145,7 +145,7 @@ function md(src){
     var l=lines[i];
     if(/^```/.test(l)){var buf=[];i++;while(i<lines.length&&!/^```/.test(lines[i])){buf.push(lines[i]);i++;}i++;
       out.push('<pre>'+esc(buf.join("\n"))+'</pre>');continue;}
-    var m=/^(#{1,4})\s+(.*)$/.exec(l);
+    var m=l.match(/^(#{1,4})\s+(.*)$/);
     if(m){var n=Math.min(m[1].length+1,4);out.push('<h'+n+'>'+inline(m[2])+'</h'+n+'>');i++;continue;}
     if(/^\s*(-{3,}|\*{3,})\s*$/.test(l)){out.push('<hr>');i++;continue;}
     if(isRow(l)&&i+1<lines.length&&/^\s*\|?\s*:?-{2,}/.test(lines[i+1])){
@@ -181,7 +181,9 @@ function renderChrome(){
   el("projname").textContent=(p.name||"project")+(p.target?"  ->  "+p.target:"");
   var q=S.queue||[],open=q.filter(function(i){return i.status==="open";}).length;
   var pills='';
-  pills+= S.export.blocked ? '<span class="pill block" title="Open high-risk items: '+esc(S.export.open_high.join(", "))+'">EXPORT BLOCKED: '+S.export.open_high.length+' high-risk open</span>'
+  var stl=S.export.stale_high||[];
+  pills+= S.export.blocked ? '<span class="pill block" title="Open high-risk items: '+esc(S.export.open_high.join(", "))+(stl.length?'; stale decisions: '+esc(stl.join(", ")):'')+'">EXPORT BLOCKED: '+
+                             [S.export.open_high.length?S.export.open_high.length+' high-risk open':'',stl.length?stl.length+' stale':''].filter(Boolean).join(", ")+'</span>'
                            : '<span class="pill ok">export gate clear</span>';
   pills+='<span class="pill">'+open+' open review item'+(open===1?"":"s")+'</span>';
   pills+='<span class="pill warn">'+esc(LABEL)+'</span>';
@@ -196,7 +198,7 @@ function renderChrome(){
     b+='<div class="banner safety"><b>Safety logic excluded.</b> '+items.length+' safety-rated item'+(items.length===1?" was":"s were")+
       ' detected and excluded from every workflow (not analysed, translated, simulated or mapped): '+
       items.slice(0,8).map(function(e){return '<code>'+esc(e.name)+'</code>'+(e.confidence?' <span class="muted">('+esc(e.confidence)+')</span>':'');}).join(", ")+
-      (items.length>8?" and "+(items.length-8)+" more":"")+'. Safety functions must be engineered and validated by a qualified safety engineer in the vendor safety tooling.</div>';
+      (items.length>8?" and "+(items.length-8)+" more":"")+'. Safety functions must be engineered and tested by a qualified safety engineer in the vendor safety tooling.</div>';
   }
   el("banners").innerHTML=b;
 }
@@ -360,17 +362,26 @@ function mappingTable(m){
     ["New symbol",function(r){return esc(r.new_symbol);},1],["New address",function(r){return esc(r.new_address);},1],
     ["New type",function(r){return esc(r.new_type);},1],["Basis",function(r){return chip(r.basis);}],["Notes",function(r){return esc(r.notes);}]],m);
 }
+var KINDS={human_ui:"clicked in the workbench",assistant_on_instruction:"applied by the assistant on the engineer's instruction",cli:"run from the command line"};
+function decidedBy(i){
+  var h='<div class="muted">'+esc(i.decided_by||"")+' '+esc(i.decided_at||"")+'</div>';
+  h+='<div class="muted">'+(i.actor_kind?esc(KINDS[i.actor_kind]||i.actor_kind):"how it was decided was not recorded")+'</div>';
+  if(i.instruction) h+='<div class="muted">instruction: <q>'+esc(i.instruction)+'</q></div>';
+  if(i.stale) h+='<div class="err">STALE: '+i.stale.map(function(x){return x.path?esc(x.path)+': '+esc(x.reason||"changed"):esc(x.reason||"");}).join("; ")+
+    '. Look at the files and decide again.</div>';
+  return h;
+}
 function actions(i){
   var id=esc(i.id);
   if(LIVE){
-    if(i.status!=="open") return '<span class="muted">'+esc(i.decided_by||"")+' '+esc(i.decided_at||"")+'</span>';
-    return '<button class="act approve" data-act="approve" data-id="'+id+'">Approve</button>'+
+    if(i.status!=="open"&&!i.stale) return decidedBy(i);
+    return (i.status!=="open"?decidedBy(i):'')+'<button class="act approve" data-act="approve" data-id="'+id+'">Approve</button>'+
       '<button class="act" data-act="edit" data-id="'+id+'">Edit</button>'+
       '<button class="act reject" data-act="reject" data-id="'+id+'">Reject</button>'+
       '<div id="form-'+id+'"></div><div class="err" id="aerr-'+id+'"></div>';
   }
   var d=staticDecisions[i.id]||{};
-  return '<button class="act approve" data-sact="approve" data-id="'+id+'">'+(d.a==="approve"?"✓ ":"")+'Approve</button>'+
+  return (i.status!=="open"?decidedBy(i):'')+'<button class="act approve" data-sact="approve" data-id="'+id+'">'+(d.a==="approve"?"✓ ":"")+'Approve</button>'+
     '<button class="act" data-sact="edit" data-id="'+id+'">'+(d.a==="edit"?"✓ ":"")+'Edit</button>'+
     '<button class="act reject" data-sact="reject" data-id="'+id+'">'+(d.a==="reject"?"✓ ":"")+'Reject</button>'+
     '<div id="form-'+id+'"></div>';
@@ -394,6 +405,8 @@ function inlineForm(id,kind,initial,onSave){
   el("cancel-"+id).onclick=function(){f.innerHTML="";};
   el("save-"+id).onclick=function(){var v=el("ta-"+id).value.trim();if(!v){el("err-"+id).textContent=kind==="reject"?"A reason is required.":"Enter the new fix.";return;}onSave(v);};
 }
+// the file hashes this page showed for the item: the server refuses the decision if the files changed since
+function seenFor(id){var it=(S.queue||[]).filter(function(x){return x.id===id;})[0]||{};var o={};o[id]=it.artifacts_now||{};return o;}
 function post(body,errId,url){
   return fetch(url||"/api/queue/decide",{method:"POST",headers:{"Content-Type":"application/json","X-Rungstone-CSRF":CSRF},
     body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){if(!r.ok) throw new Error(j.error||r.status);return j;});})
@@ -406,10 +419,10 @@ function wireTranslate(){
   Array.prototype.forEach.call(document.querySelectorAll("button[data-act]"),function(b){
     var id=b.getAttribute("data-id"),a=b.getAttribute("data-act");
     b.onclick=function(){
-      if(a==="approve"){b.disabled=true;post({ids:[id],action:"approve"},"aerr-"+id);}
-      else if(a==="reject") inlineForm(id,"reject","",function(v){post({ids:[id],action:"reject",note:v},"err-"+id);});
+      if(a==="approve"){b.disabled=true;post({ids:[id],action:"approve",seen:seenFor(id)},"aerr-"+id);}
+      else if(a==="reject") inlineForm(id,"reject","",function(v){post({ids:[id],action:"reject",note:v,seen:seenFor(id)},"err-"+id);});
       else if(a==="edit"){var it=(S.queue||[]).filter(function(x){return x.id===id;})[0]||{};
-        inlineForm(id,"edit",it.proposed_fix,function(v){post({ids:[id],action:"edit",fix:v},"err-"+id);});}
+        inlineForm(id,"edit",it.proposed_fix,function(v){post({ids:[id],action:"edit",fix:v,seen:seenFor(id)},"err-"+id);});}
     };
   });
   Array.prototype.forEach.call(document.querySelectorAll("button[data-sact]"),function(b){
@@ -547,6 +560,12 @@ function viewDiff(){
   h+='<div class="grid"><div class="stat"><b>'+esc(sm.routines_changed||0)+'</b><span>routines changed</span></div><div class="stat"><b>'+esc(sm.items_changed||0)+'</b><span>rungs/lines changed</span></div>'+
     '<div class="stat"><b>'+esc((sm.routines_added||0)+" / "+(sm.routines_removed||0))+'</b><span>routines added / removed</span></div>'+
     '<div class="stat"><b>'+esc((sm.tags_added||0)+" / "+(sm.tags_removed||0)+" / "+(sm.tags_changed||0))+'</b><span>tags added / removed / changed</span></div></div>';
+  var rv=S.review;
+  if(rv&&!rv.error&&(rv.questions||[]).length){
+    h+='<h2>Questions for the engineer</h2><div class="muted">'+esc(rv.note||"")+'</div>'+
+      table([["#",function(q){return '<b class="mono">'+esc(q.id)+'</b>';}],["About",function(q){return esc(q.category);}],
+        ["Where",function(q){return '<span class="mono">'+esc(q.where)+'</span>';}],["Question",function(q){return esc(q.question);}]],rv.questions);
+  }
   if((d.safety||[]).length) h+='<div class="banner safety" style="margin:10px 0"><b>Safety logic not compared:</b> '+d.safety.map(function(x){return '<code>'+esc(x.name)+'</code> <span class="muted">('+esc(x.change)+')</span>';}).join(", ")+'</div>';
   (R.added||[]).length&&(h+='<h2>Routines added</h2><ul>'+R.added.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
   (R.removed||[]).length&&(h+='<h2>Routines removed</h2><ul>'+R.removed.map(function(r){return '<li><code>'+esc(r.routine||r.name||r)+'</code></li>';}).join("")+'</ul>');
@@ -572,6 +591,16 @@ function viewDiff(){
   var dt=d.data_types||{},dn=(dt.added||[]).length+(dt.removed||[]).length+(dt.changed||[]).length;
   if(dn) h+='<h2>Data types</h2><ul>'+["added","removed","changed"].map(function(k){return (dt[k]||[]).map(function(x){return '<li>'+esc(k)+': <code>'+esc(x.name||x)+'</code></li>';}).join("");}).join("")+'</ul>';
   if((d.tasks||[]).length) h+='<h2>Tasks</h2><ul>'+d.tasks.map(function(x){return '<li><code>'+esc(x.name||"")+'</code> '+esc(x.change||JSON.stringify(x))+'</li>';}).join("")+'</ul>';
+  var io=d.io_links||{},iorow=[];
+  (io.added||[]).forEach(function(x){iorow.push({c:"linked",p:x.plc,d:(x.device||[]).join("; ")});});
+  (io.removed||[]).forEach(function(x){iorow.push({c:"unlinked",p:x.plc,d:(x.device||[]).join("; ")});});
+  (io.changed||[]).forEach(function(x){iorow.push({c:"moved",p:x.plc,d:(x.old||[]).join("; ")+" → "+(x.new||[]).join("; ")});});
+  if(iorow.length) h+='<h2>I/O mapping</h2>'+table([["Change",function(x){return chip(x.c);}],["PLC variable",function(x){return '<span class="mono">'+esc(x.p)+'</span>';}],
+    ["Device channel",function(x){return '<span class="mono">'+esc(x.d)+'</span>';}]],iorow);
+  if((d.declarations||[]).length){
+    h+='<h2>Declarations</h2><div class="muted">Line-level changes in declarations, initial values and comments included.</div>';
+    d.declarations.forEach(function(x){h+='<div class="card"><b class="mono">'+esc(x.kind+" "+x.object)+'</b>'+(x.hunks||[]).map(diffBlock).join("")+'</div>';});
+  }
   if((d.not_compared||[]).length) h+='<h2>Not compared</h2><ul class="muted">'+d.not_compared.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
   return h+reportsFor("diff");
 }
@@ -581,7 +610,7 @@ function viewReports(tab,title,empty){
   return '<h2>'+esc(title)+'</h2>'+(r||'<div class="empty">'+empty+'</div>');
 }
 function viewOps(){
-  return '<div class="banner" style="margin:0 0 10px">Offline analysis of exported data only. Live monitoring is not part of this version.</div>'+
+  return '<div class="banner" style="margin:0 0 10px">Analysis of exported data only. Live monitoring is not part of this version.</div>'+
     viewReports("ops","Operations reports","No operations reports yet. Troubleshooting and shift/downtime reports saved to <code>.rungstone/reports/</code> appear here.");
 }
 
@@ -717,7 +746,7 @@ function poll(){
     var n2=el("newres");if(n2) n2.remove();
     window.__updated=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
     refresh();
-  }).catch(function(){var p=el("livepill");if(p) p.textContent="offline";});
+  }).catch(function(){var p=el("livepill");if(p) p.textContent="not connected";});
 }
 if(LIVE){load();setInterval(poll,3000);document.addEventListener("visibilitychange",poll);window.addEventListener("focus",poll);}
 else if(BOOT&&BOOT.state){S=BOOT.state;render();}

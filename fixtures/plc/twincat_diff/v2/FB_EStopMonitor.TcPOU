@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_EStopMonitor" Id="{6c9d3f75-a081-44bc-9fe5-b6c7d8e9f0a1}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_EStopMonitor
+VAR_INPUT
+	bEStopChannelA : BOOL;
+	bEStopChannelB : BOOL;
+END_VAR
+VAR_OUTPUT
+	bTrip : BOOL;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bTrip := bEStopChannelA OR bEStopChannelB;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

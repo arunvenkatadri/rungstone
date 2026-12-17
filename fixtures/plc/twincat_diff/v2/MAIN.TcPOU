@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="MAIN" Id="{1d4e8a20-5b3c-4f67-8a90-c1d2e3f4a5b6}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+	fbConveyor : FB_Conveyor;
+	fbLight : FB_StackLight;
+	stStatus : ST_ConveyorStatus;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbConveyor(bRunCmd := GVL_IO.bStartButton AND NOT GVL_IO.bStopButton,
+	bJamSensor := GVL_IO.bJamEye,
+	bDownstreamFull := GVL_IO.bTableFull);
+GVL_IO.bMotor := fbConveyor.bMotorRun;
+GVL_IO.bHorn := fbConveyor.bHorn;
+fbLight(bRunning := fbConveyor.bMotorRun, bFault := fbConveyor.bJam);
+stStatus.bRunning := fbConveyor.bMotorRun;
+stStatus.bJammed := fbConveyor.bJam;
+stStatus.bHornOn := fbConveyor.bHorn;
+IF fbConveyor.bMotorRun AND GVL_IO.bPartEye THEN
+	GVL_IO.nPartCount := GVL_IO.nPartCount + 1;
+END_IF
+stStatus.nParts := GVL_IO.nPartCount;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

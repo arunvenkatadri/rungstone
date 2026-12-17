@@ -5,7 +5,7 @@ Modbus server (a translation compiled, ran, and its coils and holding registers 
 listed in section 5). Newer runtime versions may differ.
 
 Read when translating to OpenPLC or Beremiz. Both compile IEC 61131-3 with MatIEC. OpenPLC Runtime
-takes one `.st` file uploaded on its Programs page; OpenPLC Editor and Beremiz keep projects as
+takes one `.st` file added on its Programs page; OpenPLC Editor and Beremiz keep projects as
 PLCopen XML (`plc.xml`).
 
 ## Contents
@@ -23,7 +23,7 @@ PLCopen XML (`plc.xml`).
 ## 1. What it is suited to
 
 Machines, test rigs, training and smaller process jobs. It is not a safety platform: safety logic
-stays excluded and must run on certified safety hardware. It has no motion control: axes go to a
+stays excluded and must run on safety-rated hardware. It has no motion control: axes go to a
 drive or motion controller. Say both whenever the source has them.
 
 ## 2. File layout
@@ -62,7 +62,7 @@ MatIEC generates from them. Every PROGRAM needs an instance in the resource or i
   (`StepNo`). Others: `ACTION`, `TRANSITION`, `FROM`, `ON`, `WITH`, `TASK`, `RETAIN`, `AT`, `OF`,
   `TO`, `BY`, `EN`/`ENO`, `R_EDGE`, `REF`, type names.
 - From Siemens SCL: drop `BEGIN`, write `REGION` names as comments, drop the `#` on locals.
-- No `{...}` anywhere. MatIEC treats braces as pragmas and passes their contents into the
+- No `{...}` anywhere. MatIEC treats braces as pragmas and copies their contents into the
   generated C code.
 - Edition 2 ST plus references: `REF_TO`, `REF()`, `^` and `NULL` are accepted (OpenPLC compiles
   with references enabled). No OOP (EXTENDS, IMPLEMENTS, METHOD, PROPERTY, INTERFACE, THIS^),
@@ -89,7 +89,7 @@ There is **no `%MX` or `%MB`**. Internal BOOLs are plain (unlocated) variables; 
 must see goes on a `%QX` coil.
 
 Located variables are declared only in a PROGRAM (or the CONFIGURATION's VAR_GLOBAL), never inside
-a FUNCTION_BLOCK: pass I/O into FBs as inputs/outputs.
+a FUNCTION_BLOCK: wire I/O into FBs as inputs/outputs.
 
 Which `%IX`/`%IW` is which physical terminal depends on the hardware the runtime is set up for
 (the board's pin map), and slave devices start at `%IX100.0` / `%IW100`. Always a high review

@@ -3,7 +3,7 @@ estimate.py - estimate scope, tokens and cost for each Rungstone job
 BEFORE anything runs.
 
 Input: PLC exports (anything parse_project.py reads) or a parse_project.py
-JSON.  Nothing is sent anywhere; this only measures the parsed project.
+JSON.  This script makes no network calls; it only measures the parsed project.
 
 Per job (understand, translate, verify, dependency map) it reports input
 tokens, output tokens, a low-high band, how many passes/chunks are needed,

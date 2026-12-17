@@ -59,7 +59,9 @@ See GROK_BOT.md: a bot brief and skills to paste in, and how the bot fetches thi
 
 Grok sees your files: any file content or report Grok reads is processed by xAI under your plan.
 Check your customer contracts, NDAs and export-control obligations first. The scripts themselves run
-locally and make no network connections. Privacy: PRIVACY.md.
+locally and make no network connections, but the AI model runs on xAI's servers, so Rungstone is not
+suitable where policy says PLC logic may not leave the site. How xAI handles your data depends on your plan
+and its terms; check them yourself. Privacy: PRIVACY.md.
 
 Full documentation: https://github.com/arunvenkatadri/rungstone
 """ % version

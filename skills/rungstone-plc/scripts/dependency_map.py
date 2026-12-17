@@ -179,6 +179,11 @@ def strip_index(p):
     return re.sub(r"\[[^\]]*\]", "[]", p)
 
 
+def unindexed(p):
+    """a[i + 1].b[j] -> a.b: an array element resolves to its array tag."""
+    return re.sub(r"\[[^\]]*\]", "", p)
+
+
 class Index(object):
     """Declared symbols (lowercase key -> info)."""
 
@@ -204,7 +209,7 @@ class Index(object):
                 return path.upper(), ""
             member = path[len(base) + 1:] if len(path) > len(base) else ""
             return base.upper(), member.lower()
-        parts = re.split(r"(?<=[^\\])\.", path)
+        parts = re.split(r"(?<=[^\\])\.", unindexed(path))
         for pre in prefixes:
             for n in range(len(parts), 0, -1):
                 cand = pre + ".".join(parts[:n])
@@ -268,7 +273,32 @@ def build_index(projects):
                 idx.add("%s.%s" % (owner, p["name"].lower()), display="%s.%s" % (a["name"], p["name"]),
                         data_type=p.get("data_type"), physical_input=p.get("usage") in ("Input", "InOut") or None,
                         scope="aoi:" + a["name"], label=p.get("description"), label_source="aoi parameter")
+    join_io_map(projects, idx)
     return idx
+
+
+def join_io_map(projects, idx):
+    """Give an I/O-list row's label and address to the IEC POU input/output with the same name.
+
+    An I/O list names the signal (PE_Pick); in IEC ST it is a member of the POU interface (CellControl.PE_Pick).
+    Joined only when exactly one POU input/output has that name; otherwise the row can't say which one it is."""
+    members = {}
+    for pr in projects:
+        for r in pr.get("routines", []):
+            for sec in r.get("interface", []):
+                s = sec["section"].lower()
+                if not ("input" in s or "output" in s or "inout" in s or "in_out" in s):
+                    continue
+                for m in sec["members"]:
+                    members.setdefault(m["name"].lower(), []).append("%s.%s" % (r["id"].lower(), m["name"].lower()))
+    for pr in projects:
+        for t in pr.get("tags", []):
+            name = t.get("name") or ""
+            if t.get("scope") != "io map" or "." in name or SLC_RE.fullmatch(name):
+                continue
+            keys = members.get(name.lower(), [])
+            if len(keys) == 1:
+                idx.add(keys[0], address=t.get("address"), label=t.get("description"), label_source="io map")
 
 
 # --------------------------------------------------------------------------
@@ -402,15 +432,29 @@ def refs_from_ladder(text, aoi_params):
     return out
 
 
+def _blank(m):
+    return re.sub(r"[^\n]", " ", m.group(0))
+
+
+def _zero(m):
+    return (" 0" + " " * len(m.group(0)))[:len(m.group(0))]
+
+
+def _empty_str(m):
+    q = m.group(0)[0]
+    return (q * 2 + " " * len(m.group(0)))[:len(m.group(0))]
+
+
 def strip_st(text, siemens):
-    text = re.sub(r"\(\*.*?\*\)", " ", text, flags=re.S)
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", " ", text)
-    text = re.sub(r"'(?:[^'$]|\$.)*'", "''", text)
+    """Blank out comments, strings and typed literals. Keeps every character position (and line break)."""
+    text = re.sub(r"\(\*.*?\*\)", _blank, text, flags=re.S)
+    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.S)
+    text = re.sub(r"//[^\n]*", _blank, text)
+    text = re.sub(r"'(?:[^'$]|\$.)*'", _empty_str, text)
     if not siemens:
-        text = re.sub(r'"(?:[^"$]|\$.)*"', '""', text)
-    text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", " 0 ", text, flags=re.I)
-    text = re.sub(r"\b\w+#[\w.]+", " 0 ", text)  # typed literals 16#FF, INT#5
+        text = re.sub(r'"(?:[^"$]|\$.)*"', _empty_str, text)
+    text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", _zero, text, flags=re.I)
+    text = re.sub(r"\b\w+#[\w.]+", _zero, text)  # typed literals 16#FF, INT#5
     return text
 
 
@@ -418,10 +462,12 @@ ST_OPERAND_RE = re.compile(
     r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*)(?:\s*\[[^\]]*\])?)*')
 
 
-def refs_from_st(text, siemens, known_types):
-    """Return (token, access, kind) for an ST/SCL body."""
+def refs_from_st(text, siemens, known_types, positions=False):
+    """Return (token, access, kind) for an ST/SCL body; with positions, (token, access, kind, offset in text).
+
+    Variables inside an array subscript are reads of their own (kind "index")."""
     s = strip_st(text, siemens)
-    out = []
+    found = []
     depth_at = []
     d = 0
     for ch in s:
@@ -435,15 +481,22 @@ def refs_from_st(text, siemens, known_types):
         head = re.split(r"[.\[]", tok.lstrip("#"), 1)[0].strip('"')
         if head.upper() in ST_KEYWORDS:
             continue
+        for b in re.finditer(r"\[([^\]]*)\]", tok):
+            for im in ST_OPERAND_RE.finditer(b.group(1)):
+                ih = re.split(r"[.\[]", im.group(0).lstrip("#"), 1)[0].strip('"')
+                after_i = b.group(1)[im.end():].lstrip()
+                if ih.upper() in ST_KEYWORDS or ih.upper() in ST_FUNCS or CONV_RE.match(ih.upper()) or after_i.startswith("("):
+                    continue
+                found.append((im.group(0), "read", "index", m.start() + b.start(1) + im.start()))
         before = s[:m.start()].rstrip()
         after = s[m.end():].lstrip()
         if before.endswith("=>"):
-            out.append((tok, "write", "output-param"))
+            found.append((tok, "write", "output-param", m.start()))
             continue
         if after.startswith(":=") or re.match(r"^(S|R)=", after):
             dep = depth_at[m.start()] if m.start() < len(depth_at) else 0
             if dep == 0:
-                out.append((tok, "write", "assign"))
+                found.append((tok, "write", "assign", m.start()))
             # inside a call: formal parameter name, not a tag
             continue
         if after.startswith("=>"):
@@ -452,12 +505,13 @@ def refs_from_st(text, siemens, known_types):
             up = head.upper()
             if up in ST_FUNCS or CONV_RE.match(up) or up in known_types or before.endswith(":"):
                 continue
-            out.append((tok, "write", "call"))  # FB instance call updates the instance
+            found.append((tok, "write", "call", m.start()))  # FB instance call updates the instance
             continue
         if before.endswith(":") and not before.endswith(":="):
             continue  # declaration / case label / type
-        out.append((tok, "read", "expr"))
-    return out
+        found.append((tok, "read", "expr", m.start()))
+    found.sort(key=lambda x: x[3])
+    return found if positions else [x[:3] for x in found]
 
 
 def code_refs(projects):
@@ -497,8 +551,8 @@ def code_refs(projects):
                     offsets.append((pos, x["number"]))
                     pos += len(x["text"]) + 1
                 lang_siemens = siemens or r.get("language") == "SCL"
-                for tok, acc, kind in refs_from_st(body, lang_siemens, known_types):
-                    yield {"routine": rid, "where": "%s line %s" % (rid, line_of(body, tok, offsets)), "token": tok,
+                for tok, acc, kind, pos in refs_from_st(body, lang_siemens, known_types, positions=True):
+                    yield {"routine": rid, "where": "%s line %s" % (rid, line_at(pos, offsets)), "token": tok,
                            "access": acc, "instr": kind, "prefixes": prefixes, "siemens": lang_siemens,
                            "system": "plc", "file": pr["file"]}
             for kind, x in items:
@@ -523,19 +577,11 @@ def code_refs(projects):
                            "prefixes": prefixes, "siemens": siemens, "system": "plc", "file": pr["file"]}
 
 
-_line_cursor = {}
-
-
-def line_of(body, tok, offsets):
-    key = (id(body), tok)
-    start = _line_cursor.get(key, 0)
-    i = body.find(tok, start)
-    if i < 0:
-        i = body.find(tok)
-    _line_cursor[key] = i + 1 if i >= 0 else 0
+def line_at(pos, offsets):
+    """Source line number of a character offset in a body joined from (offset, line number) pieces."""
     num = offsets[0][1] if offsets else 0
     for off, n in offsets:
-        if off <= i:
+        if off <= pos:
             num = n
     return num
 
@@ -803,11 +849,52 @@ OPPOSITES = [("open", "closed"), ("open", "close"), ("start", "stop"), ("on", "o
              ("heat", "cool"), ("extend", "retract"), ("lock", "unlock"), ("energize", "deenergize")]
 
 
+NEGATORS = {"no", "not", "non", "without"}
+NEG_SKIP = {"a", "an", "the", "any", "at", "is", "be", "been"}
+
+
+def wiring_words(text):
+    """Lower-case words, with normally open / normally closed contact wiring folded to one word each.
+
+    The upper-case two-letter wiring abbreviations of I/O lists are folded; lower-case 'no' stays a negation."""
+    t = re.sub(r"\bnormally[\s-]+open\b", " normallyopen ", text or "", flags=re.I)
+    t = re.sub(r"\bnormally[\s-]+closed\b", " normallyclosed ", t, flags=re.I)
+    t = re.sub(r"\bN\.?C\b\.?", " normallyclosed ", t)
+    t = re.sub(r"\bN\.?O\b\.?", " normallyopen ", t)
+    return re.findall(r"[a-z]+", t.lower())
+
+
+def negated_words(ws):
+    """(words that follow a negator, words that appear without one)."""
+    neg, plain, pending = set(), set(), 0
+    for w in ws:
+        if w in NEGATORS:
+            pending = 3
+            continue
+        if pending and w in NEG_SKIP:
+            pending -= 1
+            continue
+        if pending:
+            neg.add(w)
+            pending = 0
+        else:
+            plain.add(w)
+    return neg, plain
+
+
 def contradiction(a, b):
-    wa, wb = set(re.findall(r"[a-z]+", (a or "").lower())), set(re.findall(r"[a-z]+", (b or "").lower()))
-    for x, y in OPPOSITES:
+    la, lb = wiring_words(a), wiring_words(b)
+    wa, wb = set(la), set(lb)
+    for x, y in OPPOSITES + [("normallyopen", "normallyclosed")]:
         if (x in wa and y in wb and y not in wa and x not in wb) or (y in wa and x in wb and x not in wa and y not in wb):
-            return "%s/%s" % (x, y)
+            return "normally open/closed" if x == "normallyopen" else "%s/%s" % (x, y)
+    if any(re.search(r"\bfalse\b|\d\s*=", x or "", re.I) for x in (a, b)):
+        return None  # 'FALSE while pressed' or a value list ('0 = no fault'): words alone can't give the polarity
+    na, pa = negated_words(la)
+    nb, pb = negated_words(lb)
+    for w in sorted((na & pb) - pa - nb) + sorted((nb & pa) - pb - na):
+        if w not in STOPWORDS:
+            return "not %s/%s" % (w, w)
     return None
 
 
@@ -859,7 +946,7 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
         base, member = idx.resolve(path_, prefixes)
         refs.append({"base": base, "member": member, "path": base + ("." + member if member else ""),
                      "display": c["token"], "access": c["access"], "instr": c["instr"], "system": "plc",
-                     "where": c["where"], "file": os.path.basename(c["file"])})
+                     "where": c["where"], "file": os.path.basename(c["file"]), "routine": c["routine"]})
     unresolved = []
     for h in hmi_refs:
         p = hmi_path(h["path"])
@@ -940,7 +1027,9 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
                     [w["where"] for w in p_hmi_mw + ote])
             ass = [w for w in moves if w["instr"] not in ("OTE", "Coil", "coil") and w["instr"] not in
                    ("TON", "TOF", "RTO", "CTU", "CTD", "TONR", "TOFR", "RTOR", "CTUD", "ONS", "OSR", "OSF", "call", "RES")]
-            if len(set(w["where"] for w in ass)) > 1 and not ote_coils:
+            # several ST assignments inside one POU are normal (state machines, set/clear); report across POUs only
+            one_pou = all(w["instr"] == "assign" for w in ass) and len(set(w.get("routine") for w in ass)) == 1
+            if len(set(w["where"] for w in ass)) > 1 and not ote_coils and not one_pou:
                 add("competing_writers", "low", p, "Written from %d places; confirm the writes are mutually exclusive (sequence state, mode select)."
                     % len(set(w["where"] for w in ass)), [w["where"] for w in ass])
 

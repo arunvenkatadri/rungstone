@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<TcSmProject xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" TcSmVersion="1.0" TcVersion="3.1.4024.35">
+  <Project ProjectGUID="{7d0e4086-b192-45cd-a0f6-c7d8e9f0a1b2}" TargetNetId="127.0.0.1.1.1" ShowHideConfigurations="#x6">
+    <System>
+      <Tasks>
+        <Task Id="2" Priority="20" CycleTime="50000" AmsPort="350" AdtTasks="true">
+          <Name>PlcTask</Name>
+        </Task>
+      </Tasks>
+    </System>
+    <Plc>
+      <Project GUID="{8e1f5197-c2a3-46de-b107-d8e9f0a1b2c3}" Name="Line" PrjFilePath="Line\Line.plcproj" TmcFilePath="Line\Line.tmc" ReloadTmc="true" AmsPort="851" FileArchiveSettings="#x000e">
+        <Instance Id="#x08502000" TcSmClass="TComPlcObjDef" KeepUnrestoredLinks="2">
+          <Name>Line Instance</Name>
+        </Instance>
+      </Project>
+    </Plc>
+    <Mappings>
+      <OwnerA Name="TIPC^Line^Line Instance">
+        <OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 2 (EL1008)">
+          <Link VarA="PlcTask Inputs^GVL_IO.bStartButton" VarB="Channel 3^Input"/>
+          <Link VarA="PlcTask Inputs^GVL_IO.bStopButton" VarB="Channel 2^Input"/>
+          <Link VarA="PlcTask Inputs^GVL_IO.bJamEye" VarB="Channel 4^Input"/>
+          <Link VarA="PlcTask Inputs^GVL_IO.bPartEye" VarB="Channel 5^Input"/>
+          <Link VarA="PlcTask Inputs^GVL_IO.bTableFull" VarB="Channel 6^Input"/>
+        </OwnerB>
+        <OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 3 (EL2008)">
+          <Link VarA="PlcTask Outputs^GVL_IO.bMotor" VarB="Channel 1^Output"/>
+          <Link VarA="PlcTask Outputs^GVL_IO.bHorn" VarB="Channel 2^Output"/>
+        </OwnerB>
+      </OwnerA>
+    </Mappings>
+  </Project>
+</TcSmProject>

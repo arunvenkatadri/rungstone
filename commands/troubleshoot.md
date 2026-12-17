@@ -1,5 +1,5 @@
 ---
-description: Find why a line, machine, or pump stopped from exported historian/alarm data plus the PLC logic (offline)
+description: Find why a line, machine, or pump stopped from exported historian/alarm data plus the PLC logic (exported data only)
 argument-hint: "<historian CSV> [alarm/event log] [PLC project] [time or signal, e.g. 'P-101 trip at 14:32']"
 ---
 Use the **rungstone-ops** skill, Troubleshoot-a-stop workflow, on: $ARGUMENTS
