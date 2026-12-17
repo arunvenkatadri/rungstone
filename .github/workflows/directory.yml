@@ -45,6 +45,8 @@ jobs:
   matiec:
     # Compiles the CODESYS migration's output with MatIEC (iec2c) and gcc, the compiler OpenPLC uses.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

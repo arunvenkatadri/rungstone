@@ -62,13 +62,18 @@ entities anywhere in the file is refused.
 | `%IX`/`%QX`/`%IW` on globals | Kept as they are, with the I/O map question | needs a decision |
 | `STRING(n)` / `STRING[n]` | `STRING` (MatIEC takes no length; its strings hold up to 126 characters). High risk when n > 126 | needs a decision |
 | Variable or member named like an IEC keyword or standard function (`aT`, `Step`, `Max`) | Renamed `<name>_v` everywhere (IEC names may not end in `_`); listed in `mapping.csv` with an HMI-binding question | needs a decision |
-| `REAL * INT` and the like | The integer side gets `INT_TO_REAL(...)` (CODESYS converts implicitly, MatIEC does not) | translated |
+| `REAL * INT` and the like | The integer side gets `INT_TO_REAL(...)` (CODESYS converts implicitly, MatIEC does not). `DINT`/`UDINT`/`LINT` to `REAL` (and `LINT` to `LREAL`) raises a precision question | translated or needs a decision |
 
 ## 3. What is left to the engineer
 
 These are marked in the code as `TODO_Pending := TRUE; (* TODO(Mn): ... CODESYS original: ... *)`
 and listed in the report with a question. The `TODO_Pending` assignment keeps every body a valid
-statement list, so the file still compiles; compiling says nothing about completeness.
+statement list, so the file still compiles; compiling says nothing about completeness. When the
+line is a control header (`IF`, `ELSIF`, `WHILE`, `FOR`, `UNTIL`, `CASE`), the structure is kept so
+no statement slides into another branch: the condition becomes `FALSE` (`UNTIL TRUE`, `FOR v := 1 TO 0`),
+and a `CASE` (or a `FOR` over a removed variable) is commented out up to its `END_`. That raises a
+high-risk question, and the POU is reported as needing manual work. `openplc_check.py` reports any
+body whose IF/CASE/FOR/WHILE/REPEAT do not nest and close.
 
 - **No equivalent on the open targets:** motion (`MC_*`, `AXIS_REF*`, SoftMotion), file access,
   sockets and serial, dynamic memory (`__NEW`/`__DELETE`), runtime and system libraries. The whole

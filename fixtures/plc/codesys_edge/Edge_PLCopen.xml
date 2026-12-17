@@ -85,15 +85,50 @@ iRes := fbTally.Bump(n := 1) + 1;
 fbTally(bEnable := bGo, bPulse := bGo);
 aTallies[0](bEnable := bGo);
 stLabel.Step := stLabel.Step + 1;
-sMsg := 'tray';</xhtml></ST></body>
+sMsg := 'tray';
+IF fbGate.bGateOk THEN
+	iVal := 1;
+ELSIF bGo THEN
+	iVal := 2;
+END_IF
+IF bGo THEN
+	iVal := 3;
+ELSIF fbGate.bGateOk THEN
+	iVal := 4;
+ELSE
+	iVal := 5;
+END_IF
+CASE pVal^ OF
+1:
+	iVal := 6;
+2:
+	IF bGo THEN
+		iVal := 7;
+	END_IF
+END_CASE
+WHILE fbGate.bGateOk AND iVal &lt; 10 DO
+	iVal := iVal + 1;
+END_WHILE
+FOR iRes := 0 TO pVal^ DO
+	iVal := iVal + 1;
+END_FOR
+REPEAT
+	iVal := iVal - 1;
+UNTIL fbGate.bGateOk
+END_REPEAT</xhtml></ST></body>
       </pou>
       <pou name="PRG_Slow" pouType="program">
         <interface>
           <localVars>
             <variable name="iTicks"><type><INT /></type></variable>
+            <variable name="diTotal"><type><DINT /></type></variable>
+            <variable name="rScale"><type><REAL /></type><initialValue><simpleValue value="0.5" /></initialValue></variable>
+            <variable name="rOut"><type><REAL /></type></variable>
           </localVars>
         </interface>
-        <body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">iTicks := iTicks + 1;</xhtml></ST></body>
+        <body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">iTicks := iTicks + 1;
+diTotal := diTotal + 1;
+rOut := rScale * diTotal;</xhtml></ST></body>
       </pou>
     </pous>
   </types>

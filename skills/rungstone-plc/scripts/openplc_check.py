@@ -368,6 +368,7 @@ def check(text):
                 errors.append({"line": no, "rule": rule, "message": msg})
 
     strict_rules(lines, errors)
+    control_rules(lines, errors)
 
     if "DRAFT" not in text[:600].upper():
         warnings.append({"line": 1, "rule": "header", "message": "No DRAFT header comment at the top of the file."})
@@ -402,6 +403,58 @@ def expr_type(expr, types):
                 return None
             seen.add(types[name.lower()])
     return seen
+
+
+CTRL_TOK = re.compile(r"(?i)\b(END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|ELSIF|ELSE|IF|CASE|FOR|WHILE|REPEAT|UNTIL)\b")
+
+
+def control_rules(lines, errors):
+    """IF/CASE/FOR/WHILE/REPEAT must nest and close inside each POU body; ELSIF/ELSE/UNTIL need their opener.
+    An unbalanced body is a compile error in MatIEC, or (worse) compiles with statements in the wrong branch."""
+    in_pou, in_var, stack = None, False, []
+
+    def close_pou(no):
+        for kind, line in stack:
+            errors.append({"line": line, "rule": "control_structure",
+                           "message": "%s is never closed (END_%s) before the end of %s." % (kind, kind, in_pou)})
+        del stack[:]
+    for no, ln in enumerate(lines, 1):
+        bm = re.match(r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)", ln, re.I)
+        if bm and "WITH" not in ln.upper():
+            in_pou, in_var, stack = bm.group(2), False, []
+            continue
+        if re.match(r"^\s*END_(PROGRAM|FUNCTION_BLOCK|FUNCTION)\b", ln, re.I):
+            if in_pou:
+                close_pou(no)
+            in_pou = None
+            continue
+        if not in_pou:
+            continue
+        if re.match(r"^\s*VAR", ln, re.I):
+            in_var = not re.search(r"(?i)\bEND_VAR\b", ln)
+            continue
+        if re.match(r"^\s*END_VAR\b", ln, re.I):
+            in_var = False
+            continue
+        if in_var:
+            continue
+        for t in CTRL_TOK.findall(ln):
+            t = t.upper()
+            if t in ("IF", "CASE", "FOR", "WHILE", "REPEAT"):
+                stack.append((t, no))
+            elif t.startswith("END_"):
+                if stack and stack[-1][0] == t[4:]:
+                    stack.pop()
+                else:
+                    errors.append({"line": no, "rule": "control_structure",
+                                   "message": "%s without a matching open %s%s." % (
+                                       t, t[4:], " (the innermost open one is %s, line %d)" % stack[-1] if stack else "")})
+            elif t == "ELSIF" and not (stack and stack[-1][0] == "IF"):
+                errors.append({"line": no, "rule": "control_structure", "message": "ELSIF outside an IF."})
+            elif t == "ELSE" and not (stack and stack[-1][0] in ("IF", "CASE")):
+                errors.append({"line": no, "rule": "control_structure", "message": "ELSE outside an IF or CASE."})
+            elif t == "UNTIL" and not (stack and stack[-1][0] == "REPEAT"):
+                errors.append({"line": no, "rule": "control_structure", "message": "UNTIL outside a REPEAT."})
 
 
 def strict_rules(lines, errors):

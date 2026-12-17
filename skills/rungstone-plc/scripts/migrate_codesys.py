@@ -164,6 +164,10 @@ def sha256(path):
     return h.hexdigest()
 
 
+STRUCT_TOK = re.compile(r"(?i)\b(END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|ELSIF|ELSE|IF|CASE|FOR|WHILE|"
+                        r"REPEAT|UNTIL|THEN|DO|OF)\b")
+
+
 def esc_comment(s):
     return s.replace("(*", "( *").replace("*)", "* )")
 
@@ -429,6 +433,9 @@ class Migration(object):
                 raise SystemExit("%s was refused and nothing was written: %s" % (p, e))
             except safe_xml.ParseError as e:
                 raise SystemExit("%s is not well-formed XML (%s); nothing was written." % (p, e))
+            if pr.get("format") == "refused-xml":
+                raise SystemExit("%s was refused and nothing was written: %s" % (
+                    p, "; ".join(pr.get("warnings") or []) or "it declares a DTD or entities"))
             if pr.get("format") != "plcopen-xml":
                 raise SystemExit("%s is not a PLCopen XML export (read as %s). In CODESYS: Project > Export PLCopenXML; "
                                  "never send the binary .project file." % (p, pr.get("format")))
@@ -807,10 +814,27 @@ class Migration(object):
         out = []
         masked = mask_lines(lines)
         skip_until_endtry = False
+        skip = None  # [kind, depth, id]: a CASE/FOR commented out up to its END_
         for idx, m in enumerate(masked):
             where = "%s line %d" % (ctx.get("label", pou), idx + 1)
             code = m.code
             bare = m.bare()
+            if getattr(self, "_skip_req", None) and not skip:
+                skip, self._skip_req = list(self._skip_req), None
+            if skip:
+                for t in STRUCT_TOK.findall(bare):
+                    t = t.upper()
+                    if t == skip[0]:
+                        skip[1] += 1
+                    elif t == "END_" + skip[0]:
+                        skip[1] -= 1
+                if m.restore().strip():
+                    out.append("(* TODO(%s): %s *)" % (skip[2], esc_comment(m.restore())))
+                if skip[1] <= 0:
+                    skip = None
+                continue
+            self._cur = (bare, ctx, where)
+            self._skip_req = None
             if skip_until_endtry:
                 out.append(self.todo(ctx["try_id"], "exception handler removed", m.restore()))
                 if re.search(r"__ENDTRY\b", bare, re.I):
@@ -956,17 +980,109 @@ class Migration(object):
                 self.item("// line comments", "syntax", None, "Rewritten as (* ... *) (MatIEC takes only (* *)).",
                           "translated", risk="low", key=("comments",))
             out.append(line)
+        self._cur, self._skip_req = None, None
         return out
 
     def todo(self, iid, what, original):
         """A body line that still needs manual work. It becomes a real statement (TODO_Pending := TRUE;) so
-        an IF/FOR whose only line it was stays valid IEC for MatIEC, and the gap stays visible in the code."""
+        an IF/FOR whose only line it was stays valid IEC for MatIEC, and the gap stays visible in the code.
+        A line that opens or closes a control structure keeps that structure (see struct_skeleton), so the
+        statements after it never slide into another branch."""
         self.todo_used = True
         indent = re.match(r"^\s*", original).group(0)
         orig = esc_comment(original.strip())
+        stmt, extra = TODO_STMT, ""
+        cur = getattr(self, "_cur", None)
+        if orig and cur:
+            sk = self.struct_skeleton(cur[0], cur[1], cur[2])
+            if sk:
+                stmt, cid = sk
+                if cid:
+                    extra = " (* TODO(%s): control structure kept, its branch or loop disabled *)" % cid
         if orig:
-            return "%s%s (* TODO(%s): %s. CODESYS original: %s *)" % (indent, TODO_STMT, iid, what, orig)
-        return "%s%s (* TODO(%s): %s *)" % (indent, TODO_STMT, iid, what)
+            return "%s%s (* TODO(%s): %s. CODESYS original: %s *)%s" % (indent, stmt, iid, what, orig, extra)
+        return "%s%s (* TODO(%s): %s *)" % (indent, stmt, iid, what)
+
+    def struct_skeleton(self, bare, ctx, where):
+        """For a line that is replaced by a TODO: if it opens, continues or closes an IF/CASE/FOR/WHILE/REPEAT
+        that it does not also finish, return (replacement, item id) keeping the structure: IF/ELSIF/WHILE FALSE,
+        FOR v := 1 TO 0, REPEAT ... UNTIL TRUE, and CASE (or a FOR over a removed variable) commented out up to
+        its END_. A CASE label at the start is kept. None when the line is self-contained."""
+        code = bare.strip()
+        label = ""
+        lm = re.match(r"^((?:[A-Za-z_][\w#.]*|-?\d+(?:\.\.-?\d+)?)(?:\s*,\s*(?:[A-Za-z_][\w#.]*|-?\d+(?:\.\.-?\d+)?))*)"
+                      r"\s*:(?!=)\s*", code)
+        if lm and not STRUCT_TOK.match(lm.group(1)):
+            label = self.rewrite_names(lm.group(1), ctx) + ": "
+            code = code[lm.end():]
+        toks = [t.upper() for t in STRUCT_TOK.findall(code)]
+        opens = {"IF", "CASE", "FOR", "WHILE", "REPEAT"}
+        stack, contained = [], True
+        for t in toks:
+            if t in opens:
+                stack.append(t)
+            elif t.startswith("END_"):
+                if not stack or stack[-1] != t[4:]:
+                    contained = False
+                    break
+                stack.pop()
+            elif t in ("ELSIF", "ELSE", "UNTIL") and not stack:
+                contained = False
+                break
+        if contained and not stack:
+            return (label + TODO_STMT, None) if label else None
+        cid = self.ctrl_item(ctx, where)
+        parts, i, blocked = [], 0, ctx.get("blocked", {})
+        while i < len(toks):
+            t = toks[i]
+            if t in ("THEN", "DO", "OF"):
+                pass
+            elif t == "IF":
+                parts.append("IF FALSE THEN " + TODO_STMT)
+            elif t == "ELSIF":
+                parts.append("ELSIF FALSE THEN " + TODO_STMT)
+            elif t == "ELSE":
+                parts.append("ELSE " + TODO_STMT)
+            elif t == "WHILE":
+                parts.append("WHILE FALSE DO " + TODO_STMT)
+            elif t == "REPEAT":
+                parts.append("REPEAT " + TODO_STMT)
+            elif t == "UNTIL":
+                parts.append("UNTIL TRUE")
+            elif t.startswith("END_"):
+                parts.append(t + ";")
+            elif t in ("CASE", "FOR"):
+                fm = re.search(r"(?i)\bFOR\s+([A-Za-z_]\w*)\s*:=", code) if t == "FOR" else None
+                if fm and fm.group(1).lower() not in blocked:
+                    parts.append("FOR %s := 1 TO 0 DO %s" % (fm.group(1), TODO_STMT))
+                else:
+                    # comment out the whole construct: skip its tokens on this line, the rest up to END_<t> later
+                    depth, j = 0, i
+                    while j < len(toks):
+                        if toks[j] == t:
+                            depth += 1
+                        elif toks[j] == "END_" + t:
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        j += 1
+                    parts.append(TODO_STMT)
+                    if depth > 0:
+                        self._skip_req = (t, depth, cid)
+                        break
+                    i = j
+            i += 1
+        return label + " ".join(parts or [TODO_STMT]), cid
+
+    def ctrl_item(self, ctx, where):
+        return self.item("Control structure around code that needs manual work", "manual work", where,
+                         "The structure is kept so no statement moves into another branch: the condition is replaced "
+                         "by FALSE (IF/ELSIF/WHILE), the FOR runs no pass, REPEAT runs once, and a CASE (or a FOR over a "
+                         "removed variable) is commented out up to its END_. Statements under it do not run.",
+                         "manual", "A condition or loop header used something that could not be migrated, so that "
+                         "branch or loop is disabled in the draft (%s). What should the condition be on the target, "
+                         "and is it acceptable that the branch never runs until then?" % ctx["pou"],
+                         risk="high", key=("ctrl", ctx["pou"]))
 
     def rewrite_method_calls(self, code, ctx, where):
         """inst.M(args); used as a statement (on its own line, or after THEN / ELSE / DO / ; / a CASE label) becomes
@@ -1151,6 +1267,18 @@ class Migration(object):
             self.item("Implicit integer to REAL conversions", "data types", where,
                       "CODESYS converts implicitly; MatIEC needs it written, so %s_TO_%s(...) was added." % made,
                       "translated", risk="low", key=("implicit_conv",))
+            lossy = (made[1] == "REAL" and made[0] in ("DINT", "UDINT", "LINT", "ULINT")) or \
+                (made[1] == "LREAL" and made[0] in ("LINT", "ULINT"))
+            if lossy:
+                bits = 24 if made[1] == "REAL" else 53
+                self.item("Integer to REAL conversion that can lose precision", "data types",
+                          "%s: %s_TO_%s(%s)" % (where, made[0], made[1], a if a.startswith(made[0]) else b),
+                          "Conversion written out as CODESYS did it implicitly; the precision loss is the same as on "
+                          "CODESYS.", "check",
+                          "%s holds exact whole numbers only up to 2^%d (%s). Can the %s value get larger than that "
+                          "(a lifetime counter, an encoder position)? If so, should the arithmetic stay in integers or "
+                          "use LREAL?" % (made[1], bits, "16,777,216" if bits == 24 else "about 9.0e15", made[0]),
+                          risk="medium", key=("lossy_conv", made))
             return "%s %s %s" % (a, op, b)
         return re.sub(r"(?<![\w.#%%\x01])(%s)\s*([*/+-])\s*(%s)(?![\w.(\x02])" % (ops, ops), conv, code)
 
@@ -2223,7 +2351,8 @@ def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_
         kind = mig.model["pous"][n]["kind"]
         if s == "migrate":
             todos = len(re.findall(r"TODO\(M\d+\)", mig.pou_text.get(n, "")))
-            result = "translated" + (" with %d TODO marker%s" % (todos, "" if todos == 1 else "s") if todos else "")
+            result = ("needs manual work: %d TODO marker%s, the rest translated" % (todos, "" if todos == 1 else "s")
+                      if todos else "translated")
         elif s == "stub":
             result = "manual work: interface only, body kept as a comment"
         elif s == "abstract":

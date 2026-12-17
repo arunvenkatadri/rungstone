@@ -370,7 +370,56 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertIn("TODO_Pending : BOOL;", self.body("PROGRAM", "PRG_Main"))
         for l in self.st.splitlines():
             if "(* TODO(M" in l and not l.strip().startswith("(*"):
-                self.assertTrue(l.strip().startswith("TODO_Pending := TRUE;"), l)
+                self.assertRegex(l.strip(), r"^(IF FALSE THEN |ELSIF FALSE THEN |WHILE FALSE DO |FOR \w+ := 1 TO 0 DO |)"
+                                            r"TODO_Pending := TRUE;|^UNTIL TRUE", l)
+
+    def ctrl(self):
+        it = self.item("Control structure around code that needs manual work")
+        self.assertEqual((it["status"], it["risk"]), ("manual", "high"))
+        self.assertTrue(it["question"])
+        return it["id"]
+
+    def test_if_header_using_removed_variable_keeps_structure(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        cid = self.ctrl()
+        self.assertRegex(main, r"IF FALSE THEN TODO_Pending := TRUE; \(\* TODO\(M\d+\): uses fbGate, which was removed\. "
+                               r"CODESYS original: IF fbGate\.bGateOk THEN \*\) \(\* TODO\(%s\)" % cid)
+        after = main.split("CODESYS original: IF fbGate.bGateOk THEN")[1]
+        self.assertRegex(after, r"^[^\n]*\n\s*iVal := 1;\n\s*ELSIF bGo THEN\n\s*iVal := 2;\n\s*END_IF;")
+
+    def test_elsif_header_using_removed_variable_keeps_structure(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        self.ctrl()
+        self.assertIn("ELSIF FALSE THEN TODO_Pending := TRUE; (* TODO(", main)
+        after = main.split("CODESYS original: ELSIF fbGate.bGateOk THEN")[1]
+        self.assertRegex(after, r"^[^\n]*\n\s*iVal := 4;\n\s*ELSE\n\s*iVal := 5;\n\s*END_IF;")
+
+    def test_case_while_for_repeat_headers(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        self.assertIn("WHILE FALSE DO TODO_Pending := TRUE;", main)
+        self.assertIn("FOR iRes := 1 TO 0 DO TODO_Pending := TRUE;", main)
+        self.assertIn("UNTIL TRUE (* TODO(", main)
+        case = main.split("CODESYS original: CASE pVal^ OF")[1].split("WHILE FALSE")[0]
+        code = [l for l in case.splitlines()[1:] if l.strip()]
+        self.assertTrue(code and all(l.strip().startswith("(* TODO(") for l in code), case)  # whole CASE commented
+        self.assertIn("END_CASE *)", case)
+
+    def test_lossy_conversion_asked(self):
+        self.assertIn("rOut := rScale * DINT_TO_REAL(diTotal);", self.st)
+        it = self.item("can lose precision")
+        self.assertEqual(it["status"], "check")
+        self.assertIn("16,777,216", it["question"])
+
+    def test_pou_with_todos_is_not_reported_translated(self):
+        pou = {p["name"]: p["result"] for p in self.m["res"]["pous"]}
+        self.assertTrue(pou["PRG_Main"].startswith("needs manual work"), pou["PRG_Main"])
+        self.assertEqual(pou["PRG_Slow"], "translated")
+
+    def test_openplc_check_catches_unbalanced_structures(self):
+        broken = self.st.replace("IF FALSE THEN TODO_Pending := TRUE;", "TODO_Pending := TRUE;", 1)
+        rules = [e["rule"] for e in openplc_check.check(broken)["errors"]]
+        self.assertIn("control_structure", rules)
+        self.assertNotIn("control_structure", [e["rule"] for e in openplc_check.check(self.st)["errors"]])
 
     def test_report_lists_static_check_and_basis(self):
         r = self.m["report"]
@@ -486,6 +535,7 @@ class RefusalTests(unittest.TestCase):
             code, so, se = run(src, "--out", os.path.join(d, "o"))
             self.assertNotEqual(code, 0)
             self.assertNotIn("Traceback", se)
+            self.assertIn("was refused and nothing was written", so + se)
             self.assertFalse(os.path.exists(os.path.join(d, "o")))
 
 
