@@ -93,6 +93,16 @@ BUILD_SOURCES = ("tools/build_codex.py", "tools/build_grok.py", "tools/build_dir
 PACKAGE_TOOLS = ("build_codex.py", "build_grok.py", "build_skills.py")
 
 
+def full_edition_files():
+    """hooks/ and mcp/ exist only on branch full (guardrail hooks, historian connector); scan them there too."""
+    for d in ("hooks", "mcp"):
+        for base, dirs, files in os.walk(os.path.join(ROOT, d)):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            for name in files:
+                if name.endswith(LINT.TEXT_EXT):
+                    yield os.path.relpath(os.path.join(base, name), ROOT)
+
+
 def local_claim_hits(name, text):
     return ["%s:%d [%s] %s" % (name, n, m.group(0), line.strip()[:120])
             for n, line in enumerate(text.splitlines(), 1) for m in LOCAL_CLAIM.finditer(_normalise(line))]
@@ -172,7 +182,7 @@ class WordingLintTests(unittest.TestCase):
     def test_no_local_claims(self):
         """No "offline" / "local only" / "nothing leaves" claim in any text a user reads, as written or as built."""
         found = []
-        for path in tuple(LINT.checked_files()) + BUILD_SOURCES:
+        for path in tuple(LINT.checked_files()) + BUILD_SOURCES + tuple(full_edition_files()):
             with open(os.path.join(ROOT, path), encoding="utf-8") as f:
                 found += local_claim_hits(path, f.read())
         for path, data in LINT.BUILD.contents().items():
