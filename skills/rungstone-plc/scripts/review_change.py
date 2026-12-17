@@ -111,7 +111,7 @@ def review_logic(rv, res, outputs):
         if "content_digest" in (c.get("meta") or {}):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
-                   "vendor tool?" % (c.get("language") or "LD/FBD/SFC", r))
+                   "vendor tool?" % (de.graphical_label(c.get("language")), r))
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue

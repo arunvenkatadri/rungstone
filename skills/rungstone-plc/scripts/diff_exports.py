@@ -338,6 +338,14 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     return res
 
 
+# TwinCAT's element names for graphical implementations, as engineers know them
+GRAPHICAL_LABELS = {"NWL": "LD/FBD", "LD": "LD", "FBD": "FBD", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
+
+
+def graphical_label(lang):
+    return GRAPHICAL_LABELS.get((lang or "").upper(), lang or "LD/FBD/SFC")
+
+
 def tag_detail(x):
     return " ".join(str(v) for v in (x.get("data_type") or x.get("alias_for"), x.get("address") and "AT " + x["address"]) if v)
 
@@ -371,7 +379,7 @@ def to_markdown(res, old_name, new_name):
             for k, v in c["meta"].items():
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
-                               "both versions in the vendor tool." % (c.get("language") or "LD/FBD/SFC", v["old"], v["new"]))
+                               "both versions in the vendor tool." % (graphical_label(c.get("language")), v["old"], v["new"]))
                     continue
                 out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
             for i in c["interface"]:
@@ -492,7 +500,19 @@ def resolve_rev(repo, rev):
     reach git as an option (for example --output=FILE, which would write a file)."""
     if not rev or rev.startswith("-"):
         raise SystemExit("not a revision: %r (revisions may not start with '-')" % rev)
-    return git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}").decode().strip()
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode:
+        raise SystemExit("unknown revision: %r (not a commit in %s)" % (rev, repo))
+    return r.stdout.decode().strip()
+
+
+def wanted(name):
+    """A PLC project file outside the folders Rungstone skips (its own .rungstone/ state and translations,
+    TwinCAT build output such as _Boot and _CompileInfo, ...), as in folder mode."""
+    if not name or not name.lower().endswith(PLC_EXT):
+        return False
+    return not any(part in SKIP_DIRS for part in name.replace("\\", "/").split("/")[:-1])
 
 
 def git_changes(repo, rev_old, rev_new, paths):
@@ -509,12 +529,12 @@ def git_changes(repo, rev_old, rev_new, paths):
         else:
             a = b = parts[i + 1]
             i += 2
-        if not (a.lower().endswith(PLC_EXT) or b.lower().endswith(PLC_EXT)):
+        if not (wanted(a) or wanted(b)):
             continue
         out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
     if not rev_new:
         new = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
-        out += [("added (untracked)", None, n) for n in new if n and n.lower().endswith(PLC_EXT)]
+        out += [("added (untracked)", None, n) for n in new if wanted(n)]
     return out
 
 
@@ -525,7 +545,7 @@ def git_files(repo, rev, paths):
         names = git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths).decode("utf-8", "replace").split("\0")
     else:
         names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
-    return [n for n in names if n and n.lower().endswith(PLC_EXT)]
+    return [n for n in names if wanted(n)]
 
 
 def inside(path, root):
@@ -561,15 +581,23 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     changes = git_changes(top, rev_old, rev_new, paths)
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
-    old_files = [f for f in (git_write(top, rev_old, a, old_root) for _, a, _ in changes if a) if f]
-    new_files = [f for f in (git_write(top, rev_new, b, new_root) for _, _, b in changes if b) if f]
+    old_files, new_files, listing = [], [], []
+    for st, a, b in changes:
+        fa = git_write(top, rev_old, a, old_root) if a else None
+        fb = git_write(top, rev_new, b, new_root) if b else None
+        if (a and not fa) or (b and not fb):
+            # not read: a link or path that leads outside the repository (or a file gone meanwhile)
+            listing.append({"status": "skipped (link or path outside the repository)", "path": b or a})
+            continue
+        old_files += [fa] if fa else []
+        new_files += [fb] if fb else []
+        listing.append({"status": st, "path": b or a, "old_path": a if a and a != b else None})
     ctx_files = []
     if changes:
         for n in git_files(top, rev_new, paths)[:max_context]:
             f = git_write(top, rev_new, n, ctx_root)
             if f:
                 ctx_files.append(f)
-    listing = [{"status": st, "path": b or a, "old_path": a if a and a != b else None} for st, a, b in changes]
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
 

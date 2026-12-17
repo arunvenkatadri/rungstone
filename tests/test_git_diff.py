@@ -404,6 +404,28 @@ class GitTests(unittest.TestCase):
         self.assertIn({"status": "added (untracked)", "path": "Line/FB_StackLight.TcPOU"}, res["files"])
         self.assertIn("FB_StackLight", [r["routine"] for r in res["routines"]["added"]])
 
+    def test_skipped_folders_are_not_project_changes(self):
+        # Rungstone's own translations and TwinCAT build output are not part of the project
+        for folder in (".rungstone/out", "Line/_Boot", "Line/_CompileInfo"):
+            os.makedirs(os.path.join(self.repo, folder), exist_ok=True)
+            with open(os.path.join(self.repo, folder, "FB_X.st"), "w") as f:
+                f.write("FUNCTION_BLOCK FB_X\nVAR_OUTPUT q : BOOL; END_VAR\nq := TRUE;\nEND_FUNCTION_BLOCK\n")
+        res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
+        self.assertFalse([f for f in res["files"] if "FB_X" in f["path"]])
+        self.assertNotIn("FB_X", json.dumps(res["routines"]))
+        rv = json.loads(run("review_change.py", "--git", "HEAD", "--repo", self.repo))
+        self.assertNotIn("FB_X", json.dumps(rv["questions"]))
+        # a committed change under a skipped folder is not listed either
+        git(self.repo, "add", "-f", ".rungstone/out/FB_X.st")
+        git(self.repo, "commit", "-qm", "state")
+        res = json.loads(run("diff_exports.py", "--git", "HEAD~1", "HEAD", "--repo", self.repo))
+        self.assertEqual(res["files"], [])
+
+    def test_unknown_revision_message(self):
+        rc, out, err = run_rc("diff_exports.py", "--git", "no-such-rev", "--repo", self.repo)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("unknown revision: 'no-such-rev'", err)
+
     @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
     def test_symlink_out_of_repo_not_read(self):
         outside = tempfile.mkdtemp()
@@ -412,6 +434,8 @@ class GitTests(unittest.TestCase):
             os.symlink(os.path.join(outside, "FB_Outside.TcPOU"), os.path.join(self.repo, "Line", "FB_Outside.TcPOU"))
             res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
             self.assertNotIn("FB_Outside", json.dumps(res["routines"]))
+            self.assertIn({"status": "skipped (link or path outside the repository)", "path": "Line/FB_Outside.TcPOU"},
+                          res["files"])
         finally:
             shutil.rmtree(outside, ignore_errors=True)
 
@@ -476,6 +500,8 @@ class GraphicalTests(unittest.TestCase):
                 md = f.read()
         self.assertIn("## Graphical logic not shown as text", md)
         self.assertIn("`FB_ConvLD`", md)
+        self.assertIn("graphical (LD/FBD) logic", md)
+        self.assertNotIn("(NWL)", md)
 
     def test_plcopen_cfc_layout_change_detected(self):
         with open(PAL) as f:
