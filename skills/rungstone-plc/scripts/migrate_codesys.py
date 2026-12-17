@@ -12,8 +12,9 @@ Expert, e!COCKPIT and TwinCAT export the same format) and writes, into a NEW fol
                               (others need the Translate workflow's CYCLE-arithmetic rewrite first).
   harness/<FB>/...            per function block: starter scenarios, an identity mapping, the migrated FB on
                               its own, a simulator comparison of original vs migrated, and characterisation
-                              tests with the ORIGINAL's simulated values (CfUnit to run on CODESYS, plain IEC
-                              to run on the open runtime), so both runtimes can be held to the same values.
+                              tests (CfUnit to run on CODESYS, plain IEC to run on the open runtime). Expected
+                              values come from the original when the simulator runs it, otherwise from the
+                              migrated block (then only the CfUnit run compares; the report says which).
   PORTABILITY.md, migration.json
                               every CODESYS-specific construct found, what was done with it, and a question
                               for the engineer where the translation needs a decision or manual work.
@@ -38,12 +39,15 @@ Usage:
 
 import argparse
 import copy
+import csv
 import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -122,6 +126,8 @@ END_FUNCTION_BLOCK
 END_FUNCTION_BLOCK
 """),
 }
+TODO_VAR = "TODO_Pending"
+TODO_STMT = "%s := TRUE;" % TODO_VAR
 STANDARD_NS = re.compile(r"\b(?:Standard|Standard64|IEC_Standard|Tc2_Standard)\.(?=[A-Za-z_])")
 
 # Constructs with no equivalent on the open targets: the whole POU becomes a stub with its body kept as
@@ -176,6 +182,28 @@ def iec_time(pt):
         if val:
             ms += float(val) * scale
     return "T#%dms" % round(ms)
+
+
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def ident_ok(name):
+    return bool(name) and bool(IDENT_RE.match(name))
+
+
+def outp(root, *parts):
+    """A path inside the output folder. Every part must be a plain file or folder name: no separators, no '..',
+    nothing absolute, so names taken from the export can never place a file outside the folder."""
+    for part in parts:
+        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$", part) or ".." in part:
+            raise SystemExit("refused to write %r: not a plain file name" % part)
+    path = os.path.join(root, *parts)
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    if os.path.commonpath([real_root, real]) != real_root:
+        raise SystemExit("refused to write outside the output folder: %s" % path)
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    return real
 
 
 def words(s):
@@ -394,7 +422,13 @@ class Migration(object):
         self.excluded = []
         self.tasks = []
         for p in paths:
-            pr = pp.parse_file(p, self.ctx)
+            try:
+                pr = pp.parse_file(p, self.ctx)
+                m = read_export(p) if pr.get("format") == "plcopen-xml" else None
+            except safe_xml.UnsafeXMLError as e:
+                raise SystemExit("%s was refused and nothing was written: %s" % (p, e))
+            except safe_xml.ParseError as e:
+                raise SystemExit("%s is not well-formed XML (%s); nothing was written." % (p, e))
             if pr.get("format") != "plcopen-xml":
                 raise SystemExit("%s is not a PLCopen XML export (read as %s). In CODESYS: Project > Export PLCopenXML; "
                                  "never send the binary .project file." % (p, pr.get("format")))
@@ -402,11 +436,49 @@ class Migration(object):
             self.routines += pr.get("routines", [])
             self.excluded += pr.get("excluded_safety", [])
             self.tasks += pr.get("tasks", [])
-            m = read_export(p)
             for k in ("types", "pous", "itf_methods"):
                 self.model[k].update(m[k])
             self.model["globals"] += m["globals"]
         self.excluded_names = {e.get("name") for e in self.excluded}
+        self.check_names()
+
+    def check_names(self):
+        """Every name the output uses as code or as a file name must be a plain IEC identifier. A name such as
+        '../x' can't come from CODESYS; refuse the export rather than write anything from it."""
+        bad = []
+
+        def chk(kind, n):
+            if not ident_ok(n):
+                bad.append("%s %r" % (kind, n))
+        for n, t in self.model["types"].items():
+            chk("type", n)
+            for v, _ in t.get("values") or []:
+                chk("enum value", v)
+            for m in t.get("members") or []:
+                chk("member", m["name"])
+        for n, p in self.model["pous"].items():
+            chk("POU", n)
+            for v in p["vars"]:
+                chk("variable", v["name"])
+            for mn, m in p["methods"].items():
+                chk("method", mn)
+                for v in m["vars"]:
+                    chk("variable", v["name"])
+            for pn in p["properties"]:
+                chk("property", pn)
+        for g in self.model["globals"]:
+            chk("global variable list", g["name"])
+            for v in g["vars"]:
+                chk("variable", v["name"])
+        for n in self.model["itf_methods"]:
+            chk("interface", n)
+        for t in self.tasks:
+            chk("task", t.get("name"))
+            for prg in t.get("programs") or []:
+                chk("program instance", prg)
+        if bad:
+            raise SystemExit("The export has names that are not IEC identifiers, so nothing was written: %s"
+                             % ", ".join(bad[:8]))
 
     # ---- findings -------------------------------------------------------------------------------
     def item(self, construct, category, where, action, status, question=None, risk="medium", key=None):
@@ -424,6 +496,49 @@ class Migration(object):
         return it["id"]
 
     # ---- names ----------------------------------------------------------------------------------
+    CODE_WORDS = {"IF", "THEN", "ELSE", "ELSIF", "END_IF", "CASE", "OF", "END_CASE", "FOR", "TO", "BY", "DO",
+                  "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN", "EXIT", "AND", "OR",
+                  "XOR", "NOT", "MOD", "TRUE", "FALSE"}
+
+    def plan_kw_names(self):
+        """Variables and struct members named like an IEC keyword or a standard function/block (Step, aT, Max...)
+        don't compile under MatIEC: give them a trailing underscore everywhere and ask about outside bindings."""
+        found, types = {}, {}
+        for pn, p in self.model["pous"].items():
+            for v in p["vars"]:
+                found.setdefault(v["name"], []).append("%s.%s" % (pn, v["name"]))
+                types["%s.%s" % (pn, v["name"])] = v["type"] or ""
+        for tn, t in self.model["types"].items():
+            for m in t.get("members") or []:
+                found.setdefault(m["name"], []).append("%s.%s" % (tn, m["name"]))
+                types["%s.%s" % (tn, m["name"])] = m["type"] or ""
+        orig = {}
+        self.kw_rename = {}
+        for n, where in sorted(found.items()):
+            if n.upper() in self.CODE_WORDS:
+                continue
+            if openplc_check.reserved(n) or openplc_check.std_clash(n):
+                # IEC identifiers may not end in '_', so the new name gets a "_v" suffix (a digit too if taken)
+                new, k = n + "_v", 1
+                while new.lower() in {x.lower() for x in found} or new.lower() in {x.lower() for x in self.kw_rename.values()}:
+                    k += 1
+                    new = "%s_v%d" % (n, k)
+                self.kw_rename[n.lower()] = new
+                orig[n.lower()] = n
+                for w in where:
+                    self.mapping.append({"old_symbol": w, "new_symbol": w[:-len(n)] + new, "old_address": "",
+                                         "new_address": "", "old_type": types[w], "new_type": types[w],
+                                         "notes": "renamed: IEC keyword or standard name"})
+                self.item("Names that are IEC keywords or standard function names", "syntax", ", ".join(where[:4]),
+                          "Renamed everywhere in the code (%s -> %s; the full list is in mapping.csv)." % (n, new), "check",
+                          "",
+                          risk="medium", key=("kw_names",))
+        for it in self.items:
+            if it["_key"] == ("kw_names",):
+                it["question"] = ("MatIEC refuses these names, so they were renamed (%s). Does an HMI, SCADA, OPC UA "
+                                  "client or recipe file refer to any of them by name? Those bindings need the new names."
+                                  % ", ".join("%s -> %s" % (orig[k], v) for k, v in sorted(self.kw_rename.items())))
+
     def plan_names(self):
         locals_ = set()
         for p in self.model["pous"].values():
@@ -470,6 +585,9 @@ class Migration(object):
             return COMPAT[m.group(2).upper()][0]
         if m and re.match(r"(?i)^(Standard|Standard64|IEC_Standard|Tc2_Standard)$", m.group(1)):
             return m.group(2)
+        sm = re.match(r"(?i)^(W?STRING)\s*[\[(]\s*\d+\s*[\])]$", u)
+        if sm:
+            return sm.group(1).upper()  # MatIEC takes no string length (see decl)
         if re.match(r"(?i)^LTIME$", u):
             return "TIME"
         if re.match(r"(?i)^(LDATE|LTOD|LDT|LDATE_AND_TIME|LTIME_OF_DAY)$", u):
@@ -486,7 +604,16 @@ class Migration(object):
         u = t.strip()
         am = re.match(r"(?i)^ARRAY\s*\[.*\]\s*OF\s+(.+)$", u)
         if am:
-            return self.type_problem(am.group(1))
+            inner = self.type_problem(am.group(1))
+            if inner:
+                return inner
+            it = self.map_type(am.group(1).strip(), None)
+            if it.upper() in STD_FBS or it in [c[0] for c in COMPAT.values()] or \
+                    (it in self.model["pous"] and self.model["pous"][it]["kind"] == "functionBlock"):
+                return "fb_array"
+            return None
+        if u in self.excluded_names:
+            return "safety"
         if re.match(r"(?i)^POINTER\s+TO\b", u):
             return "pointers"
         if re.match(r"(?i)^REFERENCE\s+TO\b", u):
@@ -561,10 +688,20 @@ class Migration(object):
                           "Changed to TIME/DATE/TOD/DT.", "check",
                           "%s.%s was %s (64-bit, ns resolution). Is the 32-bit ms range of %s enough for it?"
                           % (where, v["name"], v["type"], t), risk="medium", key=("ltime",))
+        sm = re.match(r"(?i)^W?STRING\s*[\[(]\s*(\d+)", (v["type"] or "").strip())
+        if sm:
+            n = int(sm.group(1))
+            self.item("Strings with a declared length (STRING(n))", "data types", "%s.%s : %s" % (where, v["name"], v["type"]),
+                      "Declared as plain STRING: MatIEC takes no length on a string, and its strings hold up to 126 "
+                      "characters.", "check",
+                      "Strings now hold up to 126 characters whatever length CODESYS gave them. Does anything rely on "
+                      "the declared length (truncation, a fixed record size)?%s" % (
+                          " %s.%s was %d long: what should happen to longer text?" % (where, v["name"], n) if n > 126 else ""),
+                      risk="high" if n > 126 else "low", key=("strlen", n > 126))
         init = v.get("init")
         if init and re.match(r"(?i)^LTIME#", init):
             init = "T#" + init.split("#", 1)[1]
-        s = "%s%s" % (prefix, v["name"])
+        s = "%s%s" % (prefix, self.kw_rename.get(v["name"].lower(), v["name"]))
         if v.get("address"):
             s += " AT %s" % v["address"]
         s += " : %s" % t
@@ -721,6 +858,11 @@ class Migration(object):
                                 risk="high", key=("itf_use", pou, itf_hit[0].lower()))
                 out.append(self.todo(iid, "interface reference %s" % itf_hit[0], m.restore()))
                 continue
+            blk = [v for v in ctx.get("blocked", {}) if re.search(r"(?<![\w.])%s\b" % re.escape(v), code, re.I)]
+            if blk:
+                out.append(self.todo(ctx["blocked"][blk[0]], "uses %s, which was removed" % next(
+                    (v["name"] for v in ctx["vars"] if v["name"].lower() == blk[0]), blk[0]), m.restore()))
+                continue
             # union overlay members that were dropped
             dropped = getattr(self, "union_dropped", {})
             hit_overlay = None
@@ -802,6 +944,8 @@ class Migration(object):
                 continue
             # enums and globals
             code = self.rewrite_names(code, ctx)
+            # INT op REAL: CODESYS converts implicitly, MatIEC needs it written out
+            code = self.add_conversions(code, ctx, where)
             # LTIME# literals
             if re.search(r"(?i)\bLTIME#", code):
                 code = re.sub(r"(?i)\bLTIME#", "T#", code)
@@ -815,48 +959,52 @@ class Migration(object):
         return out
 
     def todo(self, iid, what, original):
+        """A body line that still needs manual work. It becomes a real statement (TODO_Pending := TRUE;) so
+        an IF/FOR whose only line it was stays valid IEC for MatIEC, and the gap stays visible in the code."""
+        self.todo_used = True
         indent = re.match(r"^\s*", original).group(0)
         orig = esc_comment(original.strip())
         if orig:
-            return "%s(* TODO(%s): %s. CODESYS original: %s *)" % (indent, iid, what, orig)
-        return "%s(* TODO(%s): %s *)" % (indent, iid, what)
+            return "%s%s (* TODO(%s): %s. CODESYS original: %s *)" % (indent, TODO_STMT, iid, what, orig)
+        return "%s%s (* TODO(%s): %s *)" % (indent, TODO_STMT, iid, what)
 
     def rewrite_method_calls(self, code, ctx, where):
+        """inst.M(args); used as a statement (on its own line, or after THEN / ELSE / DO / ; / a CASE label) becomes
+        inst.M_<param> := ...; inst.M_Execute := TRUE;. A call whose return value is used stays a TODO."""
         insts = ctx["instances"]
         pat = re.compile(r"(?<![\w.])([A-Za-z_]\w*(?:\[[^\]]*\])?)\.([A-Za-z_]\w*)\s*\(([^()]*)\)")
-        result = code
-        for mm in list(pat.finditer(code)):
-            inst, meth, args = mm.group(1), mm.group(2), mm.group(3)
-            ftype = insts.get(inst.split("[")[0].lower())
-            f = self.flats.get(ftype) if ftype else None
-            if not f or meth not in f["methods"]:
-                continue
-            stmt = re.match(r"^\s*%s\s*;\s*(\x01\d+\x02)?\s*$" % re.escape(mm.group(0)), code)
-            sig = f["methods"][meth]
-            params = [v for v in sig["vars"] if v["section"] == "VAR_INPUT"]
+        while True:
+            for mm in pat.finditer(code):
+                inst, meth, args = mm.group(1), mm.group(2), mm.group(3)
+                ftype = insts.get(inst.split("[")[0].lower())
+                f = self.flats.get(ftype) if ftype else None
+                if f and meth in f["methods"]:
+                    break
+            else:
+                return code, True
+            before, after = code[:mm.start()], code[mm.end():]
+            semi = re.match(r"^\s*;", after)
+            stmt = semi and re.search(r"(^|\bTHEN|\bELSE|\bDO|;|[^:]:)\s*$", before, re.I)
             if not stmt:
                 self.last_id = self.item("Method return value used in an expression", "object orientation", where,
                                          "Line kept as a TODO comment.", "manual",
-                                         "%s.%s() is used for its return value. Read %s.%s_Result after the call, or "
-                                         "restructure." % (inst, meth, inst, meth), risk="high")
+                                         "%s.%s() is used for its return value. Call it as a statement, then read "
+                                         "%s.%s_Result after the block has run." % (inst, meth, inst, meth), risk="high")
                 return code, False
+            params = [v for v in f["methods"][meth]["vars"] if v["section"] == "VAR_INPUT"]
             sets = []
             for a in [x.strip() for x in args.split(",") if x.strip()]:
                 am = re.match(r"^(\w+)\s*:=\s*(.+)$", a)
-                if not am:
-                    pos = len(sets)
-                    if pos >= len(params):
-                        self.last_id = self.item("Method call with unmatched arguments", "object orientation", where,
-                                                 "Line kept as a TODO comment.", "manual", "Map the arguments by hand.",
-                                                 risk="high")
-                        return code, False
-                    am = (params[pos]["name"], a)
-                    sets.append("%s.%s_%s := %s;" % (inst, meth, am[0], am[1]))
-                else:
+                if am:
                     sets.append("%s.%s_%s := %s;" % (inst, meth, am.group(1), am.group(2)))
-            indent = re.match(r"^\s*", code).group(0)
-            tail = (" " + stmt.group(1)) if stmt.group(1) else ""
-            result = indent + " ".join(sets + ["%s.%s_Execute := TRUE;" % (inst, meth)]) + tail
+                    continue
+                if len(sets) >= len(params):
+                    self.last_id = self.item("Method call with unmatched arguments", "object orientation", where,
+                                             "Line kept as a TODO comment.", "manual", "Map the arguments by hand.",
+                                             risk="high")
+                    return code, False
+                sets.append("%s.%s_%s := %s;" % (inst, meth, params[len(sets)]["name"], a))
+            code = before + " ".join(sets + ["%s.%s_Execute := TRUE;" % (inst, meth)]) + after[semi.end():]
             self.item("Method call %s.%s()" % (ftype, meth), "object orientation", where,
                       "Became %s.%s_Execute := TRUE (plus %s_<param> inputs); the block runs the method code at the top of "
                       "its next call." % (inst, meth, meth), "check",
@@ -864,8 +1012,6 @@ class Migration(object):
                       "the next call of %s, in the same scan only if the instance is called later in this scan. Is that "
                       "timing acceptable, or should the call move?" % (inst, meth, inst), risk="high",
                       key=("method_call", ftype, meth))
-            return result, True
-        return result, True
 
     def drop_stub_params(self, code, ctx, where):
         for inst, ftype in ctx["instances"].items():
@@ -958,8 +1104,55 @@ class Migration(object):
                              "Rewrite the bit access with AND/OR and a mask of the variable's type.", risk="medium",
                              key=("bits_manual",))
         return self.item("Bit access on integers (x.3)", "language extensions", where,
-                         "Rewritten with masks: reads ((x AND T#16#mask) <> T#0), writes IF/ELSE with OR / AND NOT.",
+                         "Rewritten with masks: reads ((x AND TYPE#16#mask) <> 0), with TYPE the width of x, writes IF/ELSE with OR / AND NOT.",
                          "translated", risk="low", key=("bits",))
+
+    INT_TYPES = {"SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"}
+    REAL_TYPES = {"REAL", "LREAL"}
+
+    def path_type(self, path, ctx):
+        """Elementary type of a (renamed) variable path such as stActive.lrLayerHeight, or None."""
+        parts = path.split(".")
+        head, t = parts[0].lower(), None
+        for v in ctx["vars"]:
+            if self.kw_rename.get(v["name"].lower(), v["name"]).lower() == head:
+                t = v["type"]
+                break
+        else:
+            for gn, gv in self.gvars.items():
+                if gn.lower() == head:
+                    t = gv["type"]
+                    break
+        for part in parts[1:]:
+            ty = self.model["types"].get(t or "")
+            if not ty or not ty.get("members"):
+                return None
+            t = None
+            for mem in ty["members"]:
+                if self.kw_rename.get(mem["name"].lower(), mem["name"]).lower() == part.lower():
+                    t = mem["type"]
+            if t is None:
+                return None
+        t = (t or "").strip().upper()
+        return "TIME" if t == "LTIME" else t
+
+    def add_conversions(self, code, ctx, where):
+        ops = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+
+        def conv(mm):
+            a, op, b = mm.group(1), mm.group(2), mm.group(3)
+            ta, tb = self.path_type(a, ctx), self.path_type(b, ctx)
+            if ta in self.REAL_TYPES and tb in self.INT_TYPES:
+                b, made = "%s_TO_%s(%s)" % (tb, ta, b), (tb, ta)
+            elif tb in self.REAL_TYPES and ta in self.INT_TYPES:
+                a, made = "%s_TO_%s(%s)" % (ta, tb, a), (ta, tb)
+            else:
+                return mm.group(0)
+            self.item("Implicit integer to REAL conversions", "data types", where,
+                      "CODESYS converts implicitly; MatIEC needs it written, so %s_TO_%s(...) was added." % made,
+                      "translated", risk="low", key=("implicit_conv",))
+            return "%s %s %s" % (a, op, b)
+        return re.sub(r"(?<![\w.#%%\x01])(%s)\s*([*/+-])\s*(%s)(?![\w.(\x02])" % (ops, ops), conv, code)
 
     def rewrite_names(self, code, ctx):
         local = {v["name"].lower() for v in ctx["vars"]}
@@ -992,12 +1185,25 @@ class Migration(object):
                 return "%s#%s" % (bare_enum[lw][0], w)
             return w
         code = re.sub(r"(?<![\w.#%\x01])\b([A-Za-z_]\w*)\b(?!\s*#)(?![\w\x02])", plain, code)
+        if self.kw_rename:
+            insts = set(ctx["instances"])
+
+            def kw(mm):
+                w = mm.group(1)
+                new = self.kw_rename.get(w.lower())
+                if not new:
+                    return w
+                if re.match(r"\s*\(", code[mm.end():]) and w.lower() not in insts:
+                    return w  # a call of the standard function, not the variable
+                return new
+            code = re.sub(r"(?<![\w#%\x01])\b([A-Za-z_]\w*)\b(?![\w\x02#])", kw, code)
         return code
 
     # ---- writing a POU ---------------------------------------------------------------------------
     def emit_pou(self, name):
         f = self.flats[name]
         st = self.status[name]
+        self.todo_used = False
         kind = {"functionBlock": "FUNCTION_BLOCK", "program": "PROGRAM", "function": "FUNCTION"}.get(f["kind"], "PROGRAM")
         hdr = "%s %s" % (kind, name) + (" : %s" % self.map_type(f["return"], name) if kind == "FUNCTION" else "")
         for p in f["pragmas"]:
@@ -1051,10 +1257,37 @@ class Migration(object):
                 c = re.sub(r"(?<![\w.#])([A-Za-z_]\w*)\b", lambda mm: ren.get(mm.group(1).lower(), mm.group(1)), mk.code)
                 body.append(mk.restore(c))
             pre_body.append("(* was METHOD %s%s *)" % (mname, "" if m["owner"] == name else " (from %s)" % m["owner"]))
+            # CODESYS gives a method fresh locals, outputs and return value on every call, and inputs the caller
+            # leaves out take their initial value: reset them so the flattened code behaves the same way.
+            resets, ends, no_reset = [], [], []
+            for v in mvars:
+                val = self.reset_value(v)
+                tgt = "%s_%s" % (mname, v["name"])
+                if v["section"] == "VAR_INPUT":
+                    (ends if val is not None else no_reset).append((tgt, val))
+                elif v["section"] in ("VAR", "VAR_TEMP", "VAR_OUTPUT"):
+                    (resets if val is not None else no_reset).append((tgt, val))
+            if m.get("return"):
+                val = self.reset_value({"type": m["return"], "init": None})
+                (resets if val is not None else no_reset).append(("%s_Result" % mname, val))
             pre_body.append("IF %s_Execute THEN" % mname)
             pre_body.append("  %s_Execute := FALSE;" % mname)
+            pre_body += ["  %s := %s; (* fresh on every call, as in CODESYS *)" % rv for rv in resets]
             pre_body += ["  " + l for l in body]
+            pre_body += ["  %s := %s; (* inputs a caller leaves out start from their initial value *)" % rv for rv in ends]
             pre_body.append("END_IF")
+            if no_reset:
+                self.item("Method variables that can't be reset per call", "object orientation", "%s.%s" % (name, mname),
+                          "Kept between calls.", "check",
+                          "%s.%s has %s, of a type with no simple start value; in CODESYS they started fresh on every "
+                          "call, here they keep their value between calls. Does the method rely on that?"
+                          % (name, mname, ", ".join(n for n, _ in no_reset)), risk="medium")
+            if resets or ends:
+                self.item("Method locals, outputs and return value", "object orientation", "%s.%s" % (name, mname),
+                          "Became variables of the block, reset to their start values each time the method runs (inputs "
+                          "after it runs), as CODESYS does for a method call.", "check",
+                          "If any of these was VAR_INST in CODESYS (kept between calls), remove its reset line.",
+                          risk="low", key=("method_locals",))
             self.item("Methods", "object orientation", "%s.%s" % (name, mname),
                       "Each method became an <M>_Execute input (parameters <M>_<param>, return value <M>_Result) and its "
                       "code runs at the top of the block when the input is TRUE.", "check",
@@ -1103,6 +1336,18 @@ class Migration(object):
             self.item("Variable of interface type", "object orientation", "%s.%s" % (name, it),
                             "Declaration kept as a TODO comment.", "manual", itf_q[it.lower()], risk="high",
                             key=("itf_use", name, it.lower()))
+        # variables whose type the open targets don't have: removed, reported, and every line using them is a TODO
+        removed, removed_names, blocked = [], set(), {}
+        for v in all_vars:
+            prob = self.type_problem(v["type"])
+            if not prob:
+                continue
+            removed.append(v)
+            removed_names.add(v["name"].lower())
+            if st == "stub" or v["name"] in itf_vars:
+                continue
+            blocked[v["name"].lower()] = self.removed_var_item(name, v, prob)
+        ctx["blocked"] = blocked
         # body
         body_lines = []
         if st == "stub":
@@ -1116,6 +1361,8 @@ class Migration(object):
                             "this function live (drive or motion controller, HMI, historian, edge device), and what "
                             "signals does the PLC still exchange with it?" % (name, names), risk="high",
                             key=("stub", name))
+            self.todo_used = True
+            body_lines.append(TODO_STMT)
             body_lines.append("(* TODO(%s): MANUAL WORK. %s has no equivalent on the open targets (%s). CODESYS body:"
                               % (sid, name, names))
             for l in (f["lines"] or [n.get("text", "") for n in f["networks"]]):
@@ -1146,23 +1393,17 @@ class Migration(object):
             lid = self.item("%s body" % f["language"], "languages", name, "Not translated; kept as a comment.", "manual",
                             "Rewrite %s (%s) in ST, or redraw it in the target editor." % (name, f["language"]),
                             risk="high", key=("lang", f["language"]))
-            body_lines.append("(* TODO(%s): %s body not translated. *)" % (lid, f["language"]))
+            self.todo_used = True
+            body_lines.append("%s (* TODO(%s): %s body not translated. *)" % (TODO_STMT, lid, f["language"]))
         # declarations
+        if self.todo_used:
+            all_vars = all_vars + [{"name": TODO_VAR, "type": "BOOL", "section": "VAR",
+                                    "doc": "set on every line that still needs manual work (TODO markers); "
+                                           "remove it once they are resolved"}]
         sections = {}
-        removed = []
         for v in all_vars:
-            prob = self.type_problem(v["type"])
-            if prob and (st == "stub" or prob in STUB_RULES + ("clock", "library", "interface", "unknown_type")):
-                removed.append(v)
-                continue
-            sections.setdefault(v["section"], []).append(v)
-        for v in removed:
-            if st == "stub" or v["name"] in itf_vars:
-                continue
-            self.item("Variable of a type with no portable equivalent", "libraries", "%s.%s : %s" % (name, v["name"], v["type"]),
-                            "Declaration kept as a TODO comment.", "manual",
-                            "%s is not in the export or has no equivalent on the open targets. What replaces it?" % v["type"],
-                            risk="high", key=("type", v["type"]))
+            if v["name"].lower() not in removed_names:
+                sections.setdefault(v["section"], []).append(v)
         for g in sorted(ctx["used_globals"]):
             if not any(x["name"].lower() == g.lower() for x in all_vars):
                 gv = self.gvars[g]
@@ -1197,17 +1438,64 @@ class Migration(object):
                 if any(v.get("persistent") for v in group):
                     self.persistent_item("%s (%s)" % (name, ", ".join(v["name"] for v in group if v.get("persistent"))))
         for v in removed:
-            reason = "MANUAL WORK, see report" if st == "stub" else "no portable equivalent"
+            reason = "MANUAL WORK, see report" if st == "stub" else "see the report"
             iid = None
             for it in self.items:
-                if it["_key"] in (("stub", name), ("type", v["type"]), ("itf_use", name, v["name"].lower())):
+                if it["_key"] in (("stub", name), ("itf_use", name, v["name"].lower())):
                     iid = it["id"]
+            iid = blocked.get(v["name"].lower(), iid)
             decl_lines.append("  (* TODO(%s): %s : %s (%s) removed: %s *)" % (iid or "-", v["name"], v["type"], v["section"],
                                                                              reason))
         text = [hdr] + decl_lines + ["  " + l if l.strip() else "" for l in body_lines] + ["END_%s" % kind, ""]
         if f.get("base"):
             text.insert(1, "  (* flattened: was %s EXTENDS %s *)" % (name, f["base"]))
         return "\n".join(text)
+
+    def reset_value(self, v):
+        """The value a method variable starts each call with, as IEC text; None if there is no simple one."""
+        if v.get("init") is not None:
+            return v["init"]
+        t = (self.map_type(v.get("type"), None) or "").strip()
+        base = re.sub(r"[\[(].*$", "", t).upper()
+        if base == "BOOL":
+            return "FALSE"
+        if base in BIT_WIDTH:
+            return "0"
+        if base in ("REAL", "LREAL"):
+            return "0.0"
+        if base == "TIME":
+            return "T#0s"
+        if base in ("STRING", "WSTRING"):
+            return "''" if base == "STRING" else '""'
+        td = self.model["types"].get(t)
+        if td and td["kind"] == "enum" and td["values"]:
+            return "%s#%s" % (t, td["values"][0][0])
+        return None
+
+    def removed_var_item(self, pou, v, prob):
+        where = "%s.%s : %s" % (pou, v["name"], v["type"])
+        if prob == "safety":
+            return self.item("Instance of safety logic that was not migrated", "safety", where,
+                             "Declaration removed; every line that uses %s is a TODO." % v["name"], "manual",
+                             "%s in %s is an instance of %s, which is safety logic and was not migrated. Which signals does "
+                             "%s exchange with it, and how will the safety platform provide them on the target?"
+                             % (v["name"], pou, v["type"], pou), risk="high", key=("safety_use", pou, v["name"].lower()))
+        if prob in ("pointers", "references"):
+            return self.item("Pointer or reference variable (POINTER TO / REFERENCE TO)", "pointers and memory", where,
+                             "Declaration removed; every line that uses it is a TODO.", "manual",
+                             "Replace %s with array indexing or a VAR_IN_OUT parameter (MatIEC accepts REF_TO only "
+                             "when references are enabled). What does it point at?" % v["name"], risk="high",
+                             key=("pointer_var",))
+        if prob == "fb_array":
+            return self.item("Array of function block instances", "data types", where,
+                             "Declaration removed; every line that uses it is a TODO.", "manual",
+                             "MatIEC does not take arrays of FB instances and the simulator does not run them. Declare "
+                             "one instance per element (%s) and call each; how many are really used?" % v["type"],
+                             risk="high", key=("fb_array",))
+        return self.item("Variable of a type with no portable equivalent", "libraries", where,
+                         "Declaration removed; every line that uses it is a TODO.", "manual",
+                         "%s is not in the export or has no equivalent on the open targets. What replaces it?" % v["type"],
+                         risk="high", key=("type", v["type"]))
 
     def persistent_item(self, where):
         self.item("PERSISTENT / RETAIN variables", "runtime behaviour", where,
@@ -1261,7 +1549,7 @@ class Migration(object):
             self.item("No task configuration in the export", "configuration", None,
                       "One task Main every %d ms runs every program." % self.scan_ms, "check",
                       "What scan time and program order does the machine need?", risk="medium")
-        inst_n = 0
+        prog_lines = []  # MatIEC wants every TASK before the first PROGRAM instance
         for t in tasks:
             iv = iec_time(t.get("interval"))
             if not iv:
@@ -1275,16 +1563,16 @@ class Migration(object):
             for prg in t.get("programs") or []:
                 s = self.status.get(prg)
                 if s in ("migrate", "stub"):
-                    inst_n += 1
-                    lines.append("    PROGRAM Inst_%s WITH %s : %s;" % (prg, t["name"], prg))
+                    prog_lines.append("    PROGRAM Inst_%s WITH %s : %s;" % (prg, t["name"], prg))
                 elif s == "not migrated (safety)":
-                    lines.append("    (* %s is safety logic: not migrated. *)" % prg)
+                    prog_lines.append("    (* %s is safety logic: not migrated. *)" % prg)
                 else:
                     mid = self.item("Task runs a program that is not in the export", "configuration",
                                     "%s in task %s" % (prg, t["name"]), "Left out of the configuration.", "manual",
                                     "%s is not in the export (device-generated or a library?). What does it do, and is "
                                     "it needed on the target?" % prg, risk="high", key=("missing_prg", prg))
-                    lines.append("    (* TODO(%s): task %s ran %s, which is not in the export. *)" % (mid, t["name"], prg))
+                    prog_lines.append("    (* TODO(%s): task %s ran %s, which is not in the export. *)" % (mid, t["name"], prg))
+        lines += prog_lines
         if len(tasks) > 1:
             self.item("Several tasks (intervals, priorities)", "configuration",
                       ", ".join("%s %s prio %s" % (t["name"], iec_time(t.get("interval")) or "event", t.get("priority"))
@@ -1302,6 +1590,7 @@ class Migration(object):
     # ---- run ------------------------------------------------------------------------------------
     def run(self):
         self.model["globals_names"] = {g["name"] for g in self.model["globals"]}
+        self.plan_kw_names()
         self.plan_names()
         self.plan()
         if self.excluded:
@@ -1422,7 +1711,33 @@ def starter_scenarios(ins, outs, scan_ms, inits=None):
     hold = [{"at_ms": 100, "set": {n: True for n in bools}}] if bools else []
     sc2 = {"id": "S2", "name": "Starter: all BOOL inputs on and held", "category": "edge", "scan_ms": scan_ms,
            "duration_ms": 1500, "initial": dict(initial), "events": hold, "observe": observe}
-    return [sc1, sc2], None
+    scs = [sc1, sc2]
+    if bools:
+        # hold the first BOOL (often an enable or run) and pulse the others repeatedly, so counters,
+        # jam/timeout and latch logic get a chance to fire
+        held, others = bools[0], bools[1:] or bools[:1]
+        ev, at = ([{"at_ms": 50, "set": {held: True}}] if others[0] != held else []), 100
+        for n in others:
+            for _ in range(6):
+                ev += [{"at_ms": at, "set": {n: True}}, {"at_ms": at + 100, "set": {n: False}}]
+                at += 200
+        scs.append({"id": "S3", "name": "Starter: hold %s, pulse %s six times each in turn" % (held, ", ".join(others)),
+                    "category": "edge", "scan_ms": scan_ms, "duration_ms": at + 1500, "initial": dict(initial),
+                    "events": ev, "observe": observe})
+    return scs, None
+
+
+def unchanged_outputs(path, entry, scenarios):
+    """Observed outputs whose value never changed in any scenario (None if the simulator can't run the block)."""
+    prog = sim.Program(path, entry)
+    seen = {}
+    for sc in scenarios:
+        trace, err = sim.run_scenario(prog, sc)
+        if err is not None or trace is None:
+            return None
+        for k, vals in trace.items():
+            seen.setdefault(k, set()).update(repr(v) for v in vals)
+    return sorted(k for k, v in seen.items() if len(v) <= 1)
 
 
 def short(s, n=90):
@@ -1484,17 +1799,27 @@ def build_harness(mig, out_dir):
             continue
         if "TODO(" in mig.pou_text[name]:
             entry["notes"].append("the migrated block still has TODO markers; the comparison runs what is there")
-        d = os.path.join(out_dir, "harness", name)
-        os.makedirs(d, exist_ok=True)
-        mig_st = os.path.join(d, "%s_migrated.st" % name)
+        d = os.path.dirname(outp(out_dir, "harness", name, "x"))
+        mig_st = outp(out_dir, "harness", name, "%s_migrated.st" % name)
         with open(mig_st, "w", encoding="utf-8") as fh:
             fh.write("(* %s\n   %s and the types and blocks it needs, from st/%s.st, for the harness. *)\n\n%s"
                      % (DRAFT, name, mig.name, standalone(mig, name)))
         entry["files"].append(mig_st)
         ins, outs = harness_interface(mig, name)
+        ren = {n: mig.kw_rename[n.lower()] for n in list(ins) + list(outs) if n.lower() in mig.kw_rename}
+
+        def kwn(n, ren=ren):
+            return ren.get(n, n)
+
+        def swap(text, pairs):
+            for a, b in pairs:
+                text = re.sub(r"(?<![\w#%%])%s(?!\w)" % re.escape(a), b, text)
+            return text
+        to_new = sorted(ren.items(), key=lambda x: -len(x[0]))
+        to_old = [(b, a) for a, b in sorted(ren.items(), key=lambda x: -len(x[1]))]
         user = mig.scenario_files.get(name.lower())
         if user:
-            sc_path = os.path.join(d, "scenarios.json")
+            sc_path = outp(d, "scenarios.json")
             with open(user, encoding="utf-8") as fh:
                 data = fh.read()
             with open(sc_path, "w", encoding="utf-8") as fh:
@@ -1507,16 +1832,19 @@ def build_harness(mig, out_dir):
                 entry["status"] = "no scenarios"
                 entry["notes"].append("no starter scenarios: %s; write scenarios.json by hand" % why)
                 continue
-            sc_path = os.path.join(d, "scenarios.json")
+            sc_path = outp(d, "scenarios.json")
             with open(sc_path, "w", encoding="utf-8") as fh:
                 json.dump({"scenarios": scs}, fh, indent=1)
             entry["scenarios"] = "starter (generated: replace with real cases)"
         entry["files"].append(sc_path)
-        map_path = os.path.join(d, "mapping.csv")
+        map_path = outp(d, "mapping.csv")
         with open(map_path, "w", encoding="utf-8") as fh:
             fh.write("old_address,old_symbol,old_description,old_type,new_symbol,new_address,new_type,basis,notes\n")
             for n, t in list(ins.items()) + list(outs.items()):
-                fh.write(",%s,,%s,%s,,%s,confirmed,same name after migration\n" % (n, t, n, mig.map_type(t, name)))
+                new = kwn(n)
+                fh.write(",%s,,%s,%s,,%s,confirmed,%s\n" % (n, t, new, mig.map_type(t, name),
+                                                              "same name after migration" if new == n else
+                                                              "renamed: IEC keyword or standard name"))
         entry["files"].append(map_path)
         # simulator comparison
         ns = argparse.Namespace(source=src, target=mig_st, mapping=map_path, scenarios=sc_path, tolerance=0,
@@ -1525,7 +1853,7 @@ def build_harness(mig, out_dir):
             res = sim.cmd_compare(ns)
         except (sim.NotRun, SystemExit, Exception) as e:  # noqa: BLE001 - report, never crash the migration
             res = {"error": "%s" % e}
-        cmp_path = os.path.join(d, "compare_starter.json")
+        cmp_path = outp(d, "compare_starter.json")
         with open(cmp_path, "w", encoding="utf-8") as fh:
             json.dump(res, fh, indent=1)
         entry["files"].append(cmp_path)
@@ -1536,11 +1864,29 @@ def build_harness(mig, out_dir):
         # otherwise from the migrated block (then the CfUnit run on CODESYS is the comparison)
         notes = []
         scenarios = sim.load_scenarios(sc_path)
+        if ren:
+            mig_scenarios = json.loads(swap(json.dumps(scenarios), [('"%s"' % a, '"%s"' % b) for a, b in to_new]))
+        else:
+            mig_scenarios = scenarios
+        try:
+            still = unchanged_outputs(mig_st, name, mig_scenarios)
+        except Exception:  # noqa: BLE001 - report, never crash the migration
+            still = None
+        if still:
+            back = dict((b_, a_) for a_, b_ in ren.items())
+            still = [back.get(n, n) for n in still]
+            entry["unexercised"] = still
+            mig.item("Outputs the starter scenarios never change", "test harness", "%s: %s" % (name, ", ".join(still)),
+                     "Reported only. A test on an output that never changes shows nothing about how the block drives it.",
+                     "check", "Which input sequence makes %s change (a fault, a count reaching its limit, a timeout)? "
+                     "Add it to harness/%s/scenarios.json so the comparison and the tests cover it." % (
+                         ", ".join(still), name), risk="medium", key=("unexercised", name))
         tests, basis = [], None
         for prog, label in ((src, "original"), (mig_st, "migrated")):
             tnotes = []
             try:
-                fb, tins, touts, tests = make_tests.build(prog, name, scenarios, tnotes)
+                fb, tins, touts, tests = make_tests.build(prog, name, mig_scenarios if label == "migrated" else scenarios,
+                                                          tnotes)
             except SystemExit as e:
                 tnotes.append("%s: %s" % (label, e))
                 tests = []
@@ -1559,19 +1905,30 @@ def build_harness(mig, out_dir):
             tins, _ = make_tests.interface(fb)
             nm, decl, impl, methods, prg_decl, prg_impl, lib = make_tests.render_xunit(fb, tins, tests, "cfunit", src)
             if basis == "original":
-                head = ("Expected values come from the ORIGINAL CODESYS block (simulated, not hardware-tested): run these "
-                        "on CODESYS to confirm the simulation, and the OpenPLC file on the open runtime.")
+                head = ("Expected values come from the ORIGINAL CODESYS block, run in the simulator (not hardware-tested). "
+                        "Run the CfUnit file on CODESYS to check the simulation of the original, and the OpenPLC file on "
+                        "the open runtime: there a failed assertion is a difference from the original.")
+                phead = head
             else:
                 head = ("Expected values come from the MIGRATED block, because the simulator cannot run the original "
-                        "(see PORTABILITY.md). Run these CfUnit tests on CODESYS against the ORIGINAL block: every failed "
-                        "assertion is a behaviour difference to look at.")
-            p1 = os.path.join(d, "%s_cfunit.st" % nm)
+                        "(see PORTABILITY.md). Run these CfUnit tests on CODESYS against the ORIGINAL block: that run is "
+                        "the comparison, and every failed assertion is a behaviour difference to look at.")
+                phead = ("Expected values come from the MIGRATED block, because the simulator cannot run the original. "
+                         "This file is circular: on OpenPLC it checks only that the runtime agrees with the simulator's "
+                         "run of the migrated block, not that the block matches the original. The comparison with the "
+                         "original is the CfUnit run on CODESYS (%s_cfunit.st)." % nm)
+            bundle = make_tests.text_bundle(nm, decl, impl, methods, prg_decl, prg_impl, lib)
+            if to_old:
+                bundle = swap(bundle, to_old)  # CfUnit runs against the original, with its original names
+            p1 = outp(d, "%s_cfunit.st" % nm)
             with open(p1, "w", encoding="utf-8") as fh:
-                fh.write("(* %s *)\n%s" % (head, make_tests.text_bundle(nm, decl, impl, methods, prg_decl, prg_impl, lib)))
+                fh.write("(* %s *)\n%s" % (head, bundle))
             plain = make_tests.render_plain(fb, tins, tests, src, True, False, notes)
-            plain = "(* %s *)\n%s" % (head, plain)
+            if basis == "original" and to_new:
+                plain = swap(plain, to_new)
+            plain = "(* %s *)\n%s" % (phead, plain)
             plain = plain.replace("\nPROGRAM prog_Tests", "\n" + standalone(mig, name) + "\nPROGRAM prog_Tests", 1)
-            p2 = os.path.join(d, "%s_tests_openplc.st" % name)
+            p2 = outp(d, "%s_tests_openplc.st" % name)
             with open(p2, "w", encoding="utf-8") as fh:
                 fh.write(plain)
             entry["files"] += [p1, p2]
@@ -1602,10 +1959,8 @@ def try_4diac(mig, out_dir):
         if not any(v["name"].upper() == "CYCLE" for v in ins):
             ins.append({"name": "CYCLE", "type": "TIME", "init": "T#%dms" % mig.scan_ms,
                         "doc": "Scan period: must equal the E_CYCLE DT"})
-        d = os.path.join(out_dir, "4diac")
-        os.makedirs(d, exist_ok=True)
-        p1 = os.path.join(d, "%s.fbt" % nm)
-        p2 = os.path.join(d, "%s_App.fbt" % nm)
+        p1 = outp(out_dir, "4diac", "%s.fbt" % nm)
+        p2 = outp(out_dir, "4diac", "%s_App.fbt" % nm)
         src = "st/%s.st" % mig.name
         with open(p1, "w", encoding="utf-8") as fh:
             fh.write(st_to_61499.basic_fb(nm, ins, outs, internal, body, src))
@@ -1653,6 +2008,19 @@ def report_md(res, mig):
             "| POU | Kind | Result |", "|---|---|---|"]
     for p in res["pous"]:
         out.append("| %s | %s | %s |" % (p["name"], p["kind"], p["result"]))
+    oc = res["openplc_check"]
+    out += ["", "## Static check of st/%s.st (openplc_check)" % res["name"], "",
+            "%d error(s), %d warning(s). Errors are things MatIEC (the OpenPLC/Beremiz compiler) is known to refuse." % (
+                oc["errors"], oc["warnings"])]
+    if oc.get("first_errors"):
+        out += ["", "| Line | Rule | Message |", "|---|---|---|"]
+        for e in oc["first_errors"]:
+            out.append("| %s | %s | %s |" % (e.get("line", "-"), e.get("rule", "-"), cell(e.get("message", ""))))
+        if oc["errors"] > len(oc["first_errors"]):
+            out.append("| | | ... %d more: run openplc_check.py on the file |" % (oc["errors"] - len(oc["first_errors"])))
+    out += ["", "Compiling is not completeness: every unfinished place assigns `TODO_Pending := TRUE;` so the file "
+            "still compiles, and a block with TODO markers compiles while doing less than the original. Search for "
+            "`TODO(M` before using any block."]
     out += ["", "## Questions for the engineer", "",
             "Ranked high risk first. Each one is a decision only the engineer can make; the code carries the matching "
             "`TODO(Mn)` marker where there is one.", ""]
@@ -1689,12 +2057,19 @@ def report_md(res, mig):
             "with `--source <export> --source-entry <FB> --target harness/<FB>/<FB>_migrated.st --target-entry <FB>`.",
             "- `<FB>_Tests_cfunit.st`: CfUnit tests to run on CODESYS against the original block, and "
             "`<FB>_tests_openplc.st`: the same assertions as a plain IEC program (block included) for OpenPLC or "
-            "Beremiz. Both carry the ORIGINAL block's simulated values, so the same tests are held against both "
-            "runtimes. Pass/fail counters are on %MW0-%MW2 (holding registers 1024-1026).", "",
+            "Beremiz. Pass/fail counters are on %MW0-%MW2 (holding registers 1024-1026).",
+            "- Where the expected values come from is in the table. **Original**: the simulator ran the original "
+            "block, so a failed assertion on OpenPLC is a difference from the original. **Migrated**: the simulator "
+            "cannot run the original (CODESYS object orientation, for example), so the values come from the migrated "
+            "block. Then the OpenPLC tests are circular (they only check the runtime against the simulator), and the "
+            "real comparison is running the CfUnit tests on CODESYS against the original.",
+            "- The starter scenarios pulse inputs blindly. Outputs they never change are listed as not exercised: "
+            "tests on them show nothing until a scenario makes them move.", "",
             "A match on starter scenarios says only that those few input sequences gave the same outputs in the "
             "simulator. It does not show the blocks behave the same on hardware or in every case.", "",
-            "| Block | Scenarios | Simulator comparison (simulated, not hardware-tested) | Tests | Notes |",
-            "|---|---|---|---|---|"]
+            "| Block | Scenarios | Simulator comparison (simulated, not hardware-tested) | Tests | Expected values from "
+            "| Not exercised | Notes |",
+            "|---|---|---|---|---|---|---|"]
     for h in res["harness"]:
         comp = h.get("compare") or {}
         if comp.get("error"):
@@ -1715,11 +2090,16 @@ def report_md(res, mig):
         else:
             cs = "-"
         tests = ", ".join("%s: %d asserts" % (t["id"], t["asserts"]) for t in h.get("tests", [])) or "-"
-        out.append("| %s | %s | %s | %s | %s |" % (h["fb"], h.get("scenarios") or "-", cell(cs), tests,
-                                                   cell("; ".join(h["notes"][:3]))))
+        basis = {"original": "original (simulated)",
+                 "migrated": "migrated block (circular on OpenPLC; compare with CfUnit on CODESYS)"}.get(
+                     h.get("tests_basis"), "-")
+        out.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+            h["fb"], h.get("scenarios") or "-", cell(cs), tests, basis,
+            cell(", ".join(h.get("unexercised") or [])) or "-", cell("; ".join(h["notes"][:3]))))
     out += ["", "## Per target", "",
             "- **OpenPLC Runtime**: upload `st/%s.st` on the Programs page once `openplc_check` reports no errors "
-            "(errors now: %d, warnings: %d). One cyclic task is the safe choice; OpenPLC is not hard real time." % (
+            "(errors now: %d, warnings: %d). OpenPLC runs one cyclic task and is not hard real time: check the "
+            "timing questions above." % (
                 res["name"], res["openplc_check"]["errors"], res["openplc_check"]["warnings"]),
             "- **OpenPLC Editor / Beremiz**: open `plcopen/plc.xml` (same code as PLCopen XML).",
             "- **Eclipse 4diac**: `4diac/` holds Basic FB types for blocks that call no other block (%s). Blocks that "
@@ -1754,23 +2134,65 @@ def check_out_dir(out, sources):
 
 
 def migrate(sources, out, name=None, scan_ms=10, allow=None, scenario_files=None):
-    for s in sources:
-        if not os.path.isfile(s):
-            raise SystemExit("not a file: %s" % s)
+    """Write the migration into a staging folder next to --out and rename it into place only when everything
+    worked, so a failed run leaves no half-written output. The sources' sha256 is checked before and after,
+    whether the run worked or not."""
+    for src in sources:
+        if not os.path.isfile(src):
+            raise SystemExit("not a file: %s" % src)
     out_abs = check_out_dir(out, sources)
-    before = {s: sha256(s) for s in sources}
+    if name is not None and not ident_ok(name):
+        raise SystemExit("--name must be a plain identifier (letters, digits, _), not %r" % name)
     name = name or re.sub(r"\W+", "_", os.path.splitext(os.path.basename(sources[0]))[0]).strip("_") or "project"
+    if not ident_ok(name):
+        name = "project_" + name
+    before = {src: sha256(src) for src in sources}
+    parent = os.path.dirname(out_abs)
+    made, d = [], parent
+    while not os.path.isdir(d):
+        made.append(d)
+        d = os.path.dirname(d)
+    os.makedirs(parent, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".%s.partial-" % os.path.basename(out_abs), dir=parent)
+    ok = False
+    try:
+        res = _migrate_into(stage, out, sources, before, name, scan_ms, allow, scenario_files)
+        for base, _, files in os.walk(stage):
+            for f in files:
+                fp = os.path.join(base, f)
+                with open(fp, encoding="utf-8") as fh:
+                    text = fh.read()
+                if stage in text:
+                    with open(fp, "w", encoding="utf-8") as fh:
+                        fh.write(text.replace(stage, out_abs))
+        ok = True
+    finally:
+        after = {src: sha256(src) for src in sources if os.path.isfile(src)}
+        changed = after != before
+        if not ok or changed:
+            shutil.rmtree(stage, ignore_errors=True)
+            for d in made:  # deepest first: folders this run created for --out
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
+    if changed:
+        raise SystemExit("A source file changed while the migration ran; nothing was written. Run it again.")
+    if os.path.isdir(out_abs):
+        os.rmdir(out_abs)  # check_out_dir made sure it is empty
+    os.rename(stage, out_abs)
+    return res
+
+
+def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_files):
     mig = Migration(sources, name, scan_ms, allow or [], {k.lower(): v for k, v in (scenario_files or {}).items()})
     st = mig.run()
-    os.makedirs(os.path.join(out_abs, "st"), exist_ok=True)
-    st_path = os.path.join(out_abs, "st", "%s.st" % name)
+    st_path = outp(out_abs, "st", "%s.st" % name)
     with open(st_path, "w", encoding="utf-8") as fh:
         fh.write(st)
     files = [("st/%s.st" % name, "Plain IEC 61131-3 ST for OpenPLC Runtime and Beremiz (MatIEC); start point for 4diac")]
     chk = openplc_check.check(st)
-    # PLCopen XML
-    os.makedirs(os.path.join(out_abs, "plcopen"), exist_ok=True)
-    xml_path = os.path.join(out_abs, "plcopen", "plc.xml")
+    xml_path = outp(out_abs, "plcopen", "plc.xml")
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
@@ -1784,11 +2206,13 @@ def migrate(sources, out, name=None, scan_ms=10, allow=None, scenario_files=None
     harness = build_harness(mig, out_abs)
     if any(h.get("status") == "generated" for h in harness):
         files.append(("harness/<FB>/", "Scenarios, mapping, migrated block, simulator comparison and tests per block"))
-    with open(os.path.join(out_abs, "mapping.csv"), "w", encoding="utf-8") as fh:
-        fh.write("old_address,old_symbol,old_description,old_type,new_symbol,new_address,new_type,basis,notes\n")
+    with open(outp(out_abs, "mapping.csv"), "w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(["old_address", "old_symbol", "old_description", "old_type", "new_symbol", "new_address", "new_type",
+                    "basis", "notes"])
         for r in mig.mapping:
-            fh.write("%s,%s,,%s,%s,%s,%s,confirmed,%s\n" % (r["old_address"], r["old_symbol"], r["old_type"],
-                                                           r["new_symbol"], r["new_address"], r["new_type"], r["notes"]))
+            w.writerow([r["old_address"], r["old_symbol"], "", r["old_type"], r["new_symbol"], r["new_address"],
+                        r["new_type"], "confirmed", r["notes"]])
     files.append(("mapping.csv", "Old global name -> new name, address and type"))
     files.append(("PORTABILITY.md, migration.json", "This report, and the same as JSON"))
     lock = portability.analyse(mig.projects, list(OPEN_TARGETS))
@@ -1807,9 +2231,6 @@ def migrate(sources, out, name=None, scan_ms=10, allow=None, scenario_files=None
         else:
             result = s or "-"
         pous.append({"name": n, "kind": kind, "result": result})
-    after = {s: sha256(s) for s in sources}
-    if after != before:
-        raise SystemExit("A source file changed while the migration ran; discard the output and run it again.")
     res = {
         "tool": TOOL, "draft": DRAFT, "label": sim.LABEL, "name": name, "out_dir": out,
         "sources": [{"path": s, "sha256": before[s]} for s in sources],
@@ -1825,9 +2246,9 @@ def migrate(sources, out, name=None, scan_ms=10, allow=None, scenario_files=None
         "lockin": {"supported": lock.get("supported"), "summary": lock.get("summary")},
         "files": files, "notes": mig.notes,
     }
-    with open(os.path.join(out_abs, "migration.json"), "w", encoding="utf-8") as fh:
+    with open(outp(out_abs, "migration.json"), "w", encoding="utf-8") as fh:
         json.dump(res, fh, indent=1)
-    with open(os.path.join(out_abs, "PORTABILITY.md"), "w", encoding="utf-8") as fh:
+    with open(outp(out_abs, "PORTABILITY.md"), "w", encoding="utf-8") as fh:
         fh.write(report_md(res, mig))
     return res
 

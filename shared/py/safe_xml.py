@@ -17,10 +17,14 @@ import xml.etree.ElementTree as _ET
 
 try:  # pragma: no cover - depends on environment
     import defusedxml.ElementTree as _DET
+    from defusedxml import DefusedXmlException as _DefusedError
     HAVE_DEFUSED = True
 except Exception:  # noqa: BLE001
     _DET = None
     HAVE_DEFUSED = False
+
+    class _DefusedError(Exception):
+        pass
 
 ParseError = _ET.ParseError
 Element = _ET.Element
@@ -32,11 +36,40 @@ class UnsafeXMLError(ValueError):
     """Raised when a document declares a DTD or entities."""
 
 
-def _guard(head):
-    m = _DECL_RE.search(head)
+_CHUNK = 1 << 20
+_OVERLAP = 64
+
+
+def _guard(data):
+    """Refuse a DTD or entity declaration anywhere in the data (not only near the start)."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        data = data.decode("utf-16", "replace").encode("utf-8")
+    m = _DECL_RE.search(data)
     if m:
         raise UnsafeXMLError("XML declares <!%s>; refused (DTDs/entities are not allowed in project files)"
                              % m.group(1).decode("ascii", "replace").upper())
+
+
+def _guard_file(path):
+    """_guard over a whole file, read in chunks that overlap so a declaration split across two is still seen."""
+    with open(path, "rb") as f:
+        first = f.read(2)
+        if first in (b"\xff\xfe", b"\xfe\xff"):
+            _guard(first + f.read())
+            return
+        tail = first
+        while True:
+            chunk = f.read(_CHUNK)
+            if not chunk:
+                _guard(tail)
+                return
+            buf = tail + chunk
+            _guard(buf)
+            tail = buf[-_OVERLAP:]
+
+
+def _refused(e):
+    return UnsafeXMLError("XML refused: %s (DTDs/entities are not allowed in project files)" % (e.__class__.__name__,))
 
 
 def fromstring(data):
@@ -45,9 +78,12 @@ def fromstring(data):
         data = data.encode("utf-8")
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
-    _guard(data[:200000])
+    _guard(data)
     if HAVE_DEFUSED:
-        return _DET.fromstring(data, forbid_dtd=True)
+        try:
+            return _DET.fromstring(data, forbid_dtd=True)
+        except _DefusedError as e:
+            raise _refused(e)
     return _ET.fromstring(data)
 
 
@@ -61,12 +97,17 @@ def parse_file(path, drop=()):
     Returns the root Element.  Dropped elements keep their tag and attributes
     (so structure stays inspectable) but lose children and text.
     """
-    with open(path, "rb") as f:
-        head = f.read(200000)
-    _guard(head)
+    _guard_file(path)
     drop = set(drop)
     it = (_DET.iterparse(path, events=("start", "end"), forbid_dtd=True) if HAVE_DEFUSED
           else _ET.iterparse(path, events=("start", "end")))
+    try:
+        return _stream(it, drop)
+    except _DefusedError as e:
+        raise _refused(e)
+
+
+def _stream(it, drop):
     root = None
     depth_in_drop = 0
     for ev, el in it:

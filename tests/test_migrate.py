@@ -19,8 +19,13 @@ MIGRATE = os.path.join(SCRIPTS, "migrate_codesys.py")
 SORTER = os.path.join(ROOT, "fixtures", "plc", "codesys_sorter", "Sorter_PLCopen.xml")
 PALLETIZER = os.path.join(ROOT, "fixtures", "plc", "codesys_palletizer", "Palletizer_PLCopen.xml")
 LAYER_SCENARIOS = os.path.join(ROOT, "fixtures", "plc", "codesys_palletizer", "tests", "scenarios_layercounter.json")
+EDGE = os.path.join(ROOT, "fixtures", "plc", "codesys_edge", "Edge_PLCopen.xml")
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
 import openplc_check  # noqa: E402
+import migrate_codesys  # noqa: E402
+from _shared import safe_xml  # noqa: E402
+import compile_openplc  # noqa: E402
 
 
 def run(*args, cwd=None):
@@ -178,10 +183,10 @@ class CleanProjectTests(unittest.TestCase):
 
     def test_harness(self):
         h = {x["fb"]: x for x in self.m["res"]["harness"]}
-        self.assertEqual(h["FB_JamCheck"]["compare"], {"match": 2, "differs": 0, "not run": 0})
+        self.assertEqual(h["FB_JamCheck"]["compare"], {"match": 3, "differs": 0, "not run": 0})
         self.assertEqual(h["FB_JamCheck"]["tests_basis"], "original")
         # the original FB_Diverter uses SUPER^, which the simulator doesn't run: tests come from the migrated block
-        self.assertEqual(h["FB_Diverter"]["compare"]["not run"], 2)
+        self.assertEqual(h["FB_Diverter"]["compare"]["not run"], 3)
         self.assertEqual(h["FB_Diverter"]["tests_basis"], "migrated")
         cf = read(os.path.join(self.m["out"], "harness", "FB_Diverter", "FB_Diverter_Tests_cfunit.st"))
         self.assertIn("against the ORIGINAL block", cf)
@@ -251,7 +256,7 @@ class HardProjectTests(unittest.TestCase):
         self.assertIn("IsFaulted : BOOL;", pick)
         self.assertIn("Reset_Execute : BOOL;", pick)
         self.assertNotIn("MC_Power;", pick.split("(*")[0])
-        self.assertIn("fbAxisZ(bEnable := bAutoMode, lrTargetPos := stActive.lrLayerHeight * iLayer);", self.st)
+        self.assertIn("fbAxisZ(bEnable := bAutoMode, lrTargetPos := stActive.lrLayerHeight * INT_TO_LREAL(iLayer));", self.st)
         self.assertEqual(openplc_check.check(self.st)["errors"], [])
 
     def test_union_and_interfaces_left_for_the_engineer(self):
@@ -284,6 +289,230 @@ class HardProjectTests(unittest.TestCase):
         self.assertIn("Not a quote", r)
         for bad in ("verified", "certified", "validated", "guaranteed", "is equivalent", "safe to"):
             self.assertNotIn(bad, r.lower())
+
+
+class EdgeCaseTests(unittest.TestCase):
+    """Regression cases from review: safety callers, pointers, FB arrays, keyword names, string lengths, method
+    locals, method calls in IF, several tasks."""
+
+    def setUp(self):
+        self.m = Migrated.get(EDGE)
+        self.st = read(os.path.join(self.m["out"], "st", "Edge_PLCopen.st"))
+        self.items = self.m["res"]["items"]
+
+    def item(self, text):
+        hits = [i for i in self.items if text in i["construct"]]
+        self.assertTrue(hits, text)
+        return hits[0]
+
+    def body(self, kind, name):
+        return self.st.split("%s %s" % (kind, name))[1].split("END_%s" % kind)[0]
+
+    def test_tasks_before_programs(self):
+        res = self.st.split("RESOURCE Res0 ON PLC")[1]
+        last_task = max(i for i, l in enumerate(res.splitlines()) if l.strip().startswith("TASK "))
+        first_prog = min(i for i, l in enumerate(res.splitlines()) if l.strip().startswith("PROGRAM "))
+        self.assertLess(last_task, first_prog)
+
+    def test_caller_of_safety_fb_flagged(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        self.assertNotIn("FB_SafetyGate;", main.split("(*")[0])
+        it = self.item("Instance of safety logic")
+        self.assertEqual(it["status"], "manual")
+        self.assertIn("TODO(%s): uses fbGate, which was removed" % it["id"], main)
+        pou = {p["name"]: p["result"] for p in self.m["res"]["pous"]}
+        self.assertIn("TODO", pou["PRG_Main"])
+
+    def test_pointer_and_fb_array_removed_and_reported(self):
+        main = self.body("PROGRAM", "PRG_Main")
+        for construct, var in (("Pointer or reference variable", "pVal"), ("Array of function block instances", "aTallies")):
+            it = self.item(construct)
+            self.assertEqual(it["status"], "manual")
+            self.assertTrue(it["question"])
+            self.assertIn("TODO(%s): uses %s, which was removed" % (it["id"], var), main)
+            self.assertIn(construct, self.m["report"])
+        self.assertNotIn("POINTER TO", main.split("(*")[0])
+
+    def test_keyword_names_renamed_and_asked(self):
+        self.assertIn("aT_v : INT;", self.st)
+        self.assertIn("Step_v : INT := 1;", self.st)
+        self.assertIn("aT_v := aT_v + Step_v;", self.st)
+        self.assertIn("stLabel.Step_v := stLabel.Step_v + 1;", self.st)
+        q = self.item("IEC keywords")["question"]
+        self.assertIn("aT -> aT_v", q)
+        self.assertIn("HMI", q)
+        with open(os.path.join(self.m["out"], "mapping.csv"), newline="", encoding="utf-8") as f:
+            rows = {r["old_symbol"]: r["new_symbol"] for r in csv.DictReader(f)}
+        self.assertEqual(rows["FB_Tally.aT"], "FB_Tally.aT_v")
+        self.assertEqual(rows["ST_Label.Step"], "ST_Label.Step_v")
+        with open(os.path.join(self.m["out"], "harness", "FB_Tally", "mapping.csv"), newline="", encoding="utf-8") as f:
+            self.assertTrue(f.read())
+
+    def test_string_lengths_dropped(self):
+        self.assertNotRegex(self.st, r"STRING\s*[\[(]")
+        self.assertIn("sText : STRING;", self.st)
+        self.assertIn("sMsg : STRING;", self.st)
+        risks = {i["risk"] for i in self.items if "declared length" in i["construct"]}
+        self.assertEqual(risks, {"low", "high"})  # sMsg was 200 long, more than MatIEC holds
+
+    def test_method_locals_reset_and_calls(self):
+        fb = self.body("FUNCTION_BLOCK", "FB_Tally")
+        self.assertIn("Bump_iTmp := 1; (* fresh on every call", fb)
+        self.assertIn("Bump_Result := 0; (* fresh on every call", fb)
+        self.assertIn("Bump_n := 0;", fb)
+        main = self.body("PROGRAM", "PRG_Main")
+        self.assertIn("IF bGo THEN fbTally.Bump_n := 2; fbTally.Bump_Execute := TRUE; END_IF;", main)
+        it = self.item("Method return value used in an expression")
+        self.assertIn("TODO(%s)" % it["id"], main)
+        self.assertTrue(self.item("Method locals")["question"])
+
+    def test_todo_only_bodies_stay_valid(self):
+        self.assertIn("TODO_Pending : BOOL;", self.body("PROGRAM", "PRG_Main"))
+        for l in self.st.splitlines():
+            if "(* TODO(M" in l and not l.strip().startswith("(*"):
+                self.assertTrue(l.strip().startswith("TODO_Pending := TRUE;"), l)
+
+    def test_report_lists_static_check_and_basis(self):
+        r = self.m["report"]
+        self.assertIn("## Static check of st/Edge_PLCopen.st (openplc_check)", r)
+        self.assertIn("Compiling is not completeness", r)
+        self.assertIn("Expected values from", r)
+        self.assertNotIn("safe choice", r)
+        self.assertEqual(openplc_check.check(self.st)["errors"], [])
+
+
+class HarnessBasisTests(unittest.TestCase):
+    def test_circular_basis_is_said(self):
+        m = Migrated.get(SORTER)
+        plain = read(os.path.join(m["out"], "harness", "FB_Diverter", "FB_Diverter_tests_openplc.st"))
+        self.assertIn("circular", plain)
+        self.assertIn("migrated block (circular on OpenPLC", m["report"])
+        orig = read(os.path.join(m["out"], "harness", "FB_JamCheck", "FB_JamCheck_tests_openplc.st"))
+        self.assertNotIn("circular", orig)
+        self.assertIn("ORIGINAL CODESYS block", orig)
+
+    def test_starter_scenarios_raise_the_jam(self):
+        m = Migrated.get(SORTER)
+        h = {x["fb"]: x for x in m["res"]["harness"]}
+        self.assertNotIn("bJam", h["FB_JamCheck"].get("unexercised") or [])
+        sc = json.loads(read(os.path.join(m["out"], "harness", "FB_JamCheck", "scenarios.json")))
+        self.assertEqual([s["id"] for s in sc["scenarios"]], ["S1", "S2", "S3"])
+
+    def test_unexercised_outputs_reported(self):
+        m = Migrated.get(PALLETIZER, "--scenarios", "FB_LayerCounter=" + LAYER_SCENARIOS)
+        h = {x["fb"]: x for x in m["res"]["harness"]}
+        self.assertIn("IsFaulted", h["FB_Conveyor"]["unexercised"])
+        self.assertTrue([i for i in m["res"]["items"] if i["construct"].startswith("Outputs the starter scenarios")])
+
+
+class RefusalTests(unittest.TestCase):
+    def crafted(self, d, old, new, name="Crafted.xml"):
+        p = os.path.join(d, name)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(read(SORTER).replace(old, new))
+        return p
+
+    def test_pou_name_path_traversal(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self.crafted(d, 'pou name="FB_JamCheck"', 'pou name="../../evil"')
+            out = os.path.join(d, "a", "b", "out")
+            code, so, se = run(src, "--out", out)
+            self.assertNotEqual(code, 0)
+            self.assertIn("not IEC identifiers", so + se)
+            self.assertFalse(os.path.exists(out))
+            self.assertEqual(sorted(os.listdir(d)), ["Crafted.xml"])
+
+    def test_name_option_path_traversal(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, so, se = run(SORTER, "--out", os.path.join(d, "o"), "--name", "../x")
+            self.assertNotEqual(code, 0)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_outp_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            for bad in ("..", "../x", "a/b", "", ".hidden/..", "x\\y"):
+                with self.assertRaises((SystemExit, ValueError)):
+                    migrate_codesys.outp(d, "harness", bad, "f.st")
+
+    def test_crash_leaves_no_partial_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "Sorter.xml")
+            shutil.copy(SORTER, src)
+            out = os.path.join(d, "out")
+            real = migrate_codesys.build_harness
+
+            def boom(*a, **k):
+                raise RuntimeError("simulated crash")
+            migrate_codesys.build_harness = boom
+            try:
+                with self.assertRaises(RuntimeError):
+                    migrate_codesys.migrate([src], out)
+            finally:
+                migrate_codesys.build_harness = real
+            self.assertEqual(os.listdir(d), ["Sorter.xml"])
+
+    def test_source_changed_during_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "Sorter.xml")
+            shutil.copy(SORTER, src)
+            out = os.path.join(d, "out")
+            real = migrate_codesys.build_harness
+
+            def touch(*a, **k):
+                with open(src, "a", encoding="utf-8") as f:
+                    f.write("\n")
+                return real(*a, **k)
+            migrate_codesys.build_harness = touch
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    migrate_codesys.migrate([src], out)
+            finally:
+                migrate_codesys.build_harness = real
+            self.assertIn("changed", str(cm.exception))
+            self.assertEqual(os.listdir(d), ["Sorter.xml"])
+
+    def test_dtd_after_200kb_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            text = read(SORTER)
+            head, rest = text.split("\n", 1)
+            evil = head + "\n<!-- " + "x" * 300000 + " -->\n<!DOCTYPE project [<!ENTITY e \"boom\">]>\n" + rest
+            src = os.path.join(d, "Big.xml")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(evil)
+            with self.assertRaises(safe_xml.UnsafeXMLError):
+                safe_xml.parse_file(src)
+            with self.assertRaises(safe_xml.UnsafeXMLError):
+                safe_xml.fromstring(evil.encode("utf-8"))
+            code, so, se = run(src, "--out", os.path.join(d, "o"))
+            self.assertNotEqual(code, 0)
+            self.assertNotIn("Traceback", se)
+            self.assertFalse(os.path.exists(os.path.join(d, "o")))
+
+
+class MatiecCompileTests(unittest.TestCase):
+    """Compile every migrated program and every OpenPLC test program with MatIEC (iec2c) and gcc, the way the
+    OpenPLC runtime builds them. TODO_Pending keeps blocks with TODO markers compilable too. Skipped without the
+    Docker image, unless RUNGSTONE_REQUIRE_MATIEC is set (CI's matiec job)."""
+
+    def test_all_fixtures_compile(self):
+        if not compile_openplc.image_available():
+            if os.environ.get("RUNGSTONE_REQUIRE_MATIEC"):
+                self.fail("RUNGSTONE_REQUIRE_MATIEC is set but the rungstone-matiec image is missing")
+            self.skipTest("MatIEC Docker image not built (docker build -t rungstone-matiec tools/matiec)")
+        files = []
+        for src, extra in ((SORTER, ()), (PALLETIZER, ("--scenarios", "FB_LayerCounter=" + LAYER_SCENARIOS)), (EDGE, ())):
+            m = Migrated.get(src, *extra)
+            files.append(os.path.join(m["out"], "st", os.path.splitext(os.path.basename(src))[0] + ".st"))
+            hd = os.path.join(m["out"], "harness")
+            for fb in sorted(os.listdir(hd)):
+                for f in sorted(os.listdir(os.path.join(hd, fb))):
+                    if f.endswith("_tests_openplc.st"):
+                        files.append(os.path.join(hd, fb, f))
+        self.assertGreaterEqual(len(files), 8)
+        for f in files:
+            r = compile_openplc.compile_st(f)
+            self.assertTrue(r["iec2c_ok"], (f, r["log"]))
+            self.assertTrue(r["gcc_ok"], (f, r["log"]))
 
 
 if __name__ == "__main__":

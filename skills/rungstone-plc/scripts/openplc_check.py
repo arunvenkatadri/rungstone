@@ -106,6 +106,8 @@ FORBIDDEN = [
     (re.compile(r"\b__(XWORD|UXINT|XINT)\b", re.I), "type", "__XWORD/__UXINT/__XINT: use a fixed-width type."),
     (re.compile(r"\b(LTIME|LDATE|LTOD|LDT)\b|\bLTIME#", re.I), "type", "LTIME/LDATE/LTOD/LDT: use TIME/DATE/TOD/DT."),
     (re.compile(r"\bUNION\b", re.I), "type", "UNION: not supported."),
+    (re.compile(r"\bW?STRING\s*[\[(]\s*\d", re.I), "type",
+     "STRING[n] / STRING(n): MatIEC takes no string length (it can crash on one); declare plain STRING (up to 126 characters)."),
     (re.compile(r"\bCONTINUE\b", re.I), "statement", "CONTINUE: not in MatIEC; restructure the loop."),
     (re.compile(r"^\s*BEGIN\s*$", re.I), "scl", "BEGIN: Siemens SCL; IEC ST has no BEGIN between the declarations and the code. Remove it."),
     (re.compile(r"^\s*(END_)?REGION\b(?!\s*[:.\[(,])", re.I), "scl", "REGION/END_REGION: Siemens SCL; write the region name as a (* comment *)."),

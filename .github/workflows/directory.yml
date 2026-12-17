@@ -41,3 +41,18 @@ jobs:
       - name: Push the directory branch
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: git push origin directory
+
+  matiec:
+    # Compiles the CODESYS migration's output with MatIEC (iec2c) and gcc, the compiler OpenPLC uses.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the MatIEC image
+        run: docker build -t rungstone-matiec tools/matiec
+      - name: Compile migrated output with MatIEC
+        env:
+          RUNGSTONE_REQUIRE_MATIEC: "1"
+        run: python -m unittest discover -s tests -p 'test_migrate.py' -k MatiecCompileTests -v

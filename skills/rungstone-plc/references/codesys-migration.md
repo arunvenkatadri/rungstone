@@ -23,8 +23,12 @@ Input: the PLCopen XML export only (CODESYS: Project > Export PLCopenXML). CODES
 in every other workflow.
 
 Output goes to a **new folder** (the run refuses a folder that already has files in it, and a
-folder that holds the source). The source is read as text; its sha256 is taken before and after
-the run and the run fails if they differ.
+folder that holds the source). Everything is written to a staging folder beside it and moved into
+place only when the run worked, so a failed run leaves nothing behind. The source is read as text;
+its sha256 is taken before and after the run (also when the run fails), and nothing is kept if
+they differ. Every name used as a file name or in code must be a plain IEC identifier: an export
+with names such as `../x` is refused before anything is written. XML that declares a DTD or
+entities anywhere in the file is refused.
 
 | File | What it is |
 |---|---|
@@ -41,7 +45,7 @@ the run and the run fails if they differ.
 |---|---|---|
 | `EXTENDS` | Flattened: base variables, methods and properties copied in; `SUPER^()` inlines the base body; an `ABSTRACT` base is not written on its own | translated |
 | `IMPLEMENTS` | Dropped; interface methods became inputs as below | translated |
-| `METHOD M` | Input `M_Execute` (+ `M_<param>` inputs, `M_Result` output); the method code runs at the top of the block when `M_Execute` is TRUE and clears it. A call `inst.M(a := x);` becomes `inst.M_a := x; inst.M_Execute := TRUE;` | needs a decision (timing) |
+| `METHOD M` | Input `M_Execute` (+ `M_<param>` inputs, `M_Result` output); the method code runs at the top of the block when `M_Execute` is TRUE and clears it. Method `VAR`/`VAR_TEMP`, its outputs and `M_Result` are reset to their start values on each run, and its inputs after it (as a fresh CODESYS call would see them). A call statement `inst.M(a := x);`, also after `THEN`/`ELSE`/`DO`, becomes `inst.M_a := x; inst.M_Execute := TRUE;` | needs a decision (timing, `VAR_INST`) |
 | `PROPERTY P` (Get) | Output `P`, written at the end of each call by the getter code | needs a decision (timing) |
 | `THIS^.x` | `x` | translated |
 | `x S= c;` / `x R= c;` | `IF c THEN x := TRUE; END_IF;` (FALSE for R=) | translated |
@@ -56,17 +60,25 @@ the run and the run fails if they differ.
 | `Standard.TON` etc. | `TON` | translated |
 | Tasks | IEC `TASK` with the same interval and priority; programs not in the export and safety programs are left out with a comment | needs a decision (several tasks) |
 | `%IX`/`%QX`/`%IW` on globals | Kept as they are, with the I/O map question | needs a decision |
+| `STRING(n)` / `STRING[n]` | `STRING` (MatIEC takes no length; its strings hold up to 126 characters). High risk when n > 126 | needs a decision |
+| Variable or member named like an IEC keyword or standard function (`aT`, `Step`, `Max`) | Renamed `<name>_v` everywhere (IEC names may not end in `_`); listed in `mapping.csv` with an HMI-binding question | needs a decision |
+| `REAL * INT` and the like | The integer side gets `INT_TO_REAL(...)` (CODESYS converts implicitly, MatIEC does not) | translated |
 
 ## 3. What is left to the engineer
 
-These are marked in the code as `(* TODO(Mn): ... CODESYS original: ... *)` and listed in the
-report with a question:
+These are marked in the code as `TODO_Pending := TRUE; (* TODO(Mn): ... CODESYS original: ... *)`
+and listed in the report with a question. The `TODO_Pending` assignment keeps every body a valid
+statement list, so the file still compiles; compiling says nothing about completeness.
 
 - **No equivalent on the open targets:** motion (`MC_*`, `AXIS_REF*`, SoftMotion), file access,
   sockets and serial, dynamic memory (`__NEW`/`__DELETE`), runtime and system libraries. The whole
   block becomes an interface-only stub (vendor-typed parameters removed, method and property
   inputs/outputs kept so callers compile) with the CODESYS body as a comment. Arguments that
   callers passed to removed parameters are dropped from the call and listed.
+- **Variables of a type with no portable equivalent** (pointers, `REFERENCE TO`, arrays of function
+  block instances, instances of safety blocks that were not migrated): the declaration is removed
+  and every line that uses the variable becomes a TODO. A program that calls a safety block is
+  therefore never reported as cleanly translated.
 - **Line by line:** pointers, `REFERENCE TO`, raw memory functions, `__TRY`/`__CATCH` (the guarded
   code is kept and runs unguarded; the handler is a comment), interface-typed variables and calls
   through them (the question lists the instances assigned to them), dropped `UNION` members,
@@ -85,28 +97,31 @@ the current error count.
 
 For each migrated function block, `harness/<FB>/` holds:
 
-- `scenarios.json`: starter scenarios (each BOOL input pulsed in turn; all BOOL inputs held), with
-  numeric inputs at their declared initial values. They are a starting point only: replace them
+- `scenarios.json`: starter scenarios (each BOOL input pulsed in turn; all BOOL inputs held; the
+  first BOOL held while each other one is pulsed six times, so counters and limits can trip), with
+  numeric inputs at their declared initial values. Outputs that no scenario changes are reported as
+  not exercised, with a question. They are a starting point only: replace them
   with real cases (normal cycle, faults, resets, limits). The engineer's own scenarios file can be
   given for a block instead.
-- `mapping.csv`: same names on both sides (the migration keeps block input and output names).
+- `mapping.csv`: same names on both sides, except inputs and outputs renamed for being keywords.
 - `<FB>_migrated.st`: the block with the types and blocks it needs.
 - `compare_starter.json`: `simulate.py compare` of the original (from the export) against the
   migrated block, scan by scan. The simulator does not run CODESYS object orientation, so blocks
   with `EXTENDS`/`SUPER^`/methods show "not run" on the original side.
 - `<FB>_Tests_cfunit.st` and `<FB>_tests_openplc.st`: the same assertions as CfUnit tests for
   CODESYS and as a plain IEC program for OpenPLC/Beremiz (pass/fail on %MW0-%MW2). Expected values
-  come from the original when the simulator runs it, otherwise from the migrated block; then the
-  CfUnit run against the original on CODESYS is the comparison, and every failed assertion is a
-  behaviour difference to look at.
+  come from the original when the simulator runs it, otherwise from the migrated block. The report
+  says which, per block. With the migrated block as the basis the OpenPLC tests are circular (they
+  only check the runtime against the simulator); the comparison is then the CfUnit run against the
+  original on CODESYS, where every failed assertion is a behaviour difference to look at.
 
 Every simulator result is "simulated, not hardware-tested". A match on starter scenarios only says
 those input sequences gave the same outputs; it is no evidence that the blocks behave the same.
 
 ## 5. Per target
 
-- **OpenPLC Runtime:** add `st/<name>.st` on the Programs page once `openplc_check.py` reports no errors. One task is
-  the safe choice; OpenPLC is not hard real time and has no motion or safety (see `openplc.md`).
+- **OpenPLC Runtime:** add `st/<name>.st` on the Programs page once `openplc_check.py` reports no errors. OpenPLC
+  runs one cyclic task; it is not hard real time and has no motion or safety (see `openplc.md`).
 - **OpenPLC Editor / Beremiz:** open `plcopen/plc.xml`.
 - **Eclipse 4diac:** blocks that call no timer, edge or other block get `.fbt` types (checked with
   `iec61499_check.py`). Others need Translate's `iec61499` target, which rewrites them with CYCLE
