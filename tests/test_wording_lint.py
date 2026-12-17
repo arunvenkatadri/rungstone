@@ -63,6 +63,26 @@ def wording_hits(name, text):
             for n, line in enumerate(text.splitlines(), 1) for m in WORDING.finditer(line)]
 
 
+# Rungstone is read-only and never connects to a PLC or plant network, but it is not offline: the AI model runs on
+# the provider's servers and what the assistant reads is sent there. These phrases claimed otherwise and are
+# banned everywhere a user reads, with no quoted exception. Say what is true instead: read-only, never connects
+# to a PLC or plant network, reads exported project files, its own scripts run locally and make no network calls.
+LOCAL_CLAIM = re.compile(
+    r"\boff[- ]?line\b"
+    r"|\blocal[- ]only\b|\b(?:fully|entirely|completely|100%)\s+local\b"
+    r"|\b(?:nothing|never|no\s+data|data\s+never)\s+(?:ever\s+)?leaves\b"
+    r"|\bair[- ]?gap(?:ped)?\b"
+    r"|\bon[- ]prem(?:ise|ises)?\b", re.I)
+# Text a user reads that lives outside the lint's checked folders: the Codex and Grok READMEs and the
+# directory listing's description are written by these build scripts.
+BUILD_SOURCES = ("tools/build_codex.py", "tools/build_grok.py", "tools/build_directory.py")
+
+
+def local_claim_hits(name, text):
+    return ["%s:%d [%s] %s" % (name, n, m.group(0), line.strip()[:120])
+            for n, line in enumerate(text.splitlines(), 1) for m in LOCAL_CLAIM.finditer(line)]
+
+
 def run(script, *args, cwd=None):
     p = subprocess.run([sys.executable, "-I", script] + list(args), capture_output=True, text=True, cwd=cwd,
                        timeout=120)
@@ -95,6 +115,35 @@ class WordingLintTests(unittest.TestCase):
             if path.endswith(LINT.TEXT_EXT) or os.path.basename(path) == "LICENSE":
                 found += wording_hits(path, data.decode("utf-8"))
         self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_local_claim_rule_bites(self):
+        for bad in ("Offline, read-only toolkit", "troubleshoot stops offline", "works off-line", "local-only",
+                    "Local only", "fully local", "100% local", "Nothing leaves your machine", "your data never leaves",
+                    "no data leaves the site", "air-gapped", "airgap", "runs on-prem", "on-premises"):
+            self.assertTrue(LOCAL_CLAIM.search(bad), bad)
+        for ok in ("read-only", "never connects to a PLC or plant network", "its own scripts run locally",
+                   "make no network calls", "may not leave the site", "exported data only", "online",
+                   "a local page (127.0.0.1 only)", "localhost"):
+            self.assertFalse(LOCAL_CLAIM.search(ok), ok)
+
+    def test_no_local_claims(self):
+        """No "offline" / "local only" / "nothing leaves" claim in any text a user reads, as written or as built."""
+        found = []
+        for path in tuple(LINT.checked_files()) + BUILD_SOURCES:
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                found += local_claim_hits(path, f.read())
+        for path, data in LINT.BUILD.contents().items():
+            if path.endswith(LINT.TEXT_EXT) or os.path.basename(path) == "LICENSE":
+                found += local_claim_hits("directory:" + path, data.decode("utf-8"))
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_data_section_present(self):
+        """Both READMEs tell the reader where their data goes."""
+        for path in ("README.md", "editions/directory/README.md"):
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("## Where your data goes", text, path)
+            self.assertIn("Not suitable", text, path)
 
     def test_export_manifest(self):
         st, ex = os.path.join(SHARED, "state.py"), os.path.join(SHARED, "export.py")

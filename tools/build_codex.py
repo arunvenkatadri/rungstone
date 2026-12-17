@@ -130,7 +130,9 @@ Provided as is, without warranty (see LICENSE).
 
 Codex sees your files: any file content or report Codex reads is processed by OpenAI under your plan.
 Check your customer contracts, NDAs and export-control obligations first. The scripts themselves run
-locally and make no network connections. Privacy: PRIVACY.md.
+locally and make no network connections, but the AI model runs on OpenAI's servers, so Rungstone is not
+suitable where policy says PLC logic may not leave the site. How OpenAI handles your data depends on your plan
+and its terms; check them yourself. Privacy: PRIVACY.md.
 
 Full documentation: https://github.com/arunvenkatadri/rungstone
 """ % version
