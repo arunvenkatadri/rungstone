@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-17
 
-Rungstone is an open-source plugin for AI coding assistants (Claude and Codex). It is published by
+Rungstone is an open-source plugin for AI coding assistants (Claude, Codex and Grok). It is published by
 Arun Venkatadri. This page explains what happens to your data when you use it.
 
 ## What Rungstone itself collects
@@ -26,7 +26,9 @@ reads becomes part of your conversation and is processed by the assistant's prov
 of your plan:
 
 - in Claude (Claude Code, claude.ai): Anthropic
+- in Claude through Amazon Bedrock or Google Cloud Vertex AI: Amazon (AWS) or Google Cloud
 - in Codex or ChatGPT: OpenAI
+- in Grok: xAI
 
 The AI model runs on the provider's servers, not on your computer, so Rungstone is not suitable where
 policy says PLC logic or plant data may not leave the site. Rungstone does not control or receive that

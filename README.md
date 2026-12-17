@@ -3,13 +3,13 @@
 # Rungstone
 
 **Rungstone** is a Claude plugin for industrial controls engineers. It reads PLC, HMI and SCADA
-exports and helps you **understand, translate, verify, and map dependencies** in control logic
+exports and helps you **understand, translate, simulate, and map dependencies** in control logic
 across vendors, carry that work through to **HMI/SCADA** screens, tags and alarms, and
 **troubleshoot stops** from exported historian data.
 
 It is read-only and never connects to a PLC or plant network: it reads exported project files, and its
-own scripts run on your machine and make no network calls. The AI model is not local, though: what Claude
-reads is sent to your model provider (see [Where your data goes](#where-your-data-goes)). Rungstone
+own scripts run on your machine and make no network calls. The AI model does not run on your machine,
+though: what Claude reads is sent to whichever provider or cloud runs the model (see [Where your data goes](#where-your-data-goes)). Rungstone
 produces files for the vendor IDE; the engineer reviews them, approves every flagged change, and loads them.
 
 > **Not for use on a production system without review and testing by a qualified engineer.** Provided as is, without warranty. See [Intended use and responsibility](#intended-use-and-responsibility).
@@ -75,17 +75,20 @@ These rules hold in every skill, command and script:
 
 ## Where your data goes
 
-Rungstone is read-only and never connects to a PLC or plant network. It does not keep your project on your
-machine, though: the AI model runs on your provider's servers, not on your computer.
+Rungstone is read-only and never connects to a PLC or plant network. Parts of your project do leave your machine,
+though: the AI model runs on your provider's servers, not on your computer.
 
-**Stays on your machine**
+**On your machine**
 
-- Your exported project files, and the files Rungstone writes (`.rungstone/`, `out/`, `export/`).
+- Your exported project files, and the files Rungstone writes (`.rungstone/`, `out/`, `export/`), apart from
+  the parts the assistant reads, which go to the model provider (below).
 - Rungstone's own scripts, which run locally on the files you give them and make no network calls. The
   workbench (beta) listens on 127.0.0.1 only. The full edition's optional historian connector is the one
   part that queries another system, and only the historian you configure, after you turn it on.
 
-**Sent to your model provider** (Anthropic when you use Claude, OpenAI when you use Codex)
+**Sent to whichever provider or cloud runs the model**: Anthropic when you use Claude directly, Amazon
+(AWS) or Google Cloud when you use Claude through Amazon Bedrock or Google Cloud Vertex AI, OpenAI when you
+use Codex.
 
 - Everything you type, and any file content, script output or report the assistant reads, as part of the
   conversation. That can include PLC logic, tag names, comments, I/O lists and historian data. The scripts
@@ -99,7 +102,8 @@ no promise about how any provider handles, keeps or uses your data. Check your p
 
 - Use an enterprise or business plan whose terms your company has reviewed and approved.
 - Use Claude Code through Amazon Bedrock or Google Cloud Vertex AI, where your company already has an
-  agreement. Rungstone has not been tested in that setup.
+  agreement. Your data then goes to that cloud provider instead of Anthropic, under your agreement with it.
+  Rungstone has not been tested in that setup.
 - Share only what you are cleared to share. Check customer contracts, NDAs, site rules and export-control
   obligations (for example defense, nuclear or other controlled work) first, and leave out files you may not
   share.
@@ -276,7 +280,10 @@ a fingerprint), so the safety team can review them in the vendor tool.
   provide. They write results to `.rungstone/`, `out/` and `export/` in your project folder and print compact
   JSON, so Claude reads summaries rather than whole projects where it can.
 - **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
-  anything. The only exception is the full edition's historian connector (below), and only after you enable it: it then
+  anything. The git reads in `/rungstone:diff` and `/rungstone:git-diff` use git's `--no-lazy-fetch`
+  option, so in a partial clone git cannot fetch missing objects from its remote. That option needs git 2.44
+  or later; with older git, reading a partial clone can make git itself fetch missing objects from the
+  remote, as any git command would. The only exception is the full edition's historian connector (below), and only after you enable it: it then
   makes read-only queries to the historian you configured, and to nothing else.
 - **The workbench** (`shared/workbench/server.py`) binds to `127.0.0.1` only (any other address is refused),
   uses a per-session CSRF token, and serves only the local state files.

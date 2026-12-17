@@ -4,7 +4,7 @@ export.py - package approved Rungstone deliverables for the vendor IDE.
 Copies the given files into export/<timestamp>/ next to .rungstone/, never
 modifies the originals, and writes MANIFEST.md (files + sha256, the checks
 below, review decisions with who made them and how, verification, safety
-exclusions).  Nothing is sent anywhere and nothing is downloaded to a
+exclusions).  This script makes no network calls and downloads nothing to a
 controller: the engineer imports the files into Studio 5000 / TIA Portal /
 CODESYS / TwinCAT / the HMI tool.
 

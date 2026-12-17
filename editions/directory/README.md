@@ -33,18 +33,19 @@ through to HMI and SCADA screens, tags and alarms, and find out from exported da
 Rungstone is read-only and never connects to a PLC or plant network. It works on the exported project files
 you give it. It is made only of instructions and reference documents, with no scripts, so it makes no
 network calls of its own. The AI model that follows these instructions does not run on your computer,
-though: it runs on the servers of the company that provides your AI assistant.
+though: it runs on the servers of the company that provides your AI assistant, or of the cloud it runs
+through (for example Amazon Bedrock or Google Cloud Vertex AI).
 
-- **Stays on your computer:** your project files, and the files written where you ask, apart from the parts
-  the assistant reads.
-- **Sent to your model provider:** everything you type, and any file content the assistant reads, as part
+- **On your computer:** your project files and the results saved where you ask, apart from what the
+  assistant reads or writes, which passes through the conversation.
+- **Sent to whichever provider or cloud runs the model:** everything you type, and any file content the assistant reads, as part
   of the conversation. That can include PLC logic, tag names, comments, I/O lists and historian data.
 - **What happens to it there** depends on your plan and the provider's terms, not on Rungstone. Rungstone
   makes no promise about how any provider handles, keeps or uses your data. Check your plan's terms
   yourself.
 - **Options:** use an enterprise or business plan whose terms your company has reviewed and approved; use
   your assistant through Amazon Bedrock or Google Cloud Vertex AI where your company already has an
-  agreement (not tested with Rungstone); and share only what you are cleared to share under customer
+  agreement (your data then goes to that cloud provider; not tested with Rungstone); and share only what you are cleared to share under customer
   contracts, NDAs, site rules and export-control obligations.
 - **Not suitable** where site, customer or company policy says PLC logic or plant data may not leave the
   site.

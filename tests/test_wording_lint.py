@@ -69,18 +69,33 @@ def wording_hits(name, text):
 # to a PLC or plant network, reads exported project files, its own scripts run locally and make no network calls.
 LOCAL_CLAIM = re.compile(
     r"\boff[- ]?line\b"
-    r"|\blocal[- ]only\b|\b(?:fully|entirely|completely|100%)\s+local\b"
+    r"|\blocal[- ]?(?:only|first)\b|\b(?:fully|entirely|completely|100%)\s+local\b"
     r"|\b(?:nothing|never|no\s+data|data\s+never)\s+(?:ever\s+)?leaves\b"
-    r"|\bair[- ]?gap(?:ped)?\b"
-    r"|\bon[- ]prem(?:ise|ises)?\b", re.I)
+    r"|\b(?:does\s*not|doesn'?t|do\s+not|don'?t|never|won'?t|will\s+not|cannot|can'?t)\s+(?:ever\s+)?leave\b"
+    r"|\b(?:stays?|remains?|kept|keeps?\s+\w+)\s+(?:local|on\s+(?:your|the)\s+(?:machine|computer|device|site|premises))\b"
+    r"|\b(?:no|without(?:\s+an?)?)\s+internet\b|\binternet-?free\b"
+    r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?sent\b|\bnever\s+sent\b|\bsends\s+nothing\s+to\s+the\s+cloud\b"
+    r"|\bdisconnected\b|\bair-?gap(?:ped)?\b|\bon-?prem(?:ise|ises)?\b|\bprivate\s+by\s+design\b", re.I)
+# Unicode hyphens, dashes and spaces would otherwise slip past the patterns ("off\u2011line").
+_NORMALISE = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\ufe63\uff0d"}
+_NORMALISE.update({ord(c): " " for c in "\u00a0\u2007\u202f\u2009\u200a"})
+_NORMALISE[ord("\u2019")] = "'"
+
+
+def _normalise(line):
+    return line.translate(_NORMALISE)
+
+
 # Text a user reads that lives outside the lint's checked folders: the Codex and Grok READMEs and the
 # directory listing's description are written by these build scripts.
-BUILD_SOURCES = ("tools/build_codex.py", "tools/build_grok.py", "tools/build_directory.py")
+BUILD_SOURCES = ("tools/build_codex.py", "tools/build_grok.py", "tools/build_directory.py", "tools/build_skills.py")
+# Packages the build scripts write; their text is scanned as built, after test_built_packages runs the builds.
+PACKAGE_TOOLS = ("build_codex.py", "build_grok.py", "build_skills.py")
 
 
 def local_claim_hits(name, text):
     return ["%s:%d [%s] %s" % (name, n, m.group(0), line.strip()[:120])
-            for n, line in enumerate(text.splitlines(), 1) for m in LOCAL_CLAIM.finditer(line)]
+            for n, line in enumerate(text.splitlines(), 1) for m in LOCAL_CLAIM.finditer(_normalise(line))]
 
 
 def run(script, *args, cwd=None):
@@ -117,14 +132,42 @@ class WordingLintTests(unittest.TestCase):
         self.assertEqual(found, [], "\n" + "\n".join(found))
 
     def test_local_claim_rule_bites(self):
-        for bad in ("Offline, read-only toolkit", "troubleshoot stops offline", "works off-line", "local-only",
-                    "Local only", "fully local", "100% local", "Nothing leaves your machine", "your data never leaves",
-                    "no data leaves the site", "air-gapped", "airgap", "runs on-prem", "on-premises"):
-            self.assertTrue(LOCAL_CLAIM.search(bad), bad)
+        for bad in ("Offline, read-only toolkit", "troubleshoot stops offline", "works off-line", "off line",
+                    "off\u2011line", "off\u2010line", "off\u00a0line", "local-only", "Local only", "local\u2011only",
+                    "local-first", "fully local", "100% local", "Nothing leaves your machine", "your data never leaves",
+                    "no data leaves the site", "does not leave your machine", "doesn't leave", "doesn\u2019t leave",
+                    "won't leave the plant", "data stays local", "stays on your computer", "Stays on your machine",
+                    "remains local", "kept on the premises", "no internet needed", "works without internet",
+                    "without an internet connection", "nothing is sent", "never sent", "disconnected mode",
+                    "air-gapped", "air\u2011gapped", "airgap", "runs on-prem", "on-premises", "private by design"):
+            self.assertTrue(LOCAL_CLAIM.search(_normalise(bad)), bad)
         for ok in ("read-only", "never connects to a PLC or plant network", "its own scripts run locally",
                    "make no network calls", "may not leave the site", "exported data only", "online",
-                   "a local page (127.0.0.1 only)", "localhost"):
-            self.assertFalse(LOCAL_CLAIM.search(ok), ok)
+                   "a local page (127.0.0.1 only)", "localhost", "leave out files", "On your machine",
+                   "parts of your project do leave your machine", "the hooks send nothing anywhere",
+                   "a deadline", "pipeline", "streamline"):
+            self.assertFalse(LOCAL_CLAIM.search(_normalise(ok)), ok)
+
+    def test_built_packages(self):
+        """The Codex, Grok and .skill packages as built carry no such claim either."""
+        import zipfile
+        found = []
+        for tool in PACKAGE_TOOLS:
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", tool)], capture_output=True, text=True,
+                               timeout=300)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        dist = os.path.join(ROOT, "dist")
+        for base, _, names in os.walk(dist):
+            if os.path.relpath(base, dist).split(os.sep)[0] == "directory":
+                continue  # covered by test_no_local_claims, built in memory
+            for name in names:
+                if not name.endswith((".zip", ".skill")):
+                    continue
+                with zipfile.ZipFile(os.path.join(base, name)) as z:
+                    for member in z.namelist():
+                        if member.endswith(LINT.TEXT_EXT) or os.path.basename(member) in ("LICENSE", "README"):
+                            found += local_claim_hits("%s:%s" % (name, member), z.read(member).decode("utf-8", "replace"))
+        self.assertEqual(found, [], "\n" + "\n".join(found))
 
     def test_no_local_claims(self):
         """No "offline" / "local only" / "nothing leaves" claim in any text a user reads, as written or as built."""
