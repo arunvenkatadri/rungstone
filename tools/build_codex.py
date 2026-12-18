@@ -138,6 +138,12 @@ Full documentation: https://github.com/arunvenkatadri/rungstone
 """ % version
 
 
+def codex_description(desc):
+    """The Claude description without sentences about the historian connector, which only branch full's Claude
+    plugin has; the Codex package never includes it."""
+    return " ".join(x for x in re.split(r"(?<=\.)\s+", desc) if "historian connector" not in x)
+
+
 def main():
     if subprocess.call([sys.executable, os.path.join(ROOT, "tools", "sync_shared.py"), "--check"]) != 0:
         sys.exit("shared/ copies are out of sync; run tools/sync_shared.py first")
@@ -156,7 +162,7 @@ def main():
     manifest = {
         "name": "rungstone",
         "version": version,
-        "description": claude["description"],
+        "description": codex_description(claude["description"]),
         "author": {"name": claude["author"]["name"]},
         "homepage": claude.get("homepage"),
         "repository": claude.get("repository"),
