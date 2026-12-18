@@ -225,6 +225,26 @@ checks, any notes (signals not observable, values still changing at a
 checkpoint), how to add and run the tests, and the "traced by reading, not simulated or hardware-tested" label for
 the expected values.
 
+## 9. Migrate (CODESYS to open IEC 61131-3)
+
+Use the report the migration writes (`PORTABILITY.md`) as the base, then put your reading on top:
+
+```
+# Migration draft: <project> -> plain IEC 61131-3 (OpenPLC, Beremiz, 4diac)
+<Safety notice>
+> Draft for engineer review. No claim that it behaves like the original.   (keep this line)
+Output folder: <folder> (new; the source was read only)
+
+## Summary            | Constructs translated | Need a decision | Manual work | TODO markers |  + per-POU result
+## Questions for the engineer   (high risk first; each with its Mn id, where, and what the answer changes)
+## What was done      (the construct table from the report, grouped: OOP, language, types, libraries, config)
+## Test harness       | Block | Scenarios | Simulator comparison | Tests |   label: simulated, not hardware-tested
+## Per target         (OpenPLC Runtime, OpenPLC Editor / Beremiz, Eclipse 4diac: what to open, what is left)
+## What this does not see
+```
+Say plainly when a comparison was "not run" and why, that a match on starter scenarios only
+covers those input sequences, and that every `TODO(Mn)` must be resolved before the file compiles.
+
 ## Export
 
 Before handing deliverables over, list them with the approved/rejected review items, open

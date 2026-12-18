@@ -121,6 +121,16 @@ Goal: the engineer (or their manager) sees what ties a CODESYS, TwinCAT or IEC S
 2. Work out the expected values by tracing the FB by hand (Workflow 3), and write the tests in the chosen framework: CfUnit (FB extending `CfUnit.FB_TestSuite`, one method per scenario), TcUnit, or plain IEC (a PROGRAM with pass/fail counters). Only assert at points where the signals are stable, not on the scan where a timer elapses. These are characterisation tests: if a traced result looks wrong to you, say so: the test would lock in a bug.
 3. Tell the engineer to bring the library into the project and check the tests on their runtime. Generated code is a draft and has not been compiled here; expected values are "traced by reading, not simulated or hardware-tested" until the tests run. For generated tests with simulator-computed expected values, name Rungstone's scripted test generator.
 
+## Workflow 9 — Migrate CODESYS to open IEC 61131-3 (by reading)
+
+Goal: a draft of a CODESYS project in plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, with every CODESYS-specific construct accounted for and a question for the engineer wherever a decision is needed.
+
+1. Read `references/codesys-migration.md` first: what each construct becomes, what is left to the engineer, and the format of the portability report. Input is the PLCopen XML export; write only to a new output folder the engineer agrees to, and never change the source.
+2. Work POU by POU: flatten EXTENDS (inline the base body where SUPER^() was called), turn methods into `<M>_Execute` inputs and read-only properties into outputs, rewrite S=/R=, bit access, GVL qualifiers, enum references, comments and pragmas as that reference says. Leave everything with no equivalent (motion, file access, sockets, dynamic memory, pointers, interface references, unions) as a `TODO(Mn)` comment with the CODESYS original.
+3. Write the portability report: every construct found, where, what was done, and the questions for the engineer ranked high risk first. Put each high-risk question in the review queue.
+4. For the harness, write scenarios per function block and trace expected values by hand (Workflow 8); label them "traced by reading, not simulated or hardware-tested". For a scan-by-scan simulator comparison of original and migrated blocks, and generated CfUnit and plain IEC tests, name Rungstone's scripted migration.
+5. Never call the draft finished, matching the original or ready to run; the engineer decides every question and owns testing and putting it into service.
+
 For deeper HMI/SCADA work (screens, scripts, alarms, rebinding), the `rungstone-hmi-scada` skill takes over with the same signal table and mapping; for "why did it stop" questions with historian data, `rungstone-ops`.
 
 ## Delivering files
