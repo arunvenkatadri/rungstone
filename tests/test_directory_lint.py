@@ -74,11 +74,23 @@ RULES = [
 # (data, not prose): the quoted mnemonic and the simulator's handler method name.
 ALLOWED_IN_PY = ('"SCP"', "i_SCP")
 
+# Exact lines allowed in one file, each with the reason. A hit is never reworded to slip past a rule; when the
+# code really does what the rule describes and that is correct, it is listed here instead.
+ALLOWED_LINES = {
+    ("skills/rungstone-plc/scripts/git_safe.py", 'sysroot = os.environ.get("SYSTEMROOT")'):
+        "Windows' system folder, which git.exe needs to start; not a credential; the only variable passed through "
+        "to git; git_safe.py is not in the directory edition",
+    ("skills/rungstone-plc/scripts/git_safe.py", 'TRANSPORTS = ("file", "git", "http", "https", "ssh", "ext", "fd")'):
+        "git transport names, as data: each gets protocol.<name>.allow=never so git refuses it; nothing is run",
+}
+
 # python3 command lines in the top-level docs read like install scripts
 DOC_CMDLINE = re.compile(r"\bpython3?\s+\S+\.py")
 
 
 def strip_allowed(path, line):
+    if (path.replace(os.sep, "/"), line.strip()) in ALLOWED_LINES:
+        return ""
     if path.endswith(".py"):
         for a in ALLOWED_IN_PY:
             line = line.replace(a, "")
@@ -118,6 +130,13 @@ def ext(path):
 
 
 class DirectoryLintTests(unittest.TestCase):
+    def test_allowed_lines_exist(self):
+        """Each allow-listed line is still in its file and has a reason (a stale entry would mislead)."""
+        for (path, line), reason in ALLOWED_LINES.items():
+            self.assertTrue(reason)
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                self.assertIn(line, [x.strip() for x in f], path)
+
     def test_no_scanner_patterns(self):
         found = hits()
         self.assertEqual(found, [], "\n" + "\n".join(found))

@@ -38,6 +38,7 @@ import json
 import os
 import re
 import hashlib
+import socketserver
 import hmac
 import sys
 import threading
@@ -563,6 +564,12 @@ class Workbench(HTTPServer):
         self.lock = threading.Lock()
         self.verbose = verbose
         self.app = app if app in APPS else DEFAULT_APP
+
+    def server_bind(self):
+        """Bind without HTTPServer's reverse name lookup of the address (socket.getfqdn): the workbench names
+        itself 127.0.0.1 and asks no resolver anything."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
     @property
     def url(self):

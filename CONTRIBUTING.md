@@ -15,6 +15,14 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
   `.py` or `.html` file ships, and non-image files stay under 450 KiB. On every push to `main`,
   `.github/workflows/directory.yml` runs the unit tests, builds it and pushes the `directory` branch, which the
   directory tracks. `tests/test_directory_lint.py` holds that tree to the directory's file rules.
+- **Command line (no-AI mode).** `rungstone/` is the `python3 -m rungstone` entry point described in
+  `docs/no-ai-mode.md`. Each subcommand calls a script's own `main()` and adds no analysis; put new logic in the
+  script. Every command runs under `rungstone/netguard.py`, and every git call goes through
+  `skills/rungstone-plc/scripts/git_safe.py` (never call git another way). `tests/test_cli.py` runs every
+  subcommand on the fixtures; its independent audit-hook test checks that no command's own code makes a socket
+  call, and `tests/test_git_safe.py` checks that git children run no repository-configured command and use no
+  transport. Audit hooks do not see child processes, which is why git is covered separately. It is not part of the directory, `.skill`, Codex or
+  Grok packages.
 - **Manifests** are checked with the Claude Code plugin validator in strict mode.
 - **OpenPLC compile check (optional, needs Docker).** `tools/matiec/Dockerfile` builds OpenPLC's own copy of the
   MatIEC compiler into an image named `rungstone-matiec`. `tools/compile_openplc.py` then compiles OpenPLC
