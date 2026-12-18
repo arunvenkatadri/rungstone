@@ -70,6 +70,8 @@ def wording_hits(name, text):
 # to a PLC or plant network, reads exported project files, its own scripts run locally and make no network calls.
 # Each pattern needs the data/privacy sense, so ordinary PLC wording passes: "cannot leave step 3", "stays local
 # to the block", "sensor disconnected", "nothing is sent to the drive", "no internet access on the PLC".
+# In PLC usage "upload" moves a program between the programming software and the controller.
+_NOT_TO_DEVICE = r"(?!\s+(?:to|from)\s+(?:the|a|any)\s+(?:plc|controller|device|cpu|drive|hmi|panel|runtime))"
 _PLACE = r"(?:your|the|this)\s+(?:machine|computer|laptop|pc|device|workstation|site|plant|network|premises|building|company)"
 LOCAL_CLAIM = re.compile(
     r"\boff[- ]?line\b"
@@ -77,7 +79,7 @@ LOCAL_CLAIM = re.compile(
     r"|\b(?:nothing|no\s+data)\s+(?:ever\s+)?leaves\b|\bdata\s+(?:never|does\s*not|doesn'?t)\s+(?:ever\s+)?leaves?\b"
     r"|\b(?:does\s*not|doesn'?t|do\s+not|don'?t|never|won'?t|will\s+not|cannot|can'?t)\s+(?:ever\s+)?leaves?\s+"
     + _PLACE +
-    r"|\b(?:stays?|remains?|kept|keeps?\s+\w+)\s+(?:on\s+" + _PLACE + r"|on-?site|in\s+" + _PLACE + r"|in\s+your\s+\w+)\b"
+    r"|\b(?:stays?|remains?|kept|keeps?\s+\w+)\s+(?:on\s+" + _PLACE + r"|on-?site|in\s+" + _PLACE + r")\b"
     r"|\b(?:data|files?|projects?|everything|it\s+all)\s+(?:stays?|remains?|is\s+kept|are\s+kept)\s+local\b"
     r"|\b(?:runs?|works?|happens?)\s+(?:entirely|only|fully|completely)\s+on\s+your\b"
     r"|\bno\s+internet\s+(?:needed|required)\b|\b(?:works?|runs?|use\s+it)\s+without(?:\s+an?)?\s+internet\b"
@@ -85,16 +87,18 @@ LOCAL_CLAIM = re.compile(
     r"|\b(?:works?|runs?)\s+(?:with\s+no|without(?:\s+an?)?)\s+network\b"
     r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?sent\s+(?:anywhere|to\s+(?:the\s+cloud|any\s+server|anyone|a\s+server))"
     r"|\bnever\s+sent\s+(?:anywhere|to\s+(?:the\s+cloud|any\s+server|anyone))"
-    r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?uploaded\b|\bnever\s+(?:transmitted|uploaded)\b"
-    r"|\b(?:nothing|never)\s+goes\s+(?:anywhere|to\s+the\s+cloud)\b|\bnever\s+go\s+anywhere\b|\bno\s+cloud\b"
+    r"|\b(?:nothing\s+(?:is\s+)?(?:ever\s+)?uploaded|never\s+(?:transmitted|uploaded))\b" + _NOT_TO_DEVICE +
+    r"|\b(?:runs?|works?)\s+(?:100\s*%\s*|entirely\s+|only\s+)?on-?device\b"
+    r"|\b(?:nothing|never)\s+goes\s+(?:anywhere|to\s+the\s+cloud)\b|\bnever\s+go\s+anywhere\b"
+    r"|\bno\s+cloud\s+(?:involved|needed|required|services?|connection|account)\b"
     r"|\bdisconnected\s+(?:mode|operation|use)\b|\bair-?gap(?:ped)?\b|\bon-?prem(?:ise|ises)?\b"
     r"|\bprivate\s+by\s+design\b", re.I)
 # Unicode hyphens, dashes and spaces, zero-width characters and HTML entities would otherwise slip past the
-# patterns ("off‑line", "of​fline", "off&#8209;line").
-_NORMALISE = {ord(c): "-" for c in "‐‑‒–—―−­﹣－"}
-_NORMALISE.update({ord(c): " " for c in "     "})
-_NORMALISE.update({ord(c): None for c in "​‌‍⁠﻿"})
-_NORMALISE[ord("’")] = "'"
+# patterns ("off\u2011line", "of\u200bfline", "off&#8209;line").
+_NORMALISE = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\ufe63\uff0d"}
+_NORMALISE.update({ord(c): " " for c in "\u00a0\u2007\u202f\u2009\u200a"})
+_NORMALISE.update({ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"})
+_NORMALISE[ord("\u2019")] = "'"
 
 
 def _normalise(line):
@@ -168,7 +172,8 @@ class WordingLintTests(unittest.TestCase):
                     "no internet needed", "works without internet", "without an internet connection",
                     "works with no network connection", "nothing is sent anywhere", "nothing is sent to the cloud",
                     "never sent anywhere", "Nothing is uploaded", "never transmitted", "never uploaded",
-                    "your files never go anywhere", "nothing goes to the cloud", "no cloud involved",
+                    "your files never go anywhere", "nothing goes to the cloud", "no cloud involved", "runs 100% on-device",
+                    "works on-device",
                     "disconnected mode", "air-gapped", "air\u2011gapped", "airgap", "runs on-prem", "on-premises",
                     "private by design"):
             self.assertTrue(LOCAL_CLAIM.search(_normalise(bad)), bad)
@@ -182,7 +187,10 @@ class WordingLintTests(unittest.TestCase):
                    "A VAR_TEMP variable stays local to the block", "the value remains local to the FB",
                    "alarm when the sensor is disconnected", "Wire break: input disconnected",
                    "If the permissive is false, nothing is sent to the drive", "No internet access is needed on the PLC",
-                   "the drive does not leave fault state", "the tag stays on the HMI screen"):
+                   "the drive does not leave fault state", "the tag stays on the HMI screen",
+                   "keep it in your project folder", "the value remains in your tag table",
+                   "Nothing is uploaded to the PLC", "never uploaded to the controller",
+                   "No cloud historian tags were exported"):
             self.assertFalse(LOCAL_CLAIM.search(_normalise(ok)), ok)
 
     def test_built_packages(self):
@@ -217,21 +225,38 @@ class WordingLintTests(unittest.TestCase):
                 found += local_claim_hits("directory:" + path, data.decode("utf-8"))
         self.assertEqual(found, [], "\n" + "\n".join(found))
 
+    # "never connects to", "does not connect to", "never connects to or writes to"...: not true on branch full.
+    NO_CONNECT = re.compile(r"(?i)\b(?:never|does\s*not|doesn'?t|do\s+not|don'?t|will\s+not|won'?t|cannot|can'?t)"
+                            r"\s+(?:ever\s+)?connects?\s+(?:to|or)\b")
+
     @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, "mcp", "historian")), "full edition only (branch full)")
     def test_full_edition_names_the_historian_connection(self):
-        """On branch full the historian connector can open a connection to a historian or SCADA server inside the
-        site (and an OPC UA server can be a PLC's own), so main's "never connects to a PLC or plant network" is not
-        true there. The full edition keeps its
-        own wording in plugin.json and the README; this fails if a merge from main brings main's back."""
+        """On branch full the historian connector can open a connection to a historian, SCADA or OPC UA server
+        inside the site (and an OPC UA server can be a PLC's own), so main's "never connects to ..." claims are not
+        true there. The full edition keeps its own wording in plugin.json, the README, the historian README and
+        the hooks; this fails if a merge from main brings a "never / does not connect" claim back. Skill rules
+        ("Never connect to ...") are instructions to the assistant, not claims, and are not checked."""
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             desc = json.load(f)["description"]
-        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-            readme = f.read()
-        for name, text in (("plugin.json description", desc), ("README.md", readme)):
-            self.assertNotRegex(text, r"(?i)never\s+connects\s+to\s+a\s+PLC\s+or\s+plant\s+network", name)
-            self.assertIn("historian connector", text, name)
+        texts = {"plugin.json description": desc}
+        for path in ("README.md", "mcp/historian/README.md") + tuple(
+                p for p in full_edition_files() if p.startswith("hooks/")):
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                texts[path] = f.read()
+        found = ["%s:%d %s" % (name, n, line.strip()[:120]) for name, text in texts.items()
+                 for n, line in enumerate(text.splitlines(), 1) if self.NO_CONNECT.search(_normalise(line))]
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+        self.assertIn("historian connector", desc)
         self.assertIn("never writes to a PLC", desc)
-        self.assertIn("**Leaves your machine if you turn on the historian connector**", readme)
+        self.assertIn("**Leaves your machine if you turn on the historian connector**", texts["README.md"])
+
+    def test_no_connect_rule_bites(self):
+        for bad in ("Rungstone never connects to or writes to a running controller", "It does not connect to PLCs",
+                    "never connects to a PLC or plant network", "doesn\u2019t connect to servers", "won't connect to"):
+            self.assertTrue(self.NO_CONNECT.search(_normalise(bad)), bad)
+        for ok in ("never writes to a PLC", "connects to none except through the optional historian connector",
+                   "connects to nothing until you enable it", "connects to the server you name"):
+            self.assertFalse(self.NO_CONNECT.search(_normalise(ok)), ok)
 
     def test_data_section_present(self):
         """Both READMEs tell the reader where their data goes."""
