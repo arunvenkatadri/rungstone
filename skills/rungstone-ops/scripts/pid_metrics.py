@@ -98,13 +98,24 @@ def load(paths, roles, start=None, end=None):
         if tag:
             want.setdefault(tag.lower(), []).append(role)
     raw = {r: [] for r in roles if roles[r]}
-    counts = {r: {"samples": 0, "missing": 0} for r in raw}
+    counts = {r: {"samples": 0, "missing": 0, "backward": 0, "duplicate": 0, "ambiguous": []} for r in raw}
     files = []
     for path in paths:
         info = oc.sniff(path)
         files.append({"file": os.path.basename(path), "layout": info["layout"]})
+        last, ups, downs, top, jumps = {}, {}, {}, {}, {}
         for t, name, kind, v, q in oc.iter_samples(path, info, list(want), start, end, tp):
             for role in want.get(name.lower(), ()):
+                # time order in the file: a clock that steps back (a daylight-saving fall-back in naive local
+                # time, or merged exports) repeats timestamps and interleaves two stretches of process data
+                if role in last:
+                    if t > last[role]:
+                        ups[role] = ups.get(role, 0) + 1
+                    elif t < last[role]:
+                        downs[role] = downs.get(role, 0) + 1
+                        jumps.setdefault(role, []).append((t, top[role]))
+                last[role] = t
+                top[role] = max(top.get(role, t), t)
                 if kind == "none" or (q and BAD_QUALITY.match(q)):
                     counts[role]["missing"] += 1
                     continue
@@ -113,9 +124,42 @@ def load(paths, roles, start=None, end=None):
                     continue
                 raw[role].append((t, v))
                 counts[role]["samples"] += 1
+        for role, js in jumps.items():
+            if ups.get(role, 0) and downs.get(role, 0) and not (downs[role] > 0.9 * (ups[role] + downs[role])):
+                counts[role]["backward"] += len(js)
+                counts[role]["ambiguous"] += [[a, b] for a, b in js]
     for r in raw:
         raw[r].sort(key=lambda x: x[0])
+        s = raw[r]
+        dups = [s[i][0] for i in range(1, len(s)) if s[i][0] == s[i - 1][0]]
+        counts[r]["duplicate"] = len(dups)
+        if dups:
+            counts[r]["ambiguous"].append([min(dups), max(dups)])
     return raw, counts, tp, files
+
+
+def time_order_problems(counts):
+    """Text describing timestamps that step back or repeat, and the merged ambiguous time spans."""
+    texts, spans = [], []
+    back = [r.upper() for r in ("sp", "pv", "op", "mode") if counts.get(r, {}).get("backward")]
+    dup = [r.upper() for r in ("sp", "pv", "op", "mode") if counts.get(r, {}).get("duplicate")]
+    if back:
+        n = max(counts[r.lower()]["backward"] for r in back)
+        texts.append("the time steps back %d time(s) in the file for %s (for example a daylight-saving fall-back in "
+                     "local time without an offset)" % (n, ", ".join(back)))
+    if dup:
+        texts.append("repeated timestamps for %s (%s)" % (", ".join(dup), ", ".join(
+            "%s %d" % (r, counts[r.lower()]["duplicate"]) for r in dup)))
+    for c in counts.values():
+        spans += c.get("ambiguous", [])
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return texts, merged
 
 
 def mode_is_auto(v, auto_values=AUTO_WORDS):
@@ -146,7 +190,13 @@ def tag_quality(series, numeric=True):
         out["min"], out["max"] = min(vs), max(vs)
         diffs = [abs(b - a) for a, b in zip(vs, vs[1:])]
         nz = [d for d in diffs if d > 1e-12]
-        out["repeated_fraction"] = round(1.0 - len(nz) / float(len(diffs)), 4) if diffs else 0.0
+        # repeated values count only while the signal is clearly moving (more than 10 resolution steps across
+        # the 11 samples around; the smallest steps are the resolution): a steady or slowly settling noise-free
+        # signal holds still by itself and is not a sign of compression
+        res = pct(nz, 2) if nz else 0.0
+        moving = [i for i in range(5, len(diffs) - 5) if abs(vs[i + 6] - vs[i - 5]) > 10.0 * res > 0]
+        out["repeated_fraction"] = (round(sum(1 for i in moving if diffs[i] <= 1e-12) / float(len(moving)), 4)
+                                    if len(moving) > 20 else 0.0)
         if nz:
             q = pct(nz, 2)
             on = sum(1 for d in nz if abs(d / q - round(d / q)) < 0.05) / float(len(nz)) if q > 0 else 0.0
@@ -154,9 +204,13 @@ def tag_quality(series, numeric=True):
         sd = noise_sd(vs)
         out["noise_sd"] = sd
         if len(vs) > 10 and irregular < 0.2:
-            d2 = [abs(vs[i + 1] - 2 * vs[i] + vs[i - 1]) for i in range(1, len(vs) - 1)]
-            scale = (max(vs) - min(vs)) or 1.0
-            out["linear_fraction"] = round(sum(1 for d in d2 if d < 1e-9 * scale) / float(len(d2)), 4)
+            # on a straight line over 10 samples each side while clearly moving: the slope over the next 10
+            # samples equals the slope over the last 10 to within rounding. A smooth curve rounded to the export's
+            # resolution is locally straight sample to sample, but not over 20 samples; an interpolated
+            # compressed record is.
+            lin = [i for i in range(10, len(vs) - 10) if abs(vs[i + 10] - vs[i - 10]) > 100.0 * res > 0]
+            out["linear_fraction"] = (round(sum(1 for i in lin if abs((vs[i + 10] - vs[i]) - (vs[i] - vs[i - 10]))
+                                                <= 2.0 * res) / float(len(lin)), 4) if len(lin) > 20 else 0.0)
     return out
 
 
@@ -167,10 +221,10 @@ def compression_signs(q):
         signs.append("irregular sample times (%.0f%% of intervals differ from the median by more than 25%%)"
                      % (100 * q["irregular_fraction"]))
     if q.get("repeated_fraction", 0) > 0.3 and q.get("max", 0) != q.get("min", 0):
-        signs.append("repeated values (%.0f%% of consecutive samples identical while the signal moves)"
+        signs.append("repeated values (%.0f%% of samples identical to the previous one while the signal moves)"
                      % (100 * q["repeated_fraction"]))
     if q.get("linear_fraction", 0) > 0.3:
-        signs.append("straight-line segments (%.0f%% of samples exactly on a line through their neighbours)"
+        signs.append("straight-line segments (%.0f%% of moving samples exactly on a line through their neighbours)"
                      % (100 * q["linear_fraction"]))
     return signs
 
@@ -205,17 +259,22 @@ def _interp(series, grid):
 class Loop(object):
     """SP, PV, OP (and mode) on one uniform time grid."""
 
-    def __init__(self, raw, quality, auto_values=AUTO_WORDS, max_points=200000):
+    def __init__(self, raw, quality, auto_values=AUTO_WORDS, max_points=200000, ambiguous=()):
         pv = raw["pv"]
         q = quality["pv"]
         self.compressed = bool(compression_signs(q))
         regular = q.get("irregular_fraction", 1.0) < 0.2
+        self.decimated = 1
         if regular:
             grid = []
             for t, _ in pv:
                 if not grid or t > grid[-1]:
                     grid.append(t)
             self.h = q["median_interval_s"]
+            if len(grid) > max_points:  # very long records: every m-th sample (stated in the report)
+                self.decimated = m = -(-len(grid) // max_points)
+                grid = grid[::m]
+                self.h *= m
             self.resampled = False
         else:
             ts = [t for t, _ in pv]
@@ -240,9 +299,16 @@ class Loop(object):
             self.mode_values = []
         # invalid where a value is missing or a gap in PV or OP covers the sample
         self.valid = [all(x is not None for x in (a, b, c)) for a, b, c in zip(self.sp, self.pv, self.op)]
+        # On the regular grid (the PV's own timestamps) a gap leaves no grid points inside it, so the first sample
+        # after any interval longer than 1.5 median intervals is marked invalid too: runs of valid samples never
+        # span a gap and stay evenly spaced. Resampled grids invalidate the points inside long gaps.
         for role in ("pv", "op"):
             s = raw.get(role) or []
-            thr = quality[role].get("gap_threshold_s") if role in quality else None
+            if role not in quality:
+                continue
+            thr = quality[role].get("gap_threshold_s")
+            if regular and quality[role].get("median_interval_s"):
+                thr = min(thr or 1e300, 1.5 * max(quality[role]["median_interval_s"], self.h))
             if not thr:
                 continue
             k = 0
@@ -250,9 +316,15 @@ class Loop(object):
                 if tb - ta > thr:
                     while k < len(grid) and grid[k] <= ta:
                         k += 1
-                    while k < len(grid) and grid[k] < tb:
+                    while k < len(grid) and (grid[k] < tb or (regular and grid[k] <= tb)):
                         self.valid[k] = False
                         k += 1
+        # stretches whose timestamps repeat or step back: the order of the samples there is unknown
+        self.ambiguous = [list(x) for x in ambiguous]
+        for a, b in self.ambiguous:
+            for k, t in enumerate(grid):
+                if a - self.h <= t <= b + self.h:
+                    self.valid[k] = False
         self.related = {r[4:]: fill(v, grid) for r, v in raw.items() if r.startswith("rel:")}
 
     def segments(self, auto=True, min_len=2):

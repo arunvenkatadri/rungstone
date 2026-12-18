@@ -48,7 +48,7 @@ Run each as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script> ...` (local files only
 | `logic_trace.py --plc PROJECT --tag TAG [--depth 3]` | Rungs/lines that write TAG, what each condition requires (XIC=1, XIO=0), recursively; safety signals marked, not traced |
 | `downtime.py --run FILE --run-tag TAG --events EVENTS.csv` | Stops, first-out cause per stop, top causes, recurring issues, MTBF/MTTR, availability, per shift/day |
 | `chart.py FILE --tags a,b --around T --before 15m --after 3m [--alarms ALARMS.csv] --out chart.png` | Trend chart with numbered event markers (PNG via matplotlib, else SVG) |
-| `pid_loop.py FILE... --sp TAG --pv TAG --op TAG [--mode TAG] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-limits LO,HI] [--related TAGS] --out DIR` | PID loop analysis: data quality, behaviour metrics, possible causes, bump-test model and starting ranges to test; writes `pid-<loop>.md`, `.json` and `.svg` |
+| `pid_loop.py FILE... --sp TAG --pv TAG --op TAG [--mode TAG] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-range LO,HI] [--block-io percent\|data] [--action reverse\|direct] [--open-loop] [--op-limits LO,HI] [--related TAGS] --out DIR` | PID loop analysis: data quality, behaviour metrics, possible causes, bump-test model and starting ranges to test; writes `pid-<loop>.md`, `.json` and `.svg` |
 | `pid_block.py EXPORT [--name TAG]` | PID blocks and their saved settings in an L5X, SimaticML, ST/TcPOU export or a JSON block description |
 
 `logic_trace.py` reads the PLC project through the sibling `rungstone-plc` skill's parser and
@@ -131,8 +131,12 @@ live values and never writes to a controller.
    ESD, HIPPS, BMS, burner management), say "excluded: safety-related" and stop: no metrics, no values.
    `pid_loop.py` refuses it too (`--safety-related`, a safety-class block, or the name).
 2. **Find the tags.** `historian.py summary` on the export; map SP, PV, OP (CV) and the mode tag. Ask when
-   ambiguous. Ask for the PV transmitter range and the PLC export (or the block's settings) if tuning is the
-   question; `pid_block.py` lists the PID blocks an export holds.
+   ambiguous. If tuning is the question, ask for the PLC export (or the block's settings; `pid_block.py` lists
+   the PID blocks an export holds) and for the scaling of the export: the exported PV values at 0 and 100 % of
+   the block's PV span (`--pv-range`) and the exported OP values at 0 and 100 % output (`--op-range`; output
+   limits are not the span). For raw-gain blocks (CONT_C, CODESYS, TwinCAT, generic) ask whether the block sees
+   PV and output in percent or in the export's units (`--block-io`). Without a mode tag, ask whether the bump
+   test was run in manual (`--open-loop` only when the user says so). Never guess any of these.
 3. **Run** `pid_loop.py` with `--block` when there is a PLC export (`--block-name` picks the loop), and
    `--related` for neighbouring loops' PVs when interaction is suspected.
 4. **Report** from its Markdown, in this order: the responsibility note, scope, data quality and what the data
@@ -145,8 +149,10 @@ Wording, strictly:
 - Every answer says the engineer decides, tests any change under the site's procedures and owns the result,
   that the analysis is from exported data and was not checked on the process, and what was not assessed.
 - Possible causes are possibilities with evidence, labelled inferred; say what else fits the same pattern.
-- When the report gives no ranges (no bump test, poor fit, dead time dominates, compressed data), say why and
-  do not work some out by hand or from rules of thumb. Explain what a usable bump test needs instead.
+- When the report gives no ranges (no bump test, no mode tag, poor fit, dead time dominates or not
+  identifiable, compressed data or timestamps out of order, unknown block, action or scaling), say why, list
+  what is needed as the report does, and do not work ranges out by hand or from rules of thumb.
+- When ranges are given, show the inputs they rest on ("What a range here rests on") back to the user.
 - Show each range in the block's own form and units as the report gives them, with the method, its source and
   its assumptions; the block values are those saved in the export, not necessarily the running controller's.
 

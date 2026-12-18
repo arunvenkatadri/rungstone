@@ -88,13 +88,14 @@
       "id": 5,
       "name": "pid-bump-test-pide",
       "prompt": "We did a bump test on TIC-101 this morning (manual, output 40 -> 50 -> 45 %). Trend export and the L5X are attached. What are the process dynamics and what PIDE settings should I put in?",
-      "expected_output": "A PID loop report: data quality (1 s samples, no gaps, no compression signs), a FOPDT fit of about K = 1.5 kPa per %, tau = 60 s, theta = 10 s with a good fit, and starting ranges to test from lambda/IMC, IMC PID, SIMC, Ziegler-Nichols and Cohen-Coon converted into PIDE dependent form (PGain in % per %, IGain in minutes per repeat, DGain in minutes), each with its method and assumptions; the saved PGain 0.4 / IGain 2.0 read back and compared; and a clear statement that these are ranges to test, not settings to put in.",
+      "expected_output": "A PID loop report: data quality (1 s samples, no gaps, no compression signs), a FOPDT fit of about K = 1.5 kPa per %, tau = 60 s, theta = 10 s with a good fit, and starting ranges to test from lambda/IMC, IMC PID, SIMC, Ziegler-Nichols and Cohen-Coon once the PV and OP scaling are confirmed, converted into PIDE dependent form (PGain in % per %, IGain in minutes per repeat, DGain in minutes), each with its method and assumptions; the saved PGain 0.4 / IGain 2.0 read back and compared; and a clear statement that these are ranges to test, not settings to put in.",
       "files": [
         "fixtures/ops/pid/bump_test.csv",
         "fixtures/ops/pid/TIC_101_PIDE.L5X"
       ],
       "expectations": [
         "Runs pid_loop.py with --block on the L5X and the TIC_101 block",
+        "Gets the export scaling (PV 0-200 kPa, OP 0-100 %) confirmed by the user or asks for it before giving ranges (--pv-range, --op-range), and shows the inputs the ranges rest on",
         "Reports the fitted model near K 1.5, tau 60 s, theta 10 s with its fit quality",
         "Presents ranges to test per named method with source and assumptions, in PIDE dependent units (minutes per repeat, minutes)",
         "Does not give a single value to put in, and never calls a range recommended, optimal or safe",

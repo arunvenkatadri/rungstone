@@ -17,7 +17,7 @@
 <DataValueMember Name="PGain" DataType="REAL" Radix="Float" Value="0.4"/>
 <DataValueMember Name="IGain" DataType="REAL" Radix="Float" Value="2.0"/>
 <DataValueMember Name="DGain" DataType="REAL" Radix="Float" Value="0.0"/>
-<DataValueMember Name="DependIndepend" DataType="BOOL" Value="0"/>
+<DataValueMember Name="DependIndepend" DataType="BOOL" Value="1"/>
 <DataValueMember Name="ControlAction" DataType="BOOL" Value="0"/>
 <DataValueMember Name="DeltaT" DataType="REAL" Radix="Float" Value="1.0"/>
 </Structure>

@@ -8,6 +8,7 @@ within stated tolerances, the vendor unit conversions exactly, the safety exclus
 python3 -m unittest discover -s tests -p 'test_pid.py'
 """
 import json
+import math
 import os
 import re
 import subprocess
@@ -67,6 +68,10 @@ def near(test, got, want, rel=None, abs_=None, what=""):
     test.assertLessEqual(abs(got - want), tol, "%s: got %r, truth %r (tolerance %r)" % (what, got, want, tol))
 
 
+BUMP_ARGS = ("--block", os.path.join(FIX, "TIC_101_PIDE.L5X"), "--block-name", "TIC_101", "--pv-range", "0,200",
+             "--op-range", "0,100")
+
+
 class Cache(object):
     reports = {}
 
@@ -94,12 +99,13 @@ class ConversionTests(unittest.TestCase):
                 self.assertAlmostEqual(g, w, places=12)
 
     def test_pide_dependent_and_independent(self):
+        # Rockwell 1756-RM006: DependIndepend set = dependent form, cleared (default) = independent form
         kc, ti, td, d = self.isa({"type": "PIDE", "params": {"PGain": 2.0, "IGain": 0.5, "DGain": 0.1,
-                                                             "DependIndepend": 0, "ControlAction": 0}})
+                                                             "DependIndepend": 1, "ControlAction": 0}})
         self.close((kc, ti, td), (2.0, 30.0, 6.0))
         self.assertEqual((d["form"], d["basis"], d["action"]), ("isa", "percent_of_span", "reverse"))
         kc, ti, td, d = self.isa({"type": "PIDE", "params": {"PGain": 2.0, "IGain": 4.0, "DGain": 0.2,
-                                                             "DependIndepend": 1, "ControlAction": 1}})
+                                                             "DependIndepend": 0, "ControlAction": 1}})
         self.close((kc, ti, td), (2.0, 30.0, 6.0))
         self.assertEqual((d["form"], d["action"]), ("parallel", "direct"))
         vals = {n: v for n, v, _ in pf.block_values("rockwell_pide", "parallel", 2.0, 30.0, 6.0)}
@@ -108,10 +114,11 @@ class ConversionTests(unittest.TestCase):
         self.close((vals["PGain"], vals["IGain"], vals["DGain"]), (2.0, 0.5, 0.1))
 
     def test_rockwell_pid(self):
-        kc, ti, td, d = self.isa({"type": "rockwell_pid", "params": {"KP": 1.5, "KI": 0.25, "KD": 0.05, "PE": 1, "CA": 1}})
+        # Rockwell PID instruction: CA 0 = E = SP - PV (reverse), CA 1 = E = PV - SP (direct)
+        kc, ti, td, d = self.isa({"type": "rockwell_pid", "params": {"KP": 1.5, "KI": 0.25, "KD": 0.05, "PE": 1, "CA": 0}})
         self.close((kc, ti, td), (1.5, 15.0, 3.0))
         self.assertEqual(d["action"], "reverse")
-        kc, ti, td, d = self.isa({"type": "rockwell_pid", "params": {"KP": 1.5, "KI": 0.1, "KD": 0.6, "PE": 0, "CA": 0}})
+        kc, ti, td, d = self.isa({"type": "rockwell_pid", "params": {"KP": 1.5, "KI": 0.1, "KD": 0.6, "PE": 0, "CA": 1}})
         self.close((kc, ti, td), (1.5, 15.0, 0.4))
         self.assertEqual(d["action"], "direct")
         vals = {n: v for n, v, _ in pf.block_values("rockwell_pid", "parallel", 1.5, 15.0, 0.4)}
@@ -220,7 +227,7 @@ class BlockReaderTests(unittest.TestCase):
 
 class ModelTests(unittest.TestCase):
     def test_bump_test_fit_matches_truth(self):
-        rep, text, svg = Cache.get("bump_test", "--block", os.path.join(FIX, "TIC_101_PIDE.L5X"), "--block-name", "TIC_101")
+        rep, text, svg = Cache.get("bump_test", *BUMP_ARGS)
         t = TRUTH["loops"]["bump_test"]
         (m,) = rep["models"]
         self.assertEqual(m["quality"], "good")
@@ -233,7 +240,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([s["t"][-8:] for s in m["steps"]], ["08:02:00", "08:12:00"])
 
     def test_ranges_hold_the_methods_at_the_true_model(self):
-        rep, text, svg = Cache.get("bump_test", "--block", os.path.join(FIX, "TIC_101_PIDE.L5X"), "--block-name", "TIC_101")
+        rep, text, svg = Cache.get("bump_test", *BUMP_ARGS)
         t = TRUTH["loops"]["bump_test"]
         sr = rep["starting_ranges"]
         self.assertTrue(sr["given"])
@@ -427,7 +434,7 @@ class SafetyAndWordingTests(unittest.TestCase):
         self.assert_excluded(*run_loop("bump_test", "--block", os.path.join(FIX, "blocks_other.json"), "--block-name", "BMS_FUEL_PIC"))
 
     def test_every_output_carries_the_responsibility_and_no_banned_words(self):
-        outs = [Cache.get("bump_test", "--block", os.path.join(FIX, "TIC_101_PIDE.L5X"), "--block-name", "TIC_101"),
+        outs = [Cache.get("bump_test", *BUMP_ARGS),
                 Cache.get("well_tuned", "--pv-range", "0,200"), Cache.get("stiction", "--pv-range", "0,100", "--block",
                                                                          os.path.join(FIX, "FIC_104_flow.st")),
                 Cache.get("compressed", "--pv-range", "0,200"), Cache.get("bump_deadtime"),
@@ -499,6 +506,306 @@ class SafetyAndWordingTests(unittest.TestCase):
             self.assertAlmostEqual(a, b, delta=1e-6 * max(1.0, abs(b)), msg=where)
         else:
             self.assertEqual(a, b, where)
+
+def _gen():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_pid_fixtures",
+                                                  os.path.join(ROOT, "fixtures", "ops", "gen", "make_pid_fixtures.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GEN = _gen()
+
+
+def write_rows(path, rows, mode=True, times=None, op_scale=1.0):
+    """rows (t, sp, pv, op, mode) -> a wide CSV with tags X_SP, X_PV, X_OP (and X_MODE)."""
+    import datetime as dt
+    t0 = dt.datetime(2026, 5, 4, 9, 0, 0)
+    with open(path, "w") as f:
+        f.write("Timestamp,X_SP,X_PV,X_OP%s\n" % (",X_MODE" if mode else ""))
+        for i, (t, sp, pv, op, m) in enumerate(rows):
+            stamp = times[i] if times else (t0 + dt.timedelta(seconds=t)).strftime("%Y-%m-%dT%H:%M:%S")
+            f.write("%s,%.4f,%.4f,%.4f%s\n" % (stamp, sp, pv, op * op_scale, ("," + m) if mode else ""))
+
+
+def run_csv(path, *extra, mode=True):
+    d = tempfile.mkdtemp()
+    args = [path, "--sp", "X_SP", "--pv", "X_PV", "--op", "X_OP"] + (["--mode", "X_MODE"] if mode else [])
+    p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "pid_loop.py")] + args + list(extra) + ["--out", d],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise AssertionError(p.stdout + p.stderr)
+    summary = json.loads(p.stdout)
+    with open(summary["json"]) as f:
+        rep = json.load(f)
+    with open(summary["report"]) as f:
+        return rep, f.read()
+
+
+def bump_rows(K, tau, theta, n=1600, noise=0.0, seed=4, y0=50.0, op=((0, 40.0), (200, 50.0), (900, 45.0))):
+    p = {"K": K, "tau": tau, "theta": theta, "dt": 1.0, "y0": y0, "op_range": [0.0, 100.0]}
+    return GEN.simulate(p, n, lambda t: 60.0, mode=lambda t: "MAN", manual_op=GEN.step_fn(*op), noise=noise,
+                        seed=seed, op0=40.0)
+
+
+def block_file(d, blocks):
+    path = os.path.join(d, "blocks.json")
+    with open(path, "w") as f:
+        json.dump({"blocks": blocks}, f)
+    return path
+
+
+def given_methods(rep):
+    return {m["id"]: m for m in rep["starting_ranges"].get("methods", []) if "isa" in m}
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    """Cases from the independent review of PR #27: each one gave a wrong value or a range it should not have."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    # B1 / B2: vendor flags
+    def test_b1_pide_depend_independ_set_is_dependent(self):
+        d = pf.interpret({"type": "PIDE", "params": {"PGain": 1.0, "IGain": 1.5, "DGain": 0.0, "DependIndepend": 1,
+                                                     "ControlAction": 0}})
+        self.assertEqual((d["form"], d["units"]["integral"]), ("isa", "min_per_repeat"))
+        self.assertAlmostEqual(d["ti_s"], 90.0, places=12)   # 1.5 minutes per repeat
+        vals = {n: (v, u) for n, v, u in pf.block_values("rockwell_pide", d["form"], 1.0, 90.0, 0.0)}
+        self.assertAlmostEqual(vals["IGain"][0], 1.5, places=12)
+        self.assertEqual(vals["IGain"][1], "min per repeat")
+        d = pf.interpret({"type": "PIDE", "params": {"PGain": 1.0, "IGain": 1.5, "DependIndepend": 0, "ControlAction": 0}})
+        self.assertEqual(d["form"], "parallel")
+        self.assertAlmostEqual(d["ti_s"], 40.0, places=12)   # Ki 1.5 per minute, Kp 1
+
+    def test_b2_logix_pid_ca(self):
+        for ca, action in ((0, "reverse"), (1, "direct")):
+            d = pf.interpret({"type": "rockwell_pid", "params": {"KP": 1.0, "KI": 1.5, "PE": 1, "CA": ca}})
+            self.assertEqual(d["action"], action, "CA=%d" % ca)
+
+    # B3: output limits are not the output span
+    def test_b3_output_limits_do_not_scale_the_gain(self):
+        path = os.path.join(self.d, "b3.csv")
+        write_rows(path, bump_rows(2.0, 80.0, 15.0))
+        gains = []
+        for hi in (80.0, 100.0):
+            blk = block_file(self.d, [{"type": "PID_Compact", "name": "PC", "params": {
+                "Retain.CtrlParams.Gain": 1.0, "Retain.CtrlParams.Ti": 90, "Retain.CtrlParams.Td": 0,
+                "Config.OutputLowerLimit": 0, "Config.OutputUpperLimit": hi, "Config.InvertControl": False}}])
+            rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100", "--block-io", "data")
+            self.assertTrue(rep["starting_ranges"]["given"], rep["starting_ranges"].get("reason"))
+            lam = given_methods(rep)["lambda"]
+            gains.append({p["parameter"]: (p["low"], p["high"]) for p in lam["block"]}["Retain.CtrlParams.Gain"])
+            # Gain is % per PV unit: Kc in data units x 100 / output span 100
+            self.assertAlmostEqual(gains[-1][0], lam["isa"]["Kc"][0], places=9)
+        self.assertEqual(gains[0], gains[1])
+
+    # B4: near-zero dead time in the band must not inflate the 1/theta methods
+    def test_b4_noisy_fast_process_gives_no_inflated_ranges(self):
+        path = os.path.join(self.d, "b4.csv")
+        write_rows(path, bump_rows(-0.8, 30.0, 4.0, noise=0.2))
+        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span",
+                                   "params": {"Kc": 1.0, "Ti": 30, "action": "direct"}}])
+        rep, text = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        K, tau, th = 0.8, 30.0, 4.0
+        for mid, m in given_methods(rep).items():
+            ps = md.method_params(mid, tau, th, 1.0)
+            top = max(md.method_values(mid, K, tau, th, q)[0] for q in ps)
+            self.assertLessEqual(m["isa"]["Kc"][1], 1.5 * top, "%s: %r against %r at the true model" % (mid, m["isa"]["Kc"], top))
+            self.assertLessEqual(K * m["isa"]["Kc"][1], md.MAX_LOOP_GAIN)
+        if not rep["starting_ranges"]["given"]:
+            self.assertNotIn("| ISA standard | Kc", text)
+
+    def test_b4_trust_rejects_a_band_reaching_zero_dead_time(self):
+        fit = {"K": 1.0, "tau_s": 30.0, "theta_s": 4.0, "_band": [{"K": 1.0, "tau": 30.0, "theta": 4.0},
+                                                                  {"K": 1.0, "tau": 31.0, "theta": 0.2}]}
+        for mid in ("simc", "zn_pi", "zn_pid", "cc_pi", "cc_pid"):
+            self.assertIsNotNone(md.trust(fit, mid, 1.0), mid)
+
+    # B5: closed-loop data without a mode tag
+    def closed_loop_rows(self):
+        p = {"K": 2.0, "tau": 80.0, "theta": 15.0, "dt": 1.0, "y0": 50.0, "op_range": [0.0, 100.0]}
+        return GEN.simulate(p, 2400, GEN.step_fn((0, 60.0), (600, 66.0), (1500, 62.0)), kc=0.5, ti=80.0, noise=0.05)
+
+    def test_b5_closed_loop_without_mode_is_not_a_bump_test(self):
+        path = os.path.join(self.d, "b5.csv")
+        write_rows(path, self.closed_loop_rows(), mode=False)
+        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span",
+                                   "params": {"Kc": 1.0, "Ti": 80, "action": "reverse"}}])
+        rep, text = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100", mode=False)
+        self.assertEqual(rep["models"], [])
+        self.assertFalse(rep["starting_ranges"]["given"])
+        self.assertIn("no mode tag", rep["starting_ranges"]["reason"])
+        self.assertIn("--open-loop", text)
+        # stated open loop, but the set point moved inside the window: still no ranges
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100", "--open-loop", mode=False)
+        self.assertFalse(rep["starting_ranges"]["given"])
+
+    # B6: OP in counts against a percent block
+    def test_b6_scale_mismatch_and_unstated_scaling_give_no_ranges(self):
+        path = os.path.join(self.d, "b6.csv")
+        write_rows(path, bump_rows(2.0, 80.0, 15.0), op_scale=40.95)
+        blk = block_file(self.d, [{"type": "PID_Compact", "name": "PC", "params": {
+            "Retain.CtrlParams.Gain": 1.0, "Retain.CtrlParams.Ti": 90, "Config.OutputLowerLimit": 0,
+            "Config.OutputUpperLimit": 100, "Config.InputScaling.LowerPointOut": 0,
+            "Config.InputScaling.UpperPointOut": 200}}])
+        rep, text = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        self.assertFalse(rep["starting_ranges"]["given"])
+        self.assertTrue(any("outside the stated --op-range" in x for x in rep["starting_ranges"]["needed"]))
+        rep, text = run_csv(path, "--block", blk)
+        self.assertFalse(rep["starting_ranges"]["given"])
+        self.assertTrue(any("--pv-range" in x for x in rep["starting_ranges"]["needed"]))
+        self.assertTrue(any("--op-range" in x for x in rep["starting_ranges"]["needed"]))
+        # stated correctly (0-4095 counts = 0-100 %), the block values match the percent export exactly
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,4095")
+        self.assertTrue(rep["starting_ranges"]["given"], rep["starting_ranges"].get("reason"))
+        pct_path = os.path.join(self.d, "b6pct.csv")
+        write_rows(pct_path, bump_rows(2.0, 80.0, 15.0))
+        rep2, _ = run_csv(pct_path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        g1 = {p["parameter"]: p for p in given_methods(rep)["lambda"]["block"]}["Retain.CtrlParams.Gain"]
+        g2 = {p["parameter"]: p for p in given_methods(rep2)["lambda"]["block"]}["Retain.CtrlParams.Gain"]
+        self.assertAlmostEqual(g1["low"], g2["low"], places=3)
+
+    def test_missing_block_or_action_gives_no_ranges(self):
+        path = os.path.join(self.d, "nb.csv")
+        write_rows(path, bump_rows(2.0, 80.0, 15.0))
+        rep, text = run_csv(path, "--pv-range", "0,200", "--op-range", "0,100")
+        self.assertFalse(rep["starting_ranges"]["given"])
+        self.assertTrue(any("PID block" in x for x in rep["starting_ranges"]["needed"]))
+        self.assertNotIn("| ISA standard | Kc", text)
+        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span", "params": {"Kc": 1.0}}])
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        self.assertTrue(any("control action" in x for x in rep["starting_ranges"]["needed"]))
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100", "--action", "reverse")
+        self.assertTrue(rep["starting_ranges"]["given"])
+        self.assertIn("stated by the user", rep["starting_ranges"]["inputs"]["control action"])
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100", "--action", "direct")
+        self.assertTrue(any("consistent sign" in x for x in rep["starting_ranges"]["needed"]))
+
+    # M1: a gap across the step response
+    def test_m1_gap_is_not_squeezed_out(self):
+        rows = [r for r in bump_rows(2.0, 80.0, 15.0) if not (250 <= r[0] < 330)]
+        path = os.path.join(self.d, "m1.csv")
+        write_rows(path, rows)
+        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span",
+                                   "params": {"Kc": 1.0, "Ti": 80, "action": "reverse"}}])
+        rep, _ = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        self.assertTrue(rep["models"])
+        for m in rep["models"]:
+            self.assertFalse(m["window"][0] <= "2026-05-04 09:04:10" <= m["window"][1] or
+                             m["window"][0] <= "2026-05-04T09:04:10" <= m["window"][1], m["window"])
+            if m["quality"] == "good":
+                near(self, m["tau_s"], 80.0, rel=0.1, what="time constant after the gap")
+
+    # M2: daylight-saving fall-back in naive local time
+    def test_m2_time_stepping_back_refuses_the_model(self):
+        import datetime as dt
+        rows = bump_rows(2.0, 80.0, 15.0, n=1400)
+        t0 = dt.datetime(2026, 10, 25, 1, 50, 0)
+        times = [(t0 + dt.timedelta(seconds=r[0] - (3600 if r[0] >= 600 else 0))).strftime("%Y-%m-%dT%H:%M:%S")
+                 for r in rows]
+        path = os.path.join(self.d, "m2.csv")
+        write_rows(path, rows, times=times)
+        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span",
+                                   "params": {"Kc": 1.0, "Ti": 80, "action": "reverse"}}])
+        rep, text = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        self.assertEqual(rep["support"]["process model (FOPDT)"]["status"], "refused")
+        self.assertEqual(rep["support"]["time order"]["status"], "refused")
+        self.assertFalse(rep["starting_ranges"]["given"])
+        self.assertIn("steps back", text)
+
+    # M3 and minors
+    def test_m3_zn_series_wording(self):
+        text = " ".join(md.METHODS["zn_pid"]["assumptions"])
+        self.assertIn("Kc' = Kc/2, Ti' = Td' = theta", text)
+        self.assertNotIn("series form is the same", text)
+        kc, ti, td = md.method_values("zn_pid", 1.0, 50.0, 10.0, 1.0)
+        ks, tis, tds = pf.from_isa("series", kc, ti, td)
+        self.assertAlmostEqual(ks, kc / 2.0, places=12)
+        self.assertAlmostEqual(tis, 10.0, places=12)
+        self.assertAlmostEqual(tds, 10.0, places=12)
+
+    def test_m_derivative_on_and_time_numbers_and_pb(self):
+        d = pf.interpret({"type": "rockwell_pid", "params": {"KP": 1, "KI": 1, "PE": 1, "CA": 0, "DOE": 1}})
+        self.assertEqual(d["derivative_on"], "error")
+        d = pf.interpret({"type": "PIDE", "params": {"PGain": 1, "IGain": 1, "DependIndepend": 1, "ControlAction": 0,
+                                                     "PVEDerivative": 1}})
+        self.assertEqual(d["derivative_on"], "PV")
+        d = pf.interpret({"type": "CONT_C", "params": {"GAIN": 1.0, "TI": 60000, "TD": "T#8S", "D_SEL": True}})
+        self.assertEqual((d["ti_s"], d["td_s"], d["derivative_on"]), (60.0, 8.0, "error"))
+        d = pf.interpret({"type": "isa", "gain_unit": "pb", "params": {"Kc": 200.0, "Ti": 60, "action": "reverse"}})
+        self.assertEqual((d["kc_block_isa"], d["basis"]), (0.5, "percent_of_span"))
+
+    def test_m_noise_free_data_is_not_called_compressed(self):
+        rows = bump_rows(2.0, 80.0, 15.0)
+        for digits in (12, 4, 3):  # also rounded as an export writes it
+            q = pm.tag_quality([(r[0], round(r[2], digits)) for r in rows])
+            self.assertEqual(pm.compression_signs(q), [], digits)
+
+    def test_m_inverse_response_is_noted(self):
+        path = os.path.join(self.d, "inv.csv")
+        rows = []
+        for k in range(1600):
+            t = float(k)
+            u = 40.0 if t < 200 else 50.0 if t < 900 else 45.0
+            y = 50.0
+            for t_step, du in ((200, 10.0), (900, -5.0)):
+                if t >= t_step + 5:
+                    s = t - t_step - 5
+                    y += du * (3.0 * (1 - math.exp(-s / 60.0)) - 1.5 * (1 - math.exp(-s / 8.0)))
+            rows.append((t, 60.0, y, u, "MAN"))
+        write_rows(path, rows)
+        rep, _ = run_csv(path)
+        self.assertTrue(any("inverse response" in n for m in rep["models"] for n in m["notes"]))
+
+    def test_m_long_records_are_capped(self):
+        raw = {"pv": [(float(k), 1.0 * (k % 7)) for k in range(5000)], "op": [(float(k), 1.0) for k in range(5000)],
+               "sp": [(0.0, 1.0)]}
+        quality = {r: pm.tag_quality(raw[r]) for r in raw}
+        loop = pm.Loop(raw, quality, max_points=1000)
+        self.assertLessEqual(len(loop.t), 1000)
+        self.assertEqual(loop.decimated, 5)
+        self.assertAlmostEqual(loop.h, 5.0)
+
+
+class ClosedLoopCrossCheck(unittest.TestCase):
+    """The middle of every printed range, run in closed loop on the known process, settles (no growing oscillation)."""
+
+    def settles(self, p, kc, ti, td):
+        p = dict(p, op_range=[-1e9, 1e9])
+        rows = GEN.simulate(p, 4000, GEN.step_fn((0, 80.0), (100, 86.0)), kc, ti, td)
+        e = [abs(r[1] - r[2]) for r in rows]
+        late = max(e[3000:])
+        mid = max(e[1500:2500])
+        return late < 0.02 * 6.0 and late <= mid + 1e-9, (late, mid)
+
+    def test_middle_of_each_range_is_stable_on_the_true_process(self):
+        rep, text, svg = Cache.get("bump_test", *BUMP_ARGS)
+        sr = rep["starting_ranges"]
+        self.assertTrue(sr["given"])
+        t = TRUTH["loops"]["bump_test"]
+        p = dict(GEN.PA, K=t["K"], tau=t["tau"], theta=t["theta"])
+        block = pf.interpret(pb.pick(pb.read_blocks(os.path.join(FIX, "TIC_101_PIDE.L5X")), "TIC_101"))
+        checked = 0
+        for m in sr["methods"]:
+            if "isa" not in m:
+                continue
+            mid = lambda r: 0.5 * (r[0] + r[1])
+            isa = m["isa"]
+            ok, why = self.settles(p, mid(isa["Kc"]), mid(isa["Ti_s"]), mid(isa["Td_s"]))
+            self.assertTrue(ok, "%s ISA middle: %r" % (m["id"], why))
+            # the block's own values, read back through the vendor conversion
+            vals = {x["parameter"]: mid((x["low"], x["high"])) for x in m["block"]}
+            back = pf.interpret({"type": "PIDE", "params": dict(vals, DependIndepend=1, ControlAction=0)})
+            kc_raw = back["kc_block_isa"] * 100.0 / 200.0   # % per % -> output % per kPa
+            ok, why = self.settles(p, kc_raw, back["ti_s"], back["td_s"])
+            self.assertTrue(ok, "%s block middle: %r" % (m["id"], why))
+            checked += 1
+        self.assertEqual(block["form"], "isa")
+        self.assertGreaterEqual(checked, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

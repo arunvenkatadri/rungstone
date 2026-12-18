@@ -15,8 +15,11 @@ units. `pid_loop.py` does all of this; this page is the method behind it and the
 - Safety-related loops are excluded: a loop in safety-rated logic (GuardLogix `Class="Safety"`, Siemens
   F-blocks) or named as a safety function (SIS, SIF, ESD, HIPPS, BMS, burner management, e-stop, safety) gets
   no analysis and no values. Say "excluded: safety-related" and point to the safety system's owner.
-- Ranges only from a good bump-test fit. A poor fit, dead time larger than the time constant, compressed data
-  or a missing bump test means no ranges, and the report says why.
+- A range only when every input it depends on is known or stated by the user, and shown back in the report:
+  a bump test with the loop open (a mode tag showing manual, or the user stating the test was run open loop),
+  a good fit with an identifiable dead time, the PID block's form and units, its control action, and the
+  scaling of the exported PV and OP against the block. When any of these is uncertain the report describes the
+  loop's behaviour and lists what is needed, with no numbers. Never work ranges out by hand instead.
 
 ## 2. What to ask the user for
 
@@ -25,7 +28,9 @@ units. `pid_loop.py` does all of this; this page is the method behind it and the
 | SP, PV and OP (CV) tags | The loop's three signals; OP is the controller output, not the valve position |
 | Auto/manual mode tag | Separates closed-loop behaviour from manual periods; bump tests are found in manual |
 | Raw (uncompressed) data at a fixed interval | Historian compression removes noise and smears dead time |
-| PV transmitter range and output span | Gains in percent of span need both |
+| The PV and OP scaling of the exported data | The exported PV values at 0 and 100 % of the block's PV span, and the exported OP values at 0 and 100 % output (raw counts, percent and engineering units all occur). Output limits are not the span |
+| How a raw-gain block sees its signals | CONT_C, CODESYS, TwinCAT and generic blocks: PV and output in percent of span, or in the same units as the exported data |
+| The control action, if the block does not hold it | Direct or reverse |
 | The PID block (PLC export) or its settings | Form, units, action and limits differ per vendor (section 6) |
 | A bump test, if tuning is the question | Output stepped in manual, held until PV levels off, ideally stepped back |
 | Related loops' tags | Only then can interaction or a shared disturbance be looked at |
@@ -91,14 +96,25 @@ reverse exists only when Ti is at least 4 Td.
 
 | Block | Form | Gain | Integral | Derivative | Action |
 |---|---|---|---|---|---|
-| Rockwell PIDE, dependent (DependIndepend 0) | ISA | PGain, % per % of span | IGain, minutes per repeat | DGain, minutes | ControlAction 1 = direct (E = PV - SP) |
-| Rockwell PIDE, independent (DependIndepend 1) | parallel | PGain, % per % | IGain, 1/min | DGain, minutes | as above |
-| Rockwell PID, dependent (PE 1) | ISA | KP, % per % with MAXS/MINS scaling | KI, minutes per repeat | KD, minutes | CA 1 = reverse (E = SP - PV) |
+| Rockwell PIDE, dependent (DependIndepend 1, set) | ISA | PGain, % per % of span | IGain, minutes per repeat | DGain, minutes | ControlAction 1 = direct (E = PV - SP) |
+| Rockwell PIDE, independent (DependIndepend 0, cleared, the default) | parallel | PGain, % per % | IGain, 1/min | DGain, minutes | as above |
+| Rockwell PID, dependent (PE 1) | ISA | KP, % per % with MAXS/MINS scaling | KI, minutes per repeat | KD, minutes | CA 0 = reverse (E = SP - PV), CA 1 = direct (E = PV - SP) |
 | Rockwell PID, independent (PE 0) | parallel | KP | KI, 1/s | KD, seconds | as above |
 | Siemens PID_Compact | ISA with weighting | Gain, % output per PV unit | Ti, seconds (0 = off) | Td, seconds | InvertControl TRUE = direct |
-| Siemens CONT_C (FB 41) | ISA | GAIN, output units per PV unit | TI, TIME | TD, TIME (D_SEL) | negative GAIN = direct |
+| Siemens CONT_C (FB 41) | ISA | GAIN, output units per PV unit | TI, TIME (a plain number is milliseconds) | TD, TIME (D_SEL), on the error | negative GAIN = direct |
 | CODESYS Util PID | ISA | KP, output units per PV unit | TN, seconds | TV, seconds | negative KP = direct |
-| TwinCAT FB_CTRL_PID | ISA | fKp, output units per PV unit | tTn, TIME | tTv, TIME | negative fKp = direct |
+| TwinCAT FB_CTRL_PID | ISA | fKp, output units per PV unit | tTn, TIME (a plain number is milliseconds) | tTv, TIME | negative fKp = direct |
+
+Sources for the Rockwell rows: Logix 5000 Process Control and Drives Instructions (publication 1756-RM006,
+PIDE: "When set, use the dependent form of the PID equation; when cleared, use the independent form", default
+cleared) and the Studio 5000 Logix Designer PID instruction and PID structure pages (CA: 0 means E = SP - PV, 1
+means E = PV - SP). Derivative on PV or on error is recorded where the block says (PIDE PVEDerivative, PID DOE;
+CONT_C and CODESYS act on the error).
+
+Output limits (PIDE CVHLimit and CVLLimit, PID MAXO and MINO, PID_Compact OutputUpperLimit and
+OutputLowerLimit) are in percent and bound the output; they are never used as its span. PID, PIDE and
+PID_Compact compute their output in percent of span, so the span is 100 % of the output, mapped to the export
+through the OP scaling the user states.
 
 Gain bases: in percent of span, Kc(% per %) = Kc(data units) x PV span / output span. In % of output per PV
 unit, Kc = Kc(data units) x 100 / output span. Proportional band PB% = 100 / Kc. Integral as repeats per minute
@@ -115,15 +131,28 @@ y(s)/u(s) = K e^(-theta s) / (tau s + 1) is fitted by least squares on the sampl
 zero-order-hold discretisation and fractional dead time; K and the offset in closed form, tau and theta by a
 coarse grid and two local refinements.
 
+Without a mode tag nothing counts as a bump test unless the user states the test was run open loop: in
+automatic, a set-point step's proportional kick also looks like an output held, stepped and held, and fitting
+it gives a wrong model. A window in which the set point moved is not an open-loop response either. Samples
+around a gap never join up (a run of samples stops at any interval longer than 1.5 sample intervals), and
+stretches whose timestamps repeat or step back (a daylight-saving fall-back in local time without an offset)
+are left out and refuse the model.
+
 Fit quality is **good** only when R^2 is at least 0.90, the fit is not at a search bound, PV had settled after
 the last step (theta + 3 tau), the response is at least 10 noise sd, and the sample interval is at most tau / 4.
 The parameter band is every evaluated (K, tau, theta) within 10% of the best residual. Dead time above the time
-constant (theta / tau > 1) gives no ranges: these rules assume a lag-dominant process.
+constant (theta / tau > 1) gives no ranges: these rules assume a lag-dominant process. Dead time is identifiable
+only when it is at least two sample intervals and the band holds it within about half to one and a half times
+the best value; otherwise the report gives the bound and no ranges. A first move of PV the wrong way is noted as
+an inverse response (the fit takes it into the dead time, as Skogestad's half rule does).
 
 ## 8. Starting ranges and their methods
 
-Each range spans the parameter band and the method's own tuning parameter. Gains are magnitudes; the action
-follows the sign of the process gain.
+Each range is the best fit over the method's own tuning parameter. A method is left out, with the reason, when
+its gain changes by more than a factor of 2 across the parameter band, its range spans more than a factor of
+4.5, the loop gain |K| x Kc would exceed 15, or Ti would be under two sample intervals (conventions of this
+script). Gains are magnitudes; the action must agree with the sign of the process gain, or there are no
+ranges.
 
 | Method | Source | Formulas | Varied |
 |---|---|---|---|
@@ -134,7 +163,8 @@ follows the sign of the process gain.
 | Cohen-Coon | Cohen and Coon 1953 | r = theta / tau; PI Kc = (0.9 + r/12)/(K r), Ti = theta (30 + 3r)/(9 + 20r); PID Kc = (4/3 + r/4)/(K r), Ti = theta (32 + 6r)/(13 + 8r), Td = 4 theta/(11 + 2r) | half to full gain |
 
 Ziegler-Nichols and Cohen-Coon aim at quarter-amplitude decay, which is oscillatory, and are shown only for
-theta / tau between about 0.1 and 1. Present every method with its assumptions; do not pick one for the user.
+theta / tau between about 0.1 and 1. Ziegler and Nichols worked with interacting controllers; the values are
+applied to the ISA form here, and their series equivalent is Kc' = Kc / 2, Ti' = Td' = theta. Present every method with its assumptions; do not pick one for the user.
 
 ## 9. Not assessed, every time
 

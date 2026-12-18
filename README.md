@@ -288,10 +288,14 @@ SVG trend with the features it found marked.
 - **Possible causes, as possibilities.** Valve stiction or hysteresis pattern, aggressive or sluggish tuning,
   noise, saturation or windup, interaction with related loops: each labelled inferred, with its evidence and
   what else fits the same pattern.
-- **Starting ranges to test, only from a good bump test.** When the data hold an output step in manual, it fits
-  a first-order-plus-dead-time model and reports the fit quality. Only when the fit is good and dead time does
-  not dominate does it give ranges from named published methods (lambda/IMC, IMC PID, SIMC, Ziegler-Nichols,
-  Cohen-Coon), each with its source and assumptions, converted into the form and units of the actual PID block:
+- **Starting ranges to test, only when every input is known.** When the data hold an output step with the loop
+  open (a mode tag showing manual, or you say the test was run in manual), it fits a first-order-plus-dead-time
+  model and reports the fit quality. It gives ranges only when the fit is good, the dead time is identifiable
+  and does not dominate, and the PID block's form, units and action and the scaling of the exported PV and OP
+  against the block are known or stated by you; it shows those inputs back. Otherwise it describes the loop and
+  lists what it needs, with no numbers. Ranges come from named published methods (lambda/IMC, IMC PID, SIMC,
+  Ziegler-Nichols, Cohen-Coon), each with its source and assumptions, and a method is left out when the fit
+  cannot pin its values down. They are converted into the form and units of the actual PID block:
   Rockwell PIDE and PID, Siemens PID_Compact and CONT_C, CODESYS PID and TwinCAT FB_CTRL_PID (dependent,
   independent and series forms; gains in percent of span or engineering units; integral in seconds, minutes or
   repeats per minute).
@@ -301,7 +305,8 @@ the site's procedures and owns the result. The analysis is from exported data an
 and every report lists what it did not assess (valve and instrument condition, other operating points,
 robustness margins, surrounding control structures, the values in the running controller). Safety-related loops
 are excluded and get no values. The metrics and models are tested against simulated loops with known process
-parameters (`fixtures/ops/pid`), not against real plant data; the skills-only directory edition describes a loop
+parameters (`fixtures/ops/pid`), including a check that the middle of every range it gives keeps the simulated
+loop stable, not against real plant data; the skills-only directory edition describes a loop
 by reading and gives no model or ranges.
 
 ## What runs, and data handling

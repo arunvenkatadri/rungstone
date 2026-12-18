@@ -141,20 +141,23 @@ def _need(pv_span, op_span, basis):
 CATALOG = {
     "rockwell_pide": {
         "label": "Rockwell Logix PIDE (enhanced PID)",
-        "form_param": "DependIndepend", "form_values": {"1": "parallel", "0": "isa"},
+        "form_param": "DependIndepend", "form_values": {"1": "isa", "0": "parallel"},
         "gain": "PGain", "integral": "IGain", "derivative": "DGain",
         "units": {"isa": {"integral": "min_per_repeat", "derivative": "min"},
                   "parallel": {"ki": "1/min", "kd": "min"}},
         "basis": "percent_of_span",
         "action_param": "ControlAction", "action_values": {"1": "direct", "0": "reverse"},
-        "op_limits": ("CVLLimit", "CVHLimit"), "op_scale": ("CVEUMin", "CVEUMax"),
+        "op_limits": ("CVLLimit", "CVHLimit"), "op_scale": ("CVEUMin", "CVEUMax"), "limits_percent": True,
         "pv_scale": ("PVEUMin", "PVEUMax"), "sample_time": ("DeltaT", 1.0),
+        "derivative_on": ("PVEDerivative", {"1": "PV", "0": "error"}),
         "assumptions": [
-            "DependIndepend = 1 selects independent gains (PGain, IGain in 1/min, DGain in min); 0 selects "
-            "dependent gains (PGain, IGain in minutes per repeat, DGain in minutes)",
+            "DependIndepend = 1 (set) selects the dependent form (PGain, IGain in minutes per repeat, DGain in "
+            "minutes); 0 (cleared, the default) selects the independent form (PGain, IGain in 1/min, DGain in min) "
+            "- Rockwell 1756-RM006, PIDE DependIndepend",
             "PIDE works on error and CV in percent of the PVEUMax-PVEUMin and CVEUMax-CVEUMin spans, so PGain is "
             "dimensionless (% per %)",
             "ControlAction = 1 computes E = PV - SP (direct acting); 0 computes E = SP - PV (reverse acting)",
+            "CVHLimit and CVLLimit are output limits in percent, not the output span (CVEUMin to CVEUMax)",
         ],
     },
     "rockwell_pid": {
@@ -164,14 +167,18 @@ CATALOG = {
         "units": {"isa": {"integral": "min_per_repeat", "derivative": "min"},
                   "parallel": {"ki": "1/s", "kd": "s"}},
         "basis": "percent_of_span",
-        "action_param": "CA", "action_values": {"1": "reverse", "0": "direct"},
-        "op_limits": ("MINO", "MAXO"), "op_scale": None, "pv_scale": ("MINS", "MAXS"), "sample_time": ("UPD", 1.0),
+        "action_param": "CA", "action_values": {"0": "reverse", "1": "direct"},
+        "op_limits": ("MINO", "MAXO"), "op_scale": None, "limits_percent": True, "pv_scale": ("MINS", "MAXS"),
+        "sample_time": ("UPD", 1.0), "derivative_on": ("DOE", {"1": "error", "0": "PV"}),
         "assumptions": [
             "PE = 1 selects dependent gains (KI = reset time in minutes per repeat, KD = rate time in minutes); "
             "PE = 0 selects independent gains (KI in 1/s, KD in s)",
             "PV scaling (MAXS/MINS) is set, so the error is in percent of span and KP is dimensionless; without "
             "scaling KP is in % output per PV unit - check the instruction's scaling before using the conversion",
-            "CA = 1 computes E = SP - PV (reverse acting); CA = 0 computes E = PV - SP (direct acting)",
+            "CA = 0 computes E = SP - PV (reverse acting); CA = 1 computes E = PV - SP (direct acting) - Rockwell "
+            "PID instruction and PID structure pages",
+            "the output is computed in percent (0-100 %); MAXO and MINO are output limits in percent, not the "
+            "output span",
         ],
     },
     "siemens_pid_compact": {
@@ -183,7 +190,7 @@ CATALOG = {
         "action_param": "Config.InvertControl", "action_values": {"true": "direct", "1": "direct",
                                                                    "false": "reverse", "0": "reverse"},
         "action_default": "reverse",
-        "op_limits": ("Config.OutputLowerLimit", "Config.OutputUpperLimit"), "op_scale": None,
+        "op_limits": ("Config.OutputLowerLimit", "Config.OutputUpperLimit"), "op_scale": None, "limits_percent": True,
         "pv_scale": ("Config.InputScaling.LowerPointOut", "Config.InputScaling.UpperPointOut"),
         "sample_time": ("Retain.CtrlParams.Cycle", 1.0),
         "assumptions": [
@@ -192,6 +199,8 @@ CATALOG = {
             "Gain acts on the error in the PV's engineering units and Output is in percent, so Gain is % per "
             "PV unit; Ti and Td are in seconds; Ti = 0 switches integral action off",
             "Config.InvertControl = TRUE inverts the control sense (direct acting); FALSE is reverse acting",
+            "Output is in percent; Config.OutputLowerLimit and OutputUpperLimit limit it and are not its span",
+            "the derivative acts on the PV (with DWeighting = 0) or on the weighted error; DWeighting is not read",
         ],
     },
     "siemens_cont_c": {
@@ -202,9 +211,11 @@ CATALOG = {
         "basis": "raw",
         "action_param": None, "action_sign": True,
         "op_limits": ("LMN_LLM", "LMN_HLM"), "op_scale": None, "pv_scale": None, "sample_time": ("CYCLE", 1.0),
+        "time_number_unit": "ms", "derivative_on_fixed": "error",
         "assumptions": [
-            "ISA form; TI and TD are TIME values (converted to seconds); P_SEL, I_SEL and D_SEL switch the "
-            "actions on and off",
+            "ISA form; TI and TD are TIME values (converted to seconds; a plain number is read as milliseconds, as "
+            "S7 stores TIME); P_SEL, I_SEL and D_SEL switch the actions on and off",
+            "the derivative acts on the error (with a lag TM_LAG)",
             "GAIN is in output units per PV unit as the block receives them (percent per percent when PV_IN and "
             "LMN are both in percent)",
             "The error is SP_INT - PV; direct action is set with a negative GAIN",
@@ -221,6 +232,7 @@ CATALOG = {
         "assumptions": [
             "ISA form Y = KP * (e + 1/TN * integral(e) + TV * de/dt) + Y_OFFSET with e = SET_POINT - ACTUAL",
             "TN and TV are in seconds; KP is in output units per PV unit (no internal scaling)",
+            "the derivative acts on the error",
             "Direct action is set with a negative KP",
         ],
     },
@@ -232,8 +244,9 @@ CATALOG = {
         "basis": "raw",
         "action_param": None, "action_sign": True,
         "op_limits": ("fOutMinLimit", "fOutMaxLimit"), "op_scale": None, "pv_scale": None,
-        "sample_time": ("tCtrlCycleTime", 1.0),
+        "sample_time": ("tCtrlCycleTime", 1.0), "time_number_unit": "ms",
         "assumptions": [
+            "TIME values given as plain numbers are read as milliseconds (IEC TIME as an integer)",
             "ISA form G(s) = fKp * (1 + 1/(tTn s) + tTv s / (1 + tTd s)) with e = SP - PV",
             "tTn, tTv and tTd are TIME values (converted to seconds); fKp is in output units per PV unit",
             "Direct action is set with a negative fKp; the derivative damping tTd is not converted here",
@@ -355,8 +368,8 @@ def interpret(block):
            "assumptions": list(c["assumptions"]), "problems": problems, "units": units,
            "source": block.get("source")}
     g, i, d = number(get(c["gain"])), get(c["integral"]), get(c["derivative"])
-    i = number(i)
-    d = number(d) or 0.0
+    i, d = _time_value(i, c), _time_value(d, c)
+    d = d or 0.0
     if vid == "siemens_cont_c":
         if flag(get("I_SEL")) == "0":
             i = None
@@ -366,7 +379,19 @@ def interpret(block):
             problems.append("P_SEL is FALSE (no proportional action); the ISA conversion does not apply")
     if block.get("gain_unit") == "pb" and g:
         g = 100.0 / g
-        out["assumptions"].append("gain given as proportional band (PB %% = 100 / Kc)")
+        out["assumptions"].append("gain given as proportional band (PB % = 100 / Kc, Kc in % of output span per % "
+                                  "of PV span)")
+        if basis == "raw":
+            basis = out["basis"] = "percent_of_span"
+    don = c.get("derivative_on")
+    if don:
+        raw_d = flag(get(don[0]))
+        out["derivative_on"] = don[1].get(raw_d) if raw_d is not None else None
+        out["assumptions"].append("derivative on %s (%s = %s)" % (out["derivative_on"], don[0], raw_d)
+                                  if out["derivative_on"] else "%s not given: derivative on PV or on error unknown"
+                                  % don[0])
+    elif c.get("derivative_on_fixed"):
+        out["derivative_on"] = c["derivative_on_fixed"]
     out["kc_block"] = g
     out["ti_s"] = out["td_s"] = None
     if g is None:
@@ -399,6 +424,7 @@ def interpret(block):
     out["action"] = action
     lo, hi = (number(get(x)) for x in c["op_limits"])
     out["op_limits"] = [lo, hi] if lo is not None and hi is not None else None
+    out["limits_percent"] = bool(c.get("limits_percent"))
     out["pv_range"] = _range(block.get("pv_range")) or _scale(get, c.get("pv_scale"))
     out["op_range"] = _range(block.get("op_range")) or _scale(get, c.get("op_scale"))
     st_name, st_f = c["sample_time"]
@@ -406,6 +432,16 @@ def interpret(block):
     out["sample_time_s"] = st * st_f if st else None
     out["safety_related"] = bool(block.get("safety_related"))
     return out
+
+
+def _time_value(v, c):
+    """Integral or derivative value -> number. IEC TIME literals are seconds; for blocks whose times are TIME
+    values, a plain number is the stored integer, which is milliseconds."""
+    if v is None:
+        return None
+    if c.get("time_number_unit") == "ms" and not (isinstance(v, str) and _TIME.match(v)):
+        return number(v) * 0.001
+    return number(v)
 
 
 def _range(r):
