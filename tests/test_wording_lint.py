@@ -122,6 +122,15 @@ def full_edition_files():
                     yield os.path.relpath(os.path.join(base, name), ROOT)
 
 
+def cli_files():
+    """The no-AI command line (rungstone/): its --help text and messages are read by users too."""
+    for base, dirs, files in os.walk(os.path.join(ROOT, "rungstone")):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for name in files:
+            if name.endswith(".py"):
+                yield os.path.relpath(os.path.join(base, name), ROOT)
+
+
 def local_claim_hits(name, text):
     return ["%s:%d [%s] %s" % (name, n, m.group(0), line.strip()[:120])
             for n, line in enumerate(text.splitlines(), 1) for m in LOCAL_CLAIM.finditer(_normalise(line))]
@@ -148,7 +157,7 @@ class WordingLintTests(unittest.TestCase):
 
     def test_repo_text(self):
         found = []
-        for path in LINT.checked_files():
+        for path in tuple(LINT.checked_files()) + tuple(cli_files()):
             with open(os.path.join(ROOT, path), encoding="utf-8") as f:
                 found += wording_hits(path, f.read())
         self.assertEqual(found, [], "\n" + "\n".join(found))
@@ -217,7 +226,7 @@ class WordingLintTests(unittest.TestCase):
     def test_no_local_claims(self):
         """No "offline" / "local only" / "nothing leaves" claim in any text a user reads, as written or as built."""
         found = []
-        for path in tuple(LINT.checked_files()) + BUILD_SOURCES + tuple(full_edition_files()):
+        for path in tuple(LINT.checked_files()) + BUILD_SOURCES + tuple(full_edition_files()) + tuple(cli_files()):
             with open(os.path.join(ROOT, path), encoding="utf-8") as f:
                 found += local_claim_hits(path, f.read())
         for path, data in LINT.BUILD.contents().items():

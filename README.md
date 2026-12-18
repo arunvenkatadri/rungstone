@@ -272,6 +272,20 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
 Safety-related POUs are never shown or compared: the diff and the git text view say only whether they changed (by
 a fingerprint), so the safety team can review them in the vendor tool.
 
+## No-AI mode: the `rungstone` command line
+
+For sites where PLC logic may not leave the site, so no AI assistant may read it, the same scripts run from a
+command line: `python3 -m rungstone` in a clone or an unpacked release source zip. It runs on your machine,
+makes no network connections and needs no AI model; Python 3.9 or later is all it needs. Subcommands: `parse`,
+`check`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`, `deps`,
+`simulate`, `tests`, `lockin`, `migrate`, `git-setup`, `workbench` (127.0.0.1 only) and `doctor`, each with
+`--help`, Markdown or `--json` output and documented exit codes for scripts and CI. Every command runs with
+network calls refused, and `tests/test_cli.py` checks that none is attempted.
+
+It gives the exact diffs, findings, review questions, maps, simulations, tests and migration drafts. It does not
+give plain-English explanations, troubleshooting narratives or answers to questions: those come from the AI
+assistant. Safety-rated logic stays excluded. See [docs/no-ai-mode.md](docs/no-ai-mode.md).
+
 ## What runs, and data handling
 
 - **Claude sees your files.** Rungstone runs inside Claude. Any file content, script output or report that
@@ -293,6 +307,8 @@ a fingerprint), so the safety team can review them in the vendor tool.
   plant-equipment guard always blocks PLC/fieldbus client libraries, device-write calls, and write-type tools on
   plant-system servers. Inside a Rungstone project (a folder containing `.rungstone/`), it also blocks
   remote-access and file-transfer commands.
+- **The `rungstone` command line** runs the same scripts with no AI model, so nothing it reads goes to a model
+  provider; see [No-AI mode](#no-ai-mode-the-rungstone-command-line).
 - **Customer files are never executed.** HMI/SCADA scripts are parsed as text.
 
 ## Optional historian connector (full edition only)

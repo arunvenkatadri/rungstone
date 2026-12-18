@@ -1,0 +1,153 @@
+# No-AI mode: the `rungstone` command line
+
+Some sites have a rule that PLC logic may not leave the site, so an AI assistant cannot read it. Most of what
+Rungstone produces does not need one: the diffs, checks, review questions, dependency maps, simulations, unit
+tests, lock-in reports and the CODESYS migration all come from deterministic Python scripts. The `rungstone`
+command line runs those scripts directly.
+
+- It runs on your machine, on the export files you name.
+- It makes no network connections. Every command runs with Python's network calls refused (see
+  [How the no-network claim is tested](#how-the-no-network-claim-is-tested)).
+- It needs no AI model, no account and no API key.
+- It needs Python 3.9 or later and nothing else: the scripts use Python's standard library (and `defusedxml`
+  for XML when it happens to be installed).
+
+It is the same code the assistant runs, so the results are the same exact results.
+
+## What it does not give you
+
+The command line has no AI model, so it gives no plain-English explanations of what the logic does, no
+troubleshooting narratives, no translations written by a model, and no answers to questions. Those come from
+the assistant. What you get is the exact output of the scripts: diffs, findings, questions, maps, simulation
+results, generated tests and migration drafts, as Markdown or JSON.
+
+Safety-rated logic is excluded here as everywhere else in Rungstone: it is never shown, compared, analysed,
+simulated or migrated. Reports list what was excluded (by name and reason) so the safety team can review it in
+the vendor's tools. Vendor-flagged safety logic cannot be released; a name-based exclusion can be released with
+`--allow-suspected NAME` after an engineer confirms the item is not safety-rated.
+
+## Getting it
+
+Use a clone of the repository, or the "Source code (zip)" of a release on GitHub, unpacked anywhere. Then
+either run it from that folder as a module, or run the `rungstone` folder from anywhere:
+
+```
+cd rungstone-main
+python3 -m rungstone --help
+
+python3 /path/to/rungstone-main/rungstone check Line3.L5X
+```
+
+On Windows use `py -3` in place of `python3`. A shell alias (`alias rungstone='python3 /path/to/rungstone-main/rungstone'`)
+gives you a plain `rungstone` command. Nothing is installed and no package is fetched.
+
+The command line is in the repository and its source zip only. The skills-only directory listing, the `.skill`
+packages and the Codex and Grok packages do not include it.
+
+Check a copy before relying on it:
+
+```
+python3 -m rungstone doctor
+```
+
+`doctor` checks the Python version, that the scripts are present, that the workbench binds to 127.0.0.1 and
+refuses any other address, and runs every command once on the repository's sample files with network calls
+refused. It reports any network call that was attempted (there should be none) and exits 0 when everything passes.
+
+## Commands
+
+Every command has `--help`. Report commands print Markdown by default; `--json` prints the full JSON result
+instead, and `-o FILE` writes either to a file.
+
+| Command | What it gives | Script |
+|---|---|---|
+| `parse FILES` | What an export contains: format, controller, counts of routines, rungs, ST lines, networks, tags and data types, and what was excluded as safety-related. `--json` is the full parse, without tag data values | `parse_project.py` |
+| `check FILES` | Static analysis: likely bugs and risky patterns (timers called conditionally, double writers, unguarded division, latches never cleared...) with where, why and a fix | `lint.py` |
+| `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
+| `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
+| `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
+| `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files | `dependency_map.py` |
+| `simulate run` | Run scenarios against a program on the scan-cycle simulator (simulated, not hardware-tested) | `simulate.py` |
+| `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
+| `tests` | Generate unit tests for a function block: CfUnit, TcUnit `.TcPOU` or plain IEC ST, with expected values from the simulator | `make_tests.py` |
+| `lockin FILES` | Lock-in report: what ties a project to its platform and what moving costs, per target | `portability.py` |
+| `migrate FILES --out DIR` | Draft a CODESYS PLCopen XML project as plain IEC 61131-3 in a new folder, with a report, TODO markers and simulator harnesses | `migrate_codesys.py` |
+| `git-setup` | Plan, make (`--write`), check (`--check`) or undo (`--remove`) a git textconv filter so plain `git diff` shows TwinCAT and CODESYS files as readable text | `git_setup.py` |
+| `workbench [FOLDER]` | Serve the review workbench for a project folder on 127.0.0.1 and print its URL (`--init` creates `.rungstone/`; `--static FILE` writes a single page instead) | `server.py` |
+| `doctor` | Self-check, as above | |
+
+The scripts are in `skills/rungstone-plc/scripts/` (the workbench in its `_shared/workbench/` folder). The
+command line calls each script's own entry point with the arguments you give it; it adds no analysis of its own.
+
+Examples:
+
+```
+python3 -m rungstone check plc/Line3.L5X --fail-on medium
+python3 -m rungstone diff --git main HEAD --path plc --svg-dir out/svg -o out/diff.md
+python3 -m rungstone review --git main HEAD --path plc --json -o out/review.json
+python3 -m rungstone deps --plc plc/Line3.L5X --hmi hmi/tags.csv
+python3 -m rungstone simulate run --program FB_Fill.st --scenarios scenarios.json
+python3 -m rungstone tests --program Project.xml --entry FB_Fill --scenarios scenarios.json --framework cfunit --out tests
+python3 -m rungstone migrate Project.xml --out migrated
+python3 -m rungstone workbench . --init
+```
+
+## Exit codes
+
+The same for every command, so scripts and CI jobs can rely on them:
+
+| Code | Meaning |
+|---|---|
+| 0 | Ran; nothing to flag |
+| 1 | Ran; the result needs attention (table below). `--exit-zero` turns this into 0 where offered |
+| 2 | Usage error: unknown command or option, missing argument |
+| 3 | Input error: a file is missing or unreadable, is not a supported file, a revision does not exist, or the script refused the input (for example a migration into a folder that is not empty) |
+| 4 | A network call was attempted and refused. This should never happen; please report it |
+| 5 | Internal error (a bug). `--debug` shows the traceback |
+
+When a command returns 1:
+
+| Command | Returns 1 when |
+|---|---|
+| `check` | there is a finding at or above `--fail-on` (`high` by default; `medium`, `low`, or `none` for never) |
+| `diff` | there are changes, as `diff` itself does |
+| `review` | there are questions |
+| `simulate run` | a scenario did not run |
+| `simulate compare` | a scenario differs or did not run |
+| `migrate` | a harness comparison differs, or the OpenPLC check finds errors in the output |
+| `git-setup --check` | the repository is not set up |
+| `parse`, `deps`, `lockin`, `tests`, `workbench` | never |
+
+Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
+file), so `--json` output can be piped straight into another program.
+
+A CI step that fails a merge request when a PLC change adds a high-severity finding:
+
+```
+python3 -m rungstone check plc/ --fail-on high -o check.md
+```
+
+## How the no-network claim is tested
+
+Every command runs under `rungstone/netguard.py`, which uses Python's audit hooks. They fire inside the socket
+module for every connection, send-to, name lookup and bind, whichever library makes the call. While a command
+runs, each of those is refused and recorded, and the command exits with code 4. The only socket the command line
+opens is the workbench's listening socket, and a bind to any address other than 127.0.0.1 or ::1 is refused.
+
+`diff --git` and `review --git` run `git` as a separate program, which the hook does not see. For those, the
+guard sets git's allowed-protocol list to empty, so git refuses every transport (web, remote shell and local
+file transports alike), and the scripts already read with git's `--no-lazy-fetch` option.
+
+`tests/test_cli.py` backs the claim:
+
+- `NetworkTests.test_every_command_with_an_independent_audit_hook` runs every command on the fixtures in a fresh
+  Python process with its own audit hook (not the command line's guard) that records every socket event, and
+  checks that none occurred.
+- `test_guard_refuses_connections_lookups_and_wide_binds` checks that the guard refuses a connection, a name
+  lookup, a URL fetch and a bind to 0.0.0.0, and allows the loopback bind.
+- `test_a_command_that_connects_exits_4` checks that a command that tries to connect, even one that hides the
+  error, exits 4.
+- `test_git_children_cannot_use_a_transport` checks that git started by a command cannot use any transport.
+- `WorkbenchTests.test_serves_on_loopback_only` starts the workbench and checks that it listens on 127.0.0.1.
+
+The tests cover this code; they cannot cover changes you make to it, or other software on the machine.

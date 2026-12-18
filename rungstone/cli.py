@@ -1,0 +1,772 @@
+"""rungstone - Rungstone's exact tools from the command line, with no AI model and no network connection.
+
+Every subcommand runs one of the plugin's own scripts (skills/rungstone-plc/scripts/) in this process, with
+the same inputs the assistant would give it, and prints its result as Markdown (default) or JSON (--json).
+The logic lives in those scripts; this module only builds their arguments, collects their output and turns
+the result into an exit code. Every command runs with network calls refused (rungstone/netguard.py).
+
+Exit codes (the same for every command):
+  0  ran; nothing to flag
+  1  ran; the result needs attention (see each command's --help: check findings at or above --fail-on, a diff
+     with changes, review questions, simulation scenarios that differ or did not run, a migration whose
+     harness differs or whose output fails the OpenPLC check, a git setup check that is not ready)
+  2  usage error: unknown command or option, missing argument
+  3  input error: a file is missing, unreadable or not a supported export; the script refused the input
+  4  a network call was attempted and refused (should never happen; please report it)
+  5  internal error (a bug; run again with --debug for the traceback)
+"""
+
+import argparse
+import contextlib
+import importlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import traceback
+
+from rungstone import netguard
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
+WORKBENCH = os.path.join(SCRIPTS, "_shared", "workbench")
+SHARED = os.path.join(SCRIPTS, "_shared")
+LABEL = "simulated, not hardware-tested"
+SEVERITIES = ("high", "medium", "low")
+
+OK, ATTENTION, USAGE, INPUT, NETWORK, INTERNAL = 0, 1, 2, 3, 4, 5
+
+EPILOG = """exit codes: 0 nothing to flag, 1 result needs attention, 2 usage error, 3 input error,
+4 network call refused, 5 internal error. See docs/no-ai-mode.md."""
+
+
+class CliError(Exception):
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+
+
+def version():
+    try:
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            return json.load(f).get("version", "unknown")
+    except (OSError, ValueError):
+        return "unknown"
+
+
+# ---------------------------------------------------------------- running the scripts
+
+def _module(name, folder=SCRIPTS):
+    if not os.path.isfile(os.path.join(folder, name + ".py")):
+        raise CliError(INTERNAL, "%s.py not found in %s; run rungstone from a full copy of the repository" %
+                       (name, folder))
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    if folder == SCRIPTS:
+        return importlib.import_module(name)
+    # workbench and state modules have generic names (server, static, state): load them by path, under a
+    # name no other module can take
+    key = "rungstone_shared_" + name
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, os.path.join(folder, name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[key] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[key]
+
+
+def call(name, argv, folder=SCRIPTS):
+    """Run script NAME's main(argv) in this process. Returns (return value, stdout text, stderr text)."""
+    mod = _module(name, folder)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rv = mod.main(argv)
+    except SystemExit as e:
+        if e.code in (None, 0):
+            return 0, out.getvalue(), err.getvalue()
+        if isinstance(e.code, int):
+            msg = err.getvalue().strip().splitlines()
+            raise CliError(USAGE if e.code == 2 else INPUT, msg[-1] if msg else "%s.py stopped (%d)" % (name, e.code))
+        raise CliError(INPUT, str(e.code))
+    return rv, out.getvalue(), err.getvalue()
+
+
+def need_files(paths, dirs_ok=True):
+    for p in paths:
+        if not os.path.exists(p):
+            raise CliError(INPUT, "no such file or folder: %s" % p)
+        if os.path.isdir(p) and not dirs_ok:
+            raise CliError(INPUT, "%s is a folder; give a file" % p)
+
+
+def plc_files(paths):
+    """Files as given; folders searched for PLC project files the same way diff_exports.py does."""
+    need_files(paths)
+    files = _module("diff_exports").expand(paths)
+    if not files:
+        raise CliError(INPUT, "no PLC project files found in %s" % ", ".join(paths))
+    return files
+
+
+def emit(args, md, data):
+    """Print (or write to -o) the Markdown or, with --json, the JSON form of a result."""
+    text = json.dumps(data, indent=1, ensure_ascii=False) + "\n" if args.json else md.rstrip("\n") + "\n"
+    if args.output:
+        d = os.path.dirname(os.path.abspath(args.output))
+        os.makedirs(d, exist_ok=True)
+        with open(args.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        sys.stderr.write("wrote %s\n" % args.output)
+    else:
+        sys.stdout.write(text)
+
+
+class Scratch(object):
+    """A temporary folder for a script's -o/--md files, removed afterwards."""
+
+    def __enter__(self):
+        self.dir = tempfile.mkdtemp(prefix="rungstone-cli-")
+        return self
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def read(self, name, as_json=False):
+        p = self.path(name)
+        if not os.path.exists(p):
+            return None
+        with open(p, encoding="utf-8") as f:
+            return json.load(f) if as_json else f.read()
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def suspected(args):
+    out = []
+    for n in getattr(args, "allow_suspected", None) or []:
+        out += ["--allow-suspected", n]
+    return out
+
+
+def md_cell(v):
+    return str(v).replace("|", "\\|").replace("\n", " ")
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_parse(a):
+    need_files(a.files)
+    with Scratch() as s:
+        call("parse_project", a.files + ["-o", s.path("parse.json")] + suspected(a))
+        res = s.read("parse.json", True)
+    lines = ["# Parse summary", ""]
+    for pr in res.get("projects", []):
+        st = pr.get("stats", {})
+        lines += ["## %s" % pr.get("file"), "", "- Format: %s" % pr.get("format", "?")]
+        for key in ("target", "controller"):
+            v = pr.get(key)
+            if isinstance(v, dict):
+                v = ", ".join("%s %s" % (k.replace("_", " "), x) for k, x in v.items() if x not in (None, ""))
+            if v:
+                lines.append("- %s: %s" % (key.capitalize(), md_cell(v)))
+        lines.append("")
+        if st:
+            lines += ["| Item | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in st.items()] + [""]
+        for w in pr.get("warnings", []) or []:
+            lines.append("- Warning: %s" % md_cell(w if isinstance(w, str) else json.dumps(w)))
+        if pr.get("warnings"):
+            lines.append("")
+    if res.get("excluded_safety"):
+        lines += ["## Safety-related logic excluded", "",
+                  "These items were not read, shown or analysed. Review safety logic in the vendor's safety tools.", "",
+                  "| Item | Kind | Why | Confidence |", "|---|---|---|---|"]
+        lines += ["| %s | %s | %s | %s |" % (md_cell(e.get("name")), e.get("kind"), md_cell(e.get("reason")),
+                                             e.get("confidence")) for e in res["excluded_safety"]]
+        lines.append("")
+    if res.get("third_party"):
+        lines += ["## Looks like library, vendor or OEM code", ""]
+        lines += ["- %s (%s)" % (e.get("name"), e.get("file")) for e in res["third_party"]] + [""]
+    lines += ["Tag data values are intentionally left out. `--json` gives the full parse."]
+    emit(a, "\n".join(lines), res)
+    return OK
+
+
+def cmd_check(a):
+    files = plc_files(a.files)
+    with Scratch() as s:
+        call("lint", files + ["-o", s.path("check.json"), "--md", s.path("check.md")] +
+             ["--title", a.title or ", ".join(os.path.basename(os.path.normpath(x)) for x in a.files)] +
+             suspected(a))
+        res, md = s.read("check.json", True), s.read("check.md")
+    emit(a, md, res)
+    if a.fail_on == "none":
+        return OK
+    levels = SEVERITIES[:SEVERITIES.index(a.fail_on) + 1]
+    return ATTENTION if any(res.get("summary", {}).get(l, 0) for l in levels) else OK
+
+
+def diff_has_changes(res):
+    sm = res.get("summary", {})
+    if any(v for k, v in sm.items() if k != "safety_items" and isinstance(v, int) and not isinstance(v, bool)):
+        return True
+    if sm.get("graph_changes"):
+        return True
+    if any(x.get("change") in ("added", "removed") or str(x.get("change", "")).startswith("changed")
+           for x in res.get("safety", [])):
+        return True
+    return bool(res.get("third_party"))
+
+
+def diff_inputs(a, ap_error):
+    argv = []
+    if a.git:
+        if a.old or a.new:
+            ap_error("--git takes one or two revisions and no OLD/NEW paths")
+        if len(a.git) > 2:
+            ap_error("--git takes one or two revisions")
+        if not os.path.isdir(a.repo):
+            raise CliError(INPUT, "no such folder: %s" % a.repo)
+        argv += ["--git"] + a.git + ["--repo", a.repo]
+        for p in a.path:
+            argv += ["--path", p]
+    else:
+        if not (a.old and a.new):
+            ap_error("give OLD and NEW (files or folders), or --git REV [REV]")
+        need_files([a.old, a.new])
+        argv += [a.old, a.new]
+    return argv + suspected(a)
+
+
+def cmd_diff(a):
+    argv = diff_inputs(a, a._error)
+    if a.svg_dir:
+        argv += ["--svg-dir", a.svg_dir]
+    with Scratch() as s:
+        call("diff_exports", argv + ["--context", str(a.context), "-o", s.path("diff.json"), "--md", s.path("diff.md")])
+        res, md = s.read("diff.json", True), s.read("diff.md")
+    emit(a, md, res)
+    return ATTENTION if diff_has_changes(res) and not a.exit_zero else OK
+
+
+def cmd_review(a):
+    if a.diff:
+        if a.git or a.old or a.new:
+            a._error("--diff takes no other inputs")
+        need_files([a.diff], dirs_ok=False)
+        argv = ["--diff", a.diff]
+    else:
+        argv = diff_inputs(a, a._error)
+    with Scratch() as s:
+        call("review_change", argv + ["-o", s.path("review.json"), "--md", s.path("review.md")])
+        res, md = s.read("review.json", True), s.read("review.md")
+    emit(a, md, res)
+    return ATTENTION if res.get("questions") and not a.exit_zero else OK
+
+
+def cmd_deps(a):
+    need_files(a.hmi + ([a.mapping] if a.mapping else []))
+    argv = ["--plc"] + plc_files(a.plc)
+    if a.hmi:
+        argv += ["--hmi"] + a.hmi
+    if a.target:
+        argv += ["--target", a.target]
+    if a.mapping:
+        argv += ["--mapping", a.mapping]
+    with Scratch() as s:
+        call("dependency_map", argv + suspected(a) + ["-o", s.path("deps.json"), "--md", s.path("deps.md")])
+        res, md = s.read("deps.json", True), s.read("deps.md")
+    emit(a, md, res)
+    return OK
+
+
+def _sim_md_run(res):
+    lines = ["# Simulation: %s" % res.get("program"), "", "Results are %s." % LABEL, "",
+             "| Scenario | Name | Result | Final values |", "|---|---|---|---|"]
+    for sc in res.get("scenarios", []):
+        fin = ", ".join("%s=%s" % (k, json.dumps(v)) for k, v in (sc.get("final") or {}).items())
+        lines.append("| %s | %s | %s | %s |" % (sc.get("id"), md_cell(sc.get("name", "")),
+                                                md_cell(sc.get("verdict")) + (": " + md_cell(sc["reason"]) if sc.get("reason") else ""),
+                                                md_cell(fin)))
+    lines += ["", "## Approximations", ""] + ["- %s" % x for x in res.get("approximations", [])]
+    return "\n".join(lines)
+
+
+def _sim_md_compare(res):
+    sm = res.get("summary", {})
+    lines = ["# Simulation compare: %s vs %s" % (res.get("source"), res.get("target")), "",
+             "Results are %s." % LABEL, "",
+             "Summary: %s" % ", ".join("%s %s" % (v, k) for k, v in sm.items()), "",
+             "| Scenario | Name | Result | Detail |", "|---|---|---|---|"]
+    for r in res.get("runs", []):
+        detail = r.get("reason") or ""
+        if r.get("differences"):
+            detail = "; ".join(json.dumps(d, ensure_ascii=False) for d in r["differences"][:5])
+        lines.append("| %s | %s | %s | %s |" % (r.get("id"), md_cell(r.get("name") or ""), r.get("verdict"),
+                                                md_cell(detail)))
+    lines += ["", "## Approximations", ""] + ["- %s" % x for x in res.get("approximations", [])]
+    return "\n".join(lines)
+
+
+def cmd_simulate(a):
+    with Scratch() as s:
+        if a.sim == "run":
+            need_files([a.program, a.scenarios], dirs_ok=False)
+            argv = ["run", "--program", a.program, "--scenarios", a.scenarios] + (["--entry", a.entry] if a.entry else [])
+        else:
+            need_files([a.source, a.target, a.mapping, a.scenarios], dirs_ok=False)
+            argv = ["compare", "--source", a.source, "--target", a.target, "--mapping", a.mapping,
+                    "--scenarios", a.scenarios, "--tolerance", str(a.tolerance)]
+            for flag, v in (("--source-entry", a.source_entry), ("--target-entry", a.target_entry),
+                            ("--state-dir", a.state_dir)):
+                if v:
+                    argv += [flag, v]
+        rv, _, err = call("simulate", argv + ["-o", s.path("sim.json")])
+        res = s.read("sim.json", True)
+    if res is None:
+        raise CliError(INPUT, (err.strip().splitlines() or ["the simulator produced no result"])[-1])
+    if a.sim == "run":
+        emit(a, _sim_md_run(res), res)
+        bad = [x for x in res.get("scenarios", []) if x.get("verdict") != "ran"]
+    else:
+        emit(a, _sim_md_compare(res), res)
+        bad = [x for x in res.get("runs", []) if x.get("verdict") != "match"]
+    return ATTENTION if bad and not a.exit_zero else OK
+
+
+def cmd_tests(a):
+    need_files([a.program, a.scenarios], dirs_ok=False)
+    argv = ["--program", a.program, "--entry", a.entry, "--scenarios", a.scenarios, "--framework", a.framework,
+            "-o", a.out]
+    if (a.openplc or a.with_source) and a.framework != "plain":
+        a._error("--openplc and --with-source work with --framework plain only")
+    if a.openplc:
+        argv.append("--openplc")
+    if a.with_source:
+        argv.append("--with-source")
+    _, out, _ = call("make_tests", argv)
+    res = json.loads(out)
+    lines = ["# Unit tests for %s (%s)" % (res.get("fb"), a.framework), "",
+             "Expected values come from the scan-cycle simulator: %s." % LABEL, "", "Files written:", ""]
+    lines += ["- %s" % p for p in res.get("written", [])] + ["", "| Test | Cycles | Asserts |", "|---|---|---|"]
+    lines += ["| %s | %s | %s |" % (t["id"], t["cycles"], t["asserts"]) for t in res.get("tests", [])]
+    if res.get("notes"):
+        lines += ["", "Notes:", ""] + ["- %s" % md_cell(n) for n in res["notes"]]
+    emit(a, "\n".join(lines), res)
+    return OK
+
+
+def cmd_lockin(a):
+    argv = plc_files(a.files)
+    if a.targets:
+        argv += ["--targets", a.targets]
+    if a.title:
+        argv += ["--title", a.title]
+    with Scratch() as s:
+        call("portability", argv + suspected(a) + ["-o", s.path("lockin.json"), "--md", s.path("lockin.md")])
+        res, md = s.read("lockin.json", True), s.read("lockin.md")
+    emit(a, md, res)
+    return OK
+
+
+def cmd_migrate(a):
+    need_files(a.files, dirs_ok=False)
+    argv = list(a.files) + ["--out", a.out, "--scan-ms", str(a.scan_ms)]
+    if a.name:
+        argv += ["--name", a.name]
+    for sc in a.scenarios:
+        if "=" not in sc:
+            a._error("--scenarios takes FB=FILE")
+        need_files([sc.split("=", 1)[1]], dirs_ok=False)
+        argv += ["--scenarios", sc]
+    _, out, _ = call("migrate_codesys", argv + suspected(a))
+    res = json.loads(out)
+    c = res.get("counts", {})
+    lines = ["# CODESYS migration draft", "", "Output folder: `%s`. Full report: `%s`." % (res.get("written"), res.get("report")),
+             "", "This is a draft for an engineer to review. Harness results are %s." % LABEL, "",
+             "| Result | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in c.items()]
+    lines += ["", "- TODO markers left for an engineer: %s" % res.get("todo_markers"),
+              "- OpenPLC check errors: %s" % res.get("openplc_check"), "",
+              "| POU | Kind | Result |", "|---|---|---|"]
+    lines += ["| %s | %s | %s |" % (p.get("name"), p.get("kind"), md_cell(p.get("result"))) for p in res.get("pous", [])]
+    if res.get("harness"):
+        lines += ["", "| Harness block | Status | Compare |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (h.get("fb"), h.get("status"), md_cell(json.dumps(h.get("compare"))))
+                  for h in res["harness"]]
+    emit(a, "\n".join(lines), res)
+    differs = any(isinstance(h.get("compare"), dict) and h["compare"].get("differs")
+                  for h in res.get("harness", []))
+    return ATTENTION if (differs or res.get("openplc_check")) and not a.exit_zero else OK
+
+
+def cmd_git_setup(a):
+    if not os.path.isdir(a.repo):
+        raise CliError(INPUT, "no such folder: %s" % a.repo)
+    argv = ["--repo", a.repo]
+    for p in a.pattern:
+        argv += ["--pattern", p]
+    for flag in ("no_defaults", "write", "check", "remove"):
+        if getattr(a, flag):
+            argv.append("--" + flag.replace("_", "-"))
+    _, out, _ = call("git_setup", argv)
+    res = json.loads(out)
+    title = "check" if a.check else ("remove" if a.remove else "setup")
+    lines = ["# git textconv %s: %s" % (title, res.get("repo")), ""]
+    for k, v in res.items():
+        if k == "repo":
+            continue
+        if isinstance(v, list):
+            lines += ["- %s:" % k.replace("_", " ")] + ["  - `%s`" % x for x in v] if v else ["- %s: none" % k.replace("_", " ")]
+        else:
+            lines.append("- %s: %s" % (k.replace("_", " "), "`%s`" % v if isinstance(v, str) and k != "note" else v))
+    emit(a, "\n".join(lines), res)
+    if a.check and not res.get("ready"):
+        return ATTENTION
+    return OK
+
+
+def cmd_workbench(a):
+    folder = os.path.abspath(a.folder)
+    if not os.path.isdir(folder):
+        raise CliError(INPUT, "no such folder: %s" % folder)
+    sd = os.path.join(folder, ".rungstone")
+    if not os.path.isdir(sd):
+        if not a.init:
+            raise CliError(INPUT, "%s has no .rungstone/ folder; add --init to create one" % folder)
+        call("state", ["--dir", folder, "init"], folder=SHARED)
+    if a.static:
+        call("static", ["--state-dir", sd, "-o", a.static], folder=WORKBENCH)
+        sys.stderr.write("wrote %s (a single page; record decisions with the live workbench)\n" % a.static)
+        return OK
+    srv_mod = _module("server", WORKBENCH)
+    try:
+        srv = srv_mod.Workbench(sd, "127.0.0.1", a.port)
+    except OSError as e:
+        raise CliError(INPUT, "cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
+    sys.stdout.write(json.dumps({"url": srv.url, "state_dir": srv.state_dir, "bind": "127.0.0.1",
+                                 "stop": "Ctrl+C"}) + "\n")
+    sys.stdout.flush()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return OK
+
+
+# ---------------------------------------------------------------- doctor
+
+FIX = os.path.join(ROOT, "fixtures", "plc")
+
+
+def self_tests():
+    """(name, argv) pairs: one run of every command on the repository's fixtures."""
+    f = lambda *p: os.path.join(FIX, *p)  # noqa: E731
+    pal = f("codesys_palletizer", "Palletizer_PLCopen.xml")
+    return [
+        ("parse", ["parse", f("estop", "Conveyor_Cell.L5X")]),
+        ("check", ["check", pal, "--fail-on", "none"]),
+        ("diff", ["diff", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
+                  "--exit-zero"]),
+        ("diff (graphical, SVG)", ["diff", f("graphical", "plcopen", "Batch_v1.xml"), f("graphical", "plcopen", "Batch_v2.xml"),
+                                   "--svg-dir", "{tmp}/svg", "--exit-zero"]),
+        ("review", ["review", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
+                    "--exit-zero"]),
+        ("deps", ["deps", "--plc", f("timers_hmi", "Fill_Station.L5X"), "--hmi", f("timers_hmi", "FTView_Fill_tags.csv")]),
+        ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "sim", "Fill_Station.st"),
+                          "--scenarios", f("timers_hmi", "sim", "scenarios.json")]),
+        ("simulate compare", ["simulate", "compare", "--source", f("iec61499_fill", "Fill_61131.st"),
+                              "--target", f("iec61499_fill", "Fill_61499.st"), "--mapping", f("iec61499_fill", "mapping.csv"),
+                              "--scenarios", f("iec61499_fill", "scenarios.json")]),
+        ("tests", ["tests", "--program", pal, "--entry", "FB_LayerCounter", "--scenarios",
+                   f("codesys_palletizer", "tests", "scenarios_layercounter.json"), "--framework", "plain",
+                   "--out", "{tmp}/tests"]),
+        ("lockin", ["lockin", pal]),
+        ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
+    ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
+         if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
+
+
+def cmd_doctor(a):
+    rows, worst, seen = [], OK, len(netguard.attempts())
+    py_ok = sys.version_info >= (3, 9)
+    rows.append(("Python 3.9 or later", "ok" if py_ok else "no", sys.version.split()[0]))
+    scripts_ok = os.path.isdir(SCRIPTS)
+    rows.append(("Rungstone scripts", "ok" if scripts_ok else "missing", SCRIPTS))
+    if not (py_ok and scripts_ok):
+        worst = INPUT
+    # workbench: binds to 127.0.0.1 and refuses any other address
+    if os.path.isdir(WORKBENCH):
+        srv_mod = _module("server", WORKBENCH)
+        tmp = tempfile.mkdtemp(prefix="rungstone-doctor-")
+        try:
+            os.makedirs(os.path.join(tmp, ".rungstone"))
+            srv = srv_mod.Workbench(os.path.join(tmp, ".rungstone"), "127.0.0.1", 0)
+            host = srv.server_address[0]
+            srv.server_close()
+            try:
+                srv_mod.Workbench(os.path.join(tmp, ".rungstone"), "0.0.0.0", 0).server_close()
+                refused = False
+            except ValueError:
+                refused = True
+            good = host == "127.0.0.1" and refused
+            rows.append(("Workbench binds to 127.0.0.1 only", "ok" if good else "no",
+                         "listened on %s; 0.0.0.0 %s" % (host, "refused" if refused else "accepted")))
+            worst = worst if good else INTERNAL
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    # every command on the fixtures, with the network guard on
+    if os.path.isdir(FIX):
+        tmp = tempfile.mkdtemp(prefix="rungstone-doctor-")
+        try:
+            for name, argv in self_tests():
+                argv = [x.replace("{tmp}", tmp) for x in argv]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = run(argv)
+                ok = rc in (OK, ATTENTION)
+                rows.append(("Self-test: %s" % name, "ok" if ok else "failed", "exit %d" % rc))
+                if not ok:
+                    worst = max(worst, rc)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        rows.append(("Self-test", "skipped", "fixtures/ not found (they are in the repository and its source zip)"))
+    refused = netguard.attempts()[seen:]
+    rows.append(("Network calls attempted", "none" if not refused else "REFUSED: %d" % len(refused),
+                 "every command above ran with network calls refused"))
+    if refused:
+        worst = NETWORK
+    data = {"version": version(), "python": sys.version.split()[0], "root": ROOT,
+            "checks": [{"check": r[0], "result": r[1], "detail": r[2]} for r in rows],
+            "network_attempts": refused, "ok": worst == OK}
+    md = ["# rungstone doctor (version %s)" % version(), "", "| Check | Result | Detail |", "|---|---|---|"]
+    md += ["| %s | %s | %s |" % (md_cell(r[0]), r[1], md_cell(r[2])) for r in rows]
+    md += ["", "No AI model is used. Each command ran in this Python process with its socket calls refused."]
+    emit(a, "\n".join(md), data)
+    return worst
+
+
+# ---------------------------------------------------------------- parser
+
+def _out_flags(p):
+    g = p.add_argument_group("output")
+    g.add_argument("--json", action="store_true", help="print JSON instead of Markdown")
+    g.add_argument("-o", "--output", metavar="FILE", help="write the result to FILE instead of standard output")
+
+
+def _suspected_flag(p):
+    p.add_argument("--allow-suspected", action="append", default=[], metavar="NAME",
+                   help="release a name-based safety exclusion for NAME after an engineer confirmed it is not "
+                        "safety-rated (repeatable). Logic the vendor marks as safety is always excluded.")
+
+
+def _exit_zero(p, what):
+    p.add_argument("--exit-zero", action="store_true", help="exit 0 even when %s" % what)
+
+
+def _diff_inputs(p):
+    p.add_argument("old", nargs="?", help="older export: a file or a project folder")
+    p.add_argument("new", nargs="?", help="newer export: a file or a project folder")
+    p.add_argument("--git", nargs="+", metavar="REV",
+                   help="compare two git revisions, or one revision with the working tree (git is only read)")
+    p.add_argument("--repo", default=".", help="repository for --git (default: current folder)")
+    p.add_argument("--path", action="append", default=[], help="with --git: only these folders or files (repeatable)")
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog="rungstone",
+        description="Rungstone's exact tools for PLC exports, from the command line. It runs on your machine, "
+                    "makes no network connections and needs no AI model. Safety-rated logic is always excluded.",
+        epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version="rungstone %s" % version())
+    ap.add_argument("--debug", action="store_true", help="show a traceback on internal errors")
+    sub = ap.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add(name, help_, func, aliases=(), desc=None):
+        p = sub.add_parser(name, help=help_, description=desc or help_, aliases=list(aliases), epilog=EPILOG,
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
+        p.set_defaults(func=func, _error=p.error)
+        return p
+
+    p = add("parse", "summarise what an export contains (routines, tags, tasks, safety exclusions)", cmd_parse,
+            desc="Summarise PLC exports: format, controller, counts of routines, rungs, ST lines, networks, tags and "
+                 "data types, and which items were excluded as safety-related. --json gives the full parse (tag data "
+                 "values are never included). Exit 0.")
+    p.add_argument("files", nargs="+", help="exports or project folders (.L5X, PLCopen .xml, .TcPOU, .st, .scl, ...)")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("check", "static analysis: likely bugs and risky patterns, with where, why and a fix", cmd_check,
+            desc="Static analysis of PLC code. Exit 1 when a finding at or above --fail-on is found.")
+    p.add_argument("files", nargs="+", help="exports or project folders")
+    p.add_argument("--fail-on", choices=SEVERITIES + ("none",), default="high",
+                   help="lowest severity that makes the exit code 1 (default: high)")
+    p.add_argument("--title", help="report title")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("diff", "what changed between two exports, two folders or two git revisions", cmd_diff,
+            desc="Compare exports: POUs, rungs and ST lines, graphical networks (element by element and wire by "
+                 "wire), declarations, data types, tasks and I/O links, and what else reads the changed tags. "
+                 "Exit 1 when there are changes, like diff(1).")
+    _diff_inputs(p)
+    p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side SVG redrawing of each changed graphical network here")
+    p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
+    _suspected_flag(p)
+    _exit_zero(p, "there are changes")
+    _out_flags(p)
+
+    p = add("review", "the questions an engineer should answer about a change", cmd_review,
+            desc="Review questions for a PLC change: removed conditions, outputs, timers, tasks, I/O, types, "
+                 "retained data, safety items. It never says a change is fine. Exit 1 when there are questions.")
+    _diff_inputs(p)
+    p.add_argument("--diff", metavar="FILE", help="review a saved `rungstone diff --json` result")
+    _suspected_flag(p)
+    _exit_zero(p, "there are questions")
+    _out_flags(p)
+
+    p = add("deps", "dependency map: readers, writers and conflicts for every tag across PLC and HMI files",
+            cmd_deps, aliases=("dependencies",),
+            desc="Cross-reference every tag and address across PLC code and HMI/SCADA files. Exit 0.")
+    p.add_argument("--plc", nargs="+", required=True, help="PLC exports or project folders")
+    p.add_argument("--hmi", nargs="+", default=[], help="HMI/SCADA files: tag CSV, display XML, Ignition JSON, scripts")
+    p.add_argument("--target", choices=["siemens-scl", "iec-st", "rockwell", "openplc", "iec61499"],
+                   help="planned translation target")
+    p.add_argument("--mapping", help="CSV with old,new columns (address mapping from a translation)")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("simulate", "scan-cycle simulator: run scenarios, or compare two programs", cmd_simulate,
+            desc="Scan-cycle simulator. Results are %s." % LABEL)
+    ss = p.add_subparsers(dest="sim", metavar="MODE")
+    ss.required = True
+    r = ss.add_parser("run", help="run scenarios against one program", epilog=EPILOG,
+                      description="Run scenarios against one program. Exit 1 when a scenario did not run.")
+    r.add_argument("--program", required=True)
+    r.add_argument("--entry", help="program or block to run (default: picked from the file)")
+    r.add_argument("--scenarios", required=True, help="scenario JSON")
+    _exit_zero(r, "a scenario did not run")
+    _out_flags(r)
+    r.set_defaults(_error=r.error)
+    c = ss.add_parser("compare", help="run the same scenarios on a source and a translation and compare outputs",
+                      epilog=EPILOG, description="Compare a source program and its translation scenario by scenario. "
+                                                 "Exit 1 when a scenario differs or did not run.")
+    c.add_argument("--source", required=True)
+    c.add_argument("--target", required=True)
+    c.add_argument("--mapping", required=True, help="CSV with old,new names")
+    c.add_argument("--scenarios", required=True)
+    c.add_argument("--tolerance", type=float, default=0)
+    c.add_argument("--source-entry")
+    c.add_argument("--target-entry")
+    c.add_argument("--state-dir", help="also record the result in this .rungstone folder")
+    _exit_zero(c, "a scenario differs or did not run")
+    _out_flags(c)
+    c.set_defaults(_error=c.error)
+
+    p = add("tests", "generate unit tests for a function block (CfUnit, TcUnit or plain ST)", cmd_tests,
+            desc="Generate unit tests for a function block from scenarios; expected values come from the simulator "
+                 "(%s). Exit 0." % LABEL)
+    p.add_argument("--program", required=True)
+    p.add_argument("--entry", required=True, help="function block name")
+    p.add_argument("--scenarios", required=True)
+    p.add_argument("--framework", choices=("cfunit", "tcunit", "plain"), required=True)
+    p.add_argument("--openplc", action="store_true", help="plain only: add CONFIGURATION Config0 and %%MW counters")
+    p.add_argument("--with-source", action="store_true", help="plain only: include the block itself, rebuilt as ST")
+    p.add_argument("--out", required=True, metavar="DIR", help="folder for the test files")
+    _out_flags(p)
+
+    p = add("lockin", "lock-in report: what ties a project to its platform and what moving costs", cmd_lockin,
+            aliases=("portability",), desc="Lock-in report per target platform. Exit 0.")
+    p.add_argument("files", nargs="+", help="exports or project folders")
+    p.add_argument("--targets", help="comma list from: openplc,iec-st,siemens-scl,rockwell,iec61499")
+    p.add_argument("--title")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("migrate", "draft a CODESYS project as plain IEC 61131-3 for open runtimes", cmd_migrate,
+            desc="Migrate CODESYS PLCopen XML exports to plain IEC 61131-3 in a new folder, with a report, TODO "
+                 "markers and simulator harnesses. Safety-related POUs are not migrated. Exit 1 when a harness "
+                 "differs or the OpenPLC check finds errors.")
+    p.add_argument("files", nargs="+", help="CODESYS PLCopen XML export(s)")
+    p.add_argument("--out", required=True, metavar="DIR", help="new folder for the output (must not exist, or be empty)")
+    p.add_argument("--name", help="base name for the output files")
+    p.add_argument("--scan-ms", type=int, default=10)
+    p.add_argument("--scenarios", action="append", default=[], metavar="FB=FILE",
+                   help="your own scenarios for a block's harness (repeatable)")
+    _suspected_flag(p)
+    _exit_zero(p, "a harness differs or the OpenPLC check finds errors")
+    _out_flags(p)
+
+    p = add("git-setup", "make plain `git diff` show TwinCAT and CODESYS files as readable text", cmd_git_setup,
+            aliases=("git-diff",),
+            desc="Plan (default), make (--write), check (--check) or undo (--remove [--write]) a git textconv filter "
+                 "in one repository. Nothing changes without --write. With --check, exit 1 when not ready.")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--pattern", action="append", default=[], help="extra file pattern, e.g. plc/*.xml")
+    p.add_argument("--no-defaults", action="store_true", help="use only the --pattern patterns")
+    p.add_argument("--write", action="store_true", help="make the change")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--check", action="store_true")
+    g.add_argument("--remove", action="store_true")
+    _out_flags(p)
+
+    p = add("workbench", "open the review workbench on 127.0.0.1", cmd_workbench,
+            desc="Serve the workbench for a project folder on 127.0.0.1 only and print its URL; Ctrl+C stops it.")
+    p.add_argument("folder", nargs="?", default=".", help="project folder (default: current folder)")
+    p.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: a free one)")
+    p.add_argument("--init", action="store_true", help="create .rungstone/ in the folder if it is missing")
+    p.add_argument("--static", metavar="FILE", help="write a single read-only HTML page instead of serving")
+
+    p = add("doctor", "self-check: Python, scripts, workbench binding, and every command on the fixtures with "
+                      "network calls refused", cmd_doctor,
+            desc="Check this copy: Python version, scripts present, the workbench binds to 127.0.0.1 only, and every "
+                 "command runs on the repository's fixtures with all network calls refused. Exit 0 when all pass.")
+    _out_flags(p)
+    return ap
+
+
+def run(argv):
+    ap = build_parser()
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else USAGE
+    if not getattr(a, "func", None):
+        ap.print_help(sys.stderr)
+        return USAGE
+    with netguard.blocked() as refused:
+        try:
+            code = a.func(a)
+        except SystemExit as e:   # an ap.error() inside a command
+            code = e.code if isinstance(e.code, int) else USAGE
+        except CliError as e:
+            sys.stderr.write("rungstone %s: error: %s\n" % (a.command, e))
+            code = e.code
+        except netguard.NetworkBlocked as e:
+            sys.stderr.write("rungstone %s: error: %s\n" % (a.command, e))
+            code = NETWORK
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            sys.stderr.write("rungstone %s: error: could not read the input: %s\n" % (a.command, e))
+            if a.debug:
+                traceback.print_exc()
+            code = INPUT
+        except Exception as e:  # a bug in a script
+            sys.stderr.write("rungstone %s: internal error: %s: %s%s\n" % (
+                a.command, type(e).__name__, e, "" if a.debug else " (--debug shows the traceback)"))
+            if a.debug:
+                traceback.print_exc()
+            code = INTERNAL
+    if refused and code != NETWORK:
+        sys.stderr.write("rungstone %s: error: network call refused: %s\n" % (a.command, "; ".join(refused)))
+        code = NETWORK
+    return code
+
+
+def main(argv=None):
+    return run(sys.argv[1:] if argv is None else argv)
