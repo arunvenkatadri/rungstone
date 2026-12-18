@@ -48,7 +48,7 @@ Run each as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script> ...` (local files only
 | `logic_trace.py --plc PROJECT --tag TAG [--depth 3]` | Rungs/lines that write TAG, what each condition requires (XIC=1, XIO=0), recursively; safety signals marked, not traced |
 | `downtime.py --run FILE --run-tag TAG --events EVENTS.csv` | Stops, first-out cause per stop, top causes, recurring issues, MTBF/MTTR, availability, per shift/day |
 | `chart.py FILE --tags a,b --around T --before 15m --after 3m [--alarms ALARMS.csv] --out chart.png` | Trend chart with numbered event markers (PNG via matplotlib, else SVG) |
-| `pid_loop.py FILE... --sp TAG --pv TAG --op TAG [--mode TAG] [--auto-values V,V] [--manual-values V,V] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-range LO,HI] [--open-loop] [--op-limits LO,HI] [--related TAGS] --out DIR` | PID loop analysis: data quality, behaviour metrics, possible causes, bump-test model as an observation, the PID block as read; no tuning values; writes `pid-<loop>.md`, `.json` and `.svg` |
+| `pid_loop.py FILE... --sp TAG --pv TAG --op TAG [--mode TAG] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-range LO,HI] [--block-io percent\|data] [--action reverse\|direct] [--open-loop] [--op-limits LO,HI] [--related TAGS] --out DIR` | PID loop analysis: data quality, behaviour metrics, possible causes, bump-test model and starting ranges to test; writes `pid-<loop>.md`, `.json` and `.svg` |
 | `pid_block.py EXPORT [--name TAG]` | PID blocks and their saved settings in an L5X, SimaticML, ST/TcPOU export or a JSON block description |
 
 `logic_trace.py` reads the PLC project through the sibling `rungstone-plc` skill's parser and
@@ -131,30 +131,34 @@ live values and never writes to a controller.
    ESD, HIPPS, BMS, burner management), say "excluded: safety-related" and stop: no metrics, no values.
    `pid_loop.py` refuses it too (`--safety-related`, a safety-class block, or the name).
 2. **Find the tags.** `historian.py summary` on the export; map SP, PV, OP (CV) and the mode tag. Ask when
-   ambiguous, and ask what mode values mean when they are numbers or codes (`--auto-values`,
-   `--manual-values`; anything else counts as neither). Ask for the PLC export (or the block's settings;
-   `pid_block.py` lists the PID blocks an export holds) so the block's form, units and action can be shown, and
-   for the PV transmitter range (`--pv-range`). Without a mode tag, ask whether a bump test was run in manual
-   (`--open-loop` only when the user says so).
+   ambiguous. If tuning is the question, ask for the PLC export (or the block's settings; `pid_block.py` lists
+   the PID blocks an export holds) and for the scaling of the export: the exported PV values at 0 and 100 % of
+   the block's PV span (`--pv-range`) and the exported OP values at 0 and 100 % output (`--op-range`; output
+   limits are not the span). For raw-gain blocks (CONT_C, CODESYS, TwinCAT, generic) ask whether the block sees
+   PV and output in percent or in the export's units (`--block-io`). Without a mode tag, ask whether the bump
+   test was run in manual (`--open-loop` only when the user says so). Never guess any of these.
 3. **Run** `pid_loop.py` with `--block` when there is a PLC export (`--block-name` picks the loop), and
    `--related` for neighbouring loops' PVs when interaction is suspected.
 4. **Report** from its Markdown, in this order: the responsibility note, scope, data quality and what the data
-   could not support, behaviour, possible causes, the bump-test model as an observation, the PID block as read,
-   the chart, and "Not assessed". Quote numbers from the JSON only.
+   could not support, behaviour, possible causes, model, starting ranges (or why there are none), the chart,
+   and "Not assessed". Quote numbers from the JSON only.
 
 Wording, strictly:
-- This review **gives no tuning values**: no gains, integral or derivative times to try, and none worked out by
-  hand, from the bump-test model or from rules of thumb. When the user asks for new settings, say so plainly,
-  describe the loop's behaviour and the possible causes, and leave choosing and testing settings to the engineer.
-- Never write "recommended", "optimal", "safe", "verified", "validated", "certified" or "guaranteed".
+- Starting ranges are **ranges to test**, never settings. Never write "recommended", "optimal", "safe",
+  "verified", "validated", "certified" or "guaranteed" about them, and never pick a single value for the user.
 - Every answer says the engineer decides, tests any change under the site's procedures and owns the result,
   that the analysis is from exported data and was not checked on the process, and what was not assessed.
 - Possible causes are possibilities with evidence, labelled inferred; say what else fits the same pattern.
+- When the report gives no ranges (no bump test, no mode tag, poor fit, dead time dominates or not
+  identifiable, compressed data or timestamps out of order, unknown block, action or scaling), say why, list
+  what is needed as the report does, and do not work ranges out by hand or from rules of thumb.
+- When ranges are given, show the inputs they rest on ("What a range here rests on") back to the user.
+- Show each range in the block's own form and units as the report gives them, with the method, its source and
+  its assumptions; the block values are those saved in the export, not necessarily the running controller's.
 - The bump-test model is the apparent gain, time constant and dead time of that test, with its fit quality and
   the conditions it was fitted under, and only when the fit is good. A poor or unreliable fit has no values:
   pass on why and what a clearer test needs, and never estimate the numbers yourself. Say that a disturbance
   during the test cannot be ruled out from the data.
-- The block values shown are those saved in the export, not necessarily the running controller's.
 
 ---
 
@@ -177,4 +181,4 @@ Never write anything else to the user's project without asking.
 - [ ] Safety stops reported as "a safety function tripped", not analysed
 - [ ] "Not checked" list present
 - [ ] "Analysis of exported data only; live monitoring is not part of this version" stated once
-- [ ] PID loops: behaviour only, no tuning values; engineer decides, tests under site procedures and owns the result
+- [ ] PID loops: ranges only as the report gives them, called ranges to test; engineer decides and owns the result

@@ -140,7 +140,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 |---|---|
 | `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, written to a new folder only: inheritance flattened, methods and properties turned into inputs and outputs, vendor syntax rewritten, a portability report that lists every CODESYS-specific construct with a question for the engineer wherever a decision or manual work is needed, and a test harness that holds the original and migrated function blocks to the same tests ([how it works](skills/rungstone-plc/references/codesys-migration.md)). |
 | `skills/rungstone-hmi-scada` | **Phase 3: HMI/SCADA.** Explain screens, buttons, indicators and scripts. Retarget bindings with `mapping.csv`. Migrate tag databases, scripts and alarms (screens as draft layouts only). Verify bindings. Check consistency across PLC + HMI + SCADA. Clean up alarms from alarm history (ISA-18.2 style: floods, chattering, standing alarms, priorities, response text). |
-| `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. Review a PID loop from trend exports: data quality, loop behaviour, possible causes with their evidence, the PID block as read; no tuning values ([method](skills/rungstone-ops/references/pid-loop-analysis.md)). |
+| `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. Review a PID loop from trend exports: data quality, loop behaviour, possible causes with their evidence, and starting ranges to test when the data hold a good bump test ([method](skills/rungstone-ops/references/pid-loop-analysis.md)). |
 | `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
 | `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
@@ -288,24 +288,27 @@ SVG trend with the features it found marked.
 - **Possible causes, as possibilities.** Valve stiction or hysteresis pattern, aggressive or sluggish tuning,
   noise, saturation or windup, interaction with related loops: each labelled inferred, with its evidence and
   what else fits the same pattern.
-- **The bump test, as an observation.** When the data hold an output step with the loop open (a mode tag
-  showing manual, or you say the test was run in manual), it fits a first-order-plus-dead-time model and reports
-  the apparent gain, time constant and dead time of that test, with the fit quality and the conditions it was
-  fitted under. Values appear only for a good fit (steady before each step, consistent steps, no structure
-  left in the residual); otherwise it says why and what data a clearer test needs, and up and down steps are
-  listed separately. Mode values it does not recognise count as neither automatic nor manual.
-- **The PID block as read.** Form, units, action, limits and saved settings from the PLC export: Rockwell PIDE
-  and PID, Siemens PID_Compact and CONT_C, CODESYS PID and TwinCAT FB_CTRL_PID (dependent, independent and
-  series forms; gains in percent of span or engineering units; integral in seconds, minutes or repeats per
-  minute), each with the vendor's own assumptions.
+- **Starting ranges to test, only when every input is known.** When the data hold an output step with the loop
+  open (a mode tag showing manual, or you say the test was run in manual), it fits a first-order-plus-dead-time
+  model and reports the fit quality. It gives ranges only when the fit is good, the dead time is identifiable
+  and does not dominate, and the PID block's form, units and action and the scaling of the exported PV and OP
+  against the block are known or stated by you; it shows those inputs back. Otherwise it describes the loop and
+  lists what it needs, with no numbers. Model values appear only for a good fit (steady before each step,
+  steps that answer alike, no structure left in the residual), and up and down steps are listed separately. Ranges come from two named published methods (lambda/IMC-PI and
+  SIMC), each with its source and assumptions, and a method is left out when the fit
+  cannot pin its values down. They are converted into the form and units of the actual PID block:
+  Rockwell PIDE and PID, Siemens PID_Compact and CONT_C, CODESYS PID and TwinCAT FB_CTRL_PID (dependent,
+  independent and series forms; gains in percent of span or engineering units; integral in seconds, minutes or
+  repeats per minute).
 
-**It describes behaviour and gives no tuning values**: no gains, integral or derivative times to try. The
-engineer decides whether to change anything, tests any change under the site's procedures and owns the result.
-The analysis is from exported data and is not checked on the process, and every report lists what it did not
-assess (valve and instrument condition, other operating points, tuning, surrounding control structures, the
-values in the running controller). Safety-related loops are excluded. The metrics and models are tested against
-simulated loops with known process parameters (`fixtures/ops/pid`), not against real plant data; the
-skills-only directory edition describes a loop by reading and gives no model.
+These are ranges to test, not settings. The engineer decides whether to change anything, tests any change under
+the site's procedures and owns the result. The analysis is from exported data and is not checked on the process,
+and every report lists what it did not assess (valve and instrument condition, other operating points,
+robustness margins, surrounding control structures, the values in the running controller). Safety-related loops
+are excluded and get no values. The metrics and models are tested against simulated loops with known process
+parameters (`fixtures/ops/pid`), including a check that the middle of every range it gives keeps the simulated
+loop stable, not against real plant data; the skills-only directory edition describes a loop
+by reading and gives no model or ranges.
 
 ## What runs, and data handling
 
