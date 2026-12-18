@@ -36,7 +36,7 @@ connection is guessed: when part of an export can't be read, that part is listed
   execution order.
 - **Diff and review:** two versions are compared element by element and wire by wire: blocks, contacts, coils,
   variables, steps, transitions, actions and comments added, removed or changed (parameters, negation, type,
-  qualifier, conditions, execution order), and wires added or removed. `diff_exports.py --svg-dir DIR` also writes a
+  qualifier, conditions, execution order), and wires added or removed. Given a folder for drawings, `diff_exports.py` also writes a
   side-by-side drawing per changed network with removed elements in red, added in green and changed in amber.
   The review asks about each removed condition, each changed parameter or preset, each sequence change and each
   execution order change.
