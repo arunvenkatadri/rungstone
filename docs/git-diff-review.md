@@ -26,9 +26,16 @@ GUIDs, line-id tables and timestamps are ignored: they change on every save and 
 
 `/rungstone:diff <old> <new>` with two files or two project folders, or `/rungstone:diff git <rev> [<rev>]`
 for git revisions (one revision compares it with the working tree; add a folder to look only there). The
-script behind it is `skills/rungstone-plc/scripts/diff_exports.py`; with `--git` it uses `git diff
---name-status` and `git show` only, copies the files it needs to a temporary folder outside the repository and
-removes them afterwards.
+script behind it is `skills/rungstone-plc/scripts/diff_exports.py`; with `--git` it uses `git ls-tree`,
+`git ls-files`, `git cat-file blob` and, between two commits, `git diff --name-status` only, reads working-tree
+files as plain files, copies the files it needs to a temporary folder outside the repository and removes them
+afterwards. Every git call goes through `git_safe.py`: no command the repository configures (fsmonitor,
+filters, diff drivers, external diff, pager, hooks) runs, git gets an environment built by the script (no
+inherited git settings, no user or system git config, every transport refused), and a repository that is a
+partial clone, whose config includes other files or sets `core.worktree`, or that borrows objects from
+elsewhere is refused. A submodule is read on its own (`--repo` set to its folder); a superproject's diff
+skips submodule entries. See
+[no-ai-mode.md](no-ai-mode.md#what-no-network-connections-covers).
 
 The result is a Markdown report and a JSON file (`.rungstone/diff.json`) with: POUs added, removed and changed
 (with the tags each change reads and writes), declarations, tags and global variables, data types, tasks, I/O

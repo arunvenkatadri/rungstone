@@ -38,12 +38,12 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
@@ -553,22 +553,11 @@ def load_side(files, allow):
     return projects, objs
 
 
-_GIT = []
-
-
-def git_cmd():
-    """git, with --no-lazy-fetch when this git has it (2.44+), so a read in a partial clone never fetches missing
-    objects from the remote. Older git has no way to turn that off; the README says so."""
-    if not _GIT:
-        r = subprocess.run(["git", "--no-lazy-fetch", "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        _GIT.append(["git", "--no-lazy-fetch"] if r.returncode == 0 else ["git"])
-    return list(_GIT[0])
-
-
 def git(repo, *args):
-    r = subprocess.run(git_cmd() + ["-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    """git through git_safe: no repository-configured command runs, no transport is used."""
+    r = git_safe.run(repo, *args)
     if r.returncode:
-        raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
+        raise SystemExit("git %s: %s" % (" ".join(args[:2]), git_safe.explain(r.stderr)))
     return r.stdout
 
 
@@ -577,8 +566,7 @@ def resolve_rev(repo, rev):
     reach git as an option (for example --output=FILE, which would write a file)."""
     if not rev or rev.startswith("-"):
         raise SystemExit("not a revision: %r (revisions may not start with '-')" % rev)
-    r = subprocess.run(git_cmd() + ["-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"],
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = git_safe.run(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}")
     if r.returncode:
         raise SystemExit("unknown revision: %r (not a commit in %s)" % (rev, repo))
     return r.stdout.decode().strip()
@@ -592,26 +580,140 @@ def wanted(name):
     return not any(part in SKIP_DIRS for part in name.replace("\\", "/").split("/")[:-1])
 
 
+def _names(raw):
+    return [n for n in raw.decode("utf-8", "replace").split("\0") if n]
+
+
+MAX_WORKTREE_BYTES = 128 * 1024 * 1024   # files (working tree or revision) larger than this are listed as skipped, not read
+
+
+def tree_blobs(repo, rev, paths):
+    """{path: (mode, object id)} of the regular files at a revision (links and submodules left out)."""
+    out = {}
+    for entry in _names(git(repo, "ls-tree", "-r", "-z", "--full-tree", rev, "--", *paths)):
+        meta, _, name = entry.partition("\t")
+        mode, kind, oid = meta.split()
+        if kind == "blob" and mode in ("100644", "100755"):
+            out[name] = (mode, oid)
+    return out
+
+
+def worktree_files(repo, paths):
+    """(tracked, untracked) file names in the working tree, read from the index and .gitignore only; files
+    that are gone are left out (links are kept, and git_write refuses those that leave the repository)."""
+    def keep(n):
+        p = os.path.join(repo, n)
+        return os.path.islink(p) or os.path.isfile(p)
+    tracked = [n for n in _names(git(repo, "ls-files", "-z", "--cached", "--", *paths)) if keep(n)]
+    others = [n for n in _names(git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", *paths)) if keep(n)]
+    return tracked, others
+
+
+def readable(repo, name):
+    """Why a working-tree file is not read (a link, outside the repository, over the size cap), or None."""
+    p = os.path.join(repo, name)
+    if os.path.islink(p) or not inside(p, repo) or not os.path.isfile(p):
+        return "skipped (link or path outside the repository)"
+    if os.path.getsize(p) > MAX_WORKTREE_BYTES:
+        return size_skip()
+    return None
+
+
+def read_worktree(repo, name):
+    with open(os.path.join(repo, name), "rb") as f:
+        return f.read()
+
+
+def same_blob(data, oid, fmt):
+    """Whether these working-tree bytes are blob oid; a file that differs only in CRLF line endings counts as
+    the same."""
+    if git_safe.blob_id(data, fmt) == oid:
+        return True
+    return b"\r\n" in data and git_safe.blob_id(data.replace(b"\r\n", b"\n"), fmt) == oid
+
+
+def file_mode_tracked(repo):
+    """core.fileMode as git would use it for this repository (default true, except on Windows)."""
+    r = git_safe.run(repo, "config", "--bool", "core.fileMode")
+    v = r.stdout.decode().strip()
+    return v == "true" if v else os.name != "nt"
+
+
+def worktree_mode(repo, name):
+    return "100755" if os.stat(os.path.join(repo, name)).st_mode & 0o111 else "100644"
+
+
+def similar(a, b, threshold=0.5):
+    """git's default rename test (-M, 50%), approximated on lines."""
+    la, lb = a.splitlines(), b.splitlines()
+    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
+    return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
+
+
 def git_changes(repo, rev_old, rev_new, paths):
     """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions
     (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs."""
-    args = ["diff", "--name-status", "-z", "-M", rev_old] + ([rev_new] if rev_new else []) + ["--"] + list(paths)
-    parts = git(repo, *args).decode("utf-8", "replace").split("\0")
-    out, i = [], 0
-    while i < len(parts) and parts[i]:
-        st = parts[i]
-        if st[0] in "RC":
-            a, b = parts[i + 1], parts[i + 2]
-            i += 3
-        else:
-            a = b = parts[i + 1]
-            i += 2
-        if not (wanted(a) or wanted(b)):
+    out = []
+    if rev_new:
+        args = ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", rev_old, rev_new, "--"] + list(paths)
+        parts = git(repo, *args).decode("utf-8", "replace").split("\0")
+        i = 0
+        while i < len(parts) and parts[i]:
+            st = parts[i]
+            if st[0] in "RC":
+                a, b = parts[i + 1], parts[i + 2]
+                i += 3
+            else:
+                a = b = parts[i + 1]
+                i += 2
+            if not (wanted(a) or wanted(b)):
+                continue
+            out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
+        return out
+    # Working tree: compare the revision's blob ids and modes with the files' own bytes and modes, without asking
+    # git to look at the files (that would run fsmonitor and clean filters configured by the repository). As
+    # with `git diff -M REV`: tracked (staged) new files can be renames of removed ones, exact or at least 50%
+    # similar; untracked files are listed as added.
+    fmt = git_safe.object_format(repo)
+    modes = file_mode_tracked(repo)
+    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if wanted(n)}
+    tracked, others = worktree_files(repo, paths)
+    tracked = [n for n in tracked if wanted(n)]
+    untracked = [n for n in others if wanted(n) and n not in old]
+    present = set(tracked).union(n for n in others if wanted(n))
+    removed = [n for n in sorted(old) if n not in present]
+    added = []
+    for n in sorted(present):
+        if n not in old:
+            if n in tracked:
+                added.append(n)
             continue
-        out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
-    if not rev_new:
-        new = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
-        out += [("added (untracked)", None, n) for n in new if wanted(n)]
+        if readable(repo, n):
+            out.append(("changed", n, n))   # git_sides lists it as skipped
+            continue
+        mode, oid = old[n]
+        if not same_blob(read_worktree(repo, n), oid, fmt) or (modes and worktree_mode(repo, n) != mode):
+            out.append(("changed", n, n))
+    # renames: exact bytes first, then similar content
+    for exact in (True, False):
+        for n in list(added):
+            if readable(repo, n):
+                continue
+            data = read_worktree(repo, n)
+            for r in removed:
+                if exact:
+                    hit = same_blob(data, old[r][1], fmt)
+                else:
+                    hit = similar(git(repo, "cat-file", "blob", old[r][1]).decode("utf-8", "replace"),
+                                  data.decode("utf-8", "replace"))
+                if hit:
+                    removed.remove(r)
+                    added.remove(n)
+                    out.append(("renamed", r, n))
+                    break
+    out += [("added", None, n) for n in added]
+    out += [("added (untracked)", None, n) for n in sorted(untracked)]
+    out += [("removed", n, None) for n in removed]
     return out
 
 
@@ -619,10 +721,9 @@ def git_files(repo, rev, paths):
     """Every PLC project file at a revision (None = working tree, untracked files included), for the
     "affects" lookup and the output classification."""
     if rev:
-        names = git(repo, "ls-tree", "-r", "-z", "--name-only", rev, "--", *paths).decode("utf-8", "replace").split("\0")
-    else:
-        names = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths).decode("utf-8", "replace").split("\0")
-    return [n for n in names if wanted(n)]
+        return [n for n in sorted(tree_blobs(repo, rev, paths)) if wanted(n)]
+    tracked, others = worktree_files(repo, paths)
+    return [n for n in tracked + others if wanted(n)]
 
 
 def inside(path, root):
@@ -630,20 +731,32 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def blob_too_big(repo, rev, name):
+    """Why a file of a revision is not read (over the size cap), or None. git reports the size first."""
+    size = int(git(repo, "cat-file", "-s", "%s:%s" % (rev, name)).decode().strip() or 0)
+    return size_skip() if size > MAX_WORKTREE_BYTES else None
+
+
+def size_skip():
+    cap = MAX_WORKTREE_BYTES
+    return "skipped (larger than %s)" % ("%d MiB" % (cap // 1048576) if cap >= 1048576 else "%d bytes" % cap)
+
+
 def git_write(repo, rev, name, dest_root):
     """Copy one file of a revision (None = working tree) to dest_root. Returns None for a path that would
-    leave dest_root, or a working-tree file that is a link to somewhere outside the repository."""
+    leave dest_root, a working-tree file that is a link to somewhere outside the repository, or a file over
+    the size cap."""
     dest = os.path.join(dest_root, name)
     if not inside(dest, dest_root):
         return None
     if rev:
-        data = git(repo, "show", "%s:%s" % (rev, name))
-    else:
-        src = os.path.join(repo, name)
-        if not inside(src, repo) or not os.path.isfile(src):
+        if blob_too_big(repo, rev, name):
             return None
-        with open(src, "rb") as f:
-            data = f.read()
+        data = git(repo, "cat-file", "blob", "%s:%s" % (rev, name))
+    else:
+        if readable(repo, name):
+            return None
+        data = read_worktree(repo, name)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as f:
         f.write(data)
@@ -653,6 +766,7 @@ def git_write(repo, rev, name, dest_root):
 def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     """Copies the changed files of each side into tmp (never into the repository) and returns
     (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first."""
+    git_safe.check_repo(repo)
     top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
     rev_old = resolve_rev(top, rev_old)
     rev_new = resolve_rev(top, rev_new) if rev_new else None
@@ -663,8 +777,11 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
         fa = git_write(top, rev_old, a, old_root) if a else None
         fb = git_write(top, rev_new, b, new_root) if b else None
         if (a and not fa) or (b and not fb):
-            # not read: a link or path that leads outside the repository (or a file gone meanwhile)
-            listing.append({"status": "skipped (link or path outside the repository)", "path": b or a})
+            # not read: a link or path that leads outside the repository, a file over the size cap, or a file
+            # gone meanwhile
+            why = ((readable(top, b) if not rev_new else blob_too_big(top, rev_new, b)) if b and not fb else None) or \
+                (blob_too_big(top, rev_old, a) if a and not fa else None) or "skipped (link or path outside the repository)"
+            listing.append({"status": why, "path": b or a})
             continue
         old_files += [fa] if fa else []
         new_files += [fb] if fb else []
