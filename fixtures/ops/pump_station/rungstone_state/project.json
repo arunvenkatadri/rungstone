@@ -1,0 +1,12 @@
+{
+  "schema": "rungstone/project@1",
+  "name": "Pump Station",
+  "created": "2025-06-12T09:00:00+00:00",
+  "target": null,
+  "sources": [
+    {"path": "Pump_Station.L5X", "sha256": "dd343a300e7a7ccc364d60f4a1b1b2c151c105b7e15f570fcfed4850b7bcb1a5", "format": "l5x", "added": "2025-06-12T09:00:00+00:00"},
+    {"path": "historian_2025-06-12.csv", "sha256": "cb020817255c621243ba7bad67d919fe06fef454a81ac8a2ab582653ac75b6db", "format": "historian", "added": "2025-06-12T09:00:00+00:00"},
+    {"path": "alarms_2025-06-12.csv", "sha256": "12347e785dce87ee4c11d788adca0387df3a9b3bb986c7997e2df0424eff824a", "format": "alarms", "added": "2025-06-12T09:00:00+00:00"}
+  ],
+  "selected": ["Pump_Station.L5X"]
+}

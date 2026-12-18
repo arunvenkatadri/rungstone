@@ -1,0 +1,12 @@
+{
+  "schema": "rungstone/tagmap@1",
+  "tags": {
+    "p101_run": {"display": "P101_Run", "meaning": "P-101 run command to the MCC starter", "basis": "confirmed", "evidence": "engineer, commissioning walk-down"},
+    "pt_101": {"display": "PT_101", "meaning": "P-101 suction pressure", "units": "kPa", "basis": "confirmed", "evidence": "engineer; transmitter range 0-400 kPa"},
+    "pt_102": {"display": "PT_102", "meaning": "P-101 discharge pressure", "units": "kPa", "basis": "inferred", "evidence": "historian column next to PT_101, values 600-700"},
+    "ft_101": {"display": "FT_101", "meaning": "P-101 discharge flow", "units": "m3/h", "basis": "inferred", "evidence": "historian values fall to 0 when the pump stops"},
+    "p101_amps": {"display": "P101_Amps", "meaning": "P-101 motor current", "units": "A", "basis": "inferred", "evidence": "name"},
+    "lt_100": {"display": "LT_100", "meaning": "T-100 supply tank level", "units": "%", "basis": "comment", "evidence": "alarm text: T-100 supply tank level low (<30 %)"},
+    "sr_estop_ok": {"display": "SR_EStop_OK", "meaning": "E-stop circuit healthy (from safety relay)", "basis": "io_map", "evidence": "I/O module comment", "safety": "e-stop chain status from the safety relay"}
+  }
+}
