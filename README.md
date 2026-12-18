@@ -281,9 +281,9 @@ a fingerprint), so the safety team can review them in the vendor tool.
   JSON, so Claude reads summaries rather than whole projects where it can.
 - **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
   anything. The git reads in `/rungstone:diff` and `/rungstone:git-diff` use git's `--no-lazy-fetch`
-  option, so in a partial clone git cannot fetch missing objects from its remote. That option needs git 2.44
-  or later; with older git, reading a partial clone can make git itself fetch missing objects from the
-  remote, as any git command would. The only exception is the full edition's historian connector (below), and only after you enable it: it then
+  option, so in a partial clone git cannot fetch missing objects from its remote; the diff stops with a git
+  error instead. That option needs git 2.44 or later; with older git, reading a partial clone can make git
+  itself fetch missing objects from the remote, as any git command would. The only exception is the full edition's historian connector (below), and only after you enable it: it then
   makes read-only queries to the historian you configured, and to nothing else.
 - **The workbench** (`shared/workbench/server.py`) binds to `127.0.0.1` only (any other address is refused),
   uses a per-session CSRF token, and serves only the local state files.
