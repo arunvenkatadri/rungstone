@@ -18,6 +18,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from rungstone import cli, netguard  # noqa: E402
 
@@ -98,6 +99,14 @@ class CheckTests(CliBase):
         self.assertIn("FB_EStopMonitor", json.dumps(res["not_assessed"]))
         _, err = self.ok("check", os.path.join(ROOT, "docs", "assets"), code=3)
         self.assertIn("no PLC project files", err)
+
+    def test_unsupported_file_is_an_input_error(self):
+        for f in (os.path.join(ROOT, "README.md"), os.path.join(ROOT, "LICENSE")):
+            _, err = self.ok("check", f, code=3)
+            self.assertIn("not a supported PLC file", err)
+        self.ok("lockin", os.path.join(ROOT, "LICENSE"), code=3)
+        self.ok("deps", "--plc", os.path.join(ROOT, "README.md"), code=3)
+        self.ok("check", os.path.join(FIX, "two_tank", "two_tank_slc.txt"), "--fail-on", "none")
 
     def test_json(self):
         res = self.js("check", PAL, "--fail-on", "none")
@@ -411,27 +420,103 @@ class NetworkTests(unittest.TestCase):
 
     def test_every_command_with_an_independent_audit_hook(self):
         """Run every command in a fresh Python with its own audit hook (not the CLI's guard) recording every
-        socket event; none may occur."""
+        socket event: the fixtures' commands, diff --git and review --git (both modes) on a repository that plants
+        a command for each git hook point, git-setup --check, and the workbench (static page, and the live server
+        answering one request). The commands' own code may make no socket call; the live workbench's thread may
+        only create and bind its socket on 127.0.0.1. The planted git commands (child processes, which the hook
+        cannot see) would write a marker and connect to a listener in this test: neither may happen."""
         code = r"""
-import json, os, sys, tempfile
+import contextlib, io, json, os, sys, tempfile, threading, time, urllib.request
 events = []
-sys.addaudithook(lambda e, a: events.append(e) if e.startswith("socket.") else None)
-sys.path.insert(0, sys.argv[1])
+sys.addaudithook(lambda e, a: events.append((e, threading.get_ident(), repr(a[1:])[:120]))
+                 if e.startswith("socket.") else None)
+root, repo = sys.argv[1], sys.argv[2]
+sys.path.insert(0, root)
 from rungstone import cli
 tmp = tempfile.mkdtemp()
+runs = [(n, [x.replace("{tmp}", tmp) for x in argv]) for n, argv in cli.self_tests()]
+if repo:
+    runs += [("diff --git A B", ["diff", "--git", "HEAD~1", "HEAD", "--repo", repo]),
+             ("diff --git A", ["diff", "--git", "HEAD~1", "--repo", repo]),
+             ("review --git A", ["review", "--git", "HEAD", "--repo", repo]),
+             ("review --git A B", ["review", "--git", "HEAD~1", "HEAD", "--repo", repo]),
+             ("git-setup --check repo", ["git-setup", "--check", "--repo", repo])]
+wb = os.path.join(tmp, "wb")
+os.makedirs(wb)
+runs.append(("workbench --static", ["workbench", wb, "--init", "--static", os.path.join(tmp, "wb.html")]))
 codes = {}
-import contextlib, io
-for name, argv in cli.self_tests():
+for name, argv in runs:
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        codes[name] = cli.run([x.replace("{tmp}", tmp) for x in argv])
-print(json.dumps({"events": events, "codes": codes}))
+        codes[name] = cli.run(argv)
+before = list(events)
+# live workbench in a thread
+class Out(io.StringIO):
+    pass
+out = Out()
+real = sys.stdout
+sys.stdout = out
+t = threading.Thread(target=cli.run, args=(["workbench", wb, "--port", "0"],), daemon=True)
+t.start()
+for _ in range(200):
+    if out.getvalue():
+        break
+    time.sleep(0.05)
+sys.stdout = real
+url = json.loads(out.getvalue().splitlines()[0])["url"]
+# the browser is another process: the guard is process-wide, so a client in this process would be refused
+import subprocess
+status = int(subprocess.run([sys.executable, "-I", "-c",
+    "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)", url],
+    capture_output=True, text=True, timeout=60).stdout.strip() or 0)
+server = [e for e in events[len(before):] if e[1] == t.ident]
+print(json.dumps({"events": before, "server": server, "codes": codes, "status": status, "url": url}))
+sys.stdout.flush()
+os._exit(0)
 """
-        p = subprocess.run([sys.executable, "-I", "-c", code, ROOT], capture_output=True, text=True, timeout=600)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        res = json.loads(p.stdout.strip().splitlines()[-1])
-        self.assertEqual(res["events"], [])
-        self.assertTrue(len(res["codes"]) >= 11, res["codes"])
-        self.assertTrue(all(c in (0, 1) for c in res["codes"].values()), res["codes"])
+        tmp = tempfile.mkdtemp(prefix="rungstone-indep-")
+        try:
+            repo, marks = "", os.path.join(tmp, "marks")
+            os.makedirs(marks)
+            with contextlib.ExitStack() as stack:
+                lis = None
+                if HAS_GIT and os.name != "nt":
+                    import test_git_safe as tgs
+                    lis = stack.enter_context(tgs.Listener())
+                    repo = os.path.join(tmp, "repo")
+                    os.makedirs(os.path.join(repo, "plc"))
+                    shutil.copy(DOSE1, os.path.join(repo, "plc", "Dosing.xml"))
+                    git(repo, "init", "-q")
+                    git(repo, "add", ".")
+                    git(repo, "commit", "-qm", "v1")
+                    shutil.copy(DOSE2, os.path.join(repo, "plc", "Dosing.xml"))
+                    git(repo, "commit", "-qam", "v2")
+                    for k, v in (("core.fsmonitor", "fsmonitor"), ("filter.evil.clean", "clean"),
+                                 ("filter.evil.smudge", "smudge"), ("filter.evil.process", "process"),
+                                 ("diff.evil.textconv", "textconv"), ("diff.evil.command", "diffcmd"),
+                                 ("diff.external", "external"), ("core.pager", "pager")):
+                        git(repo, "config", k, tgs.marker_cmd(os.path.join(marks, v), lis.port))
+                    with open(os.path.join(repo, ".gitattributes"), "w") as f:
+                        f.write("*.xml filter=evil diff=evil\n")
+                    os.utime(os.path.join(repo, "plc", "Dosing.xml"), (1, 1))
+                p = subprocess.run([sys.executable, "-I", "-c", code, ROOT, repo], capture_output=True, text=True,
+                                   timeout=600)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            res = json.loads(p.stdout.strip().splitlines()[-1])
+            self.assertEqual(res["events"], [])
+            self.assertTrue(len(res["codes"]) >= 12, res["codes"])
+            self.assertTrue(all(c in (0, 1) for c in res["codes"].values()), res["codes"])
+            self.assertEqual(res["status"], 200)
+            self.assertTrue(res["url"].startswith("http://127.0.0.1:"))
+            self.assertTrue(any(e[0] == "socket.bind" for e in res["server"]), res["server"])
+            kinds = {e[0] for e in res["server"]}
+            self.assertLessEqual(kinds, {"socket.__new__", "socket.bind"}, res["server"])
+            self.assertTrue(all("127.0.0.1" in e[2] for e in res["server"] if e[0] == "socket.bind"), res["server"])
+            self.assertEqual(os.listdir(marks), [])
+            if lis is not None:
+                self.assertEqual(lis.hits, 0)
+                self.assertIn("diff --git A", res["codes"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

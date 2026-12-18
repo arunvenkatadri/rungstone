@@ -1,17 +1,18 @@
-"""netguard - block every network connection from this Python process while a Rungstone command runs.
+"""netguard - refuse every network call this Python process makes while a Rungstone command runs.
 
-Uses Python's audit hooks (PEP 578), which fire inside the socket module's C code for every connect, send-to,
-name lookup and bind, whatever library makes the call. While the guard is on, each of those is refused and
-recorded:
+Uses Python's audit hooks (PEP 578), which fire inside the socket module's C code whatever Python library makes
+the call. While the guard is on, these events are refused (NetworkBlocked) and recorded:
 
 - socket.connect (any address, loopback included), socket.sendto, socket.sendmsg
-- name lookups: socket.getaddrinfo, gethostbyname, gethostbyname_ex, gethostbyaddr, getnameinfo
-- socket.bind to anything but 127.0.0.1 or ::1 (the workbench's own listening socket is the only bind)
+- socket.getaddrinfo, socket.gethostbyname (also raised for gethostbyname_ex), socket.gethostbyaddr,
+  socket.getnameinfo
+- socket.bind to anything but 127.0.0.1 or ::1 (the workbench's listening socket is the only bind)
 
-A refused call raises NetworkBlocked; the command stops and rungstone exits with code 4. Child processes
-(git, for diff --git and review --git) are outside the hook, so the guard also sets GIT_ALLOW_PROTOCOL to an
-empty list for them (git then refuses every transport, http, https, ssh and git alike) and turns off git's
-terminal prompt. Audit hooks cannot be removed, so the hook is added once and switched on and off.
+The command then exits with code 4, even if the code that tried caught the error. Audit hooks do not see child
+processes or direct operating-system calls (ctypes). git, the only child the scripts start, is covered by
+skills/rungstone-plc/scripts/git_safe.py (no repository-configured command, protocol.allow=never); as a second
+lock the guard also sets GIT_ALLOW_PROTOCOL to an empty list and turns off git's terminal prompt for git
+children. Audit hooks cannot be removed, so the hook is added once and switched on and off.
 """
 
 import contextlib
@@ -56,7 +57,7 @@ def _hook(event, args):
 def _refuse(event, args):
     what = _describe(event, args)
     _state["attempts"].append(what)
-    raise NetworkBlocked("network call refused: %s (rungstone makes no network connections)" % what)
+    raise NetworkBlocked("network call refused: %s (rungstone refuses network calls while a command runs)" % what)
 
 
 def install():

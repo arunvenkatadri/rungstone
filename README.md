@@ -275,12 +275,14 @@ a fingerprint), so the safety team can review them in the vendor tool.
 ## No-AI mode: the `rungstone` command line
 
 For sites where PLC logic may not leave the site, so no AI assistant may read it, the same scripts run from a
-command line: `python3 -m rungstone` in a clone or an unpacked release source zip. It runs on your machine,
-makes no network connections and needs no AI model; Python 3.9 or later is all it needs. Subcommands: `parse`,
+command line: `python3 -m rungstone` in a clone or an unpacked release source zip. It runs on your machine and
+needs no AI model; Python 3.9 or later is all it needs. It makes no network connections of its own: its Python
+process runs with network calls refused, and the `git` it starts can use no transport and runs no command a
+repository configures (files you name on a network share are read as you chose). Subcommands: `parse`,
 `check`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`, `deps`,
 `simulate`, `tests`, `lockin`, `migrate`, `git-setup`, `workbench` (127.0.0.1 only) and `doctor`, each with
-`--help`, Markdown or `--json` output and documented exit codes for scripts and CI. Every command runs with
-network calls refused, and `tests/test_cli.py` checks that none is attempted.
+`--help`, Markdown or `--json` output and documented exit codes for scripts and CI. `tests/test_cli.py` and
+`tests/test_git_safe.py` check this, including git reads of a repository that plants commands for git to run.
 
 It gives the exact diffs, findings, review questions, maps, simulations, tests and migration drafts. It does not
 give plain-English explanations, troubleshooting narratives or answers to questions: those come from the AI
@@ -295,11 +297,14 @@ assistant. Safety-rated logic stays excluded. See [docs/no-ai-mode.md](docs/no-a
   provide. They write results to `.rungstone/`, `out/` and `export/` in your project folder and print compact
   JSON, so Claude reads summaries rather than whole projects where it can.
 - **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
-  anything. The git reads in `/rungstone:diff` and `/rungstone:git-diff` use git's `--no-lazy-fetch`
-  option, so in a partial clone git cannot fetch missing objects from its remote; the diff stops with a git
-  error instead. That option needs git 2.44 or later; with older git, reading a partial clone can make git
-  itself fetch missing objects from the remote, as any git command would. The only exception is the full edition's historian connector (below), and only after you enable it: it then
-  makes read-only queries to the historian you configured, and to nothing else.
+  anything. The git reads in `/rungstone:diff`, `/rungstone:review` and `/rungstone:git-diff` run git with
+  every transport refused (`protocol.allow=never`, plus `--no-lazy-fetch` on git 2.44 or later), so in a
+  partial clone a missing object stops the diff with a git error instead of being fetched, with any git
+  version. They also run no command a repository configures (fsmonitor, filters, diff drivers, external diff,
+  pager, hooks): working-tree files are read as plain files, and a repository whose config includes other files
+  or borrows objects from elsewhere is refused (see [docs/no-ai-mode.md](docs/no-ai-mode.md)). The only
+  exception is the full edition's historian connector (below), and only after you enable it: it then makes
+  read-only queries to the historian you configured, and to nothing else.
 - **The workbench** (`shared/workbench/server.py`) binds to `127.0.0.1` only (any other address is refused),
   uses a per-session CSRF token, and serves only the local state files.
 - **Hooks** (full edition only) read the hook event and the local `.rungstone/review_queue.json`, and return

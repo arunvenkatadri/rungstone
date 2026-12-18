@@ -1,9 +1,11 @@
-"""rungstone - Rungstone's exact tools from the command line, with no AI model and no network connection.
+"""rungstone - Rungstone's exact tools from the command line, with no AI model and no network calls of its own.
 
 Every subcommand runs one of the plugin's own scripts (skills/rungstone-plc/scripts/) in this process, with
 the same inputs the assistant would give it, and prints its result as Markdown (default) or JSON (--json).
 The logic lives in those scripts; this module only builds their arguments, collects their output and turns
-the result into an exit code. Every command runs with network calls refused (rungstone/netguard.py).
+the result into an exit code. Every command runs with this process's network calls refused
+(rungstone/netguard.py); git children go through skills/rungstone-plc/scripts/git_safe.py. docs/no-ai-mode.md
+says what that covers and what it does not (files on network shares).
 
 Exit codes (the same for every command):
   0  ran; nothing to flag
@@ -103,9 +105,25 @@ def need_files(paths, dirs_ok=True):
             raise CliError(INPUT, "%s is a folder; give a file" % p)
 
 
-def plc_files(paths):
-    """Files as given; folders searched for PLC project files the same way diff_exports.py does."""
+NOT_PLC_EXT = (".md", ".markdown", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".htm", ".html", ".png", ".jpg",
+               ".jpeg", ".gif", ".svg", ".zip", ".7z", ".py", ".js", ".exe", ".dll")
+UNREADABLE = ("unknown", "unknown-xml", "binary-project", "refused-xml")
+
+
+def plc_files(paths, json_ok=False):
+    """Files as given; folders searched for PLC project files the same way diff_exports.py does. A named file
+    that is not a PLC file (by extension, or because parse_project.py cannot identify it) is an input error."""
     need_files(paths)
+    pp = _module("parse_project")
+    for p in paths:
+        if os.path.isdir(p) or (json_ok and p.lower().endswith(".json")):
+            continue
+        if p.lower().endswith(NOT_PLC_EXT):
+            raise CliError(INPUT, "%s is not a supported PLC file" % p)
+        pr = pp.parse_file(p, pp.Ctx([]))
+        if pr.get("format") in UNREADABLE:
+            why = "; ".join(pr.get("warnings") or []) or "its format could not be identified"
+            raise CliError(INPUT, "%s is not a supported PLC file: %s" % (p, why))
     files = _module("diff_exports").expand(paths)
     if not files:
         raise CliError(INPUT, "no PLC project files found in %s" % ", ".join(paths))
@@ -270,7 +288,7 @@ def cmd_review(a):
 
 def cmd_deps(a):
     need_files(a.hmi + ([a.mapping] if a.mapping else []))
-    argv = ["--plc"] + plc_files(a.plc)
+    argv = ["--plc"] + plc_files(a.plc, json_ok=True)
     if a.hmi:
         argv += ["--hmi"] + a.hmi
     if a.target:
@@ -546,7 +564,8 @@ def cmd_doctor(a):
             "network_attempts": refused, "ok": worst == OK}
     md = ["# rungstone doctor (version %s)" % version(), "", "| Check | Result | Detail |", "|---|---|---|"]
     md += ["| %s | %s | %s |" % (md_cell(r[0]), r[1], md_cell(r[2])) for r in rows]
-    md += ["", "No AI model is used. Each command ran in this Python process with its socket calls refused."]
+    md += ["", "No AI model is used. Each command ran in this Python process with its socket calls refused; "
+           "git children are covered by git_safe.py, not by this check (see docs/no-ai-mode.md)."]
     emit(a, "\n".join(md), data)
     return worst
 
@@ -582,7 +601,9 @@ def build_parser():
     ap = argparse.ArgumentParser(
         prog="rungstone",
         description="Rungstone's exact tools for PLC exports, from the command line. It runs on your machine, "
-                    "makes no network connections and needs no AI model. Safety-rated logic is always excluded.",
+                    "needs no AI model and makes no network calls of its own: this process's network calls are refused, "
+                    "and git runs no repository-configured command and uses no transport (docs/no-ai-mode.md says "
+                    "what is not covered, such as files on network shares). Safety-rated logic is always excluded.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version="rungstone %s" % version())
     ap.add_argument("--debug", action="store_true", help="show a traceback on internal errors")

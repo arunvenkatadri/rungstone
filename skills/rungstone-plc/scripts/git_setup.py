@@ -38,29 +38,19 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import git_safe  # noqa: E402
 DRIVER = "rungstone"
 DEFAULT_PATTERNS = ("*.TcPOU", "*.TcGVL", "*.TcDUT", "*.TcTTO", "*.TcIO", "*.tsproj", "*.xti")
 MARK = "# Rungstone: readable diffs of PLC project files (git_setup.py)"
 
 
-_GIT = []
-
-
-def git_cmd():
-    """git, with --no-lazy-fetch when this git has it (2.44+), so a read in a partial clone never fetches missing
-    objects from the remote. Older git has no way to turn that off; the README says so."""
-    if not _GIT:
-        r = subprocess.run(["git", "--no-lazy-fetch", "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        _GIT.append(["git", "--no-lazy-fetch"] if r.returncode == 0 else ["git"])
-    return list(_GIT[0])
-
-
 def git(repo, *args, check=True):
-    r = subprocess.run(git_cmd() + ["-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    """git through git_safe: no repository-configured command runs, no transport is used."""
+    r = git_safe.run(repo, *args)
     if check and r.returncode:
         raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
     return r.returncode, r.stdout.decode("utf-8", "replace").strip()
@@ -104,6 +94,7 @@ def wanted_lines(patterns):
 
 
 def plan(repo, patterns):
+    git_safe.check_repo(repo)
     top = git(repo, "rev-parse", "--show-toplevel")[1]
     attrs = os.path.join(top, ".gitattributes")
     have = read_attributes(attrs)
@@ -129,6 +120,7 @@ def write(p):
 
 
 def remove(repo, do_it):
+    git_safe.check_repo(repo)
     top = git(repo, "rev-parse", "--show-toplevel")[1]
     attrs = os.path.join(top, ".gitattributes")
     have = read_attributes(attrs)
@@ -157,6 +149,7 @@ def remove(repo, do_it):
 
 
 def check(repo):
+    git_safe.check_repo(repo)
     top = git(repo, "rev-parse", "--show-toplevel")[1]
     lines = [l for l in read_attributes(os.path.join(top, ".gitattributes")) if l.rstrip().endswith(" diff=%s" % DRIVER)]
     cmd = git(top, "config", "--local", "--get", "diff.%s.textconv" % DRIVER, check=False)[1]

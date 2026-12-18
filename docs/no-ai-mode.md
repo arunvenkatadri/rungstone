@@ -6,8 +6,10 @@ tests, lock-in reports and the CODESYS migration all come from deterministic Pyt
 command line runs those scripts directly.
 
 - It runs on your machine, on the export files you name.
-- It makes no network connections. Every command runs with Python's network calls refused (see
-  [How the no-network claim is tested](#how-the-no-network-claim-is-tested)).
+- It makes no network connections of its own. Every command runs with its Python process's network calls
+  refused, and the `git` it starts for `--git` reads can use no transport and runs no command a repository
+  configures. What that covers, and what it does not, is under
+  [What "no network connections" covers](#what-no-network-connections-covers).
 - It needs no AI model, no account and no API key.
 - It needs Python 3.9 or later and nothing else: the scripts use Python's standard library (and `defusedxml`
   for XML when it happens to be installed).
@@ -101,7 +103,7 @@ The same for every command, so scripts and CI jobs can rely on them:
 | 0 | Ran; nothing to flag |
 | 1 | Ran; the result needs attention (table below). `--exit-zero` turns this into 0 where offered |
 | 2 | Usage error: unknown command or option, missing argument |
-| 3 | Input error: a file is missing or unreadable, is not a supported file, a revision does not exist, or the script refused the input (for example a migration into a folder that is not empty) |
+| 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty) |
 | 4 | A network call was attempted and refused. This should never happen; please report it |
 | 5 | Internal error (a bug). `--debug` shows the traceback |
 
@@ -127,27 +129,67 @@ A CI step that fails a merge request when a PLC change adds a high-severity find
 python3 -m rungstone check plc/ --fail-on high -o check.md
 ```
 
-## How the no-network claim is tested
+## What "no network connections" covers
 
-Every command runs under `rungstone/netguard.py`, which uses Python's audit hooks. They fire inside the socket
-module for every connection, send-to, name lookup and bind, whichever library makes the call. While a command
-runs, each of those is refused and recorded, and the command exits with code 4. The only socket the command line
-opens is the workbench's listening socket, and a bind to any address other than 127.0.0.1 or ::1 is refused.
+**In the command's own Python process (enforced).** Every command runs under `rungstone/netguard.py`, which
+uses Python's audit hooks. They fire inside the socket module for every connect, send-to, name lookup and bind,
+whichever Python library makes the call. While a command runs, each of those is refused and recorded, and the
+command exits with code 4, even if the code that tried hid the error. The only socket the command line opens is
+the workbench's listening socket; a bind to any address other than 127.0.0.1 or ::1 is refused. Audit hooks do
+not see code that calls the operating system directly (for example through `ctypes`); no Rungstone script does.
 
-`diff --git` and `review --git` run `git` as a separate program, which the hook does not see. For those, the
-guard sets git's allowed-protocol list to empty, so git refuses every transport (web, remote shell and local
-file transports alike), and the scripts already read with git's `--no-lazy-fetch` option.
+**In the `git` it starts (enforced by how git is called).** `diff --git`, `review --git` and `git-setup` run
+`git`, a separate program the hook cannot see. A repository folder that arrives as a zip, on a USB stick or on
+a share carries its own `.git/config`, and every clone carries `.gitattributes`; both can name commands for git
+to run. Every git call goes through `skills/rungstone-plc/scripts/git_safe.py` (the plugin uses it too):
 
-`tests/test_cli.py` backs the claim:
+- git is found by absolute path on PATH; the current folder is never searched, so a planted `git.exe` there is
+  not run.
+- Overrides that win over every config file: `core.fsmonitor=false`, `core.hooksPath` set to the null device,
+  `diff.external` and `core.pager` emptied, and `protocol.allow=never`, so git refuses every transport (web,
+  remote shell and local file alike) and never reaches a remote helper or a login prompt. `--no-pager` is
+  always given.
+- Only git commands that run no filter or driver are used (`rev-parse`, `ls-tree`, `ls-files`, `cat-file blob`,
+  `config`, and `diff --name-status --no-ext-diff --no-textconv` between two commits). Working-tree files are
+  read as plain files by Python and compared with the revision by object id, never through git, so clean and
+  smudge filters, textconv and diff drivers, external diffs and fsmonitor commands from the repository or from
+  your own git config never run. A file that differs only in CRLF line endings counts as unchanged.
+- A repository is refused (exit 3) when its own config includes other config files (`include`, `includeIf`),
+  when its object store borrows from another (`objects/info/alternates`), or when its `.git` file names a
+  network path.
+- On git 2.44 or later reads also use `--no-lazy-fetch`. On older git, a read in a partial clone that needs a
+  missing object fails instead of fetching it, because every transport is refused.
 
-- `NetworkTests.test_every_command_with_an_independent_audit_hook` runs every command on the fixtures in a fresh
-  Python process with its own audit hook (not the command line's guard) that records every socket event, and
-  checks that none occurred.
+The guard also sets git's `GIT_ALLOW_PROTOCOL` to an empty list for any git child, as a second lock.
+
+**Not covered.**
+
+- Files you name on a network share (a mapped drive, a UNC path, an NFS or SMB mount): reading them is network
+  traffic you chose, done by the operating system.
+- Your own global and system git config: its `include` paths and excludes file are read by git as usual (the
+  commands they name are not run, as above).
+- Other software on the machine, and changes you make to this code.
+
+## How the claim is tested
+
+`tests/test_cli.py` and `tests/test_git_safe.py` back it:
+
+- `NetworkTests.test_every_command_with_an_independent_audit_hook` runs every command, `diff --git` and
+  `review --git` on a repository that plants commands for each git hook point, and the workbench (a static
+  page, and the live server answering a request), in a fresh Python process with its own audit hook (not the
+  command line's guard). Socket events from the commands' own code must be none; the live workbench may only
+  bind and accept on 127.0.0.1. The planted git commands would write a marker file and connect to a listener the
+  test runs: no marker may appear and the listener must see no connection.
+- `test_git_safe.HostileRepoTests` repeats that for the scripts and the command line in both modes (two
+  revisions, and a revision against the working tree), with fsmonitor, clean, smudge and process filters,
+  textconv and diff drivers, an external diff, pagers and hooks in the repository's config, and filters in the
+  user's own git config.
+- `test_git_safe.RefusedRepoTests` checks the refusals (includes, alternates, a network gitdir), and
+  `GitBinaryTests` checks the overrides on every call, the `--no-lazy-fetch` fallback, that git cannot use a
+  transport, and that a planted `git` in the current folder is not run.
 - `test_guard_refuses_connections_lookups_and_wide_binds` checks that the guard refuses a connection, a name
-  lookup, a URL fetch and a bind to 0.0.0.0, and allows the loopback bind.
-- `test_a_command_that_connects_exits_4` checks that a command that tries to connect, even one that hides the
+  lookup, a URL fetch and a bind to 0.0.0.0, and allows the loopback bind;
+  `test_a_command_that_connects_exits_4` checks that a command that tries to connect, even one that hides the
   error, exits 4.
-- `test_git_children_cannot_use_a_transport` checks that git started by a command cannot use any transport.
-- `WorkbenchTests.test_serves_on_loopback_only` starts the workbench and checks that it listens on 127.0.0.1.
-
-The tests cover this code; they cannot cover changes you make to it, or other software on the machine.
+- `WorkbenchTests.test_serves_on_loopback_only` starts the workbench with `python3 -m rungstone` and checks that
+  it listens on 127.0.0.1.
