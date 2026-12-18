@@ -549,21 +549,111 @@ class ReviewRegressionTests(unittest.TestCase):
                 near(self, m["tau_s"], 80.0, rel=0.1, what="time constant after the gap")
 
     # M2: daylight-saving fall-back in naive local time
-    def test_m2_time_stepping_back_refuses_the_model(self):
+    def dst_times(self, rows):
         import datetime as dt
-        rows = bump_rows(2.0, 80.0, 15.0, n=1400)
         t0 = dt.datetime(2026, 10, 25, 1, 50, 0)
-        times = [(t0 + dt.timedelta(seconds=r[0] - (3600 if r[0] >= 600 else 0))).strftime("%Y-%m-%dT%H:%M:%S")
-                 for r in rows]
+        return [(t0 + dt.timedelta(seconds=r[0] - (3600 if r[0] >= 600 else 0))).strftime("%Y-%m-%dT%H:%M:%S")
+                for r in rows]
+
+    def test_m2_time_stepping_back_refuses_the_model(self):
+        # the record runs on past the repeated hour: the rest is reviewed, the model is refused
+        rows = bump_rows(2.0, 80.0, 15.0, n=6000, op=((0, 40.0), (200, 50.0), (900, 45.0)))
         path = os.path.join(self.d, "m2.csv")
-        write_rows(path, rows, times=times)
-        blk = block_file(self.d, [{"type": "isa", "name": "G", "gain_basis": "percent_of_span",
-                                   "params": {"Kc": 1.0, "Ti": 80, "action": "reverse"}}])
-        rep, text = run_csv(path, "--block", blk, "--pv-range", "0,200", "--op-range", "0,100")
+        write_rows(path, rows, times=self.dst_times(rows))
+        rep, text = run_csv(path, "--pv-range", "0,200", "--op-range", "0,100")
         self.assertEqual(rep["support"]["process model (FOPDT)"]["status"], "refused")
         self.assertEqual(rep["support"]["time order"]["status"], "refused")
         self.assertEqual(rep["models"], [])
         self.assertIn("steps back", text)
+
+    def test_r3_dst_with_nothing_left_is_refused_without_a_traceback(self):
+        # every sample falls in the repeated hour: no PV range given, so nothing could set a scale
+        rows = bump_rows(2.0, 80.0, 15.0, n=2600)
+        path = os.path.join(self.d, "dst.csv")
+        write_rows(path, rows, times=self.dst_times(rows))
+        p = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "pid_loop.py"), path, "--sp", "X_SP", "--pv",
+                            "X_PV", "--op", "X_OP", "--mode", "X_MODE", "--out", tempfile.mkdtemp()],
+                           capture_output=True, text=True, timeout=300)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("steps back", p.stderr)
+        self.assertIn("UTC", p.stderr)
+
+    # round 3: numbers are shown only for a good fit, and good needs a clean test
+    def assert_withheld(self, rep, text):
+        self.assertTrue(rep["models"])
+        for m in rep["models"]:
+            self.assertNotEqual(m["quality"], "good")
+            for k in ("K", "tau_s", "theta_s", "band", "r2"):
+                self.assertNotIn(k, m)
+            self.assertTrue(m["withheld"] and m["needed"])
+        self.assertNotIn("Apparent values", text)
+        self.assertIn("Values withheld", text)
+        self.assertIn("Data needed for values", text)
+
+    def test_r3_integrating_process_gives_no_numbers(self):
+        rows, y = [], 50.0
+        for k in range(1600):
+            u = 40.0 if k < 200 else 50.0 if k < 900 else 45.0
+            rows.append((float(k), 60.0, y, u, "MAN"))
+            y += 0.004 * (u - 40.0)  # PV ramps while the output is off its balance point
+        path = os.path.join(self.d, "int.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path)
+        self.assert_withheld(rep, text)
+        self.assertIn("integrating", text)
+
+    def test_r3_load_disturbance_during_the_bump_is_not_good(self):
+        p = {"K": 1.5, "tau": 60.0, "theta": 10.0, "dt": 1.0, "y0": 50.0, "op_range": [0.0, 100.0]}
+        rows = GEN.simulate(p, 1600, lambda t: 60.0, mode=lambda t: "MAN", noise=0.05, seed=7, op0=40.0,
+                            manual_op=GEN.step_fn((0, 40.0), (200, 50.0), (900, 45.0)),
+                            load=lambda t: 4.0 if t >= 500 else 0.0)
+        path = os.path.join(self.d, "dist.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path)
+        self.assert_withheld(rep, text)
+        self.assertIn("unmeasured disturbance during the test cannot be ruled out", text)
+
+    def test_r3_clean_bump_is_good_and_says_a_disturbance_cannot_be_ruled_out(self):
+        p = {"K": 1.5, "tau": 60.0, "theta": 10.0, "dt": 1.0, "y0": 50.0, "op_range": [0.0, 100.0]}
+        rows = GEN.simulate(p, 1600, lambda t: 60.0, mode=lambda t: "MAN", noise=0.05, seed=7, op0=40.0,
+                            manual_op=GEN.step_fn((0, 40.0), (200, 50.0), (900, 45.0)))
+        path = os.path.join(self.d, "clean.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path)
+        good = [m for m in rep["models"] if m["quality"] == "good"]
+        self.assertTrue(good, [m["problems"] for m in rep["models"]])
+        near(self, good[0]["tau_s"], 60.0, rel=0.1, what="time constant")
+        self.assertIn("Apparent values", text)
+        self.assertIn("unmeasured disturbance during the test cannot be ruled out", text)
+
+    def test_r3_nonlinear_valve_gives_up_and_down_gains(self):
+        p = {"K": 1.5, "tau": 60.0, "theta": 10.0, "dt": 1.0, "y0": 0.0, "op_range": [0.0, 100.0]}
+        valve = lambda u: 100.0 * 30.0 ** (u / 100.0 - 1.0)  # equal-percentage characteristic  # noqa: E731
+        rows = GEN.simulate(p, 3600, lambda t: 60.0, mode=lambda t: "MAN", noise=0.02, seed=3, op0=50.0, valve=valve,
+                            manual_op=GEN.step_fn((0, 50.0), (200, 65.0), (1400, 35.0), (2600, 50.0)))
+        path = os.path.join(self.d, "nl.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path)
+        self.assert_withheld(rep, text)
+        steps = [s for m in rep["models"] for s in m["per_step"] if s["quality"] == "good"]
+        ups = [s["K"] for s in steps if s["direction"] == "up"]
+        downs = [s["K"] for s in steps if s["direction"] == "down"]
+        self.assertTrue(ups and downs, steps)
+        self.assertGreater(abs(ups[0] - downs[0]), 0.15 * max(ups[0], downs[0]))
+        self.assertIn("do not answer alike", text)
+        self.assertIn("nonlinear valve or process", text)
+
+    def test_r3_steps_that_never_rise_are_not_called_not_sluggish(self):
+        p = {"K": 2.0, "tau": 80.0, "theta": 15.0, "dt": 1.0, "y0": 50.0, "op_range": [0.0, 100.0]}
+        rows = GEN.simulate(p, 3400, GEN.step_fn((0, 60.0), (600, 70.0), (2400, 64.0)), kc=0.15, ti=4000.0,
+                            noise=0.05)
+        path = os.path.join(self.d, "slug.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path, "--pv-range", "0,200")
+        st = {c["cause"].split(" (")[0]: c for c in rep["possible_causes"]}["sluggish tuning"]
+        self.assertIn(st["status"], ("possible", "not assessed"))
+        self.assertNotEqual(st["status"], "not indicated")
 
     def test_m_derivative_on_and_time_numbers_and_pb(self):
         d = pf.interpret({"type": "rockwell_pid", "params": {"KP": 1, "KI": 1, "PE": 1, "CA": 0, "DOE": 1}})

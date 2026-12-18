@@ -144,6 +144,12 @@ def build(a):
     time_problems, ambiguous = pm.time_order_problems(counts)
     loop = pm.Loop(raw, quality, tuple(x.strip().lower() for x in a.auto_values.split(",")), ambiguous=ambiguous,
                    manual_values=tuple(x.strip().lower() for x in a.manual_values.split(",")))
+    usable = sum(1 for p, v in zip(loop.pv, loop.valid) if v and p is not None)
+    if usable < 10:
+        why = ("timestamps step back or repeat (%s), and " % "; ".join(time_problems)) if time_problems else ""
+        raise SystemExit("%sthe data leave %d usable PV samples in order, too few to review. Export the trend in UTC or "
+                         "with the UTC offset on each timestamp, or choose a time range that does not cross the "
+                         "clock change" % (why, usable))
     # spans and limits: they set thresholds and percentages in the description of the loop
     pv_stated = parse_pair(a.pv_range, "--pv-range")
     op_stated = parse_pair(a.op_range, "--op-range")
@@ -288,7 +294,7 @@ def features(report, loop, extra):
     for m in models:
         for k, st in zip(m["step_indices"], m["steps"]):
             f.append({"kind": "B", "t": t[k], "label": "bump test: output %s -> %s" % (fmt(st["from"]), fmt(st["to"]))})
-        if m is chosen or (chosen is None and model is None):
+        if m is chosen:  # only a good fit is drawn
             model = (t[m["start_index"]:m["end_index"]], m["_model"])
     return f, model
 
@@ -430,21 +436,42 @@ def md_report(r, chart_name):
         L.append("- Conditions: loop open as shown by %s; sample interval %s s; PV noise sd %s" % (
             r["scope"]["open_loop_basis"], fmt(r["scope"]["grid_interval_s"]),
             fmt(r["data_quality"]["tags"]["pv"].get("noise_sd"), 3)))
-        L.append("- Apparent values: gain K = %s PV units per output unit, time constant tau = %s s, dead time theta "
-                 "= %s s, theta/tau = %.2f; R^2 = %.4f, RMSE = %s" % (
-                     fmt(m["K"]), fmt(m["tau_s"]), fmt(m["theta_s"]), m["theta_over_tau"], m["r2"], fmt(m["rmse"], 3)))
-        L.append("- Parameter band (%s): K %s to %s, tau %s to %s s, theta %s to %s s" % (
-            m["band"]["rule"], fmt(m["band"]["K"][0]), fmt(m["band"]["K"][1]), fmt(m["band"]["tau_s"][0]),
-            fmt(m["band"]["tau_s"][1]), fmt(m["band"]["theta_s"][0]), fmt(m["band"]["theta_s"][1])))
-        L.append("- Fit quality: **%s**%s" % (m["quality"], (": " + "; ".join(m["problems"])) if m["problems"] else ""))
-        if m["dead_time_dominant"]:
-            L.append("- Dead time dominates (theta/tau = %.2f > 1)." % m["theta_over_tau"])
+        if m["quality"] == "good":
+            L.append("- Apparent values: gain K = %s PV units per output unit, time constant tau = %s s, dead time "
+                     "theta = %s s, theta/tau = %.2f; R^2 = %.4f, RMSE = %s" % (
+                         fmt(m["K"]), fmt(m["tau_s"]), fmt(m["theta_s"]), m["theta_over_tau"], m["r2"],
+                         fmt(m["rmse"], 3)))
+            L.append("- Parameter band (%s): K %s to %s, tau %s to %s s, theta %s to %s s" % (
+                m["band"]["rule"], fmt(m["band"]["K"][0]), fmt(m["band"]["K"][1]), fmt(m["band"]["tau_s"][0]),
+                fmt(m["band"]["tau_s"][1]), fmt(m["band"]["theta_s"][0]), fmt(m["band"]["theta_s"][1])))
+            L.append("- Fit quality: **good** (every check passed)")
+            if m["dead_time_dominant"]:
+                L.append("- Dead time dominates (theta/tau = %.2f > 1)." % m["theta_over_tau"])
+        else:
+            L.append("- Fit quality: **%s**. Values withheld: %s." % (m["quality"], "; ".join(m["problems"])))
+        if m.get("per_step"):
+            L.append("- Each step on its own (values only where that step's own fit is good):")
+            for st in m["per_step"]:
+                if st["quality"] == "good":
+                    L.append("  - %s step %s -> %s at %s: K = %s, tau = %s s, theta = %s s" % (
+                        st["direction"], fmt(st["from"]), fmt(st["to"]), st["t"], fmt(st["K"]), fmt(st["tau_s"]),
+                        fmt(st["theta_s"])))
+                else:
+                    L.append("  - %s step %s -> %s at %s: %s fit, values withheld (%s)" % (
+                        st["direction"], fmt(st["from"]), fmt(st["to"]), st["t"], st["quality"],
+                        "; ".join(st["problems"])))
+            ks = [st for st in m["per_step"] if st["quality"] == "good"]
+            if len({st["direction"] for st in ks}) > 1 and m["quality"] == "good":
+                L.append("  - Note: the up and down steps give gains within %.0f%% of each other in this test; other "
+                         "output levels can still differ." % (100 * md.STEP_GAIN_SPREAD))
+            elif len({st["direction"] for st in ks}) > 1:
+                L.append("  - Note: up and down steps give separate gains here; a gain that differs with direction or "
+                         "output level points to a nonlinear valve or process (or a disturbance during the test), and "
+                         "one gain does not describe the loop across its range.")
         for n in m["notes"]:
             L.append("- Note: " + n)
-        if m["quality"] != "good" or not m.get("theta_identifiable", True):
-            L.append("- A clearer test: a larger output step against the noise, held until PV levels off (about "
-                     "theta + 3 tau), with the loop in manual and the mode logged, no set-point or load changes "
-                     "during the test, and faster sampling if the dead time is only a few samples.")
+        if m["quality"] != "good":
+            L.append("- Data needed for values: " + m["needed"] + ".")
     L.append("")
     L += ["## Tuning values", "", "None. This review describes the loop's behaviour and gives no tuning values (no "
           "gains, integral or derivative times to try). Choosing settings, and testing them under the site's "

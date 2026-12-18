@@ -132,6 +132,8 @@ def fit_fopdt(t, u, y, h):
     """Least-squares FOPDT fit. Returns the best fit, the parameter band and the evaluated points."""
     n = len(y)
     du = [x - u[0] for x in u]
+    if not any(du):
+        raise ValueError("the output does not move in the fitted window")
     span = (n - 1) * h
     first = next((k for k in range(1, n) if abs(du[k]) > 0), 0)
     theta_max = 0.6 * (span - first * h)
@@ -197,64 +199,154 @@ def sp_moved(loop, i0, i1):
     return bool(sps) and max(sps) - min(sps) > 1e-9 * max(1.0, max(abs(x) for x in sps))
 
 
+# Checks on a fit (conventions of this script, stated in the reference)
+STEADY_FRACTION = 0.05     # PV drift before a step, over one response time, at most 5% of the response
+RESIDUAL_FRACTION = 0.08   # smoothed residual at most 8% of the response
+STEP_GAIN_SPREAD = 0.15    # gains from separate steps agree within 15%
+STEP_TAU_SPREAD = 0.30     # time constants from separate steps agree within 30%
+
+DISTURBANCE_NOTE = ("an unmeasured disturbance during the test cannot be ruled out from the data: the checks here "
+                    "catch drift before a step, structure left in the residual and steps that answer differently, "
+                    "not every disturbance")
+CLEARER_TEST = ("a clearer test: PV steady before each step, a larger output step against the noise, each step held "
+                "until PV levels off, the loop in manual with the mode logged, no set-point or load changes during "
+                "the test, steps both ways and at the output levels used in operation, and faster sampling if the dead time is only a few samples")
+
+
+def _fit_window(u, y, h, m):
+    t = [k * h for k in range(len(y))]
+    best, band, pts, model = fit_fopdt(t[::m], u[::m], y[::m], h * m)
+    if m > 1:
+        model = [x for x in model for _ in range(m)][:len(y)]
+    return best, band, pts, model
+
+
+def _slope(ys, h):
+    n = len(ys)
+    if n < 3:
+        return 0.0
+    xm, ym = (n - 1) / 2.0, sum(ys) / float(n)
+    sxx = sum((k - xm) ** 2 for k in range(n))
+    return sum((k - xm) * (v - ym) for k, v in enumerate(ys)) / sxx / h
+
+
+def _assess(best, band, u, y, model, rel_steps, h, m, sigma):
+    """Problems (make the fit poor) and doubts (make it unreliable) for one fit over one window. Messages carry no
+    model values: a poor fit's numbers are not shown anywhere."""
+    problems, doubts = [], []
+    integrating = bool(best["at_bound"] and best["tau"] >= best["tau_bounds"][1] * 0.999)
+    du_max = max(abs(x - u[0]) for x in u)
+    resp = abs(best["K"]) * du_max
+    if integrating:
+        problems.append("PV kept ramping and did not level off after the step: the process looks integrating (or "
+                        "far slower than the test), and a self-regulating first-order model does not apply")
+    elif best["at_bound"]:
+        problems.append("the fit ended at a search bound: the data do not pin the time constant or dead time down")
+    if best["r2"] < 0.9:
+        problems.append("the model explains too little of the PV movement (R^2 below 0.90)")
+    settle = best["theta"] + 3.0 * best["tau"]
+    if not integrating and (len(y) - rel_steps[-1]) * h < settle:
+        problems.append("PV had not settled after the last output step before the test window ended")
+    if sigma and resp < 10.0 * sigma:
+        problems.append("the response is small compared with the noise (under 10 noise standard deviations)")
+    if h * m > best["tau"] / 4.0 and not integrating:
+        problems.append("the sample interval is long compared with the response time")
+    # steady state before each step: drift over one response time small against the response
+    resp_time = best["theta"] + best["tau"] if not integrating else len(y) * h
+    prev = 0
+    for k in rel_steps:
+        pre = y[prev:k]
+        pre = pre[len(pre) // 2:] if len(pre) >= 20 else pre
+        if len(pre) < 10:
+            problems.append("too few samples before the output step at sample %d to show PV was steady" % k)
+        else:
+            drift = abs(_slope(pre, h)) * resp_time
+            if drift > max(3.0 * (sigma or 0.0), STEADY_FRACTION * resp):
+                problems.append("PV was still moving before an output step (it was not at steady state), so the "
+                                "response is not the answer to that step alone")
+        prev = k
+    # structure left in the residual (a disturbance, or a process that is not first order)
+    w = pm.odd(max(5, int(best["tau"] / h / 2)) if not integrating else 5)
+    res = pm.smooth([a - b for a, b in zip(y, model)], w)
+    worst = max(abs(x) for x in res) if res else 0.0
+    if worst > max(4.0 * (sigma or 0.0) / math.sqrt(w), RESIDUAL_FRACTION * resp) and not integrating:
+        problems.append("the fit leaves a slow, structured error (over 8% of the response): a disturbance during "
+                        "the test or a process that is not first order")
+    th_lo, th_hi = band["theta"]
+    if not (best["theta"] >= 2.0 * h * m and th_lo >= 0.5 * best["theta"] and th_hi <= 1.5 * best["theta"] + h * m):
+        doubts.append("the dead time is not identifiable from these data (it is under two samples, or the fit only "
+                      "bounds it loosely)")
+    return problems, doubts, integrating, resp
+
+
 def model_from_bump(loop, i0, i1, steps, sigma):
+    """An apparent FOPDT model of one bump test. quality: "good" (every check passed), "unreliable" (a value is
+    not pinned down) or "poor"; values are reported only for "good"."""
     h = loop.h
     t = loop.t[i0:i1]
     u = loop.op[i0:i1]
     y = loop.pv[i0:i1]
     m = max(1, len(y) // 3000)  # very long windows: fit every m-th sample (the output is held, so steps stay exact)
-    best, band, pts, model = fit_fopdt(t[::m], u[::m], y[::m], h * m)
-    if m > 1:
-        model = [x for x in model for _ in range(m)][:len(y)]
-    du_max = max(abs(x - u[0]) for x in u)
-    resp = abs(best["K"]) * du_max
-    after_last = (i1 - steps[-1]) * h
-    need = best["theta"] + 3.0 * best["tau"]
-    problems = []
-    if best["at_bound"]:
-        problems.append("the fit ended at a search bound (time constant or dead time): the data do not pin the model down")
-        if best["tau"] >= best["tau_bounds"][1] * 0.999:
-            problems.append("the response looks integrating or had not levelled off; a self-regulating FOPDT model does not apply")
-    if best["r2"] < 0.9:
-        problems.append("fit quality is poor (R^2 %.3f < 0.90)" % best["r2"])
-    if after_last < need:
-        problems.append("PV had not settled after the last output step (needs about theta + 3 tau = %.0f s, had %.0f s): "
-                        "the gain is uncertain" % (need, after_last))
-    if sigma and resp < 10.0 * sigma:
-        problems.append("the response (%.3g) is small compared with the noise (sd %.3g)" % (resp, sigma))
-    if h > best["tau"] / 4.0:
-        problems.append("sample interval %.3g s is long compared with the time constant %.3g s" % (h, best["tau"]))
+    rel = [k - i0 for k in steps]
+    best, band, pts, model = _fit_window(u, y, h, m)
+    problems, doubts, integrating, resp = _assess(best, band, u, y, model, rel, h, m, sigma)
     if sp_moved(loop, i0, i1):
         problems.append("the set point changed during the test window, so the loop may not have been open (whatever "
                         "the mode tag says): this is not an open-loop response")
-    notes = []
-    # dead time: identifiable only when it is at least two sample intervals and the parameter band holds it
-    # within a factor of about 1.5 either way; otherwise it is only bounded
-    th_lo, th_hi = band["theta"]
-    identifiable = best["theta"] >= 2.0 * h * m and th_lo >= 0.5 * best["theta"] and th_hi <= 1.5 * best["theta"] + h * m
-    if not identifiable:
-        notes.append("dead time is not identifiable from these data: the fit only bounds it to %.3g to %.3g s "
-                     "(best %.3g s, sample interval %.3g s)" % (th_lo, th_hi, best["theta"], h * m))
     # inverse response: PV first moved against the direction of its final change after the first step
-    k0 = steps[0] - i0
+    k0 = rel[0]
     final = best["K"] * (u[k0] - u[k0 - 1])
     base = pm.mean(y[max(0, k0 - 30):k0])
     ys = pm.smooth(y, 9)  # 9-sample average: noise shrinks by 3
-    look = ys[k0:k0 + max(3, int((best["theta"] + best["tau"]) / h))]
+    look = ys[k0:k0 + max(3, int((best["theta"] + best["tau"]) / h))] if not integrating else []
     if look and final:
         wrong = max((-(v - base) * (1 if final > 0 else -1) for v in look), default=0.0)
         if wrong > max(3.0 * (sigma or 0.0), 0.05 * abs(final)):
-            problems.append("PV first moved the wrong way (by %.3g) after the output step: an inverse response. "
-                            "The process is not first order; the FOPDT fit takes the wrong-way move into the dead "
-                            "time (as Skogestad's half rule does), so its values only describe this test" % wrong)
+            problems.append("PV first moved the wrong way after the output step: an inverse response. The process "
+                            "is not first order, so a first-order model does not describe it")
+    # each step on its own: does every step answer alike?
+    per_step = []
+    if len(rel) > 1:
+        for j, k in enumerate(rel):
+            # from halfway through the previous hold (or the window start) to the next step (or the window end)
+            a = 0 if j == 0 else rel[j - 1] + (k - rel[j - 1]) // 2
+            b = rel[j + 1] if j + 1 < len(rel) else len(y)
+            su, sy = u[a:b], y[a:b]
+            mm = max(1, len(sy) // 3000)
+            sb, sband, _, smodel = _fit_window(su, sy, h, mm)
+            sp_, sd_, _, _ = _assess(sb, sband, su, sy, smodel, [k - a], h, mm, sigma)
+            st = {"t": oc.fmt_time(loop.t[i0 + k]), "from": u[k - 1], "to": u[k],
+                  "direction": "up" if u[k] > u[k - 1] else "down",
+                  "quality": "poor" if sp_ else "unreliable" if sd_ else "good", "problems": sp_ + sd_}
+            if st["quality"] == "good":
+                st.update(K=sb["K"], tau_s=sb["tau"], theta_s=sb["theta"], r2=sb["r2"])
+            per_step.append(st)
+        good_steps = [s_ for s_ in per_step if s_["quality"] == "good"]
+        if len(good_steps) > 1:
+            ks = [s_["K"] for s_ in good_steps]
+            taus = [s_["tau_s"] for s_ in good_steps]
+            if (max(ks) - min(ks)) > STEP_GAIN_SPREAD * max(abs(x) for x in ks) or \
+                    (max(taus) - min(taus)) > STEP_TAU_SPREAD * max(taus):
+                problems.append("the steps do not answer alike (the gain or time constant differs between them): a "
+                                "nonlinear valve or process, or a disturbance during the test. The per-step values "
+                                "are shown instead of one model")
+        if len(good_steps) < len(per_step):
+            problems.append("not every step could be fitted on its own, so it cannot be shown that the steps answer "
+                            "alike")
+    quality = "poor" if problems else "unreliable" if doubts else "good"
     ratio = best["theta"] / best["tau"] if best["tau"] > 0 else float("inf")
-    return {"window": [oc.fmt_time(t[0]), oc.fmt_time(t[-1])], "start_index": i0, "end_index": i1,
-            "steps": [{"t": oc.fmt_time(loop.t[k]), "from": loop.op[k - 1], "to": loop.op[k]} for k in steps],
-            "step_indices": steps,
-            "K": best["K"], "tau_s": best["tau"], "theta_s": best["theta"], "offset": best["offset"],
-            "r2": best["r2"], "rmse": best["rmse"], "theta_over_tau": ratio,
-            "band": {"K": band["K"], "tau_s": band["tau"], "theta_s": band["theta"], "sets": band["points"],
-                     "rule": "parameter sets whose residual is within 10% of the best fit"},
-            "quality": "poor" if problems else "good", "problems": problems, "notes": notes,
-            "dead_time_dominant": ratio > 1.0, "theta_identifiable": identifiable,
-            "_band": pts, "_model": model}
+    out = {"window": [oc.fmt_time(t[0]), oc.fmt_time(t[-1])], "start_index": i0, "end_index": i1,
+           "steps": [{"t": oc.fmt_time(loop.t[k]), "from": loop.op[k - 1], "to": loop.op[k]} for k in steps],
+           "step_indices": steps, "quality": quality, "problems": problems + doubts,
+           "notes": [DISTURBANCE_NOTE], "integrating": integrating, "per_step": per_step,
+           "theta_identifiable": not doubts, "_band": pts, "_model": model}
+    if quality == "good":
+        out.update({"K": best["K"], "tau_s": best["tau"], "theta_s": best["theta"], "offset": best["offset"],
+                    "r2": best["r2"], "rmse": best["rmse"], "theta_over_tau": ratio, "dead_time_dominant": ratio > 1.0,
+                    "band": {"K": band["K"], "tau_s": band["tau"], "theta_s": band["theta"], "sets": band["points"],
+                             "rule": "parameter sets whose residual is within 10% of the best fit"}})
+    else:
+        out["withheld"] = ("no values are shown: a %s fit's numbers would describe the fitting, not the process"
+                           % quality)
+        out["needed"] = CLEARER_TEST
+    return out

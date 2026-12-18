@@ -655,7 +655,7 @@ def analyse(loop, quality, pv_span=None, op_limits=None, sign=1, op_span=None):
     if pv_span:
         scale = pv_span
     else:
-        scale = (pct(valid_pv, 99) - pct(valid_pv, 1)) or 1.0
+        scale = ((pct(valid_pv, 99) - pct(valid_pv, 1)) if valid_pv else 0.0) or 1.0
     coarse = quality["pv"].get("resolution") is not None and quality["pv"]["resolution"] >= 0.5 * max(sigma, 1e-12)
     compressed = loop.compressed
     support = {}
@@ -882,8 +882,11 @@ def indicators(res):
     add("aggressive tuning (gain too high or integral time too short)", "possible" if ev else "not indicated", ev,
         "oscillation shape and set-point overshoot", alt)
     # sluggish tuning
-    steps = [s for s in res.get("sp_steps", []) if "refused" not in s and not s.get("oscillating")
-             and s.get("settling_time_s") is not None]
+    usable = [s for s in res.get("sp_steps", []) if "refused" not in s and not s.get("oscillating")]
+    steps = [s for s in usable if s.get("settling_time_s") is not None]
+    # steps PV never finished in automatic, with the output off its limits: a slow loop is one explanation
+    slow = [s for s in usable if (s.get("settling_time_s") is None or s.get("rise_time_s") is None)
+            and not s.get("output_at_limit_s")]
     ii_s, ii_d = res.get("idle_index", {}).get("steps"), res.get("idle_index", {}).get("disturbances")
     ev = []
     if steps and all((s.get("overshoot_pct") or 0) < 5 for s in steps) and ii_s is not None and ii_s > 0.3:
@@ -891,13 +894,27 @@ def indicators(res):
                   "direction for most of the response)" % (len(steps), ii_s))
         for s in steps:
             if s.get("rise_time_s"):
-                ev.append("step at %s: rise time %.0f s, settling %s" % (
-                    s["t"], s["rise_time_s"], "%.0f s" % s["settling_time_s"] if s.get("settling_time_s") else "not reached"))
+                ev.append("step at %s: rise time %.0f s, settling %.0f s" % (s["t"], s["rise_time_s"],
+                                                                           s["settling_time_s"]))
+    for s in slow:
+        ev.append("set-point step at %s: PV %s within the %.0f s of data after it, with the output off its limits%s" % (
+            s["t"], "did not reach 90% of the step" if s.get("rise_time_s") is None else "did not settle",
+            s.get("window_s") or 0, (", idle index %.2f" % s["idle_index"]) if s.get("idle_index") is not None else ""))
     if ii_d is not None and ii_d > 0.4 and not osc:
         ev.append("idle index on load disturbances %.2f (slow recovery)" % ii_d)
-    add("sluggish tuning (gain too low or integral time too long)", "possible" if ev else "not indicated", ev,
-        "Hagglund (1999) idle index and set-point responses; compare with the process model when there is one",
-        ["output rate limits or a slow final element"] if ev else None)
+    basis = "Hagglund (1999) idle index and set-point responses; compare with the process model when there is one"
+    if ev:
+        alt = ["output rate limits or a slow final element"]
+        if slow:
+            alt.append("a process slower than the time recorded after the step (a longer record would show whether "
+                       "PV gets there)")
+        add("sluggish tuning (gain too low or integral time too long)", "possible", ev, basis, alt)
+    elif steps or ii_d is not None:
+        add("sluggish tuning (gain too low or integral time too long)", "not indicated", ev, basis)
+    else:
+        why = ("no set-point step or load disturbance in automatic that could be measured" if not usable else
+               "the set-point steps ran into the output limits or oscillated, so they do not show the loop's own speed")
+        add("sluggish tuning (gain too low or integral time too long)", "not assessed", [], basis + ": " + why)
     # saturation and windup
     sat = res.get("saturation")
     if sat:

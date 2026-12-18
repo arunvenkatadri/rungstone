@@ -291,7 +291,9 @@ SVG trend with the features it found marked.
 - **The bump test, as an observation.** When the data hold an output step with the loop open (a mode tag
   showing manual, or you say the test was run in manual), it fits a first-order-plus-dead-time model and reports
   the apparent gain, time constant and dead time of that test, with the fit quality and the conditions it was
-  fitted under. Mode values it does not recognise count as neither automatic nor manual.
+  fitted under. Values appear only for a good fit (steady before each step, consistent steps, no structure
+  left in the residual); otherwise it says why and what data a clearer test needs, and up and down steps are
+  listed separately. Mode values it does not recognise count as neither automatic nor manual.
 - **The PID block as read.** Form, units, action, limits and saved settings from the PLC export: Rockwell PIDE
   and PID, Siemens PID_Compact and CONT_C, CODESYS PID and TwinCAT FB_CTRL_PID (dependent, independent and
   series forms; gains in percent of span or engineering units; integral in seconds, minutes or repeats per

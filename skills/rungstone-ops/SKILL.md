@@ -151,7 +151,9 @@ Wording, strictly:
   that the analysis is from exported data and was not checked on the process, and what was not assessed.
 - Possible causes are possibilities with evidence, labelled inferred; say what else fits the same pattern.
 - The bump-test model is the apparent gain, time constant and dead time of that test, with its fit quality and
-  the conditions it was fitted under; when the fit is poor, pass on what a clearer test needs.
+  the conditions it was fitted under, and only when the fit is good. A poor or unreliable fit has no values:
+  pass on why and what a clearer test needs, and never estimate the numbers yourself. Say that a disturbance
+  during the test cannot be ruled out from the data.
 - The block values shown are those saved in the export, not necessarily the running controller's.
 
 ---

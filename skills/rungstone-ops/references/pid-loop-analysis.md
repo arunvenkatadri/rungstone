@@ -17,7 +17,8 @@ values. `pid_loop.py` does all of this; this page is the method behind it and th
   F-blocks) or named as a safety function (SIS, SIF, ESD, HIPPS, BMS, burner management, e-stop, safety) gets
   no analysis and no values. Say "excluded: safety-related" and point to the safety system's owner.
 - A bump-test model is an observation of that test only: the apparent gain, time constant and dead time, with
-  the fit quality and the conditions it was fitted under. It is not turned into settings.
+  the fit quality and the conditions it was fitted under. Values are shown only for a good fit; a poor or
+  unreliable fit gets the reasons and the data needed instead. It is not turned into settings.
 
 ## 2. What to ask the user for
 
@@ -75,7 +76,10 @@ Each is labelled *inferred* with its evidence and what else fits the same patter
 - **Aggressive tuning.** A regular, sine-like oscillation with OP roughly opposite PV, or set-point overshoot
   above 20% on a settled step. An external periodic disturbance looks the same; PV still oscillating in manual
   points to the outside.
-- **Sluggish tuning.** No overshoot on settled steps and an idle index above 0.3: OP creeps while PV creeps.
+- **Sluggish tuning.** No overshoot on settled steps and an idle index above 0.3 (OP creeps while PV creeps), or
+  a set-point step in automatic that PV never finished (no rise to 90% or no settling within the data) with the
+  output off its limits. A process slower than the record after the step looks the same. "Not indicated" needs
+  a settled step or a measured load disturbance; without either the cause is not assessed.
 - **Saturation or windup.** Output at a limit more than 5% of automatic time, or held at a limit after the
   error reversed.
 - **Measurement noise.** PV noise above 0.5% of the PV span, or OP noise (in % of span) more than 3 times the
@@ -133,18 +137,40 @@ it gives a wrong model. A window in which the set point moved is not an open-loo
 mode tag says, and the fit is marked poor. Samples
 around a gap never join up (a run of samples stops at any interval longer than 1.5 sample intervals), and
 stretches whose timestamps repeat or step back (a daylight-saving fall-back in local time without an offset)
-are left out and refuse the model.
+are left out and refuse the model. When that leaves fewer than 10 PV samples the review stops with a message
+asking for the trend in UTC or with the UTC offset on each timestamp.
 
-Fit quality is **good** only when R^2 is at least 0.90, the fit is not at a search bound, PV had settled after
-the last step (theta + 3 tau), the response is at least 10 noise sd, and the sample interval is at most tau / 4.
-The parameter band is every evaluated (K, tau, theta) within 10% of the best residual. Dead time above the time
-constant (theta / tau > 1) is reported as dead time dominating. Dead time is identifiable only when it is at
-least two sample intervals and the band holds it within about half to one and a half times the best value;
-otherwise the report gives only its bounds. A first move of PV the wrong way is an inverse response: the process
-is not first order, the fit takes the wrong-way move into the dead time (as Skogestad's half rule does), and the
-fit is marked poor. When a fit is poor the report says what a clearer test needs: a larger step against the
-noise, held until PV levels off, the loop in manual with the mode logged, no set-point or load changes during
-the test, and faster sampling when the dead time is only a few samples.
+Fit quality is **good** only when every check passes:
+
+- R^2 at least 0.90, the fit not at a search bound, PV settled after the last step (theta + 3 tau), the
+  response at least 10 noise sd, and the sample interval at most tau / 4;
+- PV at steady state before each step: over the second half of the hold before the step, its drift over one
+  response time (theta + tau) is under 5% of the response (or 3 noise sd);
+- no structure left in the residual: the residual, averaged over half a time constant, stays under 8% of the
+  response; a load change during the test or a process that is not first order leaves a slow error here;
+- with two or more steps, each step fitted on its own (from halfway through the hold before it to the next
+  step) is good, and the gains agree within 15% and the time constants within 30%. A valve or process that
+  answers differently up and down, or a disturbance in one step, fails this;
+- no first move of PV the wrong way (an inverse response: the process is not first order), and no set-point
+  move in the window;
+- the dead time identifiable: at least two sample intervals, with the band holding it within about half to one
+  and a half times the best value. When it is not, the fit is **unreliable**.
+
+A failed check makes the fit **poor**. A PV that keeps ramping and never levels off fits only at the time
+constant's upper bound: the process looks integrating, and a self-regulating model does not apply.
+
+Values are shown only for a good fit: the apparent K, tau and theta, the parameter band (every evaluated
+(K, tau, theta) within 10% of the best residual) and theta / tau (above 1, dead time dominates). A poor or
+unreliable fit shows no values at all, since its numbers describe the fitting rather than the process; the
+report gives the reasons and the data needed: PV steady before each step, a larger step against the noise,
+each step held until PV levels off, the loop in manual with the mode logged, no set-point or load changes
+during the test, steps both ways and at the output levels used in operation, and faster sampling when the dead
+time is only a few samples. Each step is also listed on its own, up or down, with its values when that step's
+own fit is good, so a gain that differs with direction shows plainly.
+
+Every model carries the note that an unmeasured disturbance during the test cannot be ruled out from the data:
+the checks catch drift before a step, structure in the residual and steps that answer differently, not every
+disturbance.
 
 ## 8. No tuning values
 
