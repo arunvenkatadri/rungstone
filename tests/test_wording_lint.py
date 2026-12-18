@@ -220,7 +220,8 @@ class WordingLintTests(unittest.TestCase):
     @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, "mcp", "historian")), "full edition only (branch full)")
     def test_full_edition_names_the_historian_connection(self):
         """On branch full the historian connector can open a connection to a historian or SCADA server inside the
-        site, so main's "never connects to a PLC or plant network" is not true there. The full edition keeps its
+        site (and an OPC UA server can be a PLC's own), so main's "never connects to a PLC or plant network" is not
+        true there. The full edition keeps its
         own wording in plugin.json and the README; this fails if a merge from main brings main's back."""
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             desc = json.load(f)["description"]
@@ -229,7 +230,7 @@ class WordingLintTests(unittest.TestCase):
         for name, text in (("plugin.json description", desc), ("README.md", readme)):
             self.assertNotRegex(text, r"(?i)never\s+connects\s+to\s+a\s+PLC\s+or\s+plant\s+network", name)
             self.assertIn("historian connector", text, name)
-        self.assertIn("never connects to a PLC", desc)
+        self.assertIn("never writes to a PLC", desc)
         self.assertIn("**Leaves your machine if you turn on the historian connector**", readme)
 
     def test_data_section_present(self):
