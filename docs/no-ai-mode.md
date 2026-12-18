@@ -145,29 +145,42 @@ to run. Every git call goes through `skills/rungstone-plc/scripts/git_safe.py` (
 
 - git is found by absolute path on PATH; the current folder is never searched, so a planted `git.exe` there is
   not run.
-- Overrides that win over every config file: `core.fsmonitor=false`, `core.hooksPath` set to the null device,
-  `diff.external` and `core.pager` emptied, and `protocol.allow=never`, so git refuses every transport (web,
-  remote shell and local file alike) and never reaches a remote helper or a login prompt. `--no-pager` is
-  always given.
+- git gets an environment built by `git_safe.py`, not the caller's: `PATH`, `GIT_ALLOW_PROTOCOL` empty (git
+  refuses every transport, web, remote shell, local file and remote helpers alike; this beats any
+  `protocol.*.allow` a config sets), `GIT_NO_LAZY_FETCH=1`, `GIT_TERMINAL_PROMPT=0`, no system or user git
+  config (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` and `HOME` on the null device), and nothing inherited:
+  no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, `GIT_ASKPASS` or similar from your shell. On Windows only
+  `SYSTEMROOT` is passed through.
+- `-c` overrides that win over the repository's config for the same keys: `core.fsmonitor=false`,
+  `core.hooksPath` set to the null device, `diff.external` and `core.pager` emptied, `protocol.allow=never` and
+  `protocol.<name>.allow=never` for `file`, `git`, `http`, `https`, `ext` and `fd` (a config's own
+  `protocol.ext.allow=always` would otherwise beat the plain `protocol.allow`); the empty `GIT_ALLOW_PROTOCOL`
+  above already refuses every transport, the remote shell one included. `--no-pager` is always given.
 - Only git commands that run no filter or driver are used (`rev-parse`, `ls-tree`, `ls-files`, `cat-file blob`,
   `config`, and `diff --name-status --no-ext-diff --no-textconv` between two commits). Working-tree files are
   read as plain files by Python and compared with the revision by object id, never through git, so clean and
-  smudge filters, textconv and diff drivers, external diffs and fsmonitor commands from the repository or from
-  your own git config never run. A file that differs only in CRLF line endings counts as unchanged.
-- A repository is refused (exit 3) when its own config includes other config files (`include`, `includeIf`),
-  when its object store borrows from another (`objects/info/alternates`), or when its `.git` file names a
-  network path.
-- On git 2.44 or later reads also use `--no-lazy-fetch`. On older git, a read in a partial clone that needs a
-  missing object fails instead of fetching it, because every transport is refused.
+  smudge filters, textconv and diff drivers, external diffs and fsmonitor commands never run. As with
+  `git diff -M`, a staged new file that is at least half the same as a removed one is a rename, and a change of
+  the executable bit alone is a change (unless `core.fileMode` is false); a file that differs only in CRLF line
+  endings counts as unchanged. Working-tree files over 128 MiB are listed as skipped, not read. Your global
+  excludes file is not read, so untracked files it would hide are listed.
+- Before any other git command, the repository's own config files are read with git's own parser (`git config
+  --file`, includes off). A repository is refused (exit 3) when that config includes other config files
+  (`include`, `includeIf`, also written on one line with another section), sets `core.worktree`, or makes it a
+  partial clone (`extensions.partialClone`, a promisor remote), when its object store borrows from another
+  (`objects/info/alternates`), or when its `.git` or `commondir` file names a network path.
+- A partial clone is refused on every git version, so no read can start a lazy fetch. Behind that, the empty
+  `GIT_ALLOW_PROTOCOL` and the per-transport overrides each stop a fetch on their own (tested separately, on a
+  simulated git older than 2.44), and `GIT_NO_LAZY_FETCH` and `--no-lazy-fetch` (git 2.44 or later) turn lazy
+  fetching off.
 
-The guard also sets git's `GIT_ALLOW_PROTOCOL` to an empty list for any git child, as a second lock.
+The command line's guard also sets `GIT_ALLOW_PROTOCOL` to an empty list in its own process; the plugin's
+scripts do not depend on it.
 
 **Not covered.**
 
 - Files you name on a network share (a mapped drive, a UNC path, an NFS or SMB mount): reading them is network
   traffic you chose, done by the operating system.
-- Your own global and system git config: its `include` paths and excludes file are read by git as usual (the
-  commands they name are not run, as above).
 - Other software on the machine, and changes you make to this code.
 
 ## How the claim is tested
@@ -182,11 +195,18 @@ The guard also sets git's `GIT_ALLOW_PROTOCOL` to an empty list for any git chil
   test runs: no marker may appear and the listener must see no connection.
 - `test_git_safe.HostileRepoTests` repeats that for the scripts and the command line in both modes (two
   revisions, and a revision against the working tree), with fsmonitor, clean, smudge and process filters,
-  textconv and diff drivers, an external diff, pagers and hooks in the repository's config, and filters in the
-  user's own git config.
-- `test_git_safe.RefusedRepoTests` checks the refusals (includes, alternates, a network gitdir), and
-  `GitBinaryTests` checks the overrides on every call, the `--no-lazy-fetch` fallback, that git cannot use a
-  transport, and that a planted `git` in the current folder is not run.
+  textconv and diff drivers, an external diff, pagers and hooks in the repository's config, filters in the
+  user's own git config, and `GIT_*` variables in the caller's environment that would redirect git or name
+  commands.
+- `test_git_safe.LazyFetchTests` builds a partial clone whose promisor remote is an `ext::` command allowed by
+  the repository's own `protocol.ext.allow=always`, with a blob missing. Plain git runs the command (the
+  control). The scripts, run directly without the command line, refuse the repository; and on a simulated git
+  older than 2.44, the environment alone and the `-c` overrides alone each stop the fetch.
+- `test_git_safe.RefusedRepoTests` checks the refusals (includes, also on one line with another section,
+  `core.worktree`, partial clones, alternates, a network gitdir); `WorkingTreeModeTests` checks renames with
+  edits, mode-only changes, CRLF-only changes and the size cap; `GitBinaryTests` checks the overrides and the
+  built environment on every call, the `--no-lazy-fetch` fallback, that git cannot use a transport, and that a
+  planted `git` in the current folder is not run.
 - `test_guard_refuses_connections_lookups_and_wide_binds` checks that the guard refuses a connection, a name
   lookup, a URL fetch and a bind to 0.0.0.0, and allows the loopback bind;
   `test_a_command_that_connects_exits_4` checks that a command that tries to connect, even one that hides the

@@ -584,14 +584,17 @@ def _names(raw):
     return [n for n in raw.decode("utf-8", "replace").split("\0") if n]
 
 
+MAX_WORKTREE_BYTES = 128 * 1024 * 1024   # working-tree files larger than this are listed as skipped, not read
+
+
 def tree_blobs(repo, rev, paths):
-    """{path: object id} of the regular files at a revision (links and submodules left out)."""
+    """{path: (mode, object id)} of the regular files at a revision (links and submodules left out)."""
     out = {}
     for entry in _names(git(repo, "ls-tree", "-r", "-z", "--full-tree", rev, "--", *paths)):
         meta, _, name = entry.partition("\t")
         mode, kind, oid = meta.split()
         if kind == "blob" and mode in ("100644", "100755"):
-            out[name] = oid
+            out[name] = (mode, oid)
     return out
 
 
@@ -606,17 +609,46 @@ def worktree_files(repo, paths):
     return tracked, others
 
 
-def same_blob(repo, name, oid, fmt):
-    """Whether the working-tree file has exactly the bytes of blob oid, read as a plain file (never through
-    git's filters); a file that differs only in CRLF line endings counts as the same. A link is never read."""
+def readable(repo, name):
+    """Why a working-tree file is not read (a link, outside the repository, over the size cap), or None."""
     p = os.path.join(repo, name)
-    if os.path.islink(p) or not inside(p, repo):
-        return False
+    if os.path.islink(p) or not inside(p, repo) or not os.path.isfile(p):
+        return "skipped (link or path outside the repository)"
+    if os.path.getsize(p) > MAX_WORKTREE_BYTES:
+        cap = MAX_WORKTREE_BYTES
+        return "skipped (larger than %s)" % ("%d MiB" % (cap // 1048576) if cap >= 1048576 else "%d bytes" % cap)
+    return None
+
+
+def read_worktree(repo, name):
     with open(os.path.join(repo, name), "rb") as f:
-        data = f.read()
+        return f.read()
+
+
+def same_blob(data, oid, fmt):
+    """Whether these working-tree bytes are blob oid; a file that differs only in CRLF line endings counts as
+    the same."""
     if git_safe.blob_id(data, fmt) == oid:
         return True
     return b"\r\n" in data and git_safe.blob_id(data.replace(b"\r\n", b"\n"), fmt) == oid
+
+
+def file_mode_tracked(repo):
+    """core.fileMode as git would use it for this repository (default true, except on Windows)."""
+    r = git_safe.run(repo, "config", "--bool", "core.fileMode")
+    v = r.stdout.decode().strip()
+    return v == "true" if v else os.name != "nt"
+
+
+def worktree_mode(repo, name):
+    return "100755" if os.stat(os.path.join(repo, name)).st_mode & 0o111 else "100644"
+
+
+def similar(a, b, threshold=0.5):
+    """git's default rename test (-M, 50%), approximated on lines."""
+    la, lb = a.splitlines(), b.splitlines()
+    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
+    return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 
 def git_changes(repo, rev_old, rev_new, paths):
@@ -639,29 +671,49 @@ def git_changes(repo, rev_old, rev_new, paths):
                 continue
             out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
         return out
-    # working tree: compare the revision's blob ids with the files' own bytes, without asking git to look at
-    # the files (that would run fsmonitor and clean filters configured by the repository)
+    # Working tree: compare the revision's blob ids and modes with the files' own bytes and modes, without asking
+    # git to look at the files (that would run fsmonitor and clean filters configured by the repository). As
+    # with `git diff -M REV`: tracked (staged) new files can be renames of removed ones, exact or at least 50%
+    # similar; untracked files are listed as added.
     fmt = git_safe.object_format(repo)
-    old = {n: oid for n, oid in tree_blobs(repo, rev_old, paths).items() if wanted(n)}
+    modes = file_mode_tracked(repo)
+    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if wanted(n)}
     tracked, others = worktree_files(repo, paths)
-    status = dict((n, "added") for n in tracked if wanted(n))
-    status.update((n, "added (untracked)") for n in others if wanted(n))
-    removed = [n for n in sorted(old) if n not in status]
+    tracked = [n for n in tracked if wanted(n)]
+    untracked = [n for n in others if wanted(n) and n not in old]
+    present = set(tracked).union(n for n in others if wanted(n))
+    removed = [n for n in sorted(old) if n not in present]
     added = []
-    for n in sorted(status):
-        if n in old:
-            if not same_blob(repo, n, old[n], fmt):
-                out.append(("changed", n, n))
-        else:
-            added.append(n)
-    # an added file with exactly the bytes of a removed one is a rename
-    for n in added:
-        match = next((r for r in removed if same_blob(repo, n, old[r], fmt)), None)
-        if match:
-            removed.remove(match)
-            out.append(("renamed", match, n))
-        else:
-            out.append((status[n], None, n))
+    for n in sorted(present):
+        if n not in old:
+            if n in tracked:
+                added.append(n)
+            continue
+        if readable(repo, n):
+            out.append(("changed", n, n))   # git_sides lists it as skipped
+            continue
+        mode, oid = old[n]
+        if not same_blob(read_worktree(repo, n), oid, fmt) or (modes and worktree_mode(repo, n) != mode):
+            out.append(("changed", n, n))
+    # renames: exact bytes first, then similar content
+    for exact in (True, False):
+        for n in list(added):
+            if readable(repo, n):
+                continue
+            data = read_worktree(repo, n)
+            for r in removed:
+                if exact:
+                    hit = same_blob(data, old[r][1], fmt)
+                else:
+                    hit = similar(git(repo, "cat-file", "blob", old[r][1]).decode("utf-8", "replace"),
+                                  data.decode("utf-8", "replace"))
+                if hit:
+                    removed.remove(r)
+                    added.remove(n)
+                    out.append(("renamed", r, n))
+                    break
+    out += [("added", None, n) for n in added]
+    out += [("added (untracked)", None, n) for n in sorted(untracked)]
     out += [("removed", n, None) for n in removed]
     return out
 
@@ -689,11 +741,9 @@ def git_write(repo, rev, name, dest_root):
     if rev:
         data = git(repo, "cat-file", "blob", "%s:%s" % (rev, name))
     else:
-        src = os.path.join(repo, name)
-        if not inside(src, repo) or not os.path.isfile(src):
+        if readable(repo, name):
             return None
-        with open(src, "rb") as f:
-            data = f.read()
+        data = read_worktree(repo, name)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as f:
         f.write(data)
@@ -714,8 +764,10 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
         fa = git_write(top, rev_old, a, old_root) if a else None
         fb = git_write(top, rev_new, b, new_root) if b else None
         if (a and not fa) or (b and not fb):
-            # not read: a link or path that leads outside the repository (or a file gone meanwhile)
-            listing.append({"status": "skipped (link or path outside the repository)", "path": b or a})
+            # not read: a link or path that leads outside the repository, a file over the size cap, or a file
+            # gone meanwhile
+            why = (readable(top, b) if b and not rev_new else None) or "skipped (link or path outside the repository)"
+            listing.append({"status": why, "path": b or a})
             continue
         old_files += [fa] if fa else []
         new_files += [fb] if fb else []

@@ -30,8 +30,10 @@ script behind it is `skills/rungstone-plc/scripts/diff_exports.py`; with `--git`
 `git ls-files`, `git cat-file blob` and, between two commits, `git diff --name-status` only, reads working-tree
 files as plain files, copies the files it needs to a temporary folder outside the repository and removes them
 afterwards. Every git call goes through `git_safe.py`: no command the repository configures (fsmonitor,
-filters, diff drivers, external diff, pager, hooks) runs, every transport is refused, and a repository whose
-config includes other files or borrows objects from elsewhere is refused. See
+filters, diff drivers, external diff, pager, hooks) runs, git gets an environment built by the script (no
+inherited git settings, no user or system git config, every transport refused), and a repository that is a
+partial clone, whose config includes other files or sets `core.worktree`, or that borrows objects from
+elsewhere is refused. See
 [no-ai-mode.md](no-ai-mode.md#what-no-network-connections-covers).
 
 The result is a Markdown report and a JSON file (`.rungstone/diff.json`) with: POUs added, removed and changed

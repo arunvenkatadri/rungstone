@@ -297,12 +297,12 @@ assistant. Safety-rated logic stays excluded. See [docs/no-ai-mode.md](docs/no-a
   provide. They write results to `.rungstone/`, `out/` and `export/` in your project folder and print compact
   JSON, so Claude reads summaries rather than whole projects where it can.
 - **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
-  anything. The git reads in `/rungstone:diff`, `/rungstone:review` and `/rungstone:git-diff` run git with
-  every transport refused (`protocol.allow=never`, plus `--no-lazy-fetch` on git 2.44 or later), so in a
-  partial clone a missing object stops the diff with a git error instead of being fetched, with any git
-  version. They also run no command a repository configures (fsmonitor, filters, diff drivers, external diff,
-  pager, hooks): working-tree files are read as plain files, and a repository whose config includes other files
-  or borrows objects from elsewhere is refused (see [docs/no-ai-mode.md](docs/no-ai-mode.md)). The only
+  anything. The git reads in `/rungstone:diff`, `/rungstone:review` and `/rungstone:git-diff` run git in an
+  environment the script builds (no inherited git settings, no user or system git config, every transport
+  refused) and run no command a repository configures (fsmonitor, filters, diff drivers, external diff, pager,
+  hooks): working-tree files are read as plain files. A repository is refused if it is a partial clone (so no
+  missing object is ever fetched, on any git version), if its config includes other files or moves the work
+  tree, or if it borrows objects from elsewhere (see [docs/no-ai-mode.md](docs/no-ai-mode.md)). The only
   exception is the full edition's historian connector (below), and only after you enable it: it then makes
   read-only queries to the historian you configured, and to nothing else.
 - **The workbench** (`shared/workbench/server.py`) binds to `127.0.0.1` only (any other address is refused),

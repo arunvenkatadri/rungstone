@@ -169,6 +169,21 @@ class HostileRepoTests(unittest.TestCase):
         self.assertEqual(lis.hits, 0)
         self.assertEqual(self.ran(), [])
 
+    def test_inherited_git_environment_is_dropped(self):
+        """GIT_* variables in the caller's environment cannot redirect git or name commands for it."""
+        self.change(commit=False)
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        git(other, "init", "-q")
+        env = dict(os.environ, GIT_DIR=os.path.join(other, ".git"), GIT_WORK_TREE=other, GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0="core.fsmonitor", GIT_CONFIG_VALUE_0=marker_cmd(os.path.join(self.marks, "envfsm")),
+                   GIT_EXTERNAL_DIFF=marker_cmd(os.path.join(self.marks, "envext")),
+                   GIT_PAGER=marker_cmd(os.path.join(self.marks, "envpager")))
+        p = script("diff_exports.py", "--git", "HEAD", "--repo", self.repo, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["files"], [{"status": "changed", "path": "plc/Dosing.xml"}])
+        self.assertEqual(self.ran(), [])
+
     def test_global_config_filter_is_not_run(self):
         """A filter in the user's own config (git-lfs style process filter) is not run either."""
         home = os.path.join(self.tmp, "home")
@@ -185,6 +200,62 @@ class HostileRepoTests(unittest.TestCase):
             p = script("diff_exports.py", *(args + ["--repo", self.repo]), env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.ran(), [])
+
+
+@unittest.skipUnless(HAVE_GIT, "git not installed")
+class WorkingTreeModeTests(unittest.TestCase):
+    """Working-tree mode reports what `git diff -M REV` reported, without asking git to look at the files."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rungstone-wt-")
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(self.repo, "plc"))
+        shutil.copy(os.path.join(FIX, "Dosing_v1_PLCopen.xml"), os.path.join(self.repo, "plc", "Dosing.xml"))
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "v1")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def files(self, *extra):
+        p = script("diff_exports.py", "--git", "HEAD", "--repo", self.repo, *extra)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)["files"]
+
+    def test_rename_with_edits(self):
+        git(self.repo, "mv", "plc/Dosing.xml", "plc/Dosing2.xml")
+        shutil.copy(os.path.join(FIX, "Dosing_v2_PLCopen.xml"), os.path.join(self.repo, "plc", "Dosing2.xml"))
+        self.assertEqual(self.files(), [{"status": "renamed", "path": "plc/Dosing2.xml", "old_path": "plc/Dosing.xml"}])
+
+    def test_untracked_copy_is_not_a_rename(self):
+        os.rename(os.path.join(self.repo, "plc", "Dosing.xml"), os.path.join(self.repo, "plc", "Other.xml"))
+        got = sorted((f["status"], f["path"]) for f in self.files())
+        self.assertEqual(got, [("added (untracked)", "plc/Other.xml"), ("removed", "plc/Dosing.xml")])
+
+    @unittest.skipUnless(POSIX, "file modes")
+    def test_mode_only_change(self):
+        os.chmod(os.path.join(self.repo, "plc", "Dosing.xml"), 0o755)
+        self.assertEqual(self.files(), [{"status": "changed", "path": "plc/Dosing.xml"}])
+        git(self.repo, "config", "core.fileMode", "false")
+        self.assertEqual(self.files(), [])
+
+    def test_crlf_only_change_is_unchanged(self):
+        p = os.path.join(self.repo, "plc", "Dosing.xml")
+        with open(p, "rb") as f:
+            data = f.read()
+        with open(p, "wb") as f:
+            f.write(data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.assertEqual(self.files(), [])
+
+    def test_size_cap(self):
+        import diff_exports as de
+        shutil.copy(os.path.join(FIX, "Dosing_v2_PLCopen.xml"), os.path.join(self.repo, "plc", "Dosing.xml"))
+        out = tempfile.mkdtemp(dir=self.tmp)
+        with mock.patch.object(de, "MAX_WORKTREE_BYTES", 100):
+            of, nf, cf, listing = de.git_sides(self.repo, "HEAD", None, [], out)
+        self.assertEqual(listing, [{"status": "skipped (larger than 100 bytes)", "path": "plc/Dosing.xml"}])
+        self.assertEqual(nf, [])
 
 
 @unittest.skipUnless(HAVE_GIT, "git not installed")
@@ -221,6 +292,24 @@ class RefusedRepoTests(unittest.TestCase):
             f.write("[includeIf \"gitdir:/\"]\n\tpath = /net/fileserver/evil.gitconfig\n")
         self.refused("includes other config files")
 
+    def test_include_on_the_same_line_as_another_section(self):
+        with open(os.path.join(self.repo, ".git", "config"), "a") as f:
+            f.write("[core][include]path = //fileserver/share/evil.gitconfig\n")
+        self.refused("includes other config files")
+
+    def test_core_worktree(self):
+        git(self.repo, "config", "core.worktree", "/net/fileserver/share")
+        self.refused("core.worktree")
+
+    def test_partial_clone(self):
+        git(self.repo, "config", "core.repositoryformatversion", "1")
+        git(self.repo, "config", "extensions.partialClone", "origin")
+        self.refused("partial clone")
+
+    def test_promisor_remote(self):
+        git(self.repo, "config", "remote.origin.promisor", "true")
+        self.refused("partial clone")
+
     def test_alternates(self):
         with open(os.path.join(self.repo, ".git", "objects", "info", "alternates"), "w") as f:
             f.write("//fileserver/share/objects\n")
@@ -234,6 +323,68 @@ class RefusedRepoTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             git_safe.check_repo(wt)
         self.assertIn("network path", str(cm.exception))
+
+
+@unittest.skipUnless(HAVE_GIT and POSIX, "needs git and a POSIX shell")
+class LazyFetchTests(unittest.TestCase):
+    """A partial clone whose promisor remote is an ext:: command, allowed by the repository's own
+    protocol.ext.allow=always, with a blob missing: reading that blob would run the command (re-review N1)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rungstone-lazy-")
+        self.repo = os.path.join(self.tmp, "repo")
+        self.mark = os.path.join(self.tmp, "pwn")
+        os.makedirs(self.repo)
+        git(self.repo, "init", "-q")
+        shutil.copy(os.path.join(FIX, "Dosing_v1_PLCopen.xml"), os.path.join(self.repo, "Dosing.xml"))
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "v1")
+        shutil.copy(os.path.join(FIX, "Dosing_v2_PLCopen.xml"), os.path.join(self.repo, "Dosing.xml"))
+        git(self.repo, "commit", "-qam", "v2")
+        self.oid = git(self.repo, "rev-parse", "HEAD:Dosing.xml").decode().strip()
+        os.remove(os.path.join(self.repo, ".git", "objects", self.oid[:2], self.oid[2:]))
+        for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                     ("remote.origin.promisor", "true"), ("remote.origin.url", "ext::sh -c touch%% %s" % self.mark),
+                     ("protocol.ext.allow", "always")):
+            git(self.repo, "config", k, v)
+
+    def tearDown(self):
+        git_safe._GIT[:] = []
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_control_plain_git_runs_the_command(self):
+        subprocess.run(["git", "-C", self.repo, "cat-file", "blob", self.oid], capture_output=True)
+        self.assertTrue(os.path.exists(self.mark), "the setup must reproduce the issue with plain git")
+
+    def test_direct_script_refuses_partial_clone(self):
+        for args in (["--git", "HEAD~1", "HEAD"], ["--git", "HEAD~1"]):
+            p = script("diff_exports.py", *(args + ["--repo", self.repo]))
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("partial clone", p.stderr)
+        self.assertFalse(os.path.exists(self.mark))
+
+    def _old_git(self, env_drop=(), no_overrides=False):
+        """git_safe.run as on git older than 2.44 (no --no-lazy-fetch), check_repo bypassed, with parts of the
+        lock removed, to show each remaining layer holds on its own."""
+        exe = git_safe.find_git()
+        cmd = [exe, "--no-pager"]
+        if not no_overrides:
+            for o in git_safe.OVERRIDES:
+                cmd += ["-c", o]
+        git_safe._GIT[:] = [cmd]
+        env = {k: v for k, v in git_safe.child_env().items() if k not in env_drop}
+        with mock.patch.object(git_safe, "child_env", return_value=env):
+            return git_safe.run(self.repo, "cat-file", "blob", self.oid)
+
+    def test_environment_alone_holds_on_old_git(self):
+        p = self._old_git(env_drop=("GIT_NO_LAZY_FETCH",), no_overrides=True)   # only GIT_ALLOW_PROTOCOL left
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(os.path.exists(self.mark))
+
+    def test_overrides_alone_hold_on_old_git(self):
+        p = self._old_git(env_drop=("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"))   # only the -c overrides left
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(os.path.exists(self.mark))
 
 
 class GitBinaryTests(unittest.TestCase):
@@ -252,7 +403,26 @@ class GitBinaryTests(unittest.TestCase):
             self.assertIn(o, argv)
             self.assertEqual(argv[argv.index(o) - 1], "-c")
         self.assertIn("--no-pager", argv)
+        for t in git_safe.TRANSPORTS:
+            self.assertIn("protocol.%s.allow=never" % t, argv)
         self.assertEqual(run.call_count, 3)   # one version probe, then two calls
+        env = run.call_args[1]["env"]
+        self.assertEqual(env, git_safe.child_env())
+
+    def test_child_env_is_built_not_inherited(self):
+        planted = {"GIT_DIR": "/elsewhere", "GIT_WORK_TREE": "/elsewhere", "GIT_CONFIG_COUNT": "1",
+                   "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "x", "GIT_SSH_COMMAND": "x",
+                   "GIT_ASKPASS": "x", "GIT_EXTERNAL_DIFF": "x", "GIT_CONFIG_PARAMETERS": "'core.pager=x'",
+                   "GIT_ALLOW_PROTOCOL": "ext", "HOME": "/somewhere"}
+        with mock.patch.dict(os.environ, planted):
+            env = git_safe.child_env()
+        want = {"PATH", "GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_GLOBAL", "GIT_ATTR_NOSYSTEM", "HOME", "XDG_CONFIG_HOME", "LC_ALL"}
+        self.assertEqual(set(env) - {"SYSTEMROOT"}, want)
+        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "")
+        self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(env["HOME"], os.devnull)
+        self.assertFalse([d for d in env["PATH"].split(os.pathsep) if not os.path.isabs(d)])
 
     def test_no_lazy_fetch_probe(self):
         for rc, has in ((0, True), (129, False)):
