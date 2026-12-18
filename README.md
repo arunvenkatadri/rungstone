@@ -7,8 +7,10 @@ exports and helps you **understand, translate, simulate, and map dependencies** 
 across vendors, carry that work through to **HMI/SCADA** screens, tags and alarms, and
 **troubleshoot stops** from exported historian data.
 
-It is read-only and never connects to a PLC or plant network: it reads exported project files, and its
-own scripts run on your machine and make no network calls. The AI model does not run on your machine,
+It is read-only and never writes to a PLC or any other system. It reads exported project files, and its
+own scripts run on your machine and make no network calls. The one part that connects to anything is the
+optional historian connector: off unless you configure it, it then makes read-only queries to the
+historian, SCADA or OPC UA server you name, which is a network connection inside your site. The AI model does not run on your machine,
 though: what Claude reads is sent to whichever provider or cloud runs the model (see [Where your data goes](#where-your-data-goes)). Rungstone
 produces files for the vendor IDE; the engineer reviews them, approves every flagged change, and loads them.
 
@@ -75,7 +77,7 @@ These rules hold in every skill, command and script:
 
 ## Where your data goes
 
-Rungstone is read-only and never connects to a PLC or plant network. Parts of your project do leave your machine,
+Rungstone is read-only and never writes to a PLC or any other system. Parts of your project do leave your machine,
 though: the AI model runs on your provider's servers, not on your computer.
 
 **On your machine**
@@ -83,8 +85,20 @@ though: the AI model runs on your provider's servers, not on your computer.
 - Your exported project files, and the files Rungstone writes (`.rungstone/`, `out/`, `export/`), apart from
   the parts the assistant reads, which go to the model provider (below).
 - Rungstone's own scripts, which run locally on the files you give them and make no network calls. The
-  workbench (beta) listens on 127.0.0.1 only. The full edition's optional historian connector is the one
-  part that queries another system, and only the historian you configure, after you turn it on.
+  workbench (beta) listens on 127.0.0.1 only.
+
+**Leaves your machine if you turn on the historian connector**
+
+- The historian connector is off unless you set **Historian connector config** to a file with
+  `"enabled": true`. It then opens a connection from your computer to the historian, SCADA or OPC UA server
+  you name in that file: SQL historian tables over ODBC, or an OPC UA server, which can be a PLC's built-in
+  OPC UA server. That is a network connection inside your site, governed by your OT security policy: get
+  plant IT/OT approval first.
+- Its queries are read-only. The code issues only parameterised `SELECT`s and OPC UA value and history
+  reads, and has no write path. SQLite files are opened read-only, and ODBC connections are requested
+  read-only; whether a driver enforces that request depends on the driver. The ODBC and OPC UA backends
+  have not been tested against a live system.
+- The historian data it returns goes to the model provider like anything else the assistant reads.
 
 **Sent to whichever provider or cloud runs the model**: Anthropic when you use Claude directly, Amazon
 (AWS) or Google Cloud when you use Claude through Amazon Bedrock or Google Cloud Vertex AI, OpenAI when you

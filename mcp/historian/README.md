@@ -5,9 +5,13 @@
 > Even read-only queries add load and cross a network boundary that your site's
 > OT security policy governs. Do not enable it on your own authority.
 
-This server is **disabled by default** and is **not** registered in the Rungstone
-plugin's `.mcp.json`. Installing the plugin does not start it. You turn it on
-deliberately, per project, by adding it to your own `.mcp.json`.
+The full edition registers this server in its plugin manifest, so it starts with
+the plugin, but it is **inert by default**: it offers no tools and connects to
+nothing until you set **Historian connector config** in the plugin settings to a
+config file with `"enabled": true`. Once enabled with an `odbc` or `opcua`
+backend, it opens a network connection to the server you name (which can be a
+PLC's built-in OPC UA server), and the data it returns goes to your AI
+assistant's model provider like anything else the assistant reads.
 
 ## What it can do
 
