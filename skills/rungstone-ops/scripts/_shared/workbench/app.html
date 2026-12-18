@@ -610,7 +610,7 @@ function viewReports(tab,title,empty){
   return '<h2>'+esc(title)+'</h2>'+(r||'<div class="empty">'+empty+'</div>');
 }
 function viewOps(){
-  return '<div class="banner" style="margin:0 0 10px">Offline analysis of exported data only. Live monitoring is not part of this version.</div>'+
+  return '<div class="banner" style="margin:0 0 10px">Analysis of exported data only. Live monitoring is not part of this version.</div>'+
     viewReports("ops","Operations reports","No operations reports yet. Troubleshooting and shift/downtime reports saved to <code>.rungstone/reports/</code> appear here.");
 }
 
@@ -746,7 +746,7 @@ function poll(){
     var n2=el("newres");if(n2) n2.remove();
     window.__updated=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
     refresh();
-  }).catch(function(){var p=el("livepill");if(p) p.textContent="offline";});
+  }).catch(function(){var p=el("livepill");if(p) p.textContent="not connected";});
 }
 if(LIVE){load();setInterval(poll,3000);document.addEventListener("visibilitychange",poll);window.addEventListener("focus",poll);}
 else if(BOOT&&BOOT.state){S=BOOT.state;render();}

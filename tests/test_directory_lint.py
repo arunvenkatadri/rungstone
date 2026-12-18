@@ -334,6 +334,8 @@ class DirectoryEditionTests(unittest.TestCase):
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             main = json.load(f)
         main.pop("description")
+        for key in ("hooks", "mcpServers", "lspServers", "userConfig"):  # full edition only, stripped by the build
+            main.pop(key, None)
         self.assertEqual(shipped, main)
 
     def test_no_commands_or_addresses(self):

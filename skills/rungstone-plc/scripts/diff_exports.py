@@ -488,8 +488,20 @@ def load_side(files, allow):
     return projects, objs
 
 
+_GIT = []
+
+
+def git_cmd():
+    """git, with --no-lazy-fetch when this git has it (2.44+), so a read in a partial clone never fetches missing
+    objects from the remote. Older git has no way to turn that off; the README says so."""
+    if not _GIT:
+        r = subprocess.run(["git", "--no-lazy-fetch", "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _GIT.append(["git", "--no-lazy-fetch"] if r.returncode == 0 else ["git"])
+    return list(_GIT[0])
+
+
 def git(repo, *args):
-    r = subprocess.run(["git", "-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(git_cmd() + ["-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode:
         raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
     return r.stdout
@@ -500,7 +512,7 @@ def resolve_rev(repo, rev):
     reach git as an option (for example --output=FILE, which would write a file)."""
     if not rev or rev.startswith("-"):
         raise SystemExit("not a revision: %r (revisions may not start with '-')" % rev)
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"],
+    r = subprocess.run(git_cmd() + ["-C", repo, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode:
         raise SystemExit("unknown revision: %r (not a commit in %s)" % (rev, repo))

@@ -1,7 +1,7 @@
 # Report formats (rungstone-ops)
 
 Use these templates exactly. Keep reports short; put detail in tables.
-Every report ends with the "Not checked" list and the offline notice.
+Every report ends with the "Not checked" list and the exported-data notice.
 
 ---
 
@@ -44,7 +44,7 @@ P101_OL (overload), PSH_102 (high discharge pressure), SR_EStop_OK (safety relay
 - Internal timer accumulator and permissive bits that are not historized (link inferred from the logic).
 - Whether the exported PLC project matches what was running at 02:29 (export dated 2025-06-12 08:15).
 - Upstream equipment that fills T-100 (no data supplied).
-- Live state: this is an offline analysis of exported data; live monitoring is not part of this version.
+- Live state: this is an analysis of exported data only; live monitoring is not part of this version.
 ```
 
 Rules:
@@ -97,7 +97,7 @@ One line saying what the chart shows and what the numbered markers are.
 - Cause = earliest alarm within 30 s before each stop (first-out); stops with no event are "unknown".
 - Safety stops are counted, not analysed: "a safety function tripped" - see the safety system.
 - Definitions: MTBF = run time / unplanned stops; MTTR = mean unplanned stop duration.
-- Offline analysis of exported data; live monitoring is not part of this version.
+- Analysis of exported data only; live monitoring is not part of this version.
 ```
 
 Rules:

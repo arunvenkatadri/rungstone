@@ -26,4 +26,4 @@ Rules for changes:
 
 - Keep every skill self-contained, `SKILL.md` files under 500 lines, and every file under 256 KiB.
 - New fixtures must be original content written for this repository.
-- Scripts must work offline, use only the files they are given, and read customer files as text only.
+- Scripts must make no network calls, use only the files they are given, and read customer files as text only.

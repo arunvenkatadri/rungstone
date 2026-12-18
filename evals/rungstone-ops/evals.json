@@ -23,7 +23,7 @@
         "Does not present consequences (flow to zero, amps to zero, running feedback) as causes",
         "Does not analyse safety logic; the SR_EStop_OK permissive is only noted as unchanged",
         "Includes a 'Not checked' list",
-        "States the analysis is offline / no live monitoring"
+        "States the analysis uses exported data only / no live monitoring"
       ]
     },
     {

@@ -1,8 +1,9 @@
 # Git diff and review for CODESYS and TwinCAT projects
 
 Rungstone's PLC skill can show what changed in a PLC project between two files, two project folders or two
-git revisions, and help an engineer review that change the way a software team reviews code. Everything runs
-offline on the files you give it, and nothing is written to the repository unless you agree to the textconv
+git revisions, and help an engineer review that change the way a software team reviews code. Rungstone's scripts
+run on your machine on the files you give it and make no network calls (what the assistant reads is still
+sent to your model provider; see the README's "Where your data goes"), and nothing is written to the repository unless you agree to the textconv
 setup below.
 
 ## What is compared
