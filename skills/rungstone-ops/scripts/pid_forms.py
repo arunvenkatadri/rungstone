@@ -1,8 +1,8 @@
 """
-pid_forms.py - PID block forms and units per vendor, and exact conversions between them.
+pid_forms.py - PID block forms and units per vendor, read into one canonical form.
 
-The same three numbers mean different things in different PID blocks. This module maps a block's own
-parameters to one canonical description and back:
+The same three numbers mean different things in different PID blocks. This module reads a block's own
+parameters into one canonical description (read direction only: nothing here writes values for a block):
 
   canonical  ISA standard (ideal, dependent) form   u = Kc * (e + 1/Ti * integral(e) + Td * de/dt)
              kc_raw  gain in the data's own units (output units per PV unit, e.g. % per kPa)
@@ -15,11 +15,9 @@ Kc' * (1 + 1/(Ti' s)) * (1 + Td' s)). Gain bases: "raw" (output units per PV uni
 output span per % of PV span, dimensionless) and "percent_per_eu" (% of output span per PV engineering unit).
 
 The vendor entries below record how each block is documented by its vendor; every entry carries its own
-assumptions, and every conversion that needs a span says so instead of guessing. Pure functions only: nothing
-here reads a file or a controller.
+assumptions. Pure functions only: nothing here reads a file or a controller.
 """
 
-import math
 import re
 
 # ---------------------------------------------------------------- units
@@ -43,13 +41,6 @@ def ti_from_unit(value, unit):
     return value * f if kind == "time" else f / value
 
 
-def ti_to_unit(ti_s, unit):
-    kind, f = INTEGRAL_UNITS[unit]
-    if ti_s is None:
-        return 0.0
-    return ti_s / f if kind == "time" else f / ti_s
-
-
 # ---------------------------------------------------------------- forms
 
 def to_isa(form, a, b, c):
@@ -70,66 +61,6 @@ def to_isa(form, a, b, c):
             return kc, None, td
         return kc * (ti + td) / ti, ti + td, ti * td / (ti + td)
     raise ValueError("unknown form %r" % form)
-
-
-def from_isa(form, kc, ti_s, td_s):
-    """(Kc, Ti_s, Td_s) -> form parameters (times in seconds, Ki in 1/s, Kd in s)."""
-    td_s = td_s or 0.0
-    if form == "isa":
-        return kc, ti_s, td_s
-    if form == "parallel":
-        return kc, (kc / ti_s if ti_s else 0.0), kc * td_s
-    if form == "series":
-        if ti_s is None or td_s == 0:
-            return kc, ti_s, td_s
-        if ti_s < 4.0 * td_s:
-            raise ValueError("Ti < 4 Td: no series (interacting) equivalent exists")
-        root = math.sqrt(1.0 - 4.0 * td_s / ti_s)
-        ti_ser = ti_s / 2.0 * (1.0 + root)
-        td_ser = ti_s / 2.0 * (1.0 - root)
-        return kc * ti_ser / ti_s, ti_ser, td_ser
-    raise ValueError("unknown form %r" % form)
-
-
-# ---------------------------------------------------------------- gain basis
-
-def gain_to_raw(k, basis, pv_span=None, op_span=None):
-    """Block gain in `basis` -> gain in data units (output units per PV unit)."""
-    if basis == "raw":
-        return k
-    if basis == "percent_of_span":
-        _need(pv_span, op_span, basis)
-        return k * op_span / pv_span
-    if basis == "percent_per_eu":
-        _need(None, op_span, basis)
-        return k * op_span / 100.0
-    raise ValueError("unknown gain basis %r" % basis)
-
-
-def gain_from_raw(k_raw, basis, pv_span=None, op_span=None):
-    if basis == "raw":
-        return k_raw
-    if basis == "percent_of_span":
-        _need(pv_span, op_span, basis)
-        return k_raw * pv_span / op_span
-    if basis == "percent_per_eu":
-        _need(None, op_span, basis)
-        return k_raw * 100.0 / op_span
-    raise ValueError("unknown gain basis %r" % basis)
-
-
-class SpanNeeded(ValueError):
-    pass
-
-
-def _need(pv_span, op_span, basis):
-    missing = []
-    if basis == "percent_of_span" and not pv_span:
-        missing.append("PV span (--pv-range, or the block's PV scaling)")
-    if not op_span:
-        missing.append("output span (--op-range, or the block's output scaling)")
-    if missing:
-        raise SpanNeeded("gain basis %s needs the %s" % (basis, " and the ".join(missing)))
 
 
 # ---------------------------------------------------------------- vendor catalog
@@ -458,23 +389,6 @@ def _scale(get, names):
     if lo is None or hi is None or hi == lo:
         return None
     return [lo, hi]
-
-
-def block_values(vid, form, kc_block_isa, ti_s, td_s, units=None):
-    """Canonical ISA settings (gain already in the block's basis) -> the block's own parameter values.
-
-    Returns [(parameter name, value, unit text)]. Raises ValueError when the form cannot hold the values."""
-    c = CATALOG[vid]
-    u = dict(c["units"].get(form) or {})
-    u.update(units or {})
-    if form == "parallel":
-        kp, ki, kd = from_isa("parallel", kc_block_isa, ti_s, td_s)
-        ku, du = u.get("ki", "1/s"), u.get("kd", "s")
-        return [(c["gain"], kp, "gain"), (c["integral"], ki * KI_UNITS[ku], ku), (c["derivative"], kd * KD_UNITS[du], du)]
-    kc, ti, td = from_isa(form, kc_block_isa, ti_s, td_s)
-    iu, du = u.get("integral", "s"), u.get("derivative", "s")
-    return [(c["gain"], kc, "gain"), (c["integral"], ti_to_unit(ti, iu), iu.replace("_", " ")),
-            (c["derivative"], (td or 0.0) / DERIVATIVE_UNITS[du], du)]
 
 
 # ---------------------------------------------------------------- safety names

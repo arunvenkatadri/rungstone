@@ -1,30 +1,16 @@
 """
-pid_model.py - first-order-plus-dead-time (FOPDT) model from a bump test in exported data, and starting
-ranges to test from named published tuning methods.
+pid_model.py - an apparent first-order-plus-dead-time (FOPDT) model of a bump test in exported data, as an
+observation of how PV answered the output in that test.
 
-A bump test here is a stretch where the output is held, stepped, and held again (manual mode when a mode tag is
-given), so PV shows the process's open-loop response. The fit is least squares on the sampled data with an exact
-zero-order-hold discretisation and fractional dead time:
+A bump test here is a stretch where the output is held, stepped, and held again with the loop open (manual mode
+shown by the mode tag, or stated by the user), so PV shows the process's open-loop response. The fit is least
+squares on the sampled data with an exact zero-order-hold discretisation and fractional dead time:
 
     y[k+1] = a y[k] + K [ (1 - a^(1-f)) u[k-d] + (a^(1-f) - a) u[k-d-1] ],   a = exp(-h/tau), theta = (d + f) h
 
 K and the offset are solved in closed form for each (tau, theta); tau and theta by a coarse grid and two local
 refinements. The parameter band is every evaluated (K, tau, theta) whose residual is within 10% of the best
-(a convention of this script, stated in every report). Ranges come from the best fit over each method's own
-parameter; the band only decides whether a method can be trusted (trust()), and the dead time must be
-identifiable from the data.
-
-Methods (each with its source and assumptions; gains are magnitudes, the action follows the process gain sign):
-
-  lambda   Lambda / IMC-PI (Dahlin 1968; Chien and Fruehauf 1990)   Kc = tau / (K (lambda + theta)), Ti = tau
-  imc_pid  IMC PID (Rivera, Morari and Skogestad 1986)                Kc = (2 tau + theta) / (K (2 lambda + theta)),
-                                                                     Ti = tau + theta/2, Td = tau theta / (2 tau + theta)
-  simc     SIMC PI (Skogestad 2003)                                  Kc = tau / (K (tc + theta)), Ti = min(tau, 4 (tc + theta))
-  zn_pi / zn_pid   Ziegler-Nichols reaction curve (1942)             a = K theta / tau; PI Kc = 0.9/a, Ti = 3.33 theta;
-                                                                     PID Kc = 1.2/a, Ti = 2 theta, Td = 0.5 theta
-  cc_pi / cc_pid   Cohen-Coon (1953), r = theta / tau                PI Kc = (0.9 + r/12)/(K r), Ti = theta (30 + 3r)/(9 + 20r);
-                                                                     PID Kc = (4/3 + r/4)/(K r), Ti = theta (32 + 6r)/(13 + 8r),
-                                                                     Td = 4 theta / (11 + 2r)
+(a convention of this script, stated in every report). Nothing here produces tuning values.
 
 Standard library only.
 """
@@ -272,123 +258,3 @@ def model_from_bump(loop, i0, i1, steps, sigma):
             "quality": "poor" if problems else "good", "problems": problems, "notes": notes,
             "dead_time_dominant": ratio > 1.0, "theta_identifiable": identifiable,
             "_band": pts, "_model": model}
-
-
-# ---------------------------------------------------------------- tuning methods
-
-METHODS = {
-    "lambda": {"name": "Lambda (IMC-PI)", "source": "Dahlin (1968); Chien and Fruehauf (1990)", "kind": "PI",
-               "param": "lambda (closed-loop time constant)",
-               "assumptions": ["FOPDT model; Ti = tau cancels the process lag",
-                               "lambda from max(tau, theta) to 3 max(tau, theta): from about the open-loop speed "
-                               "to three times slower"]},
-    "imc_pid": {"name": "IMC PID", "source": "Rivera, Morari and Skogestad (1986)", "kind": "PID",
-                "param": "lambda (closed-loop time constant)",
-                "assumptions": ["FOPDT model with a first-order Pade approximation of the dead time; ISA form",
-                                "lambda from max(0.8 theta, 0.25 tau) to max(tau, 0.8 theta): Rivera et al. give "
-                                "lambda > 0.8 theta"]},
-    "simc": {"name": "SIMC PI", "source": "Skogestad (2003)", "kind": "PI", "param": "tc (closed-loop time constant)",
-             "assumptions": ["FOPDT model", "tc from theta to 3 theta (tc = theta is Skogestad's tight setting); "
-                             "at least two sample intervals"]},
-    "zn_pi": {"name": "Ziegler-Nichols reaction curve, PI", "source": "Ziegler and Nichols (1942)", "kind": "PI",
-              "param": "gain factor", "zn_cc": True,
-              "assumptions": ["designed for quarter-amplitude decay, which is oscillatory; the range runs from half the "
-                              "method's gain up to its gain", "usual for theta/tau between about 0.1 and 1"]},
-    "zn_pid": {"name": "Ziegler-Nichols reaction curve, PID", "source": "Ziegler and Nichols (1942)", "kind": "PID",
-               "param": "gain factor", "zn_cc": True,
-               "assumptions": ["designed for quarter-amplitude decay; range from half the method's gain up to its gain",
-                               "applied to the ISA (non-interacting) form as most texts do; Ziegler and Nichols "
-                               "worked with interacting controllers, whose series equivalent of these values is "
-                               "Kc' = Kc/2, Ti' = Td' = theta, and which reading fits this loop is for the engineer "
-                               "to decide",
-                               "usual for theta/tau between about 0.1 and 1"]},
-    "cc_pi": {"name": "Cohen-Coon, PI", "source": "Cohen and Coon (1953)", "kind": "PI", "param": "gain factor",
-              "zn_cc": True,
-              "assumptions": ["designed for quarter-amplitude decay; range from half the method's gain up to its gain",
-                              "usual for theta/tau between about 0.1 and 1"]},
-    "cc_pid": {"name": "Cohen-Coon, PID", "source": "Cohen and Coon (1953)", "kind": "PID", "param": "gain factor",
-               "zn_cc": True,
-               "assumptions": ["designed for quarter-amplitude decay; range from half the method's gain up to its gain",
-                               "usual for theta/tau between about 0.1 and 1"]},
-}
-ORDER = ("lambda", "imc_pid", "simc", "zn_pi", "zn_pid", "cc_pi", "cc_pid")
-
-
-def method_values(mid, K, tau, theta, p):
-    """(Kc magnitude in data units, Ti_s, Td_s) for one method and its parameter p."""
-    K = abs(K)
-    if mid == "lambda":
-        return tau / (K * (p + theta)), tau, 0.0
-    if mid == "imc_pid":
-        return (2 * tau + theta) / (K * (2 * p + theta)), tau + theta / 2.0, tau * theta / (2 * tau + theta)
-    if mid == "simc":
-        return tau / (K * (p + theta)), min(tau, 4.0 * (p + theta)), 0.0
-    a = K * theta / tau
-    r = theta / tau
-    if mid == "zn_pi":
-        return p * 0.9 / a, theta / 0.3, 0.0
-    if mid == "zn_pid":
-        return p * 1.2 / a, 2.0 * theta, 0.5 * theta
-    if mid == "cc_pi":
-        return p * (0.9 + r / 12.0) / (K * r), theta * (30 + 3 * r) / (9 + 20 * r), 0.0
-    if mid == "cc_pid":
-        return p * (4.0 / 3.0 + r / 4.0) / (K * r), theta * (32 + 6 * r) / (13 + 8 * r), 4.0 * theta / (11 + 2 * r)
-    raise ValueError(mid)
-
-
-def method_params(mid, tau, theta, h):
-    if mid == "lambda":
-        lo = max(tau, theta)
-        return [lo * f for f in (1.0, 1.5, 2.0, 2.5, 3.0)]
-    if mid == "imc_pid":
-        lo = max(0.8 * theta, 0.25 * tau)
-        hi = max(tau, 0.8 * theta)
-        return [lo + (hi - lo) * i / 4.0 for i in range(5)]
-    if mid == "simc":
-        lo = max(theta, 2.0 * h)
-        return [lo * f for f in (1.0, 1.5, 2.0, 2.5, 3.0)]
-    return [0.5, 0.625, 0.75, 0.875, 1.0]
-
-
-# Trust limits for a printed range (conventions of this script, stated in every report).
-MAX_BAND_FACTOR = 2.0     # the method's gain may change by at most this factor across the parameter band
-MAX_RANGE_FACTOR = 4.5    # high / low gain within one printed range
-MAX_LOOP_GAIN = 15.0      # |K| * Kc (dimensionless loop gain) at the top of a range
-MIN_TI_SAMPLES = 2.0      # Ti at least this many sample intervals
-
-
-def candidates(fit, mid, h):
-    """(Kc, Ti, Td) for the method from the best fit only, over the method's own parameter range."""
-    K, tau, theta = fit["K"], fit["tau_s"], fit["theta_s"]
-    if theta <= 0 and METHODS[mid].get("zn_cc"):
-        return []
-    return [method_values(mid, K, tau, theta, q) for q in method_params(mid, tau, theta, h)]
-
-
-def trust(fit, mid, h):
-    """Why this method's range must not be printed, or None. Checks the band (does the fit pin the method's
-    gain down?), the spread of the range and its magnitude."""
-    cands = candidates(fit, mid, h)
-    if not cands:
-        return "dead time is zero in the fit, so the method's gain is unbounded"
-    ps = method_params(mid, fit["tau_s"], fit["theta_s"], h)
-    mid_p = ps[len(ps) // 2]
-    kcs = []
-    for p in fit["_band"]:
-        if p["theta"] <= 0 and METHODS[mid].get("zn_cc"):
-            return "the parameter band reaches zero dead time, so the method's gain is unbounded"
-        q = method_params(mid, p["tau"], p["theta"], h)[len(ps) // 2] if mid in ("simc", "imc_pid", "lambda") else mid_p
-        kcs.append(method_values(mid, p["K"], p["tau"], p["theta"], q)[0])
-    if kcs and max(kcs) > MAX_BAND_FACTOR * min(kcs):
-        return ("across the fit's parameter band the method's gain changes by a factor of %.1f (more than %.1f): the "
-                "data do not pin the model down well enough for this method" % (max(kcs) / min(kcs), MAX_BAND_FACTOR))
-    lo, hi = min(c[0] for c in cands), max(c[0] for c in cands)
-    if hi > MAX_RANGE_FACTOR * lo:
-        return "the range would span a factor of %.1f in gain, too wide to start from" % (hi / lo)
-    if abs(fit["K"]) * hi > MAX_LOOP_GAIN:
-        return ("the method's gain is very high for this model (loop gain |K| x Kc = %.1f, above %.0f); such values "
-                "hang on a dead time the data barely resolve" % (abs(fit["K"]) * hi, MAX_LOOP_GAIN))
-    ti_lo = min(c[1] for c in cands if c[1])
-    if ti_lo < MIN_TI_SAMPLES * h:
-        return "the integral time would be under %.0f sample intervals" % MIN_TI_SAMPLES
-    return None

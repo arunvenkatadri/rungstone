@@ -9,23 +9,20 @@ optionally the PID block from the PLC export, and writes a Markdown report, a JS
   loop behaviour    set-point steps, load disturbances, oscillation, saturation and windup, time in manual, IAE
   possible causes   stiction or hysteresis pattern, aggressive or sluggish tuning, noise, saturation or windup,
                     interaction - stated as possibilities with their evidence, never as a diagnosis
-  process model     only when the data hold a usable bump test (output stepped and held with the loop open): a
-                    FOPDT fit with its quality, and then starting ranges to test from named published methods, in
-                    the form and units of the actual PID block, only when every input they depend on is known or
-                    stated and shown back. Otherwise the loop is described and what is needed is listed.
+  process model     only when the data hold a usable bump test (output stepped and held with the loop open): an
+                    apparent first-order-plus-dead-time model of that test, as an observation, with its fit quality
+                    and the conditions it was fitted under
+  PID block         form, units, action, limits and saved settings as read from the PLC export
+
+This review describes the loop. It gives no tuning values: no gains, no integral or derivative times to try.
 
 Never connects to anything and never writes to a controller. Standard library only.
 
 Usage:
   python3 pid_loop.py FILE [FILE ...] --sp TAG --pv TAG --op TAG [--mode TAG] [--auto-values auto,cas]
           [--loop NAME] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-range LO,HI]
-          [--op-limits LO,HI] [--action reverse|direct] [--open-loop] [--block-io percent|data]
-          [--start T --end T] [--related TAG,TAG] [--safety-related] --out DIR
-
-Starting ranges are given only when every input they depend on is known or stated and shown back: a bump test
-with the loop open (mode tag, or --open-loop), a good fit with an identifiable dead time, the PID block's form
-and units, its action, and the scaling of the exported PV and OP against the block (--pv-range, --op-range,
-and --block-io for raw-gain blocks). Otherwise the report describes the loop and lists what is needed.
+          [--op-limits LO,HI] [--open-loop] [--manual-values man,hand] [--start T --end T]
+          [--related TAG,TAG] [--safety-related] --out DIR
 """
 
 import argparse
@@ -46,7 +43,7 @@ import pid_model as md  # noqa: E402
 MAX_FILE_BYTES = 512 * 1048576  # per input file
 
 RESPONSIBILITY = [
-    "These are findings and starting ranges to test, from exported data. They are not settings to use.",
+    "These are findings from exported data that describe the loop. This review gives no tuning values.",
     "The engineer decides whether to change anything, tests any change under the site's procedures (change "
     "approval, operator awareness, a way back to the current values) and owns the result.",
     "This analysis was made from exported historian data only and was not checked on the process. Rungstone "
@@ -56,7 +53,8 @@ ALWAYS_NOT_ASSESSED = [
     "Valve, positioner, actuator and transmitter condition (no field checks, no valve position signal)",
     "Behaviour outside the exported time range and at other operating points (a nonlinear process responds "
     "differently elsewhere)",
-    "Robustness (gain and phase margins) of any starting range, and its effect on other loops",
+    "Tuning: no gains, integral or derivative times are suggested; choosing and testing settings is the "
+    "engineer's work",
     "Cascade, feedforward, ratio, split-range and override structures around this loop",
     "Safety functions, trips and interlocks (excluded from Rungstone analysis)",
 ]
@@ -86,161 +84,6 @@ def fmt(v, nd=4):
             return "inf"
         return ("%." + str(nd) + "g") % v
     return str(v)
-
-
-# ---------------------------------------------------------------- ranges
-
-def block_gain(kc_raw, block, spans, io):
-    """Gain in data units (exported OP units per exported PV unit) -> the block's own gain basis.
-
-    spans = (PV span, OP span) as stated by the user: the exported values at 0 and 100 % of the block's PV and
-    output spans. io = how the block sees PV and output for raw-basis blocks: "percent" or "data"."""
-    pv_span, op_span = spans
-    basis = block["basis"]
-    if basis == "percent_of_span" or (basis in ("raw", "percent_per_eu") and io == "percent"):
-        return kc_raw * pv_span / op_span
-    if basis == "percent_per_eu":
-        return kc_raw * 100.0 / op_span
-    return kc_raw
-
-
-def ranges_for(fit, h, block, spans, sign, io):
-    """Per method: ISA ranges in data units and % per %, and the block's own parameters. A method whose range
-    the fit cannot support (md.trust) is omitted with the reason. Returns [method dicts]."""
-    out = []
-    ratio = fit["theta_over_tau"]
-    pv_span, op_span = spans
-    for mid in md.ORDER:
-        m = md.METHODS[mid]
-        d = {"method": m["name"], "id": mid, "source": m["source"], "kind": m["kind"], "varied": m["param"],
-             "assumptions": list(m["assumptions"])}
-        if m.get("zn_cc") and not (0.1 <= ratio <= 1.0):
-            d["omitted"] = "theta/tau = %.2f is outside the method's usual range (about 0.1 to 1)" % ratio
-            out.append(d)
-            continue
-        why = md.trust(fit, mid, h)
-        if why:
-            d["omitted"] = why
-            out.append(d)
-            continue
-        cands = md.candidates(fit, mid, h)
-        kcs, tis, tds = [c[0] for c in cands], [c[1] for c in cands], [c[2] for c in cands]
-        d["isa"] = {"Kc": [min(kcs), max(kcs)], "Kc_unit": "exported OP units per exported PV unit",
-                    "Ti_s": [min(tis), max(tis)], "Td_s": [min(tds), max(tds)],
-                    "Kc_percent_per_percent": [min(kcs) * pv_span / op_span, max(kcs) * pv_span / op_span]}
-        vals, err = {}, None
-        for kc, ti, td in cands:
-            try:
-                kb = block_gain(kc, block, spans, io)
-                if pf.CATALOG[block["type"]].get("action_sign") and sign < 0:
-                    kb = -kb
-                for name, v, unit in pf.block_values(block["type"], block["form"], kb, ti, td, block.get("units")):
-                    lo_hi = vals.setdefault(name, [v, v, unit])
-                    lo_hi[0], lo_hi[1] = min(lo_hi[0], v), max(lo_hi[1], v)
-            except (ValueError, ZeroDivisionError) as e:
-                err = str(e)
-                break
-        if err:
-            d["block_error"] = err
-        else:
-            d["block"] = [{"parameter": k, "low": v[0], "high": v[1], "unit": v[2]} for k, v in vals.items()]
-        out.append(d)
-    return out
-
-
-def current_vs_ranges(block, spans, io, methods):
-    if not block or block.get("kc_block_isa") is None:
-        return None
-    one = block_gain(1.0, block, spans, io)
-    kc_raw = abs(block["kc_block_isa"] / one)
-    cur = {"Kc_data_units": kc_raw, "Ti_s": block.get("ti_s"), "Td_s": block.get("td_s"), "per_method": []}
-    for m in methods:
-        if "isa" not in m:
-            continue
-        lo, hi = m["isa"]["Kc"]
-        pos = "below" if kc_raw < lo else "above" if kc_raw > hi else "inside"
-        ti = block.get("ti_s")
-        tlo, thi = m["isa"]["Ti_s"]
-        tpos = "none (no integral action)" if ti is None else "below" if ti < tlo else "above" if ti > thi else "inside"
-        cur["per_method"].append({"method": m["method"], "Kc": pos, "Ti": tpos})
-    return cur
-
-
-def _close(a, b, span):
-    return abs(a[0] - b[0]) <= 0.005 * span and abs(a[1] - b[1]) <= 0.005 * span
-
-
-def range_inputs(a, block, loop, chosen, pv_stated, op_stated):
-    """Everything a starting range depends on, each known or stated, or what is missing.
-
-    Returns (inputs shown back in the report, [what is needed]). Ranges are given only when the list of what is
-    needed is empty."""
-    need, inputs = [], {}
-    # open loop
-    if loop.has_mode:
-        inputs["open loop"] = "mode tag `%s` shows manual during the test" % a.mode
-    elif a.open_loop:
-        inputs["open loop"] = "stated by the user (--open-loop)"
-    # controller form and units
-    if not block:
-        need.append("the PID block (--block with the PLC export, or a JSON block description stating type, form "
-                    "and units): without it the controller form, units and action are unknown")
-        return inputs, need
-    if not block.get("form") or block.get("kc_block_isa") is None:
-        need.append("the block's form and settings, which could not be read: %s" % "; ".join(block.get("problems") or ["unknown"]))
-    else:
-        inputs["controller form"] = "%s, %s form, gain basis %s, units %s (read from %s)" % (
-            block.get("label"), block["form"], block["basis"],
-            ", ".join("%s %s" % (k, v) for k, v in sorted((block.get("units") or {}).items())) or "-",
-            block.get("source") or "the block description")
-    # action
-    action, src = block.get("action"), "read from the block"
-    if a.action:
-        if action and action != a.action:
-            need.append("the control action: the block reads %s acting but --action says %s" % (action, a.action))
-        action, src = a.action, "stated by the user (--action)" if not action else "read from the block and stated"
-    if not action:
-        need.append("the control action (direct or reverse): not in the block; state it with --action")
-    else:
-        inputs["control action"] = "%s acting (%s)" % (action, src)
-        want = "reverse" if chosen["K"] > 0 else "direct"
-        if action != want:
-            need.append("a consistent sign: the block is %s acting but the fitted process gain is %s, which needs %s "
-                        "action. The block, the OP export's direction (for example a reversed valve signal) or the "
-                        "scaling is not what it seems" % (action, "positive" if chosen["K"] > 0 else "negative", want))
-    # scaling of the exported data against the block
-    pv_vals = [v for v, ok in zip(loop.pv, loop.valid) if ok and v is not None]
-    op_vals = [v for v, ok in zip(loop.op, loop.valid) if ok and v is not None]
-    for what, stated, vals, flag_, blk, label in (
-            ("PV", pv_stated, pv_vals, "--pv-range", block.get("pv_range"), "the block's PV scaling"),
-            ("OP", op_stated, op_vals, "--op-range", block.get("op_range"), "the block's output scaling")):
-        if not stated:
-            need.append("the %s scaling: state %s LO,HI, the exported %s values at 0 %% and 100 %% of the block's "
-                        "%s span (units and scaling of the export are not known otherwise)" % (
-                            what, flag_, what, "PV" if what == "PV" else "output"))
-            continue
-        span = stated[1] - stated[0]
-        if vals and (min(vals) < stated[0] - 0.02 * span or max(vals) > stated[1] + 0.02 * span):
-            need.append("a %s scaling that fits the data: the exported %s runs from %s to %s, outside the stated %s "
-                        "%s to %s (different units, for example raw counts against percent?)" % (
-                            what, what, fmt(min(vals)), fmt(max(vals)), flag_, fmt(stated[0]), fmt(stated[1])))
-            continue
-        if blk and not _close(blk, stated, span):
-            need.append("agreement on the %s scaling: %s is %s to %s but %s says %s to %s" % (
-                what, label, fmt(blk[0]), fmt(blk[1]), flag_, fmt(stated[0]), fmt(stated[1])))
-            continue
-        inputs["%s scaling" % what] = "%s to %s = 0 to 100 %% (stated with %s%s)" % (
-            fmt(stated[0]), fmt(stated[1]), flag_, ", agrees with %s" % label if blk else "")
-    # how a raw-basis block sees its signals
-    if block.get("basis") in ("raw", "percent_per_eu"):
-        need_io = block["basis"] == "raw" or not (block.get("pv_range") and pv_stated)
-        if a.block_io:
-            inputs["block signals"] = ("the block's PV input and output are in %s (stated with --block-io)" %
-                                       ("percent of span" if a.block_io == "percent" else "the export's units"))
-        elif need_io:
-            need.append("how the block sees its signals: state --block-io percent (PV input and output in percent "
-                        "of span) or --block-io data (in the same units as the export)")
-    return inputs, need
 
 
 # ---------------------------------------------------------------- report
@@ -301,8 +144,7 @@ def build(a):
     time_problems, ambiguous = pm.time_order_problems(counts)
     loop = pm.Loop(raw, quality, tuple(x.strip().lower() for x in a.auto_values.split(",")), ambiguous=ambiguous,
                    manual_values=tuple(x.strip().lower() for x in a.manual_values.split(",")))
-    # spans and limits. The stated ranges (--pv-range, --op-range) are the only scaling a starting range uses;
-    # the block's own scaling and the data's range only describe the loop and set thresholds.
+    # spans and limits: they set thresholds and percentages in the description of the loop
     pv_stated = parse_pair(a.pv_range, "--pv-range")
     op_stated = parse_pair(a.op_range, "--op-range")
     pv_range = pv_stated or (block or {}).get("pv_range")
@@ -341,10 +183,10 @@ def build(a):
     pv_span = (pv_range[1] - pv_range[0]) if pv_range else None
     op_span = (op_range[1] - op_range[0]) if op_range else None
     sign, sign_src = 1, "assumed positive process gain (reverse-acting controller), the usual case"
-    action = a.action or (block or {}).get("action")
+    action = (block or {}).get("action")
     if action:
         sign = 1 if action == "reverse" else -1
-        sign_src = "from the %s action (%s)" % (action, "stated" if a.action else "read from the block")
+        sign_src = "from the %s action read from the block" % action
     # bump tests and models (they can set the sign)
     models = []
     sig_pv = quality["pv"].get("noise_sd")
@@ -380,43 +222,7 @@ def build(a):
         res["support"]["time order"] = {"status": "refused", "reason": "timestamps repeat or step back; the "
                                         "stretches concerned are left out of every metric"}
     causes = pm.indicators(res)
-    # starting ranges: only when every input is known or stated, and shown back
-    ranges = {"given": False, "needed": []}
-    chosen = None
-    if not models:
-        ranges["reason"] = model_status["reason"]
-    elif not good:
-        ranges["reason"] = "the model fit is not good enough to start from: " + "; ".join(models[0]["problems"])
-    else:
-        chosen = max(good, key=lambda m: m["r2"])
-        if chosen["dead_time_dominant"]:
-            ranges["reason"] = ("dead time dominates (theta/tau = %.2f > 1): the PID rules here assume a lag-dominant "
-                                "process and are not shown" % chosen["theta_over_tau"])
-        elif not chosen["theta_identifiable"]:
-            ranges["reason"] = ("the dead time is not identifiable from these data (%s); every method here depends on "
-                                "it" % next(n for n in chosen["notes"] if n.startswith("dead time is not")))
-        else:
-            inputs, need = range_inputs(a, block, loop, chosen, pv_stated, op_stated)
-            ranges["inputs"] = inputs
-            if need:
-                ranges["needed"] = need
-                ranges["reason"] = "not every input a range depends on is known; needed: " + "; ".join(need)
-            else:
-                ranges["given"] = True
-    if ranges["given"]:
-        spans = (pv_stated[1] - pv_stated[0], op_stated[1] - op_stated[0])
-        ranges["model"] = {"K": chosen["K"], "tau_s": chosen["tau_s"], "theta_s": chosen["theta_s"],
-                           "window": chosen["window"]}
-        ranges["methods"] = ranges_for(chosen, loop.h, block, spans, sign, a.block_io)
-        ranges["action"] = ("reverse acting (output rises when PV is below SP)" if sign > 0 else
-                            "direct acting (output rises when PV is above SP)")
-        ranges["current"] = current_vs_ranges(block, spans, a.block_io, ranges["methods"])
-        if not any("isa" in m for m in ranges["methods"]):
-            ranges["given"] = False
-            ranges["reason"] = "no method's range passed the checks on the fit: " + "; ".join(
-                "%s: %s" % (m["method"], m["omitted"]) for m in ranges["methods"])
-            for k in ("methods", "current"):
-                ranges.pop(k, None)
+    chosen = max(good, key=lambda m: m["r2"]) if good else None
     # assemble
     behaviour = {k: res.get(k) for k in ("time_in_manual_s", "time_total_s", "fraction_manual", "mode_values",
                                           "unknown_mode_values", "time_mode_unknown_s", "iae",
@@ -427,11 +233,13 @@ def build(a):
         scope={"start": oc.fmt_time(loop.t[0]), "end": oc.fmt_time(loop.t[-1]), "duration_s": loop.t[-1] - loop.t[0],
                "grid_interval_s": loop.h, "resampled": loop.resampled, "time_note": oc.zone_note(tp),
                "files": files, "pv_range": pv_range, "op_range": op_range, "op_limits": op_limits,
-               "process_gain_sign": sign_src, "assumptions": assumptions},
+               "process_gain_sign": sign_src, "assumptions": assumptions,
+               "open_loop_basis": ("the mode tag `%s` reading manual" % a.mode) if loop.has_mode else
+               ("the user's statement (--open-loop)" if a.open_loop else "nothing (no mode tag)")},
         data_quality={"tags": quality, "compressed": loop.compressed, "coarse_quantisation": res["coarse_quantisation"]},
         support=res["support"], behaviour=behaviour, possible_causes=causes,
         models=[{k: v for k, v in m.items() if not k.startswith("_")} for m in models],
-        starting_ranges=ranges)
+        tuning_values="none: this review describes the loop and gives no tuning values")
     na = list(ALWAYS_NOT_ASSESSED)
     if block:
         na.append("The values in the running controller (only the values saved in the export were read)")
@@ -608,16 +416,23 @@ def md_report(r, chart_name):
     if na:
         L.append("- Not assessed: " + "; ".join(na) + ".")
     L.append("")
-    # model
-    L += ["## Process model (bump test)", ""]
+    # model (an observation of the bump test, not a basis for numbers here)
+    L += ["## Process model (bump test, observation)", ""]
     if not r["models"]:
         L.append("No model: %s." % r["support"]["process model (FOPDT)"]["reason"].rstrip("."))
+    else:
+        L += ["Apparent first-order-plus-dead-time values of each bump test, describing how PV answered the output "
+              "in that test under the conditions listed. They are not used for tuning values, and a process that "
+              "is nonlinear, not first order or disturbed during the test answers differently elsewhere.", ""]
     for m in r["models"]:
         L.append("- Window %s to %s, output steps: %s" % (m["window"][0], m["window"][1], ", ".join(
             "%s at %s" % ("%s -> %s" % (fmt(s["from"]), fmt(s["to"])), s["t"]) for s in m["steps"])))
-        L.append("- FOPDT fit: K = %s PV units per output unit, tau = %s s, theta = %s s, theta/tau = %.2f; "
-                 "R^2 = %.4f, RMSE = %s" % (fmt(m["K"]), fmt(m["tau_s"]), fmt(m["theta_s"]), m["theta_over_tau"],
-                                            m["r2"], fmt(m["rmse"], 3)))
+        L.append("- Conditions: loop open as shown by %s; sample interval %s s; PV noise sd %s" % (
+            r["scope"]["open_loop_basis"], fmt(r["scope"]["grid_interval_s"]),
+            fmt(r["data_quality"]["tags"]["pv"].get("noise_sd"), 3)))
+        L.append("- Apparent values: gain K = %s PV units per output unit, time constant tau = %s s, dead time theta "
+                 "= %s s, theta/tau = %.2f; R^2 = %.4f, RMSE = %s" % (
+                     fmt(m["K"]), fmt(m["tau_s"]), fmt(m["theta_s"]), m["theta_over_tau"], m["r2"], fmt(m["rmse"], 3)))
         L.append("- Parameter band (%s): K %s to %s, tau %s to %s s, theta %s to %s s" % (
             m["band"]["rule"], fmt(m["band"]["K"][0]), fmt(m["band"]["K"][1]), fmt(m["band"]["tau_s"][0]),
             fmt(m["band"]["tau_s"][1]), fmt(m["band"]["theta_s"][0]), fmt(m["band"]["theta_s"][1])))
@@ -626,61 +441,14 @@ def md_report(r, chart_name):
             L.append("- Dead time dominates (theta/tau = %.2f > 1)." % m["theta_over_tau"])
         for n in m["notes"]:
             L.append("- Note: " + n)
+        if m["quality"] != "good" or not m.get("theta_identifiable", True):
+            L.append("- A clearer test: a larger output step against the noise, held until PV levels off (about "
+                     "theta + 3 tau), with the loop in manual and the mode logged, no set-point or load changes "
+                     "during the test, and faster sampling if the dead time is only a few samples.")
     L.append("")
-    # ranges
-    sr = r["starting_ranges"]
-    L += ["## Starting ranges to test", ""]
-    if sr.get("inputs"):
-        L += ["What a range here rests on, as known or stated:", ""]
-        L += ["- %s: %s" % (k[0].upper() + k[1:], v) for k, v in sr["inputs"].items()]
-        L.append("")
-    if not sr["given"]:
-        if sr.get("needed"):
-            L += ["No starting ranges, because not every input they depend on is known. Needed:", ""]
-            L += ["- " + x[0].upper() + x[1:] for x in sr["needed"]]
-            L += ["", "The loop behaviour above stands without these.", ""]
-        else:
-            L += ["No starting ranges: %s." % sr["reason"].rstrip("."), ""]
-    else:
-        L += ["Ranges to start testing from, one per published method, from the best fit over each method's own "
-              "parameter range. A method is left out when its gain changes by more than a factor of %.0f across the "
-              "fit's parameter band, its range spans more than a factor of %.1f, the loop gain |K| x Kc would exceed "
-              "%.0f, or Ti would be under %.0f samples (conventions of this script). " % (
-                  md.MAX_BAND_FACTOR, md.MAX_RANGE_FACTOR, md.MAX_LOOP_GAIN, md.MIN_TI_SAMPLES) +
-              "They are not settings: each method makes its own assumptions (listed), and none of them knows this "
-              "loop's constraints, valve, or neighbours. Required action: %s." % sr["action"]]
-        L.append("")
-        if sr.get("action_note"):
-            L += ["**Check first:** " + sr["action_note"] + ".", ""]
-        if sr.get("block_note"):
-            L += ["Note: " + sr["block_note"] + ".", ""]
-        for m in sr["methods"]:
-            L.append("### %s (%s)" % (m["method"], m["source"]))
-            if m.get("omitted"):
-                L += ["", "Not shown: %s." % m["omitted"], ""]
-                continue
-            isa = m["isa"]
-            L += ["", "| Form | Parameter | Low | High | Unit |", "|---|---|---|---|---|",
-                  "| ISA standard | Kc | %s | %s | %s |" % (fmt(isa["Kc"][0]), fmt(isa["Kc"][1]), isa["Kc_unit"])]
-            if isa.get("Kc_percent_per_percent"):
-                L.append("| ISA standard | Kc | %s | %s | %% of output span per %% of PV span |" % (
-                    fmt(isa["Kc_percent_per_percent"][0]), fmt(isa["Kc_percent_per_percent"][1])))
-            L.append("| ISA standard | Ti | %s | %s | s |" % (fmt(isa["Ti_s"][0]), fmt(isa["Ti_s"][1])))
-            L.append("| ISA standard | Td | %s | %s | s |" % (fmt(isa["Td_s"][0]), fmt(isa["Td_s"][1])))
-            for p in m.get("block") or []:
-                L.append("| %s | %s | %s | %s | %s |" % (b["label"], p["parameter"], fmt(p["low"]), fmt(p["high"]), p["unit"]))
-            if m.get("block_error"):
-                L.append("| %s | - | - | - | not converted: %s |" % (b["label"], m["block_error"]))
-            L += ["", "Varied: %s. Assumptions: %s." % (m["varied"], "; ".join(m["assumptions"])), ""]
-        cur = sr.get("current")
-        if cur and cur.get("per_method"):
-            L += ["### Current block settings against the ranges", "",
-                  "Saved settings: Kc = %s (data units), Ti = %s s, Td = %s s." % (
-                      fmt(cur["Kc_data_units"]), fmt(cur["Ti_s"]), fmt(cur["Td_s"])), "",
-                  "| Method | Current Kc | Current Ti |", "|---|---|---|"]
-            for x in cur["per_method"]:
-                L.append("| %s | %s | %s |" % (x["method"], x["Kc"], x["Ti"]))
-            L.append("")
+    L += ["## Tuning values", "", "None. This review describes the loop's behaviour and gives no tuning values (no "
+          "gains, integral or derivative times to try). Choosing settings, and testing them under the site's "
+          "procedures, is the engineer's work.", ""]
     if b:
         L += ["## PID block as read", "", "- %s `%s` from %s: form %s, gain basis %s, action %s, output limits %s, "
               "sample time %s s" % (b.get("label"), b.get("name"), b.get("source"), b.get("form"), b.get("basis"),
@@ -721,15 +489,11 @@ def main(argv=None):
     ap.add_argument("--loop", help="loop name for the report (default: from the PV tag)")
     ap.add_argument("--block", help="PLC export or JSON block description holding the PID block")
     ap.add_argument("--block-name", help="which PID block in the export")
-    ap.add_argument("--pv-range", help="exported PV values LO,HI at 0 and 100 %% of the block's PV span")
-    ap.add_argument("--op-range", help="exported OP values LO,HI at 0 and 100 %% of the block's output")
+    ap.add_argument("--pv-range", help="PV span LO,HI (transmitter range, in the export's units) for percentages")
+    ap.add_argument("--op-range", help="output span LO,HI in the export's units")
     ap.add_argument("--op-limits", help="output limits LO,HI in export units if the block does not give them")
-    ap.add_argument("--action", choices=("reverse", "direct"), help="control action, if the block does not hold it")
     ap.add_argument("--open-loop", action="store_true",
                     help="the bump test was run with the loop in manual (needed when there is no mode tag)")
-    ap.add_argument("--block-io", choices=("percent", "data"),
-                    help="raw-gain blocks: the block's PV input and output are in percent of span, or in the "
-                         "export's units")
     ap.add_argument("--start")
     ap.add_argument("--end")
     ap.add_argument("--related", help="other tags (comma separated) to compare oscillation periods with")
@@ -743,7 +507,7 @@ def main(argv=None):
     if loop is not None:
         feats, model = features(report, loop, extra)
         svg = pc.render(loop, "PID loop %s - exported data" % report["loop"], feats, model, extra[3],
-                        "Starting ranges, if any, are in the report; nothing here is a setting.")
+                        "Loop behaviour only; this review gives no tuning values.")
         chart = base + ".svg"
         with open(chart, "w", encoding="utf-8") as f:
             f.write(svg)
@@ -757,7 +521,6 @@ def main(argv=None):
                "excluded": bool(report.get("excluded"))}
     if not report.get("excluded"):
         summary.update(possible_causes=[c["cause"] for c in report["possible_causes"] if c["status"] == "possible"],
-                       starting_ranges=report["starting_ranges"]["given"],
                        refused=[k for k, v in report["support"].items() if v["status"] == "refused"])
     sys.stdout.write(json.dumps(summary) + "\n")
 

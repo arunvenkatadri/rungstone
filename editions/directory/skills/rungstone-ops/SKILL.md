@@ -135,8 +135,8 @@ write to a controller.
 5. **Possible causes** as possibilities with their evidence, labelled inferred, with what else
    fits the same pattern (reference section 5).
 6. **No model and no tuning values here.** A least-squares model fit cannot be done reliably by
-   reading rows, and Rungstone's scripts that fit the model and give starting ranges to test are
-   not part of this skill. Say so, describe what a usable bump test needs (reference section 7),
+   reading rows, and Rungstone's script that fits it is not part of this skill. Rungstone gives no
+   tuning values in any form. Say so, describe what a usable bump test needs (reference section 7),
    and never work out gains or times by hand or from rules of thumb.
 
 Every loop answer says the engineer decides, tests any change under the site's procedures and owns
