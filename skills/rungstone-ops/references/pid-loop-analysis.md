@@ -1,35 +1,39 @@
 # PID loop analysis from exported data
 
 How Rungstone looks at one control loop from exported trend data: what it measures, what each number means,
-and how vendor PID blocks differ in form and units. It describes the loop's behaviour and gives no tuning
-values. `pid_loop.py` does all of this; this page is the method behind it and the vocabulary for the report.
+which published tuning methods it draws starting ranges from, and how vendor PID blocks differ in form and
+units. `pid_loop.py` does all of this; this page is the method behind it and the vocabulary for the report.
 
 ## 1. Ground rules
 
 - Exported data only: historian or trend CSV exports the user gives, and the PLC export for the PID block.
   Nothing reads live values and nothing is ever written to a controller.
-- Behaviour, not tuning. The review gives no tuning values: no gains, integral or derivative times to try, and
-  none worked out by hand or from rules of thumb either. Never call a finding "recommended", "optimal" or
-  "safe", and never say a result is "verified" or "validated". Every report says the engineer decides, tests any change under the
+- Starting ranges to test, never settings. Never call a range "recommended", "optimal" or "safe", and never
+  say a result is "verified" or "validated". Every report says the engineer decides, tests any change under the
   site's procedures and owns the result; that the analysis is from exported data and was not checked on the
   process; and what was not assessed.
 - Safety-related loops are excluded: a loop in safety-rated logic (GuardLogix `Class="Safety"`, Siemens
   F-blocks) or named as a safety function (SIS, SIF, ESD, HIPPS, BMS, burner management, e-stop, safety) gets
   no analysis and no values. Say "excluded: safety-related" and point to the safety system's owner.
-- A bump-test model is an observation of that test only: the apparent gain, time constant and dead time, with
-  the fit quality and the conditions it was fitted under. Values are shown only for a good fit; a poor or
-  unreliable fit gets the reasons and the data needed instead. It is not turned into settings.
+- A range only when every input it depends on is known or stated by the user, and shown back in the report:
+  a bump test with the loop open (a mode tag showing manual, or the user stating the test was run open loop),
+  a good fit with an identifiable dead time, the PID block's form and units, its control action, and the
+  scaling of the exported PV and OP against the block. When any of these is uncertain the report describes the
+  loop's behaviour and lists what is needed, with no numbers. Never work ranges out by hand instead. Model
+  values are shown only for a good fit; a poor or unreliable fit gets the reasons and the data needed instead.
 
 ## 2. What to ask the user for
 
 | Need | Why |
 |---|---|
 | SP, PV and OP (CV) tags | The loop's three signals; OP is the controller output, not the valve position |
-| Auto/manual mode tag, and what its values mean | Separates closed-loop behaviour from manual periods; bump tests are found in manual. Values that are not plain automatic or manual words (numbers, booleans, other words) count as neither until the user says what they mean |
+| Auto/manual mode tag | Separates closed-loop behaviour from manual periods; bump tests are found in manual |
 | Raw (uncompressed) data at a fixed interval | Historian compression removes noise and smears dead time |
-| PV transmitter range and output span | Percentages and thresholds; output limits are not the span |
+| The PV and OP scaling of the exported data | The exported PV values at 0 and 100 % of the block's PV span, and the exported OP values at 0 and 100 % output (raw counts, percent and engineering units all occur). Output limits are not the span |
+| How a raw-gain block sees its signals | CONT_C, CODESYS, TwinCAT and generic blocks: PV and output in percent of span, or in the same units as the exported data |
+| The control action, if the block does not hold it | Direct or reverse |
 | The PID block (PLC export) or its settings | Form, units, action and limits differ per vendor (section 6) |
-| A bump test, if the process response is the question | Output stepped in manual, held until PV levels off, ideally stepped back |
+| A bump test, if tuning is the question | Output stepped in manual, held until PV levels off, ideally stepped back |
 | Related loops' tags | Only then can interaction or a shared disturbance be looked at |
 
 ## 3. Data quality first
@@ -123,7 +127,7 @@ is 60 / Ti(s); minutes per repeat is Ti(s) / 60.
 Values in a project export are the values saved with the project. The running controller may hold others
 (online edits, faceplates, autotune results): say so whenever block values are quoted.
 
-## 7. Process model from a bump test (an observation)
+## 7. Process model from a bump test
 
 A bump test is a stretch, in manual when the mode is known, where OP is held, stepped by at least 1% of span,
 and held again for at least 20 samples. The first-order-plus-dead-time model
@@ -133,8 +137,7 @@ coarse grid and two local refinements.
 
 Without a mode tag nothing counts as a bump test unless the user states the test was run open loop: in
 automatic, a set-point step's proportional kick also looks like an output held, stepped and held, and fitting
-it gives a wrong model. A window in which the set point moved is not an open-loop response either, whatever the
-mode tag says, and the fit is marked poor. Samples
+it gives a wrong model. A window in which the set point moved is not an open-loop response either. Samples
 around a gap never join up (a run of samples stops at any interval longer than 1.5 sample intervals), and
 stretches whose timestamps repeat or step back (a daylight-saving fall-back in local time without an offset)
 are left out and refuse the model. When that leaves fewer than 10 PV samples the review stops with a message
@@ -160,7 +163,8 @@ A failed check makes the fit **poor**. A PV that keeps ramping and never levels 
 constant's upper bound: the process looks integrating, and a self-regulating model does not apply.
 
 Values are shown only for a good fit: the apparent K, tau and theta, the parameter band (every evaluated
-(K, tau, theta) within 10% of the best residual) and theta / tau (above 1, dead time dominates). A poor or
+(K, tau, theta) within 10% of the best residual) and theta / tau (above 1, dead time dominates, and no ranges
+are given: these rules assume a lag-dominant process). Ranges are given only from a good fit. A poor or
 unreliable fit shows no values at all, since its numbers describe the fitting rather than the process; the
 report gives the reasons and the data needed: PV steady before each step, a larger step against the noise,
 each step held until PV levels off, the loop in manual with the mode logged, no set-point or load changes
@@ -172,15 +176,26 @@ Every model carries the note that an unmeasured disturbance during the test cann
 the checks catch drift before a step, structure in the residual and steps that answer differently, not every
 disturbance.
 
-## 8. No tuning values
+## 8. Starting ranges and their methods
 
-The review stops at describing the loop. It does not turn the bump-test model or the possible causes into
-gains, integral or derivative times, in any method's terms. Published tuning methods differ in what they aim
-for, and some (quarter-amplitude-decay rules) give oscillatory loops even on an exact model; choosing settings,
-and testing them under the site's procedures, is the engineer's work.
+Each range is the best fit over the method's own tuning parameter. A method is left out, with the reason, when
+its gain changes by more than a factor of 2 across the parameter band, its range spans more than a factor of
+4.5, the loop gain |K| x Kc would exceed 15, or Ti would be under two sample intervals (conventions of this
+script). Gains are magnitudes; the action must agree with the sign of the process gain, or there are no
+ranges.
+
+| Method | Source | Formulas | Varied |
+|---|---|---|---|
+| Lambda (IMC-PI) | Dahlin 1968; Chien and Fruehauf 1990 | Kc = tau / (K (lambda + theta)), Ti = tau | lambda from max(tau, theta) to 3 times that |
+| SIMC PI | Skogestad 2003 | Kc = tau / (K (tc + theta)), Ti = min(tau, 4 (tc + theta)) | tc from theta to 3 theta |
+
+Ziegler-Nichols and Cohen-Coon (quarter-amplitude-decay rules) and IMC PID are not offered: in review their upper
+ends were badly oscillatory on the true process even with an exact model. A block without its own PV scaling
+(and, where it has one, output scaling) gets no ranges for a percent gain, and an inverse response gets none.
+Present each method with its assumptions; do not pick one for the user.
 
 ## 9. Not assessed, every time
 
-Valve, positioner, actuator and transmitter condition; behaviour at other operating points; tuning (no values
-are given); cascade, feedforward, ratio, split-range and override structures;
+Valve, positioner, actuator and transmitter condition; behaviour at other operating points; robustness margins
+of any range and its effect on other loops; cascade, feedforward, ratio, split-range and override structures;
 the values in the running controller; safety functions; plus every metric the data could not support.

@@ -1,16 +1,26 @@
 """
-pid_model.py - an apparent first-order-plus-dead-time (FOPDT) model of a bump test in exported data, as an
-observation of how PV answered the output in that test.
+pid_model.py - first-order-plus-dead-time (FOPDT) model from a bump test in exported data, and starting
+ranges to test from named published tuning methods.
 
-A bump test here is a stretch where the output is held, stepped, and held again with the loop open (manual mode
-shown by the mode tag, or stated by the user), so PV shows the process's open-loop response. The fit is least
-squares on the sampled data with an exact zero-order-hold discretisation and fractional dead time:
+A bump test here is a stretch where the output is held, stepped, and held again (manual mode when a mode tag is
+given), so PV shows the process's open-loop response. The fit is least squares on the sampled data with an exact
+zero-order-hold discretisation and fractional dead time:
 
     y[k+1] = a y[k] + K [ (1 - a^(1-f)) u[k-d] + (a^(1-f) - a) u[k-d-1] ],   a = exp(-h/tau), theta = (d + f) h
 
 K and the offset are solved in closed form for each (tau, theta); tau and theta by a coarse grid and two local
 refinements. The parameter band is every evaluated (K, tau, theta) whose residual is within 10% of the best
-(a convention of this script, stated in every report). Nothing here produces tuning values.
+(a convention of this script, stated in every report). Ranges come from the best fit over each method's own
+parameter; the band only decides whether a method can be trusted (trust()), and the dead time must be
+identifiable from the data.
+
+Methods (each with its source and assumptions; gains are magnitudes, the action follows the process gain sign):
+
+  lambda   Lambda / IMC-PI (Dahlin 1968; Chien and Fruehauf 1990)   Kc = tau / (K (lambda + theta)), Ti = tau
+  simc     SIMC PI (Skogestad 2003)                                  Kc = tau / (K (tc + theta)), Ti = min(tau, 4 (tc + theta))
+
+Ziegler-Nichols, Cohen-Coon (quarter-amplitude-decay rules, oscillatory even on an exact model) and IMC PID
+(borderline robustness in review) are not offered.
 
 Standard library only.
 """
@@ -350,3 +360,77 @@ def model_from_bump(loop, i0, i1, steps, sigma):
                            % quality)
         out["needed"] = CLEARER_TEST
     return out
+
+
+# ---------------------------------------------------------------- tuning methods
+
+METHODS = {
+    "lambda": {"name": "Lambda (IMC-PI)", "source": "Dahlin (1968); Chien and Fruehauf (1990)", "kind": "PI",
+               "param": "lambda (closed-loop time constant)",
+               "assumptions": ["FOPDT model; Ti = tau cancels the process lag",
+                               "lambda from max(tau, theta) to 3 max(tau, theta): from about the open-loop speed "
+                               "to three times slower"]},
+    "simc": {"name": "SIMC PI", "source": "Skogestad (2003)", "kind": "PI", "param": "tc (closed-loop time constant)",
+             "assumptions": ["FOPDT model", "tc from theta to 3 theta (tc = theta is Skogestad's tight setting); "
+                             "at least two sample intervals"]},
+}
+ORDER = ("lambda", "simc")
+
+
+def method_values(mid, K, tau, theta, p):
+    """(Kc magnitude in data units, Ti_s, Td_s) for one method and its parameter p."""
+    K = abs(K)
+    if mid == "lambda":
+        return tau / (K * (p + theta)), tau, 0.0
+    if mid == "simc":
+        return tau / (K * (p + theta)), min(tau, 4.0 * (p + theta)), 0.0
+    raise ValueError(mid)
+
+
+def method_params(mid, tau, theta, h):
+    if mid == "lambda":
+        lo = max(tau, theta)
+        return [lo * f for f in (1.0, 1.5, 2.0, 2.5, 3.0)]
+    if mid == "simc":
+        lo = max(theta, 2.0 * h)
+        return [lo * f for f in (1.0, 1.5, 2.0, 2.5, 3.0)]
+    raise ValueError(mid)
+
+
+# Trust limits for a printed range (conventions of this script, stated in every report).
+MAX_BAND_FACTOR = 2.0     # the method's gain may change by at most this factor across the parameter band
+MAX_RANGE_FACTOR = 4.5    # high / low gain within one printed range
+MAX_LOOP_GAIN = 15.0      # |K| * Kc (dimensionless loop gain) at the top of a range
+MIN_TI_SAMPLES = 2.0      # Ti at least this many sample intervals
+
+
+def candidates(fit, mid, h):
+    """(Kc, Ti, Td) for the method from the best fit only, over the method's own parameter range."""
+    K, tau, theta = fit["K"], fit["tau_s"], fit["theta_s"]
+    return [method_values(mid, K, tau, theta, q) for q in method_params(mid, tau, theta, h)]
+
+
+def trust(fit, mid, h):
+    """Why this method's range must not be printed, or None. Checks the band (does the fit pin the method's
+    gain down?), the spread of the range and its magnitude."""
+    cands = candidates(fit, mid, h)
+    if not cands:
+        return "no values"
+    ps = method_params(mid, fit["tau_s"], fit["theta_s"], h)
+    kcs = []
+    for p in fit["_band"]:
+        q = method_params(mid, p["tau"], p["theta"], h)[len(ps) // 2]
+        kcs.append(method_values(mid, p["K"], p["tau"], p["theta"], q)[0])
+    if kcs and max(kcs) > MAX_BAND_FACTOR * min(kcs):
+        return ("across the fit's parameter band the method's gain changes by a factor of %.1f (more than %.1f): the "
+                "data do not pin the model down well enough for this method" % (max(kcs) / min(kcs), MAX_BAND_FACTOR))
+    lo, hi = min(c[0] for c in cands), max(c[0] for c in cands)
+    if hi > MAX_RANGE_FACTOR * lo:
+        return "the range would span a factor of %.1f in gain, too wide to start from" % (hi / lo)
+    if abs(fit["K"]) * hi > MAX_LOOP_GAIN:
+        return ("the method's gain is very high for this model (loop gain |K| x Kc = %.1f, above %.0f); such values "
+                "hang on a dead time the data barely resolve" % (abs(fit["K"]) * hi, MAX_LOOP_GAIN))
+    ti_lo = min(c[1] for c in cands if c[1])
+    if ti_lo < MIN_TI_SAMPLES * h:
+        return "the integral time would be under %.0f sample intervals" % MIN_TI_SAMPLES
+    return None
