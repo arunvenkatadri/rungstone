@@ -23,7 +23,7 @@ assistant's model provider like anything else the assistant reads.
 Backends:
 - **sqlite**: a SQLite file, opened `mode=ro` with `PRAGMA query_only=ON`.
 - **csv_dir**: a folder of CSV exports.
-- **odbc**: SQL historian tables through `pyodbc` (install it yourself), connection opened `readonly=True`.
+- **odbc**: SQL historian tables through `pyodbc` (install it yourself), connection opened `readonly=True`, which is a request the ODBC driver may or may not enforce; use a read-only database account.
 - **opcua**: OPC UA current values and raw history through `asyncua` (install it yourself); reads only.
 
 ODBC and OPC UA have not been tested against a live system in this release.
@@ -34,8 +34,10 @@ ODBC and OPC UA have not been tested against a live system in this release.
 - It never accepts SQL from the model. Queries are parameterized `SELECT`s built
   from the table and column names in your config, and those names are validated
   as plain identifiers.
-- It does not connect to PLCs, controllers or servers. It reads only the files you
-  configure.
+- It never writes to a PLC, controller or server. With the `sqlite` or `csv_dir`
+  backend it reads only the files you configure; with `odbc` or `opcua` it
+  connects to the one server you name (which can be a PLC's built-in OPC UA
+  server) and only reads.
 - It does not monitor live. Each tool call is a one-off query.
 - It never handles a login. ODBC connects through a system DSN that your IT team sets up in
   the OS ODBC manager; OPC UA sessions are anonymous. A config file that contains user,

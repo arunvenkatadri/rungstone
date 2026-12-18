@@ -30,6 +30,7 @@ import glob
 import json
 import os
 import re
+import signal
 import sqlite3
 import sys
 
@@ -141,13 +142,27 @@ class SqlBackend(object):
 
     def _rows(self, sql, params):
         cur = self.conn.cursor()
-        cur.execute(sql, params)
-        while True:
-            batch = cur.fetchmany(5000)
-            if not batch:
-                break
-            for r in batch:
-                yield r
+        try:
+            cur.execute(sql, params)
+            while True:
+                batch = cur.fetchmany(5000)
+                if not batch:
+                    break
+                for r in batch:
+                    yield r
+        finally:
+            # End the read transaction (autocommit is off) so no engine keeps shared locks on the historian.
+            try:
+                cur.close()
+                self.conn.rollback()
+            except Exception:
+                pass
+
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
 
     def list_tags(self, limit):
         if self.tags_table:
@@ -260,6 +275,13 @@ class OpcUaBackend(object):
         hist = self._node(tag).read_raw_history(start, end, numvalues=self.limits["max_rows_scanned"])
         return [(iso(h.SourceTimestamp), num(h.Value.Value)) for h in hist]
 
+    def close(self):
+        """End the OPC UA session: a PLC's built-in server often allows only a few at a time."""
+        try:
+            self.client.disconnect()
+        except Exception:
+            pass
+
 
 class CsvDirBackend(object):
     """Exported CSV files. Long format: time,tag,value[,quality]. Wide: time + one column per tag."""
@@ -368,6 +390,15 @@ TOOLS = [
 ]
 
 
+def bounded(value, lo, hi):
+    """An integer argument clamped to [lo, hi]. The lower bound matters: SQLite reads LIMIT -1 as no limit."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise ToolError("expected an integer, got %r" % (value,))
+    return max(lo, min(n, hi))
+
+
 class Server(object):
     def __init__(self, cfg, disabled_reason=None):
         self.disabled = disabled_reason
@@ -382,6 +413,11 @@ class Server(object):
         self.backend_name = name
         self._backend = None
 
+    def close(self):
+        if self._backend is not None and hasattr(self._backend, "close"):
+            self._backend.close()
+        self._backend = None
+
     @property
     def backend(self):
         if self._backend is None:
@@ -394,13 +430,13 @@ class Server(object):
         args = args or {}
         lim = self.limits
         if name == "list_tags":
-            n = min(int(args.get("limit", lim["max_list"])), lim["max_list"])
+            n = bounded(args.get("limit", lim["max_list"]), 1, lim["max_list"])
             return {"tags": self.backend.list_tags(n), "read_only": True}
         if name == "search_tags":
             pat = str(args.get("pattern", ""))
             if not pat:
                 raise ToolError("pattern is required")
-            n = min(int(args.get("limit", lim["max_list"])), lim["max_list"])
+            n = bounded(args.get("limit", lim["max_list"]), 1, lim["max_list"])
             return {"tags": self.backend.search_tags(pat, n), "read_only": True}
         if name == "latest":
             tag = str(args.get("tag", ""))
@@ -418,7 +454,7 @@ class Server(object):
             start, end = parse_time(args.get("start")), parse_time(args.get("end"))
             if start is None or end is None or end < start:
                 raise ToolError("start and end are required and end must be after start")
-            mp = min(int(args.get("max_points", lim["max_points"])), lim["max_points"])
+            mp = bounded(args.get("max_points", lim["max_points"]), 10, lim["max_points"])
             series = {}
             for t in tags:
                 pts = self.backend.query_range(str(t), start, end)
@@ -492,6 +528,16 @@ def main():
         srv = Server(None, "bad config: %s" % e)
     if srv.disabled:
         sys.stderr.write("rungstone-historian: disabled (%s); serving no tools\n" % srv.disabled)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so the finally below closes the session
+    try:
+        serve(srv)
+    finally:
+        srv.close()  # on stdin EOF or SIGTERM: close the database connection or OPC UA session
+    return 0
+
+
+def serve(srv):
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -508,7 +554,6 @@ def main():
         if out:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
-    return 0
 
 
 if __name__ == "__main__":

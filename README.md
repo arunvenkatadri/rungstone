@@ -58,8 +58,8 @@ Nothing in this picture talks to a live controller. The last arrow is the engine
 
 These rules hold in every skill, command and script:
 
-1. **Read-only.** Rungstone never connects to or writes to a running controller, device, or network
-   address. Outputs are files for Studio 5000, TIA Portal, CODESYS, TwinCAT or the HMI tool, and the engineer loads them. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
+1. **Read-only.** Rungstone never writes to a running controller, device, or network address, and connects
+   to none except through the optional historian connector, which only reads. Outputs are files for Studio 5000, TIA Portal, CODESYS, TwinCAT or the HMI tool, and the engineer loads them. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
 2. **Safety logic is excluded.** Safety-rated logic is detected and excluded from every workflow,
    with a visible notice. That covers e-stops, safety relays, GuardLogix safety tasks and `Class="Safety"`,
    Siemens F-blocks, PLCopen `SF_*` blocks and TwinSAFE. Standard logic that reads a safety status is kept and flagged.
@@ -315,8 +315,9 @@ exports, SQL historian tables over ODBC, or OPC UA values and history. It ships 
 **off by default**. Until you set **Historian connector config** in the plugin settings to a config file with
 `"enabled": true`, it offers no tools and connects to nothing.
 
-- **No write capability of any kind.** There's no raw SQL from the model, only parameterized SELECTs on
-  read-only connections, and OPC UA does reads only.
+- **No write path in the code.** There's no raw SQL from the model, only parameterized SELECTs, on connections
+  opened read-only (SQLite enforces it; for ODBC it is a request that the driver may or may not enforce), and
+  OPC UA does reads only. The OPC UA session is closed when the connector stops.
 - **No sign-in.** ODBC goes through a system DSN set up by your IT team, OPC UA sessions are anonymous, and a
   config file with sign-in fields is refused. For a historian that needs a sign-in, use CSV exports.
 
