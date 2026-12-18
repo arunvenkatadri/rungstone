@@ -8,7 +8,8 @@ Supported inputs (auto-detected from content, not just extension):
     SCL token streams, LAD/FBD FlgNet networks, STL)
   * Siemens SCL source .scl / IEC Structured Text source .st / .exp
   * PLCopen XML (CODESYS, Beckhoff export, Beremiz, ...)
-  * Beckhoff TwinCAT 3 native .TcPOU / .TcGVL / .TcDUT
+  * Beckhoff TwinCAT 3 native .TcPOU / .TcGVL / .TcDUT / .TcTTO (task), and the
+    system manager files .tsproj / .xti (real-time tasks and I/O mapping links)
   * Ladder neutral text / RSLogix 500 ASCII (.txt, .rll, .lad): one rung per
     line, e.g. "XIC(I:1/14)OTE(O:2/15);" or "SOR XIC I:1/14 OTE O:2/15 EOR"
   * I/O map / tag list .csv  (address + description columns)
@@ -106,6 +107,7 @@ def new_project(path, fmt):
         "data_types": [],
         "tags": [],
         "io_modules": [],
+        "io_links": [],
         "excluded_safety": [],
         "third_party": [],
         "warnings": [],
@@ -829,6 +831,20 @@ def type_kind(text):
     return "alias"
 
 
+def struct_as_var(text):
+    """A TYPE ... STRUCT / UNION ... END_TYPE text with the outer STRUCT/UNION read as a VAR block, so
+    parse_decls() lists its members (nested STRUCTs stay nested)."""
+    m = re.search(r"^[ \t]*.*?:\s*(STRUCT|UNION)\b[^\n]*$|^[ \t]*(STRUCT|UNION)\b[^\n]*$", text, re.I | re.M)
+    if not m:
+        return text
+    kw = (m.group(1) or m.group(2)).upper()
+    ends = [e for e in re.finditer(r"^[ \t]*END_%s\b.*$" % kw, text, re.I | re.M)]
+    if not ends:
+        return text
+    e = ends[-1]
+    return text[:m.start()] + "VAR" + text[m.end():e.start()] + "END_VAR" + text[e.end():]
+
+
 def parse_decls(text):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text."""
     out = []
@@ -864,8 +880,22 @@ def parse_decls(text):
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6),
                                           "retain": "RETAIN" in section or None,
                                           "persistent": "PERSISTENT" in section or None,
-                                          "constant": "CONSTANT" in section or None})))
+                                          "constant": "CONSTANT" in section or None,
+                                          "nonzero_init": nonzero_literal_init(line) or None})))
     return out
+
+
+def nonzero_literal_init(line):
+    """True if a declaration line initialises to a non-zero numeric literal. Only this flag is kept, never the value."""
+    m = re.search(r":=\s*([^;]*);", line)
+    if not m:
+        return False
+    v = re.sub(r"^(?:[A-Z]*INT|[A-Z]*REAL|[BDL]?WORD|BYTE)#", "", m.group(1).strip(), flags=re.I).replace("_", "")
+    try:
+        b = re.fullmatch(r"(2|8|16)#([0-9A-F]+)", v, re.I)
+        return (int(b.group(2), int(b.group(1))) if b else float(v)) != 0
+    except ValueError:
+        return False
 
 
 def text_block_safety(project, ctx, kind, name, body):
@@ -1183,6 +1213,8 @@ def parse_plcopen(path_, root, ctx):
             entry["lines"] = content
         elif content:
             entry["networks"] = content
+        if lang not in (None, "ST", "IL"):
+            entry["content_digest"] = content_digest(kid(pou, "body"))
         project["routines"].append(compact(entry))
         # CODESYS properties: Get/Set accessors
         for prop in descendants(pou, "Property"):
@@ -1213,6 +1245,8 @@ def parse_plcopen(path_, root, ctx):
                     se["lines"] = scontent
                 elif scontent:
                     se["networks"] = scontent
+                if slang not in (None, "ST", "IL"):
+                    se["content_digest"] = content_digest(b)
                 project["routines"].append(compact(se))
 
     # CODESYS interfaces (INTERFACE objects) live in vendor addData, outside <pous>
@@ -1339,7 +1373,7 @@ def parse_twincat(path_, root, ctx):
             continue
         if kind == "DUT":
             project["data_types"].append(compact({"name": name, "kind": type_kind(decl),
-                                                  "members": [d for _, d in parse_decls(decl)],
+                                                  "members": [d for _, d in parse_decls(struct_as_var(decl))],
                                                   "pragmas": decl_meta(decl).get("pragmas")}))
             continue
         if kind == "Itf":
@@ -1347,6 +1381,9 @@ def parse_twincat(path_, root, ctx):
             methods = sorted(m.attrib.get("Name") for m in kids(obj, "Method") if m.attrib.get("Name"))
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": "interface",
                                                 "methods": methods, "extends": meta.get("extends")}))
+            continue
+        if kind == "Task":
+            project["tasks"].append(twincat_tto_task(obj))
             continue
         if kind != "POU":
             continue
@@ -1371,6 +1408,7 @@ def parse_twincat(path_, root, ctx):
                 e["lines"] = [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate((text_of(st) or "").splitlines())]
             elif impl is not None and len(impl):
                 e["language"] = lname(list(impl)[0])
+                e["content_digest"] = content_digest(impl)
                 project["warnings"].append("%s: %s implementation not decoded; export as PLCopen XML for graphical languages." % (rid, e["language"]))
             project["routines"].append(compact(e))
 
@@ -1383,6 +1421,92 @@ def parse_twincat(path_, root, ctx):
                 for acc in kids(sub, "Get") + kids(sub, "Set"):
                     acc.attrib.setdefault("Name", "%s.%s" % (sub.attrib.get("Name"), lname(acc)))
                     add(acc, "%s.%s.%s" % (name, sub.attrib.get("Name"), lname(acc)), "property")
+    return project
+
+
+GUID_VALUE_RE = re.compile(r"^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$")
+DIGEST_SKIP_ELEMENTS = {"LineIds", "LineId", "ObjectProperties"}
+DIGEST_SKIP_ATTRS = {"Id", "Guid", "GUID", "ObjectId", "creationDateTime", "modificationDateTime"}
+
+
+def content_digest(el):
+    """sha256 (first 16 hex) of an XML subtree's real content: element names, attributes and text, in
+    document order, without line-id tables, GUIDs and timestamps (they change on every save). Used for
+    implementations Rungstone cannot show as text (LD/FBD/SFC/CFC), so that any change to them is seen."""
+    import hashlib
+    h = hashlib.sha256()
+
+    def walk(e):
+        n = lname(e)
+        if n in DIGEST_SKIP_ELEMENTS:
+            return
+        h.update(("<%s" % n).encode("utf-8"))
+        for k in sorted(e.attrib):
+            v = e.attrib[k]
+            kn = k.split("}", 1)[-1]
+            if kn in DIGEST_SKIP_ATTRS or GUID_VALUE_RE.match(v or ""):
+                continue
+            h.update((" %s=%s" % (kn, v)).encode("utf-8"))
+        h.update((">" + " ".join((e.text or "").split())).encode("utf-8"))
+        for c in list(e):
+            walk(c)
+            h.update(" ".join((c.tail or "").split()).encode("utf-8"))
+        h.update(("</%s>" % n).encode("utf-8"))
+    walk(el)
+    return h.hexdigest()[:16]
+
+
+def twincat_tto_task(obj):
+    """A PLC task object (.TcTTO): cycle time in microseconds, priority, the POUs it calls."""
+    ct = text_of(kid(obj, "CycleTime"))
+    calls = [text_of(kid(pc, "Name")) for pc in kids(obj, "PouCall")]
+    interval = ("%g ms" % (int(ct) / 1000.0)) if ct and ct.isdigit() else ct
+    return compact({"name": obj.attrib.get("Name"), "interval": interval, "priority": text_of(kid(obj, "Priority")),
+                    "programs": [c for c in calls if c], "source": "PLC task object"})
+
+
+def twincat_side(name):
+    """Split a mapping owner + variable path into (is_plc, readable path)."""
+    parts = [p for p in (name or "").split("^") if p]
+    is_plc = bool(parts) and parts[0] == "TIPC"
+    if parts and parts[0] in ("TIPC", "TIID", "TIRT", "TINC", "TIXC"):
+        parts = parts[1:]
+    return is_plc, "/".join(parts)
+
+
+def parse_twincat_system(path_, root, ctx):
+    """TwinCAT system manager XML (.tsproj, or an .xti item): real-time tasks and I/O mapping links.
+
+    Only names, cycle settings and which PLC variable is linked to which device channel are kept.
+    CycleTime in the system manager is in units of 100 ns.
+    """
+    project = new_project(path_, "beckhoff-twincat-system")
+    for t in descendants(root, "Task"):
+        name = text_of(kid(t, "Name")) or t.attrib.get("Name")
+        ct = t.attrib.get("CycleTime")
+        if not name:
+            continue
+        interval = None
+        if ct and ct.isdigit():
+            interval = ("%g ms" % (int(ct) / 10000.0)) if int(ct) % 10 == 0 else "%s x 100 ns" % ct
+        project["tasks"].append(compact({"name": name, "interval": interval, "priority": t.attrib.get("Priority"),
+                                         "source": "real-time task"}))
+    for oa in descendants(root, "OwnerA"):
+        a_plc, a_path = twincat_side(oa.attrib.get("Name"))
+        for ob in kids(oa, "OwnerB"):
+            b_plc, b_path = twincat_side(ob.attrib.get("Name"))
+            for ln in kids(ob, "Link"):
+                va, vb = ln.attrib.get("VarA") or "", ln.attrib.get("VarB") or ""
+                plc_owner, dev_owner = a_path, b_path
+                if b_plc and not a_plc:
+                    plc_owner, dev_owner, va, vb = b_path, a_path, vb, va
+                image, _, var = va.rpartition("^")
+                device = "/".join(p for p in [dev_owner] + vb.split("^") if p)
+                direction = "input" if "input" in image.lower() else "output" if "output" in image.lower() else None
+                project["io_links"].append(compact({"plc": var, "image": image or None, "device": device,
+                                                    "direction": direction, "owner": plc_owner}))
+    if not project["tasks"] and not project["io_links"]:
+        project["warnings"].append("%s: no tasks or I/O mapping links found." % os.path.basename(path_))
     return project
 
 
@@ -1574,6 +1698,8 @@ def parse_file(p, ctx):
             return parse_61499(p, root, ctx)
         if rn == "TcPlcObject":
             return parse_twincat(p, root, ctx)
+        if rn in ("TcSmProject", "TcSmItem"):
+            return parse_twincat_system(p, root, ctx)
         pr = new_project(p, "unknown-xml")
         pr["warnings"].append("Unrecognised XML root <%s>. If this is an HMI/SCADA file, give it to dependency_map.py instead." % rn)
         return pr

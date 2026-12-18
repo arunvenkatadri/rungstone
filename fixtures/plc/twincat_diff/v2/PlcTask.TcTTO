@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <Task Name="PlcTask" Id="{5b8c2e64-9f70-43ab-8ed4-a5b6c7d8e9f0}">
+    <CycleTime>5000</CycleTime>
+    <Priority>20</Priority>
+    <PouCall>
+      <Name>MAIN</Name>
+    </PouCall>
+  </Task>
+</TcPlcObject>

@@ -1,12 +1,18 @@
+![Rungstone](docs/assets/rungstone-banner.png)
+
 # Rungstone
 
 **Rungstone** is a Claude plugin for industrial controls engineers. It reads PLC, HMI and SCADA
-exports and helps you **understand, translate, verify, and map dependencies** in control logic
+exports and helps you **understand, translate, simulate, and map dependencies** in control logic
 across vendors, carry that work through to **HMI/SCADA** screens, tags and alarms, and
-**troubleshoot stops offline** from exported historian data.
+**troubleshoot stops** from exported historian data.
 
-It is read-only and offline by design. Rungstone produces files for the vendor IDE; the engineer
-reviews them, approves every flagged change, and loads them.
+It is read-only and never writes to a PLC or any other system. It reads exported project files, and its
+own scripts run on your machine and make no network calls. The one part that connects to anything is the
+optional historian connector: off unless you configure it, it then makes read-only queries to the
+historian, SCADA or OPC UA server you name, which is a network connection inside your site. The AI model does not run on your machine,
+though: what Claude reads is sent to whichever provider or cloud runs the model (see [Where your data goes](#where-your-data-goes)). Rungstone
+produces files for the vendor IDE; the engineer reviews them, approves every flagged change, and loads them.
 
 > **Not for use on a production system without review and testing by a qualified engineer.** Provided as is, without warranty. See [Intended use and responsibility](#intended-use-and-responsibility).
 
@@ -52,28 +58,80 @@ Nothing in this picture talks to a live controller. The last arrow is the engine
 
 These rules hold in every skill, command and script:
 
-1. **Read-only.** Rungstone never connects to or writes to a running controller, device, or network
-   address. Outputs are files for Studio 5000, TIA Portal, CODESYS, TwinCAT or the HMI tool, and the engineer loads them. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
+1. **Read-only.** Rungstone never writes to a running controller, device, or network address, and connects
+   to none except through the optional historian connector, which only reads. Outputs are files for Studio 5000, TIA Portal, CODESYS, TwinCAT or the HMI tool, and the engineer loads them. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure.
 2. **Safety logic is excluded.** Safety-rated logic is detected and excluded from every workflow,
    with a visible notice. That covers e-stops, safety relays, GuardLogix safety tasks and `Class="Safety"`,
    Siemens F-blocks, PLCopen `SF_*` blocks and TwinSAFE. Standard logic that reads a safety status is kept and flagged.
-3. **No unearned "verified".** Behavior is never called verified unless a simulation actually ran.
+3. **No unearned "verified".** Behavior is never called "verified" unless a simulation actually ran.
    Every result is labelled **"simulated, not hardware-tested."**
 4. **Every meaning is labelled** `confirmed`, `comment`, `io_map`, `inferred` or `unknown`. A guess
    is never presented as fact.
 5. **The engineer approves** every flagged change (review queue: approve / edit / reject) before export.
-   Export is blocked while any high-risk item is open.
+   Export is blocked while any high-risk item is open, and refused when the files differ from the ones that
+   were reviewed: each decision keeps the sha256 of its files and records who made it (a workbench click, the
+   assistant on the engineer's quoted instruction, or the command line), and `decisions.log` is hash-chained.
 6. **Scope and cost are shown** before any large job.
 7. **Parse only.** Nothing from customer files is ever executed. XML is parsed with defusedxml when
    available, otherwise with a guard that refuses any DTD/entity declaration. **Never open, decrypt or work around source protection or know-how protection, and never explain how to:** report a protected routine or block as "cannot be read" and stop there.
 
+## Where your data goes
+
+Rungstone is read-only and never writes to a PLC or any other system. Parts of your project do leave your machine,
+though: the AI model runs on your provider's servers, not on your computer.
+
+**On your machine**
+
+- Your exported project files, and the files Rungstone writes (`.rungstone/`, `out/`, `export/`), apart from
+  the parts the assistant reads, which go to the model provider (below).
+- Rungstone's own scripts, which run locally on the files you give them and make no network calls. The
+  workbench (beta) listens on 127.0.0.1 only.
+
+**Leaves your machine if you turn on the historian connector**
+
+- The historian connector is off unless you set **Historian connector config** to a file with
+  `"enabled": true`. It then opens a connection from your computer to the historian, SCADA or OPC UA server
+  you name in that file: SQL historian tables over ODBC, or an OPC UA server, which can be a PLC's built-in
+  OPC UA server. That is a network connection inside your site, governed by your OT security policy: get
+  plant IT/OT approval first.
+- Its queries are read-only. The code issues only parameterised `SELECT`s and OPC UA value and history
+  reads, and has no write path. SQLite files are opened read-only, and ODBC connections are requested
+  read-only; whether a driver enforces that request depends on the driver. The ODBC and OPC UA backends
+  have not been tested against a live system.
+- The historian data it returns goes to the model provider like anything else the assistant reads.
+
+**Sent to whichever provider or cloud runs the model**: Anthropic when you use Claude directly, Amazon
+(AWS) or Google Cloud when you use Claude through Amazon Bedrock or Google Cloud Vertex AI, OpenAI when you
+use Codex.
+
+- Everything you type, and any file content, script output or report the assistant reads, as part of the
+  conversation. That can include PLC logic, tag names, comments, I/O lists and historian data. The scripts
+  print compact summaries so the assistant reads less than the whole project where it can, but parts of it
+  are still sent.
+
+**What happens to it there** depends on your plan and the provider's terms, not on Rungstone. Rungstone makes
+no promise about how any provider handles, keeps or uses your data. Check your plan's terms yourself.
+
+**Options**
+
+- Use an enterprise or business plan whose terms your company has reviewed and approved.
+- Use Claude Code through Amazon Bedrock or Google Cloud Vertex AI, where your company already has an
+  agreement. Your data then goes to that cloud provider instead of Anthropic, under your agreement with it.
+  Rungstone has not been tested in that setup.
+- Share only what you are cleared to share. Check customer contracts, NDAs, site rules and export-control
+  obligations (for example defense, nuclear or other controlled work) first, and leave out files you may not
+  share.
+
+**Not suitable** where site, customer or company policy says PLC logic or plant data may not leave the site.
+Rungstone has no mode that runs the model on your machine.
+
 ## Intended use and responsibility
 
-Rungstone is an engineering aid for **qualified controls engineers**. It is not a certified tool and does
+Rungstone is an engineering aid for **qualified controls engineers**. It carries no safety or quality certification and does
 not replace engineering judgement, testing or commissioning. **Not for use on a production system without review and testing by a qualified engineer.**
 
 - **Everything it produces is a draft.** Translated code, rebinds, alarm rationalizations and troubleshooting
-  conclusions must be reviewed, compiled, tested offline and commissioned by a qualified engineer before
+  conclusions must be reviewed, compiled, tested away from the running process and commissioned by a qualified engineer before
   they are used. The engineer of record stays responsible for what is loaded into a controller or HMI and
   for compliance with site procedures, codes and standards.
 - **Not for safety functions.** Safety-rated logic is excluded on purpose. Rungstone must not be used to
@@ -94,14 +152,14 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | Component | What it does |
 |---|---|
-| `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports of the same project in plain English, with what each change reaches. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. |
+| `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. |
 | `skills/rungstone-hmi-scada` | **Phase 3: HMI/SCADA.** Explain screens, buttons, indicators and scripts. Retarget bindings with `mapping.csv`. Migrate tag databases, scripts and alarms (screens as draft layouts only). Verify bindings. Check consistency across PLC + HMI + SCADA. Clean up alarms from alarm history (ISA-18.2 style: floods, chattering, standing alarms, priorities, response text). |
-| `skills/rungstone-ops` | **Phase 4: operations, offline.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. |
-| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:check` `/rungstone:diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
-| `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device/network write actions; warn when a file read or written looks like safety logic. |
+| `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. |
+| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:check` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
+| `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
 | `mcp/historian` | **Full edition only, optional.** Read-only historian connector (SQLite, CSV, ODBC, OPC UA). **Off until you configure it** in the plugin settings. See below. |
-| `evals/`, `fixtures/`, `tests/` | Test cases per skill, small sample files, and the unit tests. |
+| `evals/`, `fixtures/`, `tests/` | Test cases per skill, small sample files, and the unit tests. Repository only, not in the directory edition. |
 
 ## Supported formats
 
@@ -110,7 +168,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; RLL, ST, FBD, SFC, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
 | Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD summarized, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
-| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT`, IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
+| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
 | | Unit tests: CfUnit (CODESYS), TcUnit `.TcPOU` (TwinCAT), plain IEC ST |
@@ -122,17 +180,26 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 
 ## Install
 
-**Claude Code** comes in two editions. Both have the same skills and commands.
+**Claude Code** comes in three editions.
 
-- **Directory edition** (this branch, `main`; also in the Claude plugin directory):
+- **Skills-only edition** (the Claude plugin directory listing, branch `directory`). Until the publisher
+  account is a "Verified" organization, the directory accepts only Markdown, text, JSON and images, so this
+  edition holds the three skills, their reference docs, this README, the license and the privacy note.
+  There are no scripts, commands or workbench: Claude does the analysis by reading the files you give it and
+  following the reference docs, and labels anything it traces "traced by reading, not simulated or
+  hardware-tested". The branch is generated from `main` by `tools/build_directory.py`.
+
+- **Standard edition** (this branch, `main`): the skills with their scripts (parser, scan-cycle simulator,
+  static analysis, diff, dependency map, OpenPLC and IEC 61499 checks, unit-test generator, lock-in report),
+  the `/rungstone:*` commands and the workbench (beta). No hooks and no MCP server.
 
   ```
   /plugin marketplace add arunvenkatadri/rungstone
   /plugin install rungstone@rungstone
   ```
 
-- **Full edition** (branch `full`): adds the guardrail hooks (a network guard that blocks PLC/fieldbus
-  connections and device writes, the export gate, and the safety-logic warning) and the optional read-only
+- **Full edition** (branch `full`): adds the guardrail hooks (a plant-equipment guard that blocks PLC/fieldbus
+  client libraries and device writes, the export gate, and the safety-logic warning) and the optional read-only
   historian connector. Recommended if you install from GitHub anyway:
 
   ```
@@ -196,40 +263,63 @@ rungs/lines side by side with what else reads the changed tags):
 
 ![Workbench verification results, labelled simulated, not hardware-tested](docs/images/workbench-verify.png)
 
+## PLC changes in git: diff and review
+
+CODESYS projects are binary and TwinCAT files are XML full of GUIDs and line-id tables, so a plain `git diff`
+of a PLC change is mostly noise. Rungstone gives engineers three things for reviewing changes like code:
+
+- **`/rungstone:diff`** compares two exports, two project folders or two git revisions (`git HEAD~1`, two
+  branches, or a revision against the working tree) and reports, as Markdown and JSON: POUs added, removed and
+  changed with line-level ST and rung diffs, declaration changes (initial values and comments included), global
+  variables, data types, task cycle times and priorities, TwinCAT I/O mapping links, and where else each written
+  tag is read. Git is only read (`git diff --name-status` and `git show`); nothing is checked out or changed.
+- **`/rungstone:git-diff`** sets up a git textconv filter for one repository, so plain `git diff`, `git log -p`
+  and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.tsproj` and `.xti` files (and PLCopen exports you
+  name) as readable text. It shows what it would change first, and only touches `.gitattributes` and the
+  repository's own git config when you agree. See [docs/git-diff-review.md](docs/git-diff-review.md).
+- **`/rungstone:review`** reads the diff and lists questions for the engineer who owns the change: safety-related
+  items and signals, conditions that no longer gate an output, what drives each changed output, timer presets,
+  task rates, I/O links and addresses, type changes and retained data. It never says a change is fine; the
+  engineer decides.
+
+Safety-related POUs are never shown or compared: the diff and the git text view say only whether they changed (by
+a fingerprint), so the safety team can review them in the vendor tool.
+
 ## What runs, and data handling
 
 - **Claude sees your files.** Rungstone runs inside Claude. Any file content, script output or report that
   Claude reads becomes part of your conversation and is sent to Anthropic for processing under the terms of
-  your Claude plan, like anything else you share with Claude. Before you use Rungstone on a project, check
-  that this is allowed by your customer contracts, NDAs, site rules and any export-control obligations
-  (for example defense, nuclear or other controlled work). If it isn't, don't load those files.
+  your Claude plan. See [Where your data goes](#where-your-data-goes).
 - **The scripts run locally.** The Python scripts in `skills/*/scripts/` run on your machine on files you
   provide. They write results to `.rungstone/`, `out/` and `export/` in your project folder and print compact
   JSON, so Claude reads summaries rather than whole projects where it can.
-- **The scripts make no network connections**, with one opt-in exception in the full edition. No script opens an outbound connection, sends telemetry or fetches
-  anything. The exception is the historian connector, and only after you enable it in the plugin settings: it then makes read-only
-  queries to the historian you configured, and to nothing else.
+- **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
+  anything. The git reads in `/rungstone:diff` and `/rungstone:git-diff` use git's `--no-lazy-fetch`
+  option, so in a partial clone git cannot fetch missing objects from its remote; the diff stops with a git
+  error instead. That option needs git 2.44 or later; with older git, reading a partial clone can make git
+  itself fetch missing objects from the remote, as any git command would. The only exception is the full edition's historian connector (below), and only after you enable it: it then
+  makes read-only queries to the historian you configured, and to nothing else.
 - **The workbench** (`shared/workbench/server.py`) binds to `127.0.0.1` only (any other address is refused),
   uses a per-session CSRF token, and serves only the local state files.
-- **Hooks** (full edition, `hooks/scripts/*.py`) read the hook event JSON and local `.rungstone/review_queue.json`, and
-  return allow/deny decisions or a warning. They send nothing anywhere. The network guard always blocks
-  PLC/fieldbus client libraries, device-write calls, and write-type MCP tools on plant-system servers. Inside an Rungstone project
-  (a folder containing `.rungstone/`), it also blocks remote shells, HTTP uploads,
-  raw sockets and Windows script hosts. It doesn't change permission settings.
+- **Hooks** (full edition only) read the hook event and the local `.rungstone/review_queue.json`, and return
+  allow/deny decisions or a warning. They send nothing anywhere and leave Claude Code's settings alone. The
+  plant-equipment guard always blocks PLC/fieldbus client libraries, device-write calls, and write-type tools on
+  plant-system servers. Inside a Rungstone project (a folder containing `.rungstone/`), it also blocks
+  remote-access and file-transfer commands.
 - **Customer files are never executed.** HMI/SCADA scripts are parsed as text.
 
-## Optional historian connector (full edition, read-only MCP server)
+## Optional historian connector (full edition only)
 
 `mcp/historian/` is a small, read-only MCP server for querying historian data: a SQLite file, a folder of CSV
 exports, SQL historian tables over ODBC, or OPC UA values and history. It ships with the full edition but is
 **off by default**. Until you set **Historian connector config** in the plugin settings to a config file with
 `"enabled": true`, it offers no tools and connects to nothing.
 
-- **No write capability of any kind.** There's no raw SQL from the model, only parameterized SELECTs on
-  read-only connections, and OPC UA does reads only.
-- **No logins.** The connector never reads, stores or sends a credential: ODBC goes through a system DSN set up
-  by your IT team, OPC UA sessions are anonymous, and a config file with credential fields is refused. For a
-  historian that needs a login, use CSV exports.
+- **No write path in the code.** There's no raw SQL from the model, only parameterized SELECTs, on connections
+  opened read-only (SQLite enforces it; for ODBC it is a request that the driver may or may not enforce), and
+  OPC UA does reads only. The OPC UA session is closed when the connector stops.
+- **No sign-in.** ODBC goes through a system DSN set up by your IT team, OPC UA sessions are anonymous, and a
+  config file with sign-in fields is refused. For a historian that needs a sign-in, use CSV exports.
 
 > **Get approval from plant IT/OT before you enable it.** Connecting any tool to plant systems must follow your
 > site's OT security policy. See `mcp/historian/README.md`.
@@ -245,7 +335,9 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   Results are **simulated, not hardware-tested**.
 - SimaticML LAD/FBD and L5X FBD networks are summarized, so topology may be approximate.
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
-- Safety-rated logic is never analysed or translated. It must be engineered and validated by a qualified safety engineer.
+- Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
+
+On a public benchmark of 20 Claude-written PLC programs, the simulator matched the STruC++ compiler on all 826 test runs: see the [benchmark report](docs/benchmarks/nobili-claude-plc-benchmark-2026-12.md).
 
 ## Development
 
@@ -264,6 +356,8 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/unwritten_bit` | CODESYS-style PLCopen XML mixer program | authored for Rungstone |
 | `fixtures/plc/codesys_palletizer` | CODESYS-style PLCopen XML palletizer cell (inheritance, interfaces, motion, file logging, CFC, a safety POU) and unit-test scenarios for its layer counter | authored for Rungstone |
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
+| `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
+| `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |

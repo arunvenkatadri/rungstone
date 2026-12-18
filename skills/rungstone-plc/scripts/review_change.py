@@ -1,0 +1,455 @@
+"""
+review_change.py - questions an engineer would ask about a PLC change, for a code review.
+
+Reads the result of diff_exports.py (or runs it on the same inputs: two files, two project folders,
+or two git revisions) and lists the edits that usually deserve a second look, each written as a
+question for the engineer who owns the change:
+
+- safety-related items added, removed or present (never compared), and changed lines that touch
+  signals whose names read like safety or interlock signals;
+- conditions that no longer gate an output or a state (a permissive or interlock that may have been
+  removed), and logic that wrote something and is gone;
+- changes to what drives a physical output or a function block output;
+- timer presets, timers added or removed, TIME initial values;
+- task cycle time, priority and call-list changes, and TwinCAT task settings that disagree;
+- I/O mapping links added, removed or moved, and changed I/O addresses;
+- type changes (narrowing, size changes seen by HMI and comms), RETAIN/PERSISTENT changes, and
+  removed POUs, tags and types something else may still use.
+
+These are questions, not findings: the script does not judge whether a change is right, and nothing
+it prints says a change is acceptable. The engineer answers them and decides.
+
+Usage:
+  python3 review_change.py --diff diff.json [--md review.md] [-o review.json]
+  python3 review_change.py OLD NEW [--md ...] [-o ...]
+  python3 review_change.py --git REV_OLD [REV_NEW] [--repo DIR] [--path P ...] [--md ...] [-o ...]
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import diff_exports as de  # noqa: E402
+import parse_project as pp  # noqa: E402
+
+CATEGORIES = [
+    ("safety", "Safety-related items and signals"),
+    ("graphical", "Graphical logic not shown as text"),
+    ("interlock", "Conditions that no longer gate something"),
+    ("output", "What drives outputs"),
+    ("io", "I/O mapping and addresses"),
+    ("timer", "Timers and time values"),
+    ("task", "Tasks and cycle times"),
+    ("type", "Types, sizes and retained data"),
+    ("removed", "Removed items something may still use"),
+    ("library", "Library and OEM code"),
+]
+INTERLOCK_WORD_RE = re.compile(r"(?i)(interlock|permissive|perm_|_perm\b|guard|estop|e_stop|emerg|light_?curtain|"
+                               r"safe|fault|trip|limit|lockout|enable|ready|ok\b|_ok|full|overload|door)")
+IDENT_RE = re.compile(r"(?<![#\w.])([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)")
+TIME_RE = re.compile(r"\b(L?T|L?TIME)#[\w.]+", re.I)
+TIMER_FB_RE = re.compile(r"\b(TON|TOF|TP|RTO|TONR|TOFR|LTON|LTOF|LTP)\b")
+LADDER_PRESET_RE = re.compile(r"\b(TON|TOF|RTO)\(\s*([^,\s]+)\s*,\s*([^,\s]+)\s*,", re.I)
+ST_KEYWORDS = {
+    "IF", "THEN", "ELSE", "ELSIF", "END_IF", "AND", "OR", "XOR", "NOT", "MOD", "CASE", "OF", "END_CASE", "FOR", "TO",
+    "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN", "EXIT", "TRUE", "FALSE",
+    "AND_THEN", "OR_ELSE", "IN", "PT", "Q", "ET", "THIS", "SUPER",
+    "XIC", "XIO", "OTE", "OTL", "OTU", "ONS", "OSR", "OSF", "EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MOV",
+    "TON", "TOF", "RTO", "CTU", "CTD", "RES", "ADD", "SUB", "MUL", "DIV", "JSR", "AFI", "NOP", "BST", "BND", "NXB",
+    "SOR", "EOR", "CPT", "COP", "CLR",
+}
+SIZES = {"BOOL": 1, "SINT": 8, "USINT": 8, "BYTE": 8, "INT": 16, "UINT": 16, "WORD": 16, "DINT": 32, "UDINT": 32,
+         "DWORD": 32, "REAL": 32, "TIME": 32, "LINT": 64, "ULINT": 64, "LWORD": 64, "LREAL": 64, "LTIME": 64}
+
+
+def idents(lines):
+    out = set()
+    for l in lines:
+        text = re.sub(r"//.*$|\(\*.*?\*\)", "", l.get("text") or "")
+        text = TIME_RE.sub(" ", text)
+        for m in IDENT_RE.finditer(text):
+            w = m.group(1)
+            if w.upper() not in ST_KEYWORDS and not re.match(r"^\d", w):
+                out.add(w)
+    return out
+
+
+def where(routine, h):
+    nums = [x["number"] for x in (h.get("new") or h.get("old") or []) if x.get("number") is not None]
+    if not nums:
+        return routine
+    return "%s %s %s" % (routine, h.get("kind") or "line", nums[0] if len(nums) == 1 else "%s-%s" % (nums[0], nums[-1]))
+
+
+def snippet(h):
+    ev = ["- %s" % x["text"].strip() for x in h.get("old") or []]
+    ev += ["+ %s" % x["text"].strip() for x in h.get("new") or []]
+    return ev[:8]
+
+
+class Review(object):
+    def __init__(self):
+        self.items = []
+        self.seen = set()
+
+    def ask(self, category, where_, question, evidence=None):
+        key = (category, where_, question)
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        self.items.append({"category": category, "where": where_, "question": question, "evidence": evidence or []})
+
+
+def review_logic(rv, res, outputs):
+    for c in res["routines"]["changed"]:
+        r = c["routine"]
+        if "content_digest" in (c.get("meta") or {}):
+            rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
+                   "which conditions or outputs moved. Has someone compared both versions network by network in the "
+                   "vendor tool?" % (de.graphical_label(c.get("language")), r))
+        for h in c["hunks"]:
+            if h["op"] == "comment":
+                continue
+            w = where(r, h)
+            ev = snippet(h)
+            old_ids, new_ids = idents(h.get("old") or []), idents(h.get("new") or [])
+            writes = set(h.get("writes") or [])
+            gone = sorted(i for i in old_ids - new_ids if i not in writes and i.split(".")[0] not in writes)
+            touched = sorted(i for i in old_ids.union(new_ids) if pp.SAFETY_NAME_RE.search(i))
+            if touched:
+                rv.ask("safety", w, "This change touches %s, whose name reads like a safety signal. Is it a "
+                       "safety-rated signal? If so, the safety team reviews the change and the logic stays with "
+                       "them." % ", ".join("`%s`" % t for t in touched), ev)
+            if h["op"] in ("changed", "removed") and writes and gone:
+                per = per_target(h)
+                pairs = [(t, sorted(g)) for t, g in per.items() if g] if per is not None else [(", ".join(sorted(writes)), gone)]
+                for target, gl in pairs:
+                    gl = [g for g in gl if INTERLOCK_WORD_RE.search(g)] or gl
+                    rv.ask("interlock", w, "%s no longer appear%s in the logic that writes %s. Was removing %s as a "
+                           "condition intended, and what now stops %s when %s is not met?"
+                           % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
+                              "it" if len(gl) == 1 else "them", "`%s`" % target,
+                              "that condition" if len(gl) == 1 else "those conditions"), ev)
+            if h["op"] == "removed" and h.get("writes_removed"):
+                rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
+                       "keep its last value?" % ", ".join("`%s`" % x for x in h["writes_removed"]), ev)
+            hit = sorted(writes.intersection(outputs))
+            for t in hit:
+                if t in (h.get("writes_added") or []):
+                    q = "%s `%s` is now written here. What should it do in every mode (auto, manual, fault, restart), " \
+                        "and does anything else write it too?" % (outputs[t][0].upper() + outputs[t][1:], t)
+                else:
+                    q = "This change alters what drives %s `%s`. Is the new condition what the machine should do in " \
+                        "every mode (auto, manual, fault, restart)?" % (outputs[t], t)
+                rv.ask("output", w, q, ev)
+            review_timers(rv, w, h, ev)
+
+
+ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")
+
+
+def per_target(h):
+    """For ST assignments: {target: identifiers its old expression read and its new one no longer reads}.
+    None when the hunk is not plain assignments (ladder rungs, IF blocks), so the caller asks per hunk."""
+    def collect(lines):
+        out = {}
+        for x in lines:
+            m = ASSIGN_RE.match(x.get("text") or "")
+            if not m:
+                return None
+            out.setdefault(m.group(1), set()).update(idents([{"text": m.group(2)}]))
+        return out
+    a, b = collect(h.get("old") or []), collect(h.get("new") or [])
+    if a is None or b is None:
+        return None
+    return dict((t, a[t] - b.get(t, set())) for t in a if t in b or h["op"] == "removed")
+
+
+def review_timers(rv, w, h, ev):
+    old_text = " ".join(x["text"] for x in h.get("old") or [])
+    new_text = " ".join(x["text"] for x in h.get("new") or [])
+    ot = [m.group(0) for m in TIME_RE.finditer(old_text)]
+    nt = [m.group(0) for m in TIME_RE.finditer(new_text)]
+    if ot and nt and sorted(ot) != sorted(nt):
+        rv.ask("timer", w, "A time value changed (%s -> %s). What sets the new value, and does anything downstream "
+               "(alarm delays, HMI text, other timers) assume the old one?" % (", ".join(ot), ", ".join(nt)), ev)
+    elif ot and not nt and h["op"] != "added":
+        rv.ask("timer", w, "A time value (%s) is gone from this logic. Was the delay meant to be removed?" % ", ".join(ot), ev)
+    op = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(old_text))
+    np_ = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(new_text))
+    for t in sorted(set(op).intersection(np_)):
+        if op[t] != np_[t]:
+            rv.ask("timer", w, "Timer `%s` preset changed from %s to %s. Is the new delay what the process needs?" % (t, op[t], np_[t]), ev)
+    of, nf = set(TIMER_FB_RE.findall(old_text)), set(TIMER_FB_RE.findall(new_text))
+    if of != nf and (of or nf):
+        rv.ask("timer", w, "Timer instructions changed here (%s -> %s). Does the timing behaviour on restart, power loss "
+               "and reset stay as intended?" % (", ".join(sorted(of)) or "none", ", ".join(sorted(nf)) or "none"), ev)
+
+
+def review_declarations(rv, res):
+    for d in res.get("declarations") or []:
+        w = "%s %s" % (d["kind"], d["object"])
+        for h in d["hunks"]:
+            olds = {decl_name(x["text"]): x["text"] for x in h["old"] if decl_name(x["text"])}
+            news = {decl_name(x["text"]): x["text"] for x in h["new"] if decl_name(x["text"])}
+            ev = snippet(h)
+            for n in sorted(set(olds).intersection(news)):
+                a, b = init_of(olds[n]), init_of(news[n])
+                if a != b and (a is not None or b is not None):
+                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n], re.I) else "type"
+                    rv.ask(cat, w, "Initial value of `%s` changed (%s -> %s). When does the new value take effect on the "
+                           "running machine (a download, a cold start, never for a PERSISTENT/RETAIN value), and does "
+                           "anything rely on the old one?" % (n, a or "none", b or "none"), ev)
+            text_old = " ".join(x["text"] for x in h["old"]).upper()
+            text_new = " ".join(x["text"] for x in h["new"]).upper()
+            for q in ("RETAIN", "PERSISTENT", "CONSTANT"):
+                if (q in text_old) != (q in text_new):
+                    rv.ask("type", w, "%s was %s here. What happens to the stored values on the next download and power "
+                           "cycle?" % (q, "added" if q in text_new else "removed"), ev)
+
+
+def decl_name(text):
+    m = re.match(r"^\s*([A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:", text or "")
+    return m.group(1) if m else None
+
+
+def init_of(text):
+    m = re.search(r":=\s*([^;]*);", text or "")
+    return m.group(1).strip() if m else None
+
+
+def type_question(name, old, new):
+    so, sn = SIZES.get((old or "").upper()), SIZES.get((new or "").upper())
+    q = "`%s` changed type from %s to %s." % (name, old, new)
+    if so and sn and sn < so:
+        q += " The new type is smaller: can the value overflow or lose precision?"
+    elif so and sn:
+        q += " The size changes: do the HMI, comms (Modbus, OPC UA, ADS, EtherNet/IP), other controllers and any retained data expect the new size?"
+    else:
+        q += " Does everything that reads or writes it (HMI, comms, other POUs) use the new type?"
+    return q
+
+
+def review_declared(rv, res):
+    for t in res["tags"]["changed"]:
+        ch = t["changes"]
+        w = "%s%s" % (t["scope"] + " " if t.get("scope") else "", t["name"])
+        if "data_type" in ch:
+            rv.ask("type", w, type_question(t["name"], ch["data_type"]["old"], ch["data_type"]["new"]))
+        if "address" in ch:
+            rv.ask("io", w, "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
+                   % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
+        for q in ("retain", "persistent", "constant"):
+            if q in ch:
+                rv.ask("type", w, "`%s` is %s %s. What happens to its value on the next download and power cycle?"
+                       % (t["name"], "now" if ch[q]["new"] else "no longer", q.upper()))
+    for t in res["tags"]["added"]:
+        if de.OUTPUT_ADDR_RE.search(t.get("address") or ""):
+            rv.ask("io", "%s %s" % (t.get("scope") or "", t["name"]), "New output `%s` (%s). Which physical point does it "
+                   "drive, and is that point free and wired as the drawings say?" % (t["name"], t["address"]))
+    for d in res["data_types"]["changed"]:
+        for m in d["members"]:
+            if m["old"] and m["new"]:
+                rv.ask("type", "type %s" % d["name"], type_question("%s.%s" % (d["name"], m["name"]), m["old"], m["new"]))
+        if any(not m["old"] or not m["new"] for m in d["members"]):
+            rv.ask("type", "type %s" % d["name"], "Members of `%s` were added or removed. Does anything copy it byte for "
+                   "byte, send it over comms or keep it retained, where the layout change matters?" % d["name"])
+
+
+def merge_tasks(tasks):
+    """One entry per task when the PLC task object and the real-time task changed the same way."""
+    out, seen = [], {}
+    for t in tasks:
+        base = t["name"].split(" (")[0]
+        key = (base, json.dumps([{k: v for k, v in (x or {}).items() if k in ("interval", "priority")} for x in (t["old"], t["new"])]))
+        if key in seen and t["old"] and t["new"]:
+            seen[key]["name"] = base
+            continue
+        seen[key] = dict(t)
+        out.append(seen[key])
+    return out
+
+
+def review_tasks(rv, res):
+    by_name = {}
+    for t in merge_tasks(res["tasks"]):
+        a, b = t["old"], t["new"]
+        if not a or not b:
+            rv.ask("task", t["name"], "Task `%s` was %s. Which POUs now run (or stop running), and at what rate?"
+                   % (t["name"], "added" if b else "removed"))
+            continue
+        if a.get("interval") != b.get("interval"):
+            rv.ask("task", t["name"], "Cycle time of `%s` changed (%s -> %s). Does any logic count scans or assume the old "
+                   "rate (PID sample time, filters, scan-count delays, watchdogs), and does the CPU have the headroom?"
+                   % (t["name"], a.get("interval"), b.get("interval")))
+        if a.get("priority") != b.get("priority"):
+            rv.ask("task", t["name"], "Priority of `%s` changed (%s -> %s). Which tasks can now interrupt it, or be "
+                   "interrupted by it, and is shared data still consistent?" % (t["name"], a.get("priority"), b.get("priority")))
+        if (a.get("programs") or []) != (b.get("programs") or []):
+            rv.ask("task", t["name"], "`%s` calls a different list of POUs (%s -> %s). Is the call order intended?"
+                   % (t["name"], ", ".join(a.get("programs") or []) or "none", ", ".join(b.get("programs") or []) or "none"))
+        by_name.setdefault(t["name"].split(" (")[0], []).append(b.get("interval"))
+    for n, vals in by_name.items():
+        if len(set(v for v in vals if v)) > 1:
+            rv.ask("task", n, "The PLC task object and the real-time task disagree on the cycle time of `%s` (%s). "
+                   "Which one is meant?" % (n, ", ".join(sorted(set(v for v in vals if v)))))
+
+
+def review_io(rv, res):
+    io = res.get("io_links") or {}
+    for x in io.get("changed", []):
+        rv.ask("io", x["plc"], "`%s` is now linked to %s (was %s). Has the field wiring, and the drawings, changed to "
+               "match?" % (x["plc"], "; ".join(x["new"]), "; ".join(x["old"])))
+    for x in io.get("added", []):
+        rv.ask("io", x["plc"], "`%s` is newly linked to %s. Is that channel free and wired to the device the name "
+               "says?" % (x["plc"], "; ".join(x["device"])))
+    for x in io.get("removed", []):
+        rv.ask("io", x["plc"], "`%s` is no longer linked to %s. What value does the logic see now (an input stays at its "
+               "last or default value), and does the device on that channel still need driving?" % (x["plc"], "; ".join(x["device"])))
+
+
+def review_removed_and_safety(rv, res):
+    for s in res.get("safety") or []:
+        if s["change"] in ("added", "removed"):
+            rv.ask("safety", s["name"], "Safety-related item `%s` was %s (%s). Rungstone does not read it. Has the safety "
+                   "team reviewed this change in the vendor tool?" % (s["name"], s["change"], s.get("reason") or ""))
+        elif s["change"].startswith("changed"):
+            rv.ask("safety", s["name"], "Safety-related `%s` changed in this commit (its fingerprint differs; Rungstone does "
+                   "not read its content). Has the safety team reviewed the change in the vendor tool?" % s["name"])
+        elif not s["change"].startswith("unchanged"):
+            rv.ask("safety", s["name"], "`%s` is safety-related and was not compared (%s). Did it change in this commit? "
+                   "If so, the safety team reviews it." % (s["name"], s.get("reason") or ""))
+    for r in res["routines"]["removed"]:
+        rv.ask("removed", r["routine"], "`%s` was removed%s. Does any task, POU, HMI screen or other project still call "
+               "it?" % (r["routine"], " (it wrote %s)" % ", ".join(r["writes"]) if r.get("writes") else ""))
+    for r in res["routines"]["added"]:
+        if r.get("writes"):
+            rv.ask("output", r["routine"], "New `%s` writes %s. Does anything else already write those, and which task "
+                   "calls it?" % (r["routine"], ", ".join("`%s`" % w for w in r["writes"])))
+    for t in res["tags"]["removed"]:
+        rv.ask("removed", "%s %s" % (t.get("scope") or "", t["name"]), "`%s` was removed. Do the HMI, alarms, comms or "
+               "recipes still reference it?" % t["name"])
+    for d in res["data_types"]["removed"]:
+        rv.ask("removed", "type %s" % d, "Type `%s` was removed. Is it still used by a library, a comms buffer or a "
+               "retained variable?" % d)
+    for x in res.get("third_party") or []:
+        rv.ask("library", x["name"], "Library or OEM block `%s` was %s. Does the licence and the vendor's version cover "
+               "this use?" % (x["name"], x["change"]))
+
+
+def review(res):
+    rv = Review()
+    outputs = {o["tag"]: o["kind"] for o in res.get("outputs_written") or []}
+    review_removed_and_safety(rv, res)
+    review_logic(rv, res, outputs)
+    review_declarations(rv, res)
+    review_declared(rv, res)
+    review_tasks(rv, res)
+    review_io(rv, res)
+    order = [c for c, _ in CATEGORIES]
+    items = sorted(rv.items, key=lambda q: order.index(q["category"]))
+    for i, q in enumerate(items, 1):
+        q["id"] = "Q%d" % i
+    counts = dict((c, sum(1 for q in items if q["category"] == c)) for c in order)
+    return {"tool": "rungstone/review", "old": res.get("old"), "new": res.get("new"), "files": res.get("files"),
+            "diff_summary": res.get("summary"), "questions": items,
+            "summary": {"questions": len(items), "by_category": dict((k, v) for k, v in counts.items() if v)},
+            "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
+                    "the engineer who owns the change answers each question and decides.",
+            "not_looked_at": (res.get("not_compared") or []) + [
+                "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
+                "or a test on the machine under the site's procedure."]}
+
+
+def change_lines(res):
+    out = []
+    r = res["routines"]
+    for c in r["changed"]:
+        n = len([h for h in c["hunks"] if h["op"] != "comment"])
+        out.append("- `%s`: %d change(s)%s" % (c["routine"], n, " and its declarations" if c.get("interface") else ""))
+    out += ["- `%s` added" % x["routine"] for x in r["added"]] + ["- `%s` removed" % x["routine"] for x in r["removed"]]
+    s = res.get("summary") or {}
+    extra = [("%d tag(s) changed", s.get("tags_added", 0) + s.get("tags_removed", 0) + s.get("tags_changed", 0)),
+             ("%d data type change(s)", s.get("data_types_changed", 0)),
+             ("%d declaration(s) changed", s.get("declarations_changed", 0)),
+             ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0))]
+    out += ["- " + f % n for f, n in extra if n]
+    return out or ["- no differences in what Rungstone compares"]
+
+
+def to_markdown(rv, res):
+    out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), "",
+           "Rungstone read this change and lists what an engineer would usually ask about it. These are questions, "
+           "not findings: nothing here says the change is right or wrong. The engineer who owns the change answers "
+           "them and decides.", "", "## The change", ""]
+    out += change_lines(res) + [""]
+    if not rv["questions"]:
+        out += ["No questions came up from the rules Rungstone applies. That says nothing about whether the change "
+                "does what it should; read the diff.", ""]
+    for cat, title in CATEGORIES:
+        qs = [q for q in rv["questions"] if q["category"] == cat]
+        if not qs:
+            continue
+        out += ["## %s" % title, ""]
+        for q in qs:
+            out.append("**%s** (%s): %s" % (q["id"], q["where"], q["question"]))
+            if q["evidence"]:
+                out += ["```diff"] + q["evidence"] + ["```"]
+            out.append("")
+    out += ["## Not looked at", ""] + ["- " + x for x in rv["not_looked_at"]]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("old", nargs="?")
+    ap.add_argument("new", nargs="?")
+    ap.add_argument("--diff", help="a diff_exports.py JSON result to review")
+    ap.add_argument("--git", nargs="+", metavar="REV")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--allow-suspected", action="append", default=[])
+    ap.add_argument("--md")
+    ap.add_argument("-o", "--out")
+    a = ap.parse_args(argv)
+    if a.diff and (a.git or a.old or a.new):
+        ap.error("--diff takes no other inputs")
+    if a.diff:
+        with open(a.diff, encoding="utf-8") as f:
+            res = json.load(f)
+    elif a.git:
+        if len(a.git) > 2 or a.old or a.new:
+            ap.error("--git takes one or two revisions and no OLD/NEW files")
+        tmp = tempfile.mkdtemp(prefix="rungstone-review-")
+        try:
+            of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
+            res = de.run(of, nf, a.allow_suspected, 1, cf)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
+    elif a.old and a.new:
+        res = de.run(de.expand([a.old]), de.expand([a.new]), a.allow_suspected, 1)
+        res["old"], res["new"] = a.old, a.new
+    else:
+        ap.error("give --diff FILE, OLD NEW, or --git REV [REV]")
+    rv = review(res)
+    if a.md:
+        os.makedirs(os.path.dirname(os.path.abspath(a.md)), exist_ok=True)
+        with open(a.md, "w", encoding="utf-8") as f:
+            f.write(to_markdown(rv, res))
+    text = json.dumps(rv, indent=1)
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(json.dumps({"written": a.out, "md": a.md, "summary": rv["summary"]}))
+    else:
+        print(text)
+
+
+if __name__ == "__main__":
+    main()

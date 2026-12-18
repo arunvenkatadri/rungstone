@@ -12,14 +12,17 @@ parse_project excluded is never simulated; calling it makes the scenario
 
 Supported ladder (Logix neutral text and SLC ASCII):
   XIC XIO OTE OTL OTU ONS OSR OSF TON TOF RTO RES CTU CTD MOV MOVE CLR ADD SUB
-  MUL DIV MOD NEG ABS CPT EQU NEQ GRT GEQ LES LEQ LIM SCP SCL(SLC) AND OR XOR
-  NOT AFI NOP END TND JSR, series/parallel branches.
+  MUL DIV MOD NEG ABS CPT EQU NEQ GRT GEQ LES LEQ LIM SCL(SLC) AND OR XOR
+  NOT AFI NOP END TND JSR, scale with parameters, series/parallel branches.
 Supported ST/SCL: := assignment, IF/ELSIF/ELSE, CASE (values, lists, ranges),
   FOR, WHILE, REPEAT, RETURN/EXIT, expressions (OR XOR AND & NOT = <> < > <= >=
   + - * / MOD **), TRUE/FALSE, numbers, 16#.., T#.. (ms), #local, "global".m,
   IEC FBs TON TOF TP R_TRIG F_TRIG CTU CTD CTUD (inst(IN:=..) and
-  "DB".TON(..) / #t.TON(..) forms), ABS MIN MAX LIMIT SEL NORM_X SCALE_X SQRT
-  TRUNC ROUND and *_TO_* conversions.
+  "DB".TON(..) / #t.TON(..) forms), instances of user FUNCTION_BLOCKs in the
+  same file (each instance keeps its own variables, nested instances too;
+  VAR_IN_OUT is copied in and back), ABS MIN MAX LIMIT SEL NORM_X SCALE_X SQRT
+  TRUNC ROUND and *_TO_* conversions. User FUNCTIONs and arrays of FB
+  instances are not simulated.
 Anything else on an executed path -> verdict "not run" with the reason.
 
 Integer division (documented vendor behaviour):
@@ -38,6 +41,8 @@ Usage:
 
 import argparse
 import csv
+import datetime as _dt
+import hashlib
 import io
 import json
 import math
@@ -677,11 +682,22 @@ class Program(object):
             self.declare(t.get("name"), t.get("data_type"), t.get("retain"))
             if t.get("usage") == "Input":
                 self.decl_inputs.add(norm(t["name"]))
-        for r in pr.get("routines", []):
+        # user function blocks that are instantiated somewhere: their variables live per instance (inst.member)
+        self.user_fbs = dict((r["name"].lower(), r) for r in pr.get("routines", [])
+                             if (r.get("kind") or "").lower() in ("functionblock", "function_block") and r.get("lines"))
+        used = set((m.get("data_type") or "").strip('"').lower() for r in pr.get("routines", [])
+                   for sec in r.get("interface", []) for m in sec["members"])
+        used.update((t.get("data_type") or "").strip('"').lower() for t in pr.get("tags", []))
+        self.user_fbs = dict((n, r) for n, r in self.user_fbs.items() if n in used)
+        self.fb_init, self.instances = {}, {}
+        # instantiated FBs first, so a POU's own variables win where names repeat
+        for r in sorted(pr.get("routines", []), key=lambda r: r["name"].lower() not in self.user_fbs):
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
                     self.declare(m["name"], m.get("data_type"), m.get("retain") or "RETAIN" in s)
+                    if r["name"].lower() in self.user_fbs:
+                        continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
                         self.decl_inputs.add(norm(m["name"]))
         try:
@@ -691,12 +707,15 @@ class Program(object):
             self.entries, self.startup = [], []
             self.load_error = e
         self.read_initial_values()
+        for k, t in list(self.types.items()):
+            if "." not in k and t.lower() in self.user_fbs:
+                self.add_instance(k, t.lower(), 0)
         if self.platform == "rockwell" and self.load_error is None:
             for rid in list(self.routines):
                 r = self.routines[rid]
                 if r.get("rungs"):
                     try:
-                        self.compile(rid)
+                        self.compile_routine(rid)
                     except NotRun:
                         pass
 
@@ -724,6 +743,27 @@ class Program(object):
             self.types[k] = base
         if retain:
             self.retain.add(k)
+
+    def fb_members(self, fb):
+        """(name, type, section, retain) of an FB's own variables; VAR_EXTERNAL stays global."""
+        return [(norm(m["name"]), m.get("data_type"), sec["section"].upper(), m.get("retain"))
+                for sec in self.user_fbs[fb].get("interface", []) for m in sec["members"]
+                if not sec["section"].upper().startswith("VAR_EXTERNAL")]
+
+    def add_instance(self, k, fb, depth):
+        """Declare the variables of user FB instance k as k.member, with the FB's initial values."""
+        if depth > 16:
+            raise NotRun("user FB instances nested deeper than 16 (recursive FB types?)")
+        self.instances[k] = fb
+        self.types[k] = fb.upper()
+        for name, dtype, sec, retain in self.fb_members(fb):
+            mk = "%s.%s" % (k, name)
+            self.declare(mk, dtype, retain or "RETAIN" in sec)
+            if name in self.fb_init.get(fb, {}):
+                self.init[mk] = coerce(self.fb_init[fb][name], self.types.get(mk))
+            sub = (dtype or "").strip('"').lower()
+            if sub in self.user_fbs:
+                self.add_instance(mk, sub, depth + 1)
 
     # ---- entry selection ----
     def pick_entries(self, entry):
@@ -798,7 +838,19 @@ class Program(object):
                         self.set_init(v.attrib["Name"], v.attrib["InitialValue"])
             elif self.fmt in ("siemens-scl", "iec-st", "beckhoff-twincat"):
                 text = pp.read_text(self.path)
+                spans = [(m.start(), m.end(), m.group(1).lower()) for m in re.finditer(
+                    r"(?ims)^\s*FUNCTION_BLOCK\s+(\w+).*?^\s*END_FUNCTION_BLOCK\b", text)
+                    if m.group(1).lower() in self.user_fbs]
+                entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
                 for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
+                    fb = next((n for a, b, n in spans if a <= m.start() < b), None)
+                    if fb:
+                        try:
+                            self.fb_init.setdefault(fb, {})[norm(m.group(1))] = eval_const(m.group(2).strip())
+                        except NotRun:
+                            pass
+                        if fb not in entry_names:
+                            continue
                     self.set_init(m.group(1), m.group(2).strip())
         except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError):
             pass
@@ -834,7 +886,7 @@ class Program(object):
         self.init[k] = coerce(v, self.types.get(k))
 
     # ---- compilation ----
-    def compile(self, rid):
+    def compile_routine(self, rid):
         if rid in self.compiled:
             c = self.compiled[rid]
             if isinstance(c, NotRun):
@@ -965,6 +1017,7 @@ class Sim(object):
         self.first_scan = True
         self.where = None
         self.call_depth = 0
+        self.scope = None  # (instance key, member names) while a user FB body runs
 
     # ---- store ----
     def get(self, k):
@@ -1005,7 +1058,7 @@ class Sim(object):
     def run_routine(self, rid):
         if rid.split("/")[-1] in self.p.excluded or rid in self.p.excluded:
             raise NotRun("calls %s, which was excluded as safety logic and is never simulated" % rid, self.where)
-        c = self.p.compile(rid)
+        c = self.p.compile_routine(rid)
         self.call_depth += 1
         if self.call_depth > 32:
             raise NotRun("JSR nesting deeper than 32 (recursion?)", self.where)
@@ -1085,7 +1138,7 @@ class Sim(object):
         if re.fullmatch(r"\\?[A-Za-z_][\w:.\[\]/ ,]*", op) or dm.SLC_RE.fullmatch(op.lstrip("#")):
             if not re.search(r"\s(AND|OR|XOR|MOD|NOT)\s", op.upper()) and not re.search(r"[+\-*/()]", op):
                 return self.get(self.key(op.lstrip("#")))
-        return self.eval(parse_expr(op, logix=True))
+        return self.evaluate(parse_expr(op, logix=True))
 
     def num(self, op, what):
         v = self.val(op)
@@ -1337,7 +1390,7 @@ class Sim(object):
         if c:
             dest = o[0]
             expr = ",".join(o[1:])
-            v = self.eval(parse_expr(expr, logix=True))
+            v = self.evaluate(parse_expr(expr, logix=True))
             self._store(dest, v)
         return c
 
@@ -1368,9 +1421,9 @@ class Sim(object):
 
     def i_SCP(self, o, c):
         if c:
-            x, a, b, sa, sb = [self.num(o[i], "SCP operand %d" % i) for i in range(5)]
+            x, a, b, sa, sb = [self.num(o[i], "scale operand %d" % i) for i in range(5)]
             if b == a:
-                raise NotRun("SCP with input min = input max", self.where)
+                raise NotRun("scale with parameters: input min = input max", self.where)
             v = (float(x) - a) * (sb - sa) / float(b - a) + sa
             k = self.key(o[5])
             if (self.p.type_of(k) or "INT") not in REAL_TYPES:
@@ -1446,30 +1499,32 @@ class Sim(object):
             if kind == "n":
                 parts.append("." + norm(v) if parts else norm(v))
             else:
-                parts.append("[" + ",".join(str(int(self.eval(x))) for x in v) + "]")
+                parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
+        if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
+            return self.scope[0] + "." + "".join(parts)
         return "".join(parts)
 
-    def eval(self, e):
+    def evaluate(self, e):
         t = e[0]
         if t == "lit":
             return e[1]
         if t == "var":
             return self.get(self.lv_key(e))
         if t == "not":
-            v = self.eval(e[1])
+            v = self.evaluate(e[1])
             if isinstance(v, bool) or v in (0, 1) and not isinstance(v, float):
                 return not v
             return ~int(v)
         if t == "neg":
-            return -self.eval(e[1])
+            return -self.evaluate(e[1])
         if t == "bin":
             op = e[1]
-            a = self.eval(e[2])
+            a = self.evaluate(e[2])
             if op == "AND" and isinstance(a, bool) and not a:
                 return False
             if op == "OR" and isinstance(a, bool) and a:
                 return True
-            b = self.eval(e[3])
+            b = self.evaluate(e[3])
             if op in ("AND", "OR", "XOR"):
                 if isinstance(a, bool) or isinstance(b, bool):
                     a, b = bool(a), bool(b)
@@ -1506,8 +1561,8 @@ class Sim(object):
         raise NotRun("unsupported expression %r" % (t,), self.where)
 
     def func(self, name, args, line):
-        pos = [self.eval(a[1]) for a in args if a[0] == "pos"]
-        named = dict((a[1], self.eval(a[2])) for a in args if a[0] == "named")
+        pos = [self.evaluate(a[1]) for a in args if a[0] == "pos"]
+        named = dict((a[1], self.evaluate(a[2])) for a in args if a[0] == "named")
 
         def arg(i, *names):
             for n in names:
@@ -1570,21 +1625,21 @@ class Sim(object):
             self.where = self.st_where(s[1])
             k = s[0]
             if k == "assign":
-                self.assign(s[2], self.eval(s[3]))
+                self.assign(s[2], self.evaluate(s[3]))
             elif k == "if":
                 for cond, blk in s[2]:
-                    if self.eval(cond):
+                    if self.evaluate(cond):
                         self.exec_stmts(blk)
                         break
                 else:
                     self.exec_stmts(s[3])
             elif k == "case":
-                v = self.eval(s[2])
+                v = self.evaluate(s[2])
                 for labels, blk in s[3]:
                     hit = False
                     for lo, hi in labels:
-                        a = self.eval(lo)
-                        if (hi is None and v == a) or (hi is not None and a <= v <= self.eval(hi)):
+                        a = self.evaluate(lo)
+                        if (hi is None and v == a) or (hi is not None and a <= v <= self.evaluate(hi)):
                             hit = True
                             break
                     if hit:
@@ -1594,8 +1649,8 @@ class Sim(object):
                     self.exec_stmts(s[4])
             elif k == "for":
                 _, _, var, a, b, step, blk = s
-                i, end = self.eval(a), self.eval(b)
-                st = self.eval(step) if step is not None else 1
+                i, end = self.evaluate(a), self.evaluate(b)
+                st = self.evaluate(step) if step is not None else 1
                 n = 0
                 self.assign(var, i)
                 while (i <= end) if st > 0 else (i >= end):
@@ -1611,13 +1666,13 @@ class Sim(object):
             elif k in ("while", "repeat"):
                 n = 0
                 while True:
-                    if k == "while" and not self.eval(s[2]):
+                    if k == "while" and not self.evaluate(s[2]):
                         break
                     try:
                         self.exec_stmts(s[3] if k == "while" else s[2])
                     except Exit:
                         break
-                    if k == "repeat" and self.eval(s[3]):
+                    if k == "repeat" and self.evaluate(s[3]):
                         break
                     n += 1
                     if n > 100000:
@@ -1631,6 +1686,51 @@ class Sim(object):
             elif k == "continue":
                 raise NotRun("CONTINUE is not simulated", self.where)
 
+    def call_user_fb(self, inst, fb, args):
+        """Run a user FB body on instance inst: inputs copied in, the body run in the instance's scope, outputs out."""
+        members = self.p.fb_members(fb)
+        names = set(n for n, _, _, _ in members)
+        inputs = [n for n, _, sec, _ in members if sec in ("VAR_INPUT", "VAR_IN_OUT")]
+        in_out = dict((n, None) for n, _, sec, _ in members if sec == "VAR_IN_OUT")
+        pi = 0
+        for a in args:
+            if a[0] == "named":
+                if a[1] in ("en", "eno"):
+                    continue
+                if a[1] not in names:
+                    raise NotRun("%s has no input %s" % (fb, a[1]), self.where)
+                self.set(inst + "." + a[1], self.evaluate(a[2]))
+                if a[1] in in_out:
+                    if a[2][0] != "var":
+                        raise NotRun("VAR_IN_OUT %s of %s needs a variable" % (a[1], fb), self.where)
+                    in_out[a[1]] = a[2]
+            elif a[0] == "pos":
+                if pi >= len(inputs):
+                    raise NotRun("too many arguments to %s" % fb, self.where)
+                self.set(inst + "." + inputs[pi], self.evaluate(a[1]))
+                pi += 1
+        c = self.p.compile_routine(self.p.user_fbs[fb]["id"].lower())
+        saved = (self.scope, getattr(self, "st_linenos", None), getattr(self, "st_rid", None), self.where)
+        self.call_depth += 1
+        if self.call_depth > 32:
+            raise NotRun("FB call nesting deeper than 32 (recursion?)", self.where)
+        try:
+            _, body, linenos, rid_disp = c
+            self.scope, self.st_linenos, self.st_rid = (inst, names), linenos, rid_disp
+            try:
+                self.exec_stmts(body)
+            except Return:
+                pass
+        finally:
+            self.call_depth -= 1
+            self.scope, self.st_linenos, self.st_rid, self.where = saved
+        for n, lv in in_out.items():
+            if lv is not None:
+                self.assign(lv, self.get(inst + "." + n))
+        for a in args:
+            if a[0] == "out":
+                self.assign(a[2], self.get(inst + "." + a[1]))
+
     def call_fb(self, lv, args, line):
         parts = lv[1]
         last = parts[-1][1].lstrip("#").upper() if parts[-1][0] == "n" else None
@@ -1643,9 +1743,11 @@ class Sim(object):
             dt = self.p.types.get(inst, "")
             if kind is None and dt.upper() in IEC_FBS:
                 kind = dt.upper()
+        if kind is None and inst in self.p.instances:
+            return self.call_user_fb(inst, self.p.instances[inst], args)
         if kind is None:
-            raise NotRun("call to %s: user function blocks/functions are not simulated (only IEC standard FBs)"
-                         % self.lv_key(lv), self.where)
+            raise NotRun("call to %s: not a declared function block instance (user functions and FB arrays are "
+                         "not simulated)" % self.lv_key(lv), self.where)
         kind = kind.split("_")[0] if kind not in ("R_TRIG", "F_TRIG") else kind
         if kind in ("CTU", "CTD", "CTUD") and (self.p.types.get(inst, "").upper().endswith("DINT")):
             ctype = "DINT"
@@ -1657,11 +1759,11 @@ class Sim(object):
         pi = 0
         for a in args:
             if a[0] == "named":
-                self.set(inst + "." + a[1], self.eval(a[2]))
+                self.set(inst + "." + a[1], self.evaluate(a[2]))
             elif a[0] == "pos":
                 if pi >= len(names):
                     raise NotRun("too many arguments to %s" % kind, self.where)
-                self.set(inst + "." + names[pi], self.eval(a[1]))
+                self.set(inst + "." + names[pi], self.evaluate(a[1]))
                 pi += 1
         g = lambda m: self.get(inst + "." + m)
         st = self.store
@@ -1914,14 +2016,50 @@ def compare_traces(sc, ts, tt, tol):
     return first, diffs
 
 
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+ENGINE = "rungstone-sim"
+# The engine's version is the hash of this file: it names the exact simulator that produced a run set.
+ENGINE_VERSION = "simulate.py sha256 " + file_sha256(os.path.abspath(__file__))[:16]
+
+
+RUN_INPUTS = ("source_sha256", "target_sha256", "scenarios_sha256", "mapping_sha256")
+
+
+def run_set_header(args, root=None):
+    """What a compare run set is bound to: the exact bytes of every input, the engine, and when it ran."""
+    def where(p):
+        return os.path.relpath(os.path.realpath(p), os.path.realpath(root)) if root else os.path.abspath(p)
+    tsha = file_sha256(args.target)
+    return {"source_path": where(args.source), "target_path": where(args.target),
+            "targets": [{"path": where(args.target), "sha256": tsha}],
+            "source_sha256": file_sha256(args.source), "target_sha256": tsha,
+            "scenarios_sha256": file_sha256(args.scenarios), "mapping_sha256": file_sha256(args.mapping),
+            "engine": ENGINE, "engine_version": ENGINE_VERSION,
+            "run_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+
+
 def cmd_compare(args):
+    d = None
+    if args.state_dir:
+        from _shared import state
+        d = state.find_dir(args.state_dir, create=True)
+    root = os.path.dirname(d) if d else None
+    head = run_set_header(args, root)  # hashed from the raw bytes before anything is parsed
     src = Program(args.source, args.source_entry)
     tgt = Program(args.target, args.target_entry)
     mapping = load_mapping(args.mapping)
-    res = {"tool": "rungstone/simulate", "schema": "rungstone/verify_results@1", "label": LABEL,
+    res = {"tool": "rungstone/simulate", "schema": "rungstone/verify_results@2", "label": LABEL,
            "source": os.path.basename(args.source), "target": os.path.basename(args.target),
-           "mapping": os.path.basename(args.mapping), "tolerance": args.tolerance,
-           "approximations": APPROXIMATIONS, "runs": []}
+           "mapping": os.path.basename(args.mapping), "tolerance": args.tolerance}
+    res.update(head)
+    res.update(approximations=APPROXIMATIONS, runs=[])
     for sc in load_scenarios(args.scenarios):
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
         names = set(sc.get("observe", [])).union(sc.get("initial", {})).union(
@@ -1957,13 +2095,17 @@ def cmd_compare(args):
             r["final"] = dict((n, {"source": ts[n][-1], "target": tt[n][-1]}) for n in sc.get("observe", []))
         res["runs"].append(r)
     res["summary"] = dict((v, sum(1 for r in res["runs"] if r["verdict"] == v)) for v in ("match", "differs", "not run"))
-    if args.state_dir:
-        from _shared import state
-        d = state.find_dir(args.state_dir, create=True)
+    after = run_set_header(args, root)
+    changed = [k for k in RUN_INPUTS if after[k] != head[k]]
+    if changed:
+        raise SystemExit("simulate.py: %s changed while the run was in progress; nothing was recorded. Run it again."
+                         % ", ".join(changed))
+    if d:
         if state.load(d, "project.json") is None:
             state.init(d)
-        state.save(d, "verify_results.json", res)
-        state.log(d, "verify", "%s vs %s: %s" % (res["source"], res["target"], json.dumps(res["summary"])))
+        state.record_verify(d, res)
+        state.log(d, "verify", "%s vs %s: %s; source sha256 %s, target sha256 %s" % (
+            res["source"], res["target"], json.dumps(res["summary"]), res["source_sha256"], res["target_sha256"]))
     return res
 
 

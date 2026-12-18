@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_StackLight" Id="{a7c3e5f1-0b2d-4e6f-9a1b-3c5d7e9f0a2b}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_StackLight
+VAR_INPUT
+	bRunning : BOOL;
+	bFault : BOOL;
+END_VAR
+VAR
+	bGreen AT %Q* : BOOL; // Stack light green
+	bRed AT %Q* : BOOL; // Stack light red
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bGreen := bRunning AND NOT bFault;
+bRed := bFault;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

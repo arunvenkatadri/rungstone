@@ -6,8 +6,8 @@ logic. This file says how to recognise it, what to do, and what to tell the user
 ## Why
 
 Safety functions (emergency stop, guard monitoring, light curtains, two-hand control,
-safe torque off, safety relays, burner management, SIS) must be designed, verified and
-validated against IEC 61508/61511/62061 and ISO 13849 with certified tools, signed
+safe torque off, safety relays, burner management, SIS) must be designed and taken through
+verification and validation under IEC 61508/61511/62061 and ISO 13849 with safety-rated tools, signed
 safety programs (GuardLogix safety signature, Siemens F-signature/collective signature,
 TwinSAFE CRC), and documented validation. An AI-generated summary or translation cannot
 carry that evidence, and a plausible-looking wrong one is dangerous. So the only correct
@@ -51,7 +51,7 @@ Release a suspected item only when the engineer states it is not safety-related 
 | Workflow | Action |
 |---|---|
 | Understand | List excluded items in the notice. Describe them only as "safety function, excluded" with name and reason. Standard logic that reads a safety status (e.g. `S_EStop_OK` as a permissive) is described as "permissive from the safety system". |
-| Translate | Do not translate excluded logic or emit any code that writes safety tags/F-data. In the target, safety status signals become inputs **from** the target safety program, declared with a comment `// provided by safety program - not generated`. Add a **high** review item: "safety function X must be re-engineered and validated on the target safety controller by a qualified safety engineer". |
+| Translate | Do not translate excluded logic or emit any code that writes safety tags/F-data. In the target, safety status signals become inputs **from** the target safety program, declared with a comment `// provided by safety program - not generated`. Add a **high** review item: "safety function X must be re-engineered and tested on the target safety controller by a qualified safety engineer". |
 | Verify | No scenarios exercise safety functions. Scenarios may set a safety *status input* (e.g. permissive lost) to check standard-logic response, labelled as such. |
 | Dependency map | Safety tags are listed with "SAFETY - not analysed"; no conflicts are computed for them. |
 | HMI/SCADA | Screens/alarms bound to safety tags are listed and flagged; no rebinding proposals for safety-rated signals beyond "coordinate with safety engineer". |
@@ -72,7 +72,7 @@ The following were not analysed, translated, or tested by Rungstone:
 | SafetyProgram | program | Class="Safety" (GuardLogix safety task) | vendor-flagged |
 | MainProgram/R20_EStop_Chain | routine | name indicates e-stop function | suspected - tell me if this is not safety-related |
 Standard logic that reads safety signals is flagged where it appears (S_EStop_OK in Conveyor rung 0).
-Safety functions must be engineered and validated on the target by a qualified safety engineer.
+Safety functions must be engineered and tested on the target by a qualified safety engineer.
 ```
 
 If nothing was excluded, say "No safety-rated logic detected (detection is heuristic for

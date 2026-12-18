@@ -17,7 +17,7 @@ connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
    GuardLogix safety tasks). When the PLC project contains it, show the notice from the PLC skill's
    `excluded_safety` list. HMI objects bound to safety-flagged tags are listed but never retargeted
    silently; an HMI **write** to a safety tag is always a high conflict.
-3. **Never claim behavior was verified unless a simulation actually ran.** Label every result
+3. **Never call behavior "verified" unless a simulation actually ran.** Label every result
    "simulated, not hardware-tested". If nothing ran, say "scenario plan only - not run".
 4. **Label every meaning** as `confirmed`, `comment` (caption/description/PLC comment), `io_map`, `inferred`
    (say from what) or `unknown`. Never present a guess as fact. Position-based label association is inferred.
@@ -54,7 +54,8 @@ Shared with the other Rungstone skills in `.rungstone/` in the project folder (p
 `tagmap.json` holds signal meanings with their basis; `review_queue.json` gets every rebind that needs
 judgement; `verify_results.json` gets simulation runs; `decisions.log` is the audit trail.
 `${CLAUDE_SKILL_DIR}/scripts/_shared/state.py` manages it (`state.py status`, `state.py queue list --open`,
-`state.py queue approve R3`). If `.rungstone/` does not exist and the work produces review items, run
+`state.py queue approve R3 --instruction "<the engineer's chat message, verbatim>"`; never apply a decision
+the engineer did not make). If `.rungstone/` does not exist and the work produces review items, run
 `state.py init` first, then `state.py source FILE ...` for each HMI/SCADA export you read.
 
 If `.rungstone/` exists, save the full answer you showed as `.rungstone/reports/hmi-<subject>.md`

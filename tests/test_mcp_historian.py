@@ -128,6 +128,33 @@ class HistorianTest(unittest.TestCase):
         self.assertIn(95.0, [p[1] for p in amps["points"]], "min/max decimation must keep the current spike")
         self.assertTrue(res[13]["read_only"])
 
+    def test_limit_has_a_lower_bound(self):
+        """limit=-1 would reach SQLite as LIMIT -1, which means no limit."""
+        out = self.session([("list_tags", {"limit": -1}), ("search_tags", {"pattern": "Pump", "limit": 0})])
+        res = dict((m["id"], json.loads(m["result"]["content"][0]["text"])) for m in out if m["id"] >= 10)
+        self.assertEqual(len(res[10]["tags"]), 1)
+        self.assertEqual(len(res[11]["tags"]), 1)
+
+    def test_close_ends_the_backend_session(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("historian_server", SERVER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        closed = []
+
+        class FakeClient(object):
+            def disconnect(self):
+                closed.append(True)
+
+        backend = mod.OpcUaBackend.__new__(mod.OpcUaBackend)
+        backend.client = FakeClient()
+        srv = mod.Server({"backend": "opcua"})
+        srv._backend = backend
+        srv.close()
+        self.assertEqual(closed, [True])
+        self.assertEqual(mod.bounded("-5", 1, 500), 1)
+        self.assertEqual(mod.bounded(10 ** 6, 1, 500), 500)
+
     def test_bad_inputs_are_tool_errors(self):
         out = self.session([("query_range", {"tags": ["x"], "start": "nonsense", "end": "2026-10-19T09:00:00"}),
                             ("drop_table", {"name": "history"}),

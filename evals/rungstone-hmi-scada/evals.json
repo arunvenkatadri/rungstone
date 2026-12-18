@@ -15,7 +15,7 @@
         "Reports Tank_Ful in the tag CSV as a broken link (typo of Tank_Full)",
         "States that Fill_Timer.ACC read by the HMI has no direct equivalent in an IEC/S7 timer (ET is TIME) and proposes rebinding the HMI to a new DINT tag",
         "Marks the position-based association of the 'Good batches completed' text with the numeric display as inferred",
-        "Does not claim anything was tested or verified on hardware; says the analysis is read-only on exported files"
+        "Does not claim anything was tested or proven on hardware; says the analysis is read-only on exported files"
       ]
     },
     {
@@ -59,7 +59,7 @@
         "Reports every binding as resolved, broken or member_invalid",
         "Reports the pbBypass/Level_Bypass scenario as not run with the reason (broken binding)",
         "Labels the scenario results 'simulated, not hardware-tested'",
-        "Does not say any button was verified on hardware or that the behaviour is proven"
+        "Does not say any button was tested on hardware or that the behaviour is proven"
       ]
     },
     {

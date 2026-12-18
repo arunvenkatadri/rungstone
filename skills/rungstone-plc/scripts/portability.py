@@ -580,7 +580,7 @@ def analyse(projects, targets=None):
     ]
     if excluded:
         limits.append("Safety logic was excluded and not assessed: the safety team re-implements it on a "
-                      "certified safety platform for the target.")
+                      "safety-rated platform for the target.")
     return {
         "tool": "rungstone/portability",
         "supported": True,
