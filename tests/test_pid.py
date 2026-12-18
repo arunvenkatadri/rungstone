@@ -758,7 +758,33 @@ class ReviewRegressionTests(unittest.TestCase):
             rows.append((t, 60.0, y, u, "MAN"))
         write_rows(path, rows)
         rep, _ = run_csv(path)
-        self.assertTrue(any("inverse response" in n for m in rep["models"] for n in m["notes"]))
+        self.assertTrue(rep["models"])
+        for m in rep["models"]:  # an inverse response is not first order: never a "good" FOPDT fit
+            if m["window"][0].endswith("09:00:00"):
+                self.assertTrue(any("inverse response" in n for n in m["problems"]), m["problems"])
+                self.assertEqual(m["quality"], "poor")
+
+    def test_n3_unknown_mode_values_are_not_manual(self):
+        rows = [(t, sp, pv, op, "0") for t, sp, pv, op, _ in bump_rows(2.0, 80.0, 15.0)]
+        path = os.path.join(self.d, "n3.csv")
+        write_rows(path, rows)
+        rep, text = run_csv(path)
+        self.assertEqual(rep["models"], [])
+        self.assertEqual(rep["behaviour"]["unknown_mode_values"], ["0"])
+        self.assertEqual(rep["behaviour"]["time_in_manual_s"], 0)
+        self.assertIn("counted as neither automatic nor manual", text)
+        rep, _ = run_csv(path, "--manual-values", "0")
+        self.assertTrue(rep["models"])
+
+    def test_n3_set_point_moving_under_a_manual_mode_tag_is_refused(self):
+        # closed-loop data with the mode tag wrongly reading MAN throughout
+        rows = [(t, sp, pv, op, "MAN") for t, sp, pv, op, _ in self.closed_loop_rows()]
+        path = os.path.join(self.d, "n3b.csv")
+        write_rows(path, rows)
+        rep, _ = run_csv(path)
+        for m in rep["models"]:
+            self.assertEqual(m["quality"], "poor")
+            self.assertTrue(any("set point changed" in x for x in m["problems"]), m["problems"])
 
     def test_m_long_records_are_capped(self):
         raw = {"pv": [(float(k), 1.0 * (k % 7)) for k in range(5000)], "op": [(float(k), 1.0) for k in range(5000)],

@@ -43,6 +43,8 @@ import pid_forms as pf  # noqa: E402
 import pid_metrics as pm  # noqa: E402
 import pid_model as md  # noqa: E402
 
+MAX_FILE_BYTES = 512 * 1048576  # per input file
+
 RESPONSIBILITY = [
     "These are findings and starting ranges to test, from exported data. They are not settings to use.",
     "The engineer decides whether to change anything, tests any change under the site's procedures (change "
@@ -277,6 +279,10 @@ def build(a):
                                 "(online edits, faceplates, autotune results)")
         report["block"] = block
     # data
+    for f in a.files:
+        if os.path.getsize(f) > MAX_FILE_BYTES:
+            raise SystemExit("%s is %.0f MiB, above the %d MiB this script reads; export a shorter time range or only "
+                             "this loop's tags" % (f, os.path.getsize(f) / 1048576.0, MAX_FILE_BYTES // 1048576))
     tp = oc.TimeParser()
     start, end = oc.parse_time_arg(a.start, tp), oc.parse_time_arg(a.end, tp)
     raw, counts, tp, files = pm.load(a.files, roles, start, end)
@@ -293,7 +299,8 @@ def build(a):
         elif r != "mode":  # SP and OP hold still by design (constant set point, manual output): timing only
             quality[r]["compression_signs"] = pm.compression_signs({"irregular_fraction": quality[r].get("irregular_fraction", 0)})
     time_problems, ambiguous = pm.time_order_problems(counts)
-    loop = pm.Loop(raw, quality, tuple(x.strip().lower() for x in a.auto_values.split(",")), ambiguous=ambiguous)
+    loop = pm.Loop(raw, quality, tuple(x.strip().lower() for x in a.auto_values.split(",")), ambiguous=ambiguous,
+                   manual_values=tuple(x.strip().lower() for x in a.manual_values.split(",")))
     # spans and limits. The stated ranges (--pv-range, --op-range) are the only scaling a starting range uses;
     # the block's own scaling and the data's range only describe the loop and set thresholds.
     pv_stated = parse_pair(a.pv_range, "--pv-range")
@@ -411,7 +418,8 @@ def build(a):
             for k in ("methods", "current"):
                 ranges.pop(k, None)
     # assemble
-    behaviour = {k: res.get(k) for k in ("time_in_manual_s", "time_total_s", "fraction_manual", "mode_values", "iae",
+    behaviour = {k: res.get(k) for k in ("time_in_manual_s", "time_total_s", "fraction_manual", "mode_values",
+                                          "unknown_mode_values", "time_mode_unknown_s", "iae",
                                           "iae_per_hour", "mean_abs_error_pct_of_scale", "noise", "sp_steps",
                                           "disturbances", "oscillation", "manual_oscillation", "shape", "saturation",
                                           "related", "idle_index", "scale", "scale_source")}
@@ -530,6 +538,9 @@ def md_report(r, chart_name):
     if be.get("fraction_manual") is not None:
         L.append("- Time in manual: %.0f s of %.0f s (%.1f%%); mode values seen: %s" % (
             be["time_in_manual_s"], be["time_total_s"], 100 * be["fraction_manual"], ", ".join(be["mode_values"])))
+    if be.get("unknown_mode_values"):
+        L.append("- Mode values counted as neither automatic nor manual (unknown): %s, %.0f s. Name them with "
+                 "--auto-values or --manual-values." % (", ".join(be["unknown_mode_values"]), be["time_mode_unknown_s"]))
     if be.get("iae") is not None:
         L.append("- IAE in automatic: %s (PV units x s), %s per hour; mean |SP - PV| = %.2f%% of %s" % (
             fmt(be["iae"]), fmt(be["iae_per_hour"]), be["mean_abs_error_pct_of_scale"], be["scale_source"]))
@@ -703,7 +714,10 @@ def main(argv=None):
     ap.add_argument("--op", required=True, help="controller output (CV/OP) tag")
     ap.add_argument("--mode", help="auto/manual mode tag")
     ap.add_argument("--auto-values", default=",".join(pm.AUTO_WORDS),
-                    help="mode values that mean automatic (comma separated); anything else is manual")
+                    help="mode values that mean automatic (comma separated)")
+    ap.add_argument("--manual-values", default=",".join(pm.MANUAL_WORDS),
+                    help="mode values that mean manual (comma separated); a value on neither list is unknown and "
+                         "counts as neither")
     ap.add_argument("--loop", help="loop name for the report (default: from the PV tag)")
     ap.add_argument("--block", help="PLC export or JSON block description holding the PID block")
     ap.add_argument("--block-name", help="which PID block in the export")

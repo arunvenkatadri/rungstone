@@ -26,7 +26,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ops_csv as oc  # noqa: E402
 
-AUTO_WORDS = ("auto", "automatic", "aut", "cas", "casc", "cascade", "remote", "1", "1.0", "true", "on")
+# Mode values understood without being told. Numbers and booleans are not on either list: what 0, 1 or 3 mean
+# differs per system, so the user names them (--auto-values, --manual-values). Any other value is unknown and
+# counts as neither automatic nor manual.
+AUTO_WORDS = ("auto", "automatic", "aut", "cas", "casc", "cascade", "remote")
+MANUAL_WORDS = ("man", "manual", "hand")
 
 
 # ---------------------------------------------------------------- small statistics
@@ -162,9 +166,18 @@ def time_order_problems(counts):
     return texts, merged
 
 
-def mode_is_auto(v, auto_values=AUTO_WORDS):
-    s = ("%g" % v) if isinstance(v, float) else str(v)
-    return s.strip().lower() in auto_values
+def mode_text(v):
+    return (("%g" % v) if isinstance(v, float) else str(v)).strip().lower()
+
+
+def mode_is_auto(v, auto_values=AUTO_WORDS, manual_values=MANUAL_WORDS):
+    """True (automatic), False (manual) or None (a value on neither list: unknown)."""
+    s = mode_text(v)
+    if s in auto_values:
+        return True
+    if s in manual_values:
+        return False
+    return None
 
 
 # ---------------------------------------------------------------- data quality per tag
@@ -259,7 +272,7 @@ def _interp(series, grid):
 class Loop(object):
     """SP, PV, OP (and mode) on one uniform time grid."""
 
-    def __init__(self, raw, quality, auto_values=AUTO_WORDS, max_points=200000, ambiguous=()):
+    def __init__(self, raw, quality, auto_values=AUTO_WORDS, max_points=200000, ambiguous=(), manual_values=MANUAL_WORDS):
         pv = raw["pv"]
         q = quality["pv"]
         self.compressed = bool(compression_signs(q))
@@ -292,11 +305,15 @@ class Loop(object):
         self.has_mode = bool(raw.get("mode"))
         if self.has_mode:
             m = _hold(raw["mode"], grid)
-            self.auto = [None if v is None else mode_is_auto(v, auto_values) for v in m]
-            self.mode_values = sorted(set(str(v) for _, v in raw["mode"]))[:10]
+            self.auto = [None if v is None else mode_is_auto(v, auto_values, manual_values) for v in m]
+            show = lambda v: ("%g" % v) if isinstance(v, float) else str(v)
+            self.mode_values = sorted(set(show(v) for _, v in raw["mode"]))[:10]
+            self.unknown_modes = sorted(set(show(v) for _, v in raw["mode"]
+                                            if mode_is_auto(v, auto_values, manual_values) is None))[:10]
         else:
             self.auto = [True] * len(grid)
             self.mode_values = []
+            self.unknown_modes = []
         # invalid where a value is missing or a gap in PV or OP covers the sample
         self.valid = [all(x is not None for x in (a, b, c)) for a, b, c in zip(self.sp, self.pv, self.op)]
         # On the regular grid (the PV's own timestamps) a gap leaves no grid points inside it, so the first sample
@@ -658,7 +675,14 @@ def analyse(loop, quality, pv_span=None, op_limits=None, sign=1, op_span=None):
         res["time_in_manual_s"], res["time_total_s"] = man, total
         res["fraction_manual"] = man / total if total else None
         res["mode_values"] = loop.mode_values
-        ok("time in manual")
+        res["unknown_mode_values"] = loop.unknown_modes
+        if loop.unknown_modes:
+            unk = sum(1 for v, a in zip(loop.valid, loop.auto) if v and a is None) * h
+            res["time_mode_unknown_s"] = unk
+            ok("time in manual", "mode values %s are neither automatic nor manual words and count as neither (%.0f s); "
+               "name them with --auto-values or --manual-values" % (", ".join(loop.unknown_modes), unk))
+        else:
+            ok("time in manual")
     else:
         support["time in manual"] = {"status": "not assessed", "reason": "no mode tag given"}
     # IAE and mean error in auto

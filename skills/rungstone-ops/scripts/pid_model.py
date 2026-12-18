@@ -238,9 +238,9 @@ def model_from_bump(loop, i0, i1, steps, sigma):
         problems.append("the response (%.3g) is small compared with the noise (sd %.3g)" % (resp, sigma))
     if h > best["tau"] / 4.0:
         problems.append("sample interval %.3g s is long compared with the time constant %.3g s" % (h, best["tau"]))
-    if not loop.has_mode and sp_moved(loop, i0, i1):
-        problems.append("the set point changed during the test window: with no mode tag the loop may have been in "
-                        "automatic, so this is not an open-loop response")
+    if sp_moved(loop, i0, i1):
+        problems.append("the set point changed during the test window, so the loop may not have been open (whatever "
+                        "the mode tag says): this is not an open-loop response")
     notes = []
     # dead time: identifiable only when it is at least two sample intervals and the parameter band holds it
     # within a factor of about 1.5 either way; otherwise it is only bounded
@@ -258,9 +258,9 @@ def model_from_bump(loop, i0, i1, steps, sigma):
     if look and final:
         wrong = max((-(v - base) * (1 if final > 0 else -1) for v in look), default=0.0)
         if wrong > max(3.0 * (sigma or 0.0), 0.05 * abs(final)):
-            notes.append("PV first moved the wrong way (by %.3g) after the output step: an inverse response. The "
-                         "FOPDT fit takes it into the dead time, as Skogestad's half rule does; the process is not "
-                         "first order and ranges built on this model are less certain" % wrong)
+            problems.append("PV first moved the wrong way (by %.3g) after the output step: an inverse response. "
+                            "The process is not first order; the FOPDT fit takes the wrong-way move into the dead "
+                            "time (as Skogestad's half rule does), so its values only describe this test" % wrong)
     ratio = best["theta"] / best["tau"] if best["tau"] > 0 else float("inf")
     return {"window": [oc.fmt_time(t[0]), oc.fmt_time(t[-1])], "start_index": i0, "end_index": i1,
             "steps": [{"t": oc.fmt_time(loop.t[k]), "from": loop.op[k - 1], "to": loop.op[k]} for k in steps],
