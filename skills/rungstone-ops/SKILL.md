@@ -1,9 +1,9 @@
 ---
 name: rungstone-ops
-description: Offline operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults. Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; offline only, no live monitoring.
+description: Operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults. Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; exported data only, no live monitoring.
 ---
 
-# Rungstone - Operations (offline troubleshooting)
+# Rungstone - Operations (troubleshooting from exported data)
 
 Find out why equipment stopped, what the data shows around it, and which PLC logic
 turned that condition into a stop - from **exported files only**.
@@ -16,7 +16,7 @@ charts, workbench) that are not part of this skill. When a dataset is too large 
 
 ## Non-negotiable rules
 
-1. **Read-only and offline.** Never connect to, query, or write to a controller, HMI, SCADA
+1. **Read-only, exported data only.** Never connect to, query, or write to a controller, HMI, SCADA
    server or historian. Work only on files the user provides. This includes writing scripts or commands for the user to run against live equipment: decline, and point to the vendor IDE and the site's change procedure. **Live monitoring is not part of
    these skills.** The only live-ish path is the optional historian reader among Rungstone's scripts, which is off by default, read-only, and must be switched on by the user with plant IT/OT approval - never suggest switching it on as a shortcut.
 2. **Safety logic is excluded.** If a stop traces to an e-stop, safety relay, light curtain,
@@ -125,4 +125,4 @@ suction pressure when it tripped?", "is the tank level dropping faster than last
 - [ ] Safety stops reported as "a safety function tripped", not analysed
 - [ ] Numbers come from rows that were read, with the rows or counts shown
 - [ ] "Not checked" list present
-- [ ] "Offline analysis of exported data; live monitoring is not part of these skills" stated once
+- [ ] "Analysis of exported data only; live monitoring is not part of these skills" stated once

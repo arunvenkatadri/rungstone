@@ -1,4 +1,4 @@
-# Troubleshooting method (offline, from exported data)
+# Troubleshooting method (from exported data)
 
 Read this before answering "why did it stop?". The goal is a short, honest answer:
 the most likely triggering condition, the evidence for it, the logic that turns
