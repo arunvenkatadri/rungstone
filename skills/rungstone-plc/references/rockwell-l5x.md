@@ -93,10 +93,12 @@ operand 0 is the backing tag; the rest are the **required** parameters in defini
   comments, timers are called as `TONR(Timer_FBD)` (FBD_TIMER structures, not TIMER), and
   ladder-style instructions can be called as functions (e.g. `MOV(a,b);` is not valid; but `JSR` is).
 - **FBD:** `<FBDContent><Sheet>` with `IRef`/`ORef` (tag in/out), `ICon`/`OCon` (sheet
-  connectors), `Block Type="TONR" Operand="Tmr1"` and `Wire` elements. The parser lists sheet
-  contents and in/out references; wiring order is approximate — say so when it matters.
+  connectors), `Block Type="TONR" Operand="Tmr1"` and `Wire` elements. The parser reads each
+  sheet as an exact graph (elements, pins, wires, positions); the export holds no execution
+  order. See `graphical-logic.md`.
 - **SFC:** `<SFCContent>` with `Step`, `Transition` (condition is embedded ST), `Action`
-  (ST bodies, qualifiers N/S/R/P/L/D), `Branch`, `DirectedLink`. Summarize as a step table.
+  (ST bodies, qualifiers N/S/R/P/L/D), `Branch`, `DirectedLink`. Read as a graph of steps,
+  transitions and branches; present it as a step table.
 
 ## 5. AOIs and UDTs
 
