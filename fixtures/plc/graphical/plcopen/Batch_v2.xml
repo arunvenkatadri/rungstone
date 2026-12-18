@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="" productName="CODESYS" productVersion="CODESYS V3.5 SP19 Patch 2" creationDateTime="2026-12-01T08:00:00" />
+  <contentHeader name="Batch_Cell.project" modificationDateTime="2026-12-08T08:00:00">
+    <coordinateInfo><fbd><scaling x="1" y="1" /></fbd><ld><scaling x="1" y="1" /></ld><sfc><scaling x="1" y="1" /></sfc></coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="LD_Motor" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="Start"><type><BOOL /></type></variable>
+            <variable name="Stop"><type><BOOL /></type></variable>
+            <variable name="Motor"><type><BOOL /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <LD>
+            <leftPowerRail localId="1" height="80" width="10"><position x="10" y="20" /><connectionPointOut formalParameter="none" /></leftPowerRail>
+            <contact localId="2" height="20" width="30"><position x="60" y="20" /><connectionPointIn><connection refLocalId="1" formalParameter="none" /></connectionPointIn><connectionPointOut /><variable>Start</variable></contact>
+            <contact localId="3" height="20" width="30"><position x="60" y="70" /><connectionPointIn><connection refLocalId="1" formalParameter="none" /></connectionPointIn><connectionPointOut /><variable>Motor</variable></contact>
+            <coil localId="5" height="20" width="30"><position x="260" y="20" /><connectionPointIn><connection refLocalId="2" /><connection refLocalId="3" /></connectionPointIn><connectionPointOut /><variable>Motor</variable></coil>
+            <rightPowerRail localId="6" height="80" width="10"><position x="340" y="20" /><connectionPointIn><connection refLocalId="5" /></connectionPointIn></rightPowerRail>
+          </LD>
+        </body>
+      </pou>
+      <pou name="FBD_Heater" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="Temp"><type><REAL /></type></variable>
+            <variable name="SetPoint"><type><REAL /></type></variable>
+            <variable name="Fault"><type><BOOL /></type></variable>
+            <variable name="Heater"><type><BOOL /></type></variable>
+            <variable name="Lamp"><type><BOOL /></type></variable>
+            <variable name="tDelay"><type><derived name="TON" /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <FBD>
+            <inVariable localId="10" height="20" width="80"><position x="20" y="20" /><connectionPointOut /><expression>Temp</expression></inVariable>
+            <inVariable localId="11" height="20" width="80"><position x="20" y="60" /><connectionPointOut /><expression>SetPoint</expression></inVariable>
+            <block localId="12" typeName="LT" executionOrderId="0" height="60" width="60"><position x="150" y="30" />
+              <inputVariables>
+                <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="10" /></connectionPointIn></variable>
+                <variable formalParameter="IN2"><connectionPointIn><connection refLocalId="11" /></connectionPointIn></variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables><variable formalParameter="OUT"><connectionPointOut /></variable></outputVariables>
+            </block>
+            <inVariable localId="13" height="20" width="80"><position x="140" y="120" /><connectionPointOut /><expression>Fault</expression></inVariable>
+            <block localId="14" typeName="AND" executionOrderId="1" height="60" width="60"><position x="260" y="20" />
+              <inputVariables>
+                <variable formalParameter="IN1"><connectionPointIn><connection refLocalId="12" formalParameter="OUT" /></connectionPointIn></variable>
+                <variable formalParameter="IN2" negated="true"><connectionPointIn><connection refLocalId="13" /></connectionPointIn></variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables><variable formalParameter="OUT"><connectionPointOut /></variable></outputVariables>
+            </block>
+            <inVariable localId="16" height="20" width="60"><position x="260" y="120" /><connectionPointOut /><expression>T#3S</expression></inVariable>
+            <block localId="15" typeName="TON" instanceName="tDelay" executionOrderId="2" height="80" width="70"><position x="380" y="20" />
+              <inputVariables>
+                <variable formalParameter="IN"><connectionPointIn><connection refLocalId="14" formalParameter="OUT" /></connectionPointIn></variable>
+                <variable formalParameter="PT"><connectionPointIn><connection refLocalId="16" /></connectionPointIn></variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables>
+                <variable formalParameter="Q"><connectionPointOut /></variable>
+                <variable formalParameter="ET"><connectionPointOut /></variable>
+              </outputVariables>
+            </block>
+            <outVariable localId="17" executionOrderId="3" height="20" width="80"><position x="520" y="20" /><connectionPointIn><connection refLocalId="15" formalParameter="Q" /></connectionPointIn><expression>Heater</expression></outVariable>
+            <outVariable localId="22" executionOrderId="5" height="20" width="90"><position x="520" y="140" /><connectionPointIn><connection refLocalId="15" formalParameter="ET" /></connectionPointIn><expression>HeatTime</expression></outVariable>
+            <connector localId="18" name="HeatOn" height="20" width="70"><position x="520" y="80" /><connectionPointIn><connection refLocalId="15" formalParameter="Q" /></connectionPointIn></connector>
+            <continuation localId="19" name="HeatOn" height="20" width="70"><position x="20" y="200" /><connectionPointOut /></continuation>
+            <outVariable localId="20" executionOrderId="4" height="20" width="80"><position x="140" y="200" /><connectionPointIn><connection refLocalId="19" /></connectionPointIn><expression>Lamp</expression></outVariable>
+            <comment localId="21" height="30" width="200"><position x="20" y="260" /><content><xhtml xmlns="http://www.w3.org/1999/xhtml">Heat while below set point and no fault</xhtml></content></comment>
+          </FBD>
+        </body>
+      </pou>
+      <pou name="SFC_Fill" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="StartCmd"><type><BOOL /></type></variable>
+            <variable name="Abort"><type><BOOL /></type></variable>
+            <variable name="Level"><type><REAL /></type></variable>
+            <variable name="FillCount"><type><INT /></type></variable>
+            <variable name="Valve"><type><BOOL /></type></variable>
+          </localVars>
+        </interface>
+        <actions>
+          <action name="OpenValve"><body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Valve := TRUE;</xhtml></ST></body></action>
+        </actions>
+        <transitions>
+          <transition name="MixDone"><body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Mix.T &gt; T#20S AND Heat.T &gt; T#20S</xhtml></ST></body></transition>
+        </transitions>
+        <body>
+          <SFC>
+            <step localId="30" name="Idle" initialStep="true" height="30" width="80"><position x="100" y="20" /><connectionPointIn /><connectionPointOut /></step>
+            <transition localId="31" height="10" width="20"><position x="130" y="80" /><connectionPointIn><connection refLocalId="30" /></connectionPointIn><connectionPointOut /><condition><inline name="T_Start"><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">StartCmd</xhtml></ST></inline></condition></transition>
+            <step localId="33" name="Fill" height="30" width="80"><position x="100" y="120" /><connectionPointIn><connection refLocalId="31" /></connectionPointIn><connectionPointOut /><connectionPointOutAction /></step>
+            <actionBlock localId="44" height="40" width="200"><position x="220" y="120" /><connectionPointIn><connection refLocalId="33" /></connectionPointIn>
+              <action localId="45" qualifier="N"><reference name="OpenValve" /></action>
+              <action localId="46" qualifier="P"><inline><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">FillCount := FillCount + 1;</xhtml></ST></inline></action>
+            </actionBlock>
+            <selectionDivergence localId="34" height="2" width="200"><position x="60" y="180" /><connectionPointIn><connection refLocalId="33" /></connectionPointIn><connectionPointOut formalParameter="leg1" /><connectionPointOut formalParameter="leg2" /></selectionDivergence>
+            <transition localId="35" height="10" width="20"><position x="70" y="200" /><connectionPointIn><connection refLocalId="34" formalParameter="leg1" /></connectionPointIn><connectionPointOut /><condition><inline name="T_Full"><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Level &gt;= 85.0</xhtml></ST></inline></condition></transition>
+            <transition localId="42" height="10" width="20"><position x="230" y="200" /><connectionPointIn><connection refLocalId="34" formalParameter="leg2" /></connectionPointIn><connectionPointOut /><condition><inline name="T_Abort"><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Abort</xhtml></ST></inline></condition></transition>
+            <step localId="47" name="Drain" height="30" width="80"><position x="200" y="230" /><connectionPointIn><connection refLocalId="42" /></connectionPointIn><connectionPointOut /></step>
+            <transition localId="48" height="10" width="20"><position x="230" y="280" /><connectionPointIn><connection refLocalId="47" /></connectionPointIn><connectionPointOut /><condition><inline name="T_Drained"><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Level &lt;= 1.0</xhtml></ST></inline></condition></transition>
+            <jumpStep localId="43" targetName="Idle" height="20" width="20"><position x="230" y="310" /><connectionPointIn><connection refLocalId="48" /></connectionPointIn></jumpStep>
+            <simultaneousDivergence localId="36" height="2" width="200"><position x="20" y="230" /><connectionPointIn><connection refLocalId="35" /></connectionPointIn><connectionPointOut formalParameter="leg1" /><connectionPointOut formalParameter="leg2" /></simultaneousDivergence>
+            <step localId="37" name="Mix" height="30" width="80"><position x="20" y="260" /><connectionPointIn><connection refLocalId="36" formalParameter="leg1" /></connectionPointIn><connectionPointOut /></step>
+            <step localId="38" name="Heat" height="30" width="80"><position x="140" y="260" /><connectionPointIn><connection refLocalId="36" formalParameter="leg2" /></connectionPointIn><connectionPointOut /></step>
+            <simultaneousConvergence localId="39" height="2" width="200"><position x="20" y="320" /><connectionPointIn><connection refLocalId="37" /></connectionPointIn><connectionPointIn><connection refLocalId="38" /></connectionPointIn><connectionPointOut /></simultaneousConvergence>
+            <transition localId="40" height="10" width="20"><position x="70" y="340" /><connectionPointIn><connection refLocalId="39" /></connectionPointIn><connectionPointOut /><condition><reference name="MixDone" /></condition></transition>
+            <jumpStep localId="41" targetName="Idle" height="20" width="20"><position x="70" y="370" /><connectionPointIn><connection refLocalId="40" /></connectionPointIn></jumpStep>
+          </SFC>
+        </body>
+      </pou>
+      <pou name="CFC_Mix" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="StartPB"><type><BOOL /></type></variable>
+            <variable name="StopPB"><type><BOOL /></type></variable>
+            <variable name="Mixing"><type><BOOL /></type></variable>
+            <variable name="MixDone"><type><BOOL /></type></variable>
+            <variable name="rtStart"><type><derived name="R_TRIG" /></type></variable>
+            <variable name="srRun"><type><derived name="SR" /></type></variable>
+            <variable name="tMix"><type><derived name="TON" /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <addData>
+            <data name="http://www.3s-software.com/plcopenxml/cfc" handleUnknown="implementation">
+              <CFC>
+                <inVariable localId="52"><position x="2" y="2" /><connectionPointOut /><expression>StartPB</expression></inVariable>
+                <block localId="51" typeName="R_TRIG" instanceName="rtStart" executionOrderId="0"><position x="8" y="2" />
+                  <inputVariables><variable formalParameter="CLK"><connectionPointIn><connection refLocalId="52" /></connectionPointIn></variable></inputVariables>
+                  <outputVariables><variable formalParameter="Q"><connectionPointOut /></variable></outputVariables>
+                </block>
+                <inVariable localId="54"><position x="8" y="6" /><connectionPointOut /><expression>StopPB</expression></inVariable>
+                <block localId="53" typeName="SR" instanceName="srRun" executionOrderId="1"><position x="14" y="2" />
+                  <inputVariables>
+                    <variable formalParameter="SET1"><connectionPointIn><connection refLocalId="51" formalParameter="Q" /></connectionPointIn></variable>
+                    <variable formalParameter="RESET"><connectionPointIn><connection refLocalId="54" /></connectionPointIn></variable>
+                  </inputVariables>
+                  <outputVariables><variable formalParameter="Q1"><connectionPointOut /></variable></outputVariables>
+                </block>
+                <inVariable localId="57"><position x="8" y="12" /><connectionPointOut /><expression>Mixing</expression></inVariable>
+                <inVariable localId="58"><position x="8" y="15" /><connectionPointOut /><expression>T#30S</expression></inVariable>
+                <block localId="56" typeName="TON" instanceName="tMix" executionOrderId="3"><position x="14" y="12" />
+                  <inputVariables>
+                    <variable formalParameter="IN"><connectionPointIn><connection refLocalId="57" /></connectionPointIn></variable>
+                    <variable formalParameter="PT"><connectionPointIn><connection refLocalId="58" /></connectionPointIn></variable>
+                  </inputVariables>
+                  <outputVariables><variable formalParameter="Q"><connectionPointOut /></variable><variable formalParameter="ET"><connectionPointOut /></variable></outputVariables>
+                </block>
+                <outVariable localId="55" executionOrderId="2"><position x="20" y="2" /><connectionPointIn><connection refLocalId="53" formalParameter="Q1" /></connectionPointIn><expression>Mixing</expression></outVariable>
+                <outVariable localId="59" executionOrderId="4"><position x="20" y="12" /><connectionPointIn><connection refLocalId="56" formalParameter="Q" /></connectionPointIn><expression>MixDone</expression></outVariable>
+              </CFC>
+            </data>
+          </addData>
+        </body>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations>
+      <configuration name="Device">
+        <resource name="Application">
+          <task name="MainTask" interval="PT0.01S" priority="1"><pouInstance name="LD_Motor" typeName="LD_Motor" /><pouInstance name="FBD_Heater" typeName="FBD_Heater" /><pouInstance name="SFC_Fill" typeName="SFC_Fill" /><pouInstance name="CFC_Mix" typeName="CFC_Mix" /></task>
+        </resource>
+      </configuration>
+    </configurations>
+  </instances>
+</project>

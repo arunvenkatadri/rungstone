@@ -913,7 +913,7 @@ class Program(object):
                     rungs.append((where, tree))
                     self.note_instructions(tree)
                 c = ("ladder", rungs)
-            elif r.get("lines") or (r.get("networks") and all(n.get("text") is not None and not n.get("summarized") for n in r["networks"])):
+            elif r.get("lines") or (r.get("networks") and all(n.get("text") is not None and not n.get("summarized") and not n.get("graph") for n in r["networks"])):
                 if r.get("lines"):
                     lines = r["lines"]
                 else:
@@ -929,7 +929,7 @@ class Program(object):
                     raise NotRun("%s (%s line %s)" % (e.reason, r["id"], ln), "%s line %s" % (r["id"], ln))
                 c = ("st", body, [l["number"] for l in lines], r["id"])
             elif r.get("networks"):
-                raise NotRun("%s: graphical (LAD/FBD) network summaries are not executable; provide SCL/ST source or ladder text instead" % r["id"])
+                raise NotRun("%s: graphical (LAD/FBD/CFC/SFC) networks are read as graphs but not simulated; provide SCL/ST source or ladder text instead" % r["id"])
             else:
                 c = ("ladder", [])
         except NotRun as e:

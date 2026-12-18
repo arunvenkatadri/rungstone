@@ -76,6 +76,11 @@ TITLES = {
     "competing_writers": "Output written in more than one place",
     "read_never_written": "Read but never written by the code supplied",
     "declared_unused": "Tag declared but never used",
+    "sfc_initial_step": "Sequence without exactly one initial step",
+    "sfc_unreachable_step": "Step that no transition leads to",
+    "sfc_dead_end_step": "Step with no transition out",
+    "sfc_transition_no_condition": "Transition with no condition in the export",
+    "graph_read_before_write": "Value read before it is written in the same scan",
 }
 WHY = {
     "fb_call_conditional": ("When the condition goes false the instance is no longer called, so it keeps its last "
@@ -123,6 +128,20 @@ WHY = {
     "read_never_written": ("Normally set from the HMI, SCADA or comms; if not, it never changes.",
                            "Confirm who writes it."),
     "declared_unused": ("Clutter, or logic that was removed.", "Remove it if nothing outside the PLC uses it."),
+    "sfc_initial_step": ("A sequence starts in its initial step; with none it never starts, and with several it "
+                         "starts in more than one step at once.", "Mark exactly one step as initial, or confirm the "
+                         "parallel start is intended."),
+    "sfc_unreachable_step": ("Nothing leads into the step, so it never becomes active (unless forced from outside).",
+                             "Connect it from a transition, or remove it."),
+    "sfc_dead_end_step": ("Once the step is active the sequence cannot leave it.",
+                          "Add the transition out of it, or confirm the sequence is meant to stop there."),
+    "sfc_transition_no_condition": ("The export holds no condition for this transition, so it is unclear when the "
+                                    "sequence advances (some editors treat it as always true).",
+                                    "Check the transition condition in the vendor software."),
+    "graph_read_before_write": ("The export's execution order runs the reader before the writer, so the reader "
+                                "sees the value from the previous scan (one scan late). A seal-in or a deliberate "
+                                "one-scan delay is often built this way.",
+                                "Confirm the one-scan delay is intended, or change the execution order."),
 }
 
 
@@ -418,6 +437,114 @@ def lint_ladder(projects):
 
 
 # --------------------------------------------------------------------------
+# Graphical networks (exact graph read from LD/FBD/CFC/SFC/GRAPH exports)
+# --------------------------------------------------------------------------
+
+STEP_KINDS = ("step", "macro_step")
+
+
+def lint_chart(where, net):
+    out = []
+    nodes = {n["id"]: n for n in net.get("nodes") or []}
+    steps = [n for n in nodes.values() if n["kind"] in STEP_KINDS]
+    if not steps:
+        return out
+    succ = {}
+    for w in net.get("wires") or []:
+        if w["from"][1] == "action":
+            continue
+        succ.setdefault(w["from"][0], []).append(w["to"][0])
+    by_name = {}
+    for n in steps:
+        by_name.setdefault(n.get("name"), n["id"])
+    for n in nodes.values():
+        if n["kind"] == "jump_step" and n.get("target") in by_name:
+            succ.setdefault(n["id"], []).append(by_name[n["target"]])
+    initial = [n for n in steps if n.get("initial")]
+    if len(initial) != 1:
+        out.append(finding("sfc_initial_step", "medium", where, "%d initial steps%s." % (
+            len(initial), (": " + ", ".join(n.get("name") or n["id"] for n in initial)) if initial else "")))
+    if net.get("gaps"):
+        return out   # wires were left out: reachability and missing conditions can't be judged
+    seen, todo = set(), [n["id"] for n in initial]
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        todo += succ.get(i, [])
+    if initial:
+        for n in steps:
+            if n["id"] not in seen:
+                out.append(finding("sfc_unreachable_step", "medium", where, "step %s" % (n.get("name") or n["id"])))
+    for n in steps:
+        if not succ.get(n["id"]):
+            out.append(finding("sfc_dead_end_step", "low", where, "step %s" % (n.get("name") or n["id"])))
+    targets = {w["to"][0] for w in net.get("wires") or [] if w["to"][1] == "condition"}
+    for n in nodes.values():
+        if n["kind"] == "transition" and not n.get("condition") and not n.get("condition_ref") and n["id"] not in targets \
+                and not n.get("condition_tag") and not n.get("condition_unread"):
+            out.append(finding("sfc_transition_no_condition", "medium", where, "transition %s" % (n.get("name") or n["id"])))
+    return out
+
+
+def lint_order(where, net):
+    """Reads that run before the write of the same variable, by the execution order the export defines."""
+    out = []
+    if net.get("order") != "export":
+        return out
+    nodes = {n["id"]: n for n in net.get("nodes") or []}
+    consumers = {}
+    for w in net.get("wires") or []:
+        consumers.setdefault(w["from"][0], []).append(nodes.get(w["to"][0]) or {})
+    writes = {}
+    for n in nodes.values():
+        if n["kind"] in ("out_var", "inout_var", "coil") and n.get("order") is not None and (n.get("expr") or n.get("operand")):
+            v = (n.get("expr") or n.get("operand")).lower()
+            writes[v] = min(writes.get(v, n["order"]), n["order"])
+    for n in nodes.values():
+        if n["kind"] not in ("in_var", "inout_var", "contact"):
+            continue
+        v = (n.get("expr") or n.get("operand") or "").lower()
+        if v not in writes:
+            continue
+        orders = [c.get("order") for c in consumers.get(n["id"], []) if c.get("order") is not None]
+        if n.get("order") is not None:
+            orders.append(n["order"])
+        if orders and min(orders) < writes[v]:
+            out.append(finding("graph_read_before_write", "low", where, "%s is read at order %s and written at order %s." % (
+                n.get("expr") or n.get("operand"), min(orders), writes[v])))
+    return out
+
+
+def lint_graphs(projects):
+    out, gaps = [], []
+    for pr in projects:
+        for r in pr.get("routines", []):
+            rid = "%s/%s" % (r["program"], r["name"]) if r.get("program") else r.get("name")
+            for g in r.get("graph_gaps") or []:
+                gaps.append({"name": rid, "reason": g})
+            for net in r.get("networks") or []:
+                g = net.get("graph")
+                if not g:
+                    continue
+                where = "%s %s %s" % (rid, g.get("kind") or "network", net.get("number"))
+                for gap in g.get("gaps") or []:
+                    gaps.append({"name": where, "reason": "not read from the export: " + gap})
+                if g.get("gaps"):
+                    # part of the network was not read (a wire left out, an element not understood): reachability,
+                    # dead ends and execution order would be judged on an incomplete graph, so they are not assessed
+                    gaps.append({"name": where, "reason": "sequence and execution-order rules not run: part of this "
+                                                          "network was not read from the export"})
+                    continue
+                if g.get("kind") == "chart":
+                    out += lint_chart(where, g)
+                else:
+                    out += lint_order(where, g)
+    return out, gaps
+
+
+# --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------
 
@@ -451,6 +578,8 @@ def analyse(projects):
                         extra_fixed.update(fixed_nonzero(p))
             findings += lint_st(r, extra, stateful_fbs, extra_fixed)
     findings += lint_ladder(projects)
+    graph_findings, graph_gaps = lint_graphs(projects)
+    findings += graph_findings
 
     # Cross-reference findings only for controller/global tags and SLC data files: inside ST POUs, several
     # writers are normal (state machines) and inputs are written by the caller.
@@ -493,7 +622,7 @@ def analyse(projects):
     excluded = [e for pr in projects for e in pr.get("excluded_safety", [])]
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
-            "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded],
+            "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Findings are things to check, not proof of a bug. Nothing was run."]}

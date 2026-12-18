@@ -151,12 +151,13 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | In | Out |
 |---|---|
-| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; RLL, ST, FBD, SFC, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
+| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
-| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD summarized, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
+| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
 | PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
+| | SVG redrawings of graphical networks, and side-by-side SVGs of graph diffs (read-only views, not importable files) |
 | | Unit tests: CfUnit (CODESYS), TcUnit `.TcPOU` (TwinCAT), plain IEC ST |
 | I/O lists (CSV; XLSX when `openpyxl` is installed) | HMI/SCADA rebind reports, draft tag/alarm databases |
 | HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML, WinCC exports, tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
@@ -318,7 +319,25 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   CTU/CTD, moves, compares, basic math, and ST IF/CASE/assignments. Vendor-specific instructions (PID, motion,
   messaging, file/sequencer) show as **"not run"**. It does not model asynchronous I/O or exact task timing.
   Results are **simulated, not hardware-tested**.
-- SimaticML LAD/FBD and L5X FBD networks are summarized, so topology may be approximate.
+- Graphical logic is read as a graph of elements, pins and wires where the format allows it (table below). Drawings
+  are redrawings by Rungstone, not the vendor editor view, and graphical networks are not simulated. Nothing is
+  guessed: an element, child element or connection the reader does not recognise, at any depth, is listed as a gap on
+  its network, and so is an operand it cannot render exactly.
+  Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
+  against a corpus of real vendor exports.
+
+| Format | Language | Read | Not read, or caveats |
+|---|---|---|---|
+| Rockwell L5X | RLL | fully (rung grammar) | instruction behaviour beyond contacts and coils is not modelled (shown as the instruction with its operands); the export holds no positions |
+| Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
+| Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
+| Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
+| Siemens SimaticML | GRAPH | partly | element names for pre/post operations are not checked against real TIA exports; anything else not recognised is a gap |
+| PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
+| PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
+| PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
+| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read | serialized object archive: listed as a gap, a content fingerprint shows that it changed; export as PLCopen XML |
+
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
 
@@ -343,6 +362,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
+| `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |

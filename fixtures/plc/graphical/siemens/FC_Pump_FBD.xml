@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.FC ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Input" />
+  <Section Name="Output" />
+  <Section Name="Return"><Member Name="Ret_Val" Datatype="Void" /></Section>
+</Sections></Interface>
+      <Name>FC_Pump</Name>
+      <Number>20</Number>
+      <ProgrammingLanguage>FBD</ProgrammingLanguage>
+    </AttributeList>
+    <ObjectList>
+      <SW.Blocks.CompileUnit ID="3" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v4">
+  <Parts>
+    <Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="Pump_Auto" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="22"><Symbol><Component Name="Tank_Low" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="23"><Symbol><Component Name="Pump_Manual" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="24"><Symbol><Component Name="Pump_Run" /></Symbol></Access>
+    <Part Name="A" UId="25"><TemplateValue Name="Card" Type="Cardinality">2</TemplateValue><Negated Name="in2" /></Part>
+    <Part Name="O" UId="26"><TemplateValue Name="Card" Type="Cardinality">2</TemplateValue></Part>
+    <Part Name="Coil" UId="27" />
+  </Parts>
+  <Wires>
+    <Wire UId="28"><IdentCon UId="21" /><NameCon UId="25" Name="in1" /></Wire>
+    <Wire UId="29"><IdentCon UId="22" /><NameCon UId="25" Name="in2" /></Wire>
+    <Wire UId="30"><NameCon UId="25" Name="out" /><NameCon UId="26" Name="in1" /></Wire>
+    <Wire UId="31"><IdentCon UId="23" /><NameCon UId="26" Name="in2" /></Wire>
+    <Wire UId="32"><NameCon UId="26" Name="out" /><NameCon UId="27" Name="in" /></Wire>
+    <Wire UId="33"><IdentCon UId="24" /><NameCon UId="27" Name="operand" /></Wire>
+  </Wires>
+</FlgNet></NetworkSource>
+          <ProgrammingLanguage>FBD</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+      <SW.Blocks.CompileUnit ID="4" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v4">
+  <Parts>
+    <Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="Pump_Run" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="22"><Symbol><Component Name="Flow_Raw" /></Symbol></Access>
+    <Access Scope="LiteralConstant" UId="23"><Constant><ConstantType>Real</ConstantType><ConstantValue>0.25</ConstantValue></Constant></Access>
+    <Access Scope="GlobalVariable" UId="24"><Symbol><Component Name="Flow_Scaled" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="25"><Symbol><Component Name="Flow_Fault" /></Symbol></Access>
+    <Call UId="26">
+      <CallInfo Name="FB_FlowScale" BlockType="FB">
+        <Instance Scope="GlobalVariable" UId="27"><Component Name="FB_FlowScale_DB" /></Instance>
+        <Parameter Name="Enable" Section="Input" Type="Bool" />
+        <Parameter Name="Raw" Section="Input" Type="Int" />
+        <Parameter Name="Gain" Section="Input" Type="Real" />
+        <Parameter Name="Scaled" Section="Output" Type="Real" />
+        <Parameter Name="Fault" Section="Output" Type="Bool" />
+      </CallInfo>
+    </Call>
+  </Parts>
+  <Wires>
+    <Wire UId="28"><IdentCon UId="21" /><NameCon UId="26" Name="Enable" /></Wire>
+    <Wire UId="29"><IdentCon UId="22" /><NameCon UId="26" Name="Raw" /></Wire>
+    <Wire UId="30"><IdentCon UId="23" /><NameCon UId="26" Name="Gain" /></Wire>
+    <Wire UId="31"><NameCon UId="26" Name="Scaled" /><IdentCon UId="24" /></Wire>
+    <Wire UId="32"><NameCon UId="26" Name="Fault" /><IdentCon UId="25" /></Wire>
+  </Wires>
+</FlgNet></NetworkSource>
+          <ProgrammingLanguage>FBD</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+    </ObjectList>
+  </SW.Blocks.FC>
+</Document>

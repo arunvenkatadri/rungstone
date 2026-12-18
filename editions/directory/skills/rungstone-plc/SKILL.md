@@ -29,7 +29,7 @@ Why these exist: this skill touches machines that can hurt people and stop produ
 
 ## Reading an export without scripts
 
-- **Formats.** Rockwell `.L5X` and SimaticML `.xml` are XML; SCL, ST, ladder text (`SOR ... EOR`), PLCopen XML and TwinCAT `.TcPOU` are text. The platform references say where the logic, tags, comments and I/O live in each: `references/rockwell-l5x.md`, `references/siemens-scl.md`, `references/plcopen-xml.md`, `references/openplc.md`, `references/iec61499.md`.
+- **Formats.** Rockwell `.L5X` and SimaticML `.xml` are XML; SCL, ST, ladder text (`SOR ... EOR`), PLCopen XML and TwinCAT `.TcPOU` are text. The platform references say where the logic, tags, comments and I/O live in each: `references/rockwell-l5x.md`, `references/siemens-scl.md`, `references/plcopen-xml.md`, `references/openplc.md`, `references/iec61499.md`. For ladder, FBD, CFC, SFC and GRAPH, `references/graphical-logic.md` lists what each export holds: read those networks element by element and wire by wire, and say which parts you could not read rather than guessing a connection.
 - **Large files.** Tag data (`<Data>` and `<DefaultData>` blocks) is most of an L5X and carries no logic. Search for the program, routine and rung elements and read those parts; don't paste a whole multi-MB export into the conversation. If the project is too big to read in parts (hundreds of routines), say so, offer to narrow the scope, and mention Rungstone's scripted streaming parser.
 - **Binary projects** (.ACD, .RSS, .ap1x, .project) can't be read: explain the export from the platform reference.
 - **Pasted code:** work from the text in the conversation.

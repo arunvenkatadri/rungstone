@@ -255,10 +255,37 @@ def outputs(d):
     return out
 
 
+GRAPHIC_MAX = 256 * 1024
+GRAPHICS_TOTAL = 4 * 1024 * 1024
+GRAPHICS_COUNT = 300
+
+
+def graphics(d):
+    """Redrawn diagrams (SVG) that graphics.py and diff_exports.py --svg-dir wrote into .rungstone/graphics/.
+
+    Shown as images only (the page puts each one in an <img>, where an SVG cannot run anything)."""
+    out, total = [], 0
+    gdir = os.path.join(d, "graphics")
+    if not os.path.isdir(gdir):
+        return out
+    for fn in sorted(os.listdir(gdir)):
+        p = os.path.join(gdir, fn)
+        if not fn.lower().endswith(".svg") or not os.path.isfile(p) or os.path.islink(p):
+            continue
+        size = os.path.getsize(p)
+        if size > GRAPHIC_MAX or total + size > GRAPHICS_TOTAL or len(out) >= GRAPHICS_COUNT:
+            out.append({"name": fn, "skipped": "too large to show here (%d bytes); open the file itself" % size})
+            continue
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            out.append({"name": fn, "svg": fh.read(), "diff": fn.startswith("diff_")})
+        total += size
+    return out
+
+
 def version(d):
     """Cheap change fingerprint: names, sizes and mtimes of state files, reports and outputs."""
     parts = []
-    for base in (d, os.path.join(d, "reports")):
+    for base in (d, os.path.join(d, "reports"), os.path.join(d, "graphics")):
         if os.path.isdir(base):
             for fn in sorted(os.listdir(base)):
                 fp = os.path.join(base, fn)
@@ -332,6 +359,7 @@ def build_state(d):
         "platforms": parsed_platforms(d),
         "sniffed": sniff_sources(d),
         "outputs": outputs(d),
+        "graphics": graphics(d),
         "version": version(d),
         "label": LABEL,
     }

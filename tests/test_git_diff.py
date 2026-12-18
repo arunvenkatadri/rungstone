@@ -540,7 +540,13 @@ class GraphicalTests(unittest.TestCase):
             f.write(v2)
         res = json.loads(run("diff_exports.py", PAL, p))
         ch = {c["routine"]: c for c in res["routines"]["changed"]}
-        self.assertIn("content_digest", ch["PRG_Lamps"]["meta"])
+        # read as a graph: the change is reported as a moved element, layout only, with no logic change
+        g = ch["PRG_Lamps"]["graph"]
+        self.assertEqual(len(g), 1)
+        self.assertTrue(g[0]["layout_only"])
+        self.assertEqual(g[0]["moved"], ["output GVL_IO.bBeacon"])
+        self.assertEqual(g[0]["elements"], {"added": [], "removed": [], "changed": []})
+        self.assertEqual(g[0]["wires"], {"added": [], "removed": []})
 
     def test_unreadable_safety_named_file_not_printed(self):
         p = os.path.join(self.d, "FB_EStop_Chain.TcPOU")

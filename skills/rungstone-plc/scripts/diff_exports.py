@@ -15,7 +15,10 @@ binary or noisy in version control, this gives a readable review of a change:
 - declarations of TwinCAT and PLCopen POUs, GVLs and DUTs are also compared line by line (the
   plc_text.py view), so initial values, comments and pragmas that changed show up;
 - TwinCAT I/O mapping links (PLC variable <-> device channel) are compared when the .tsproj or .xti
-  is part of the input.
+  is part of the input;
+- graphical networks (LD, FBD, CFC, SFC, GRAPH; see graph_model.py) are compared as graphs: elements,
+  parameters, steps, transitions and wires added, removed or changed, and with --svg-dir a side-by-side
+  SVG redrawing per changed network is written into that folder (and nowhere else).
 
 Safety logic is excluded from both versions and never compared: if anything safety-related was
 added, removed or may have changed, say so and hand it to the safety team.
@@ -24,7 +27,7 @@ Not compared: tag data values held outside declarations (L5X tag data, DB start 
 device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
 
 Usage:
-  python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1]
+  python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1] [--svg-dir DIR]
   python3 diff_exports.py --git REV_OLD [REV_NEW] [--repo DIR] [--path P ...] [--md ...] [-o ...]
       (REV_NEW defaults to the working tree; --path limits the comparison to those folders or files)
 """
@@ -41,6 +44,9 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+import graph_diff as gd  # noqa: E402
+import graph_model as gm  # noqa: E402
+import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
@@ -61,8 +67,35 @@ def items_of(r):
     if r.get("lines"):
         return "line", [(x.get("number"), x.get("text") or "", None) for x in r["lines"]]
     if r.get("networks"):
-        return "network", [(x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")) for x in r["networks"]]
+        graphs = [x["graph"] for x in r["networks"] if x.get("graph")]
+        out = []
+        for x in r["networks"]:
+            if not x.get("graph"):
+                out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")))
+                continue
+            # a graphical network: one item per statement of its exact text, with the references the graph gives
+            for i, (text, rs) in enumerate(gm.describe_lines(graphs, x["graph"])):
+                reads = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] == "read")
+                writes = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] in ("write", "unknown"))
+                out.append(("%s.%d" % (x.get("number"), i + 1), text, (x.get("comment") or x.get("title")) if i == 0 else None,
+                            (reads, writes)))
+        return "network", out
     return "item", []
+
+
+def item_refs(items, kind, language, known_types):
+    """Reads and writes of a run of items: from the graph where an item carries them, else from its text."""
+    reads, writes = set(), set()
+    plain = [x for x in items if len(x) < 4]
+    for x in items:
+        if len(x) >= 4:
+            reads.update(x[3][0])
+            writes.update(x[3][1])
+    if plain:
+        r, w = refs("\n".join(x[1] for x in plain), kind, language, known_types)
+        reads.update(r)
+        writes.update(w)
+    return reads, writes
 
 
 def rid(r):
@@ -124,8 +157,8 @@ def diff_routine(old, new, context, known_types):
             continue
         old_items = [{"number": x[0], "text": x[1]} for x in a[i1:i2]]
         new_items = [{"number": x[0], "text": x[1]} for x in b[j1:j2]]
-        ro, wo = refs("\n".join(x[1] for x in a[i1:i2]), kind, lang, known_types)
-        rn, wn = refs("\n".join(x[1] for x in b[j1:j2]), kind, lang, known_types)
+        ro, wo = item_refs(a[i1:i2], kind, lang, known_types)
+        rn, wn = item_refs(b[j1:j2], kind, lang, known_types)
         before = [{"number": x[0], "text": x[1]} for x in a[max(0, i1 - context):i1]] if context else []
         hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op], "kind": kind,
                       "old": old_items, "new": new_items, "context_before": before,
@@ -227,18 +260,32 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     for k in sorted(set(rn) - set(ro), key=str):
         r = rn[k]
         kind, items = items_of(r)
-        rd, wr = refs("\n".join(x[1] for x in items), kind, r.get("language"), known_types)
+        rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["added"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
     for k in sorted(set(ro) - set(rn), key=str):
         r = ro[k]
         kind, items = items_of(r)
-        rd, wr = refs("\n".join(x[1] for x in items), kind, r.get("language"), known_types)
+        rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["removed"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
+    drawings = []
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
-        if hunks or ifc or meta:
-            res["routines"]["changed"].append({"routine": k, "hunks": hunks, "interface": ifc, "meta": meta,
-                                               "language": rn[k].get("language") or ro[k].get("language")})
+        graph = gd.diff_routine(ro[k], rn[k]) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
+        if graph and "content_digest" in meta and not any(d.get("gaps") for d in graph) \
+                and gd.has_graph(ro[k]) and gd.has_graph(rn[k]):
+            del meta["content_digest"]   # the graph diff shows what changed; the digest is no longer needed
+        if gd.has_graph(ro[k]) and gd.has_graph(rn[k]) and "content_digest" in meta and not graph:
+            del meta["content_digest"]   # only ids, comments or formatting changed: nothing the graph holds
+        if hunks or ifc or meta or graph:
+            entry = {"routine": k, "hunks": hunks, "interface": ifc, "meta": meta,
+                     "language": rn[k].get("language") or ro[k].get("language")}
+            if graph:
+                entry["graph"] = gd.public(graph)
+                drawings.append((k, graph))
+            if rn[k].get("graph_gaps") or ro[k].get("graph_gaps"):
+                entry["graph_gaps"] = sorted(set((rn[k].get("graph_gaps") or []) + (ro[k].get("graph_gaps") or [])))
+            res["routines"]["changed"].append(entry)
+    res["_drawings"] = drawings
 
     def tag_view(t):
         return {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant")
@@ -320,8 +367,14 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written),
                                               old_projects + new_projects + list(context_projects or []), res)
     n = res["routines"]
+    gsum = {}
+    for c in n["changed"]:
+        for d in c.get("graph") or []:
+            for key, v in (d.get("counts") or {}).items():
+                gsum[key] = gsum.get(key, 0) + v
     res["summary"] = {"routines_added": len(n["added"]), "routines_removed": len(n["removed"]),
                       "routines_changed": len(n["changed"]),
+                      "graph_changes": gsum,
                       "items_changed": sum(len(c["hunks"]) for c in n["changed"]),
                       "tags_added": len(res["tags"]["added"]), "tags_removed": len(res["tags"]["removed"]),
                       "tags_changed": len(res["tags"]["changed"]), "tasks_changed": len(res["tasks"]),
@@ -330,6 +383,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                       "io_links_changed": sum(len(v) for v in res["io_links"].values()),
                       "safety_items": len(res["safety"])}
     res["not_compared"] = ["Safety logic (excluded from both versions).",
+                           "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
+                           "LD/FBD/SFC/CFC implementations (only a content fingerprint is compared; export the POUs as "
+                           "PLCopen XML for a graph diff) and anything listed under a network's gaps.",
                            "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
                            "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
@@ -376,6 +432,15 @@ def to_markdown(res, old_name, new_name):
         out += ["## Logic changes", ""]
         for c in res["routines"]["changed"]:
             out.append("### %s" % c["routine"])
+            if c.get("graph"):
+                out.append("Graph changes (element by element, wire by wire):")
+                out += gd.markdown(c["routine"], c["graph"])
+                for d in c["graph"]:
+                    if d.get("svg"):
+                        out.append("  - side-by-side drawing: `%s`" % d["svg"])
+                out.append("")
+            for g in c.get("graph_gaps") or []:
+                out.append("- %s" % g)
             for k, v in c["meta"].items():
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
@@ -617,13 +682,38 @@ def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(old_files, new_files, allow, context, ctx_files=None):
+def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
     po, oo = load_side(old_files, allow)
     pn, on = load_side(new_files, allow)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     mark_safety_changes(res, oo, on)
+    drawings = res.pop("_drawings", [])
+    if svg_dir:
+        write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+def write_drawings(res, drawings, svg_dir, labels):
+    """One side-by-side SVG per changed graphical network, written into svg_dir only."""
+    os.makedirs(svg_dir, exist_ok=True)
+    by_routine = dict((c["routine"], c) for c in res["routines"]["changed"])
+    written = []
+    for routine, diffs in drawings:
+        entry = by_routine.get(routine)
+        for i, d in enumerate(diffs):
+            o, n = d["_nets"]
+            dr = d["_draw"]
+            name = "diff_%s_%s.svg" % (gs.safe_name(routine), gs.safe_name((n or o).get("number")))
+            svg = gs.side_by_side(o, n, routine, labels[0], labels[1], dr["old_hl"], dr["new_hl"], dr["old_ws"],
+                                  dr["new_ws"], summary="Changes: %s." % gd.summary_line(d))
+            path_ = os.path.join(svg_dir, name)
+            with open(path_, "w", encoding="utf-8") as f:
+                f.write(svg)
+            written.append(path_)
+            if entry is not None and i < len(entry.get("graph") or []):
+                entry["graph"][i]["svg"] = path_
+    res["drawings"] = written
 
 
 def mark_safety_changes(res, old_objs, new_objs):
@@ -652,6 +742,7 @@ def main(argv=None):
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
     ap.add_argument("--context", type=int, default=1)
+    ap.add_argument("--svg-dir", help="write a side-by-side SVG redrawing of each changed graphical network here")
     ap.add_argument("--allow-suspected", action="append", default=[])
     a = ap.parse_args(argv)
     if a.git:
@@ -661,7 +752,7 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-diff-")
         try:
             of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp)
-            res = run(of, nf, a.allow_suspected, a.context, cf)
+            res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing
@@ -669,7 +760,8 @@ def main(argv=None):
     else:
         if not (a.old and a.new):
             ap.error("give OLD and NEW (files or folders), or --git REV [REV]")
-        res = run(expand([a.old]), expand([a.new]), a.allow_suspected, a.context)
+        res = run(expand([a.old]), expand([a.new]), a.allow_suspected, a.context, None, a.svg_dir,
+                  (os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))))
         res["old"], res["new"] = a.old, a.new
         old_name, new_name = os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))
     if a.md:

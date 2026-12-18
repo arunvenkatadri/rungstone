@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Mixer" TargetType="Program" ContainsContext="true" ExportDate="Mon Dec 01 08:00:00 2026" ExportOptions="References NoRawData L5KData DecoratedData Context Dependencies ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Context" Name="Mixer_Cell" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Tasks Use="Context">
+<Task Name="MainTask" Type="CONTINUOUS" Priority="10" Watchdog="500">
+<ScheduledPrograms><ScheduledProgram Name="Mixer"/></ScheduledPrograms>
+</Task>
+</Tasks>
+<Programs Use="Context">
+<Program Use="Target" Name="Mixer" TestEdits="false" MainRoutineName="Interlocks" Disabled="false" UseAsFolder="false">
+<Tags>
+<Tag Name="Start_PB" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Stop_PB" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Agitator" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Lid_Closed" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Jog" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Dose_Timer" TagType="Base" DataType="FBD_TIMER" ExternalAccess="Read/Write"/>
+<Tag Name="Dose_Valve" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Dose_Done" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Add_01" TagType="Base" DataType="FBD_MATH" ExternalAccess="Read/Write"/>
+<Tag Name="Batch_Count" TagType="Base" DataType="REAL" ExternalAccess="Read/Write"/>
+<Tag Name="Level" TagType="Base" DataType="REAL" ExternalAccess="Read/Write"/>
+</Tags>
+<Routines>
+<Routine Name="Interlocks" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N">
+<Comment><![CDATA[Agitator runs with the lid closed; jog bypasses the seal-in]]></Comment>
+<Text><![CDATA[[XIC(Start_PB) ,XIC(Agitator) ]XIO(Stop_PB)[XIC(Lid_Closed) ,XIC(Jog) ]OTE(Agitator);]]></Text>
+</Rung>
+<Rung Number="1" Type="N">
+<Text><![CDATA[XIC(Dose_Done)ONS(Dose_Done_ONS)ADD(Batch_Count,1,Batch_Count);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+<Routine Name="Dosing" Type="FBD">
+<FBDContent SheetSize="Letter - 8.5 x 11 in" SheetOrientation="Landscape">
+<Sheet Number="1">
+<IRef ID="0" X="100" Y="140" Operand="Agitator" HideDesc="false"/>
+<IRef ID="1" X="100" Y="200" Operand="5000" HideDesc="false"/>
+<Block Type="TONR" ID="2" X="300" Y="120" Operand="Dose_Timer" VisiblePins="TimerEnable PRE Reset EN ACC DN" HideDesc="false"/>
+<ORef ID="3" X="520" Y="120" Operand="Dose_Valve" HideDesc="false"/>
+<OCon ID="4" X="520" Y="180" Name="DoseDone"/>
+<Wire FromID="0" ToID="2" ToParam="TimerEnable"/>
+<Wire FromID="1" ToID="2" ToParam="PRE"/>
+<Wire FromID="2" FromParam="EN" ToID="3"/>
+<Wire FromID="2" FromParam="DN" ToID="4"/>
+<TextBox ID="5" X="100" Y="40" Width="300">
+<Text><![CDATA[Dose while the agitator runs]]></Text>
+</TextBox>
+<Attachment ID="6" FromID="5" ToID="2"/>
+</Sheet>
+<Sheet Number="2">
+<ICon ID="10" X="80" Y="100" Name="DoseDone"/>
+<ORef ID="11" X="300" Y="100" Operand="Dose_Done" HideDesc="false"/>
+<IRef ID="12" X="80" Y="200" Operand="Batch_Count" HideDesc="false"/>
+<IRef ID="13" X="80" Y="240" Operand="1.0" HideDesc="false"/>
+<Block Type="ADD" ID="14" X="240" Y="190" Operand="Add_01" VisiblePins="SourceA SourceB Dest" HideDesc="false"/>
+<ORef ID="15" X="420" Y="200" Operand="Batch_Count" HideDesc="false"/>
+<Wire FromID="10" ToID="11"/>
+<Wire FromID="12" ToID="14" ToParam="SourceA"/>
+<Wire FromID="13" ToID="14" ToParam="SourceB"/>
+<Wire FromID="14" FromParam="Dest" ToID="15"/>
+</Sheet>
+</FBDContent>
+</Routine>
+<Routine Name="Sequence" Type="SFC">
+<SFCContent SheetSize="Letter - 8.5 x 11 in" SheetOrientation="Landscape" StepName="Step_" TransitionName="Tran_" ActionName="Action_" StopName="Stop_">
+<Step ID="0" X="200" Y="80" Operand="Step_Idle" HideDesc="false" DescX="260" DescY="80" DescWidth="0" InitialStep="true" PresetUsesExpr="false" LimitHighUsesExpr="false" LimitLowUsesExpr="false" ShowActions="true"/>
+<Transition ID="1" X="220" Y="160" Operand="Tran_Start" HideDesc="false" DescX="260" DescY="160" DescWidth="0">
+<Condition>
+<STContent>
+<Line Number="0"><![CDATA[Start_PB AND Lid_Closed]]></Line>
+</STContent>
+</Condition>
+</Transition>
+<Step ID="2" X="200" Y="240" Operand="Step_Dose" HideDesc="false" DescX="260" DescY="240" DescWidth="0" InitialStep="false" PresetUsesExpr="false" LimitHighUsesExpr="false" LimitLowUsesExpr="false" ShowActions="true">
+<Action ID="3" Operand="Action_OpenValve" Qualifier="N" IsBoolean="false" PresetUsesExpr="false" IndicatorTag="">
+<Body>
+<STContent>
+<Line Number="0"><![CDATA[Dose_Valve := 1;]]></Line>
+</STContent>
+</Body>
+</Action>
+</Step>
+<Branch ID="4" Y="300" BranchType="Selection" BranchFlow="Diverge" Priority="Default">
+<Leg ID="5"/>
+<Leg ID="6"/>
+</Branch>
+<Transition ID="7" X="160" Y="340" Operand="Tran_Full" HideDesc="false" DescX="200" DescY="340" DescWidth="0">
+<Condition>
+<STContent>
+<Line Number="0"><![CDATA[Level >= 80.0]]></Line>
+</STContent>
+</Condition>
+</Transition>
+<Transition ID="8" X="320" Y="340" Operand="Tran_Stop" HideDesc="false" DescX="360" DescY="340" DescWidth="0">
+<Condition>
+<STContent>
+<Line Number="0"><![CDATA[Stop_PB]]></Line>
+</STContent>
+</Condition>
+</Transition>
+<Step ID="9" X="140" Y="420" Operand="Step_Mix" HideDesc="false" DescX="200" DescY="420" DescWidth="0" InitialStep="false" PresetUsesExpr="false" LimitHighUsesExpr="false" LimitLowUsesExpr="false" ShowActions="true"/>
+<Stop ID="10" X="300" Y="420" Operand="Stop_Halted" HideDesc="false"/>
+<Transition ID="11" X="160" Y="500" Operand="Tran_MixDone" HideDesc="false" DescX="200" DescY="500" DescWidth="0">
+<Condition>
+<STContent>
+<Line Number="0"><![CDATA[Step_Mix.T >= 20000]]></Line>
+</STContent>
+</Condition>
+</Transition>
+<DirectedLink FromID="0" ToID="1" Show="true"/>
+<DirectedLink FromID="1" ToID="2" Show="true"/>
+<DirectedLink FromID="2" ToID="4" Show="true"/>
+<DirectedLink FromID="5" ToID="7" Show="true"/>
+<DirectedLink FromID="6" ToID="8" Show="true"/>
+<DirectedLink FromID="7" ToID="9" Show="true"/>
+<DirectedLink FromID="8" ToID="10" Show="true"/>
+<DirectedLink FromID="9" ToID="11" Show="true"/>
+<DirectedLink FromID="11" ToID="0" Show="true"/>
+</SFCContent>
+</Routine>
+<Routine Name="Guarding" Type="FBD">
+<FBDContent SheetSize="Letter - 8.5 x 11 in" SheetOrientation="Landscape">
+<Sheet Number="1">
+<IRef ID="0" X="100" Y="100" Operand="Lid_Closed" HideDesc="false"/>
+<Block Type="ESTOP" ID="1" X="300" Y="100" Operand="EStop_01" VisiblePins="ChannelA O1" HideDesc="false"/>
+<Wire FromID="0" ToID="1" ToParam="ChannelA"/>
+</Sheet>
+</FBDContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>

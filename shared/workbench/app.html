@@ -552,6 +552,26 @@ function diffBlock(hk){
   (hk.context_after||[]).forEach(function(l){L.push(['ctx',"  "+l.number+"  "+T(l)]);});
   return '<pre class="diff">'+L.map(function(x){return '<div class="'+x[0]+'">'+esc(x[1])+'</div>';}).join("")+'</pre>';
 }
+function svgImg(g){
+  if(g.skipped) return '<div class="muted"><code>'+esc(g.name)+'</code>: '+esc(g.skipped)+'</div>';
+  return '<div class="card"><div class="muted mono">'+esc(g.name)+'</div><img alt="'+esc(g.name)+'" style="max-width:100%;background:#fff;border-radius:6px" src="data:image/svg+xml;charset=utf-8,'+encodeURIComponent(g.svg)+'"></div>';
+}
+function viewGraphics(diff){
+  var gs=(S.graphics||[]).filter(function(g){return !!g.diff===diff;});
+  if(!gs.length) return "";
+  return '<h2>'+(diff?'Changed networks, side by side':'Graphical logic, redrawn')+'</h2><div class="banner" style="margin:6px 0">Redrawings by Rungstone from the exported graph, not the vendor editor view. Check anything important in the vendor software.</div>'+gs.map(svgImg).join("");
+}
+function graphChanges(r){
+  if(!(r.graph||[]).length) return "";
+  return '<div class="muted" style="margin-top:8px"><b>Graph changes</b> (element by element, wire by wire)</div><ul>'+r.graph.map(function(g){
+    var E=g.elements||{},W=g.wires||{},li=[];
+    (E.added||[]).forEach(function(e){li.push('added '+e.element);});(E.removed||[]).forEach(function(e){li.push('removed '+e.element);});
+    (E.changed||[]).forEach(function(e){li.push('changed '+e.element+': '+Object.keys(e.changes||{}).map(function(k){return k+' '+e.changes[k].old+' → '+e.changes[k].new;}).join("; "));});
+    (W.added||[]).forEach(function(w){li.push('wire added '+w);});(W.removed||[]).forEach(function(w){li.push('wire removed '+w);});
+    (g.gaps||[]).forEach(function(x){li.push('not read from the export: '+x);});
+    return '<li><code>'+esc((g.kind||"network")+' '+(g.new!=null?g.new:g.old))+'</code> '+esc(g.status)+(li.length?'<ul>'+li.map(function(x){return '<li class="mono">'+esc(x)+'</li>';}).join("")+'</ul>':'')+'</li>';
+  }).join("")+'</ul>';
+}
 function viewDiff(){
   var d=S.diff;
   if(!d||d.error) return '<h2>Diff</h2>'+noneYet("diff","diff","diff");
@@ -578,6 +598,7 @@ function viewDiff(){
           (hk.reads&&hk.reads.length?' · reads <code>'+esc(hk.reads.join(", "))+'</code>':'')+
           ((hk.writes_added||[]).length?' · <b>new writes</b> <code>'+esc(hk.writes_added.join(", "))+'</code>':'')+
           ((hk.writes_removed||[]).length?' · <b>no longer writes</b> <code>'+esc(hk.writes_removed.join(", "))+'</code>':'')+'</div>'+diffBlock(hk);});
+      h+=graphChanges(r);
       if((r.interface||[]).length) h+='<div class="muted">Interface: '+esc(r.interface.map(function(x){return typeof x==="string"?x:JSON.stringify(x);}).join("; "))+'</div>';
       h+='</div>';});
   }
@@ -601,6 +622,7 @@ function viewDiff(){
     h+='<h2>Declarations</h2><div class="muted">Line-level changes in declarations, initial values and comments included.</div>';
     d.declarations.forEach(function(x){h+='<div class="card"><b class="mono">'+esc(x.kind+" "+x.object)+'</b>'+(x.hunks||[]).map(diffBlock).join("")+'</div>';});
   }
+  h+=viewGraphics(true);
   if((d.not_compared||[]).length) h+='<h2>Not compared</h2><ul class="muted">'+d.not_compared.map(function(w){return '<li>'+esc(w)+'</li>';}).join("")+'</ul>';
   return h+reportsFor("diff");
 }
@@ -617,7 +639,7 @@ function viewOps(){
 function renderMain(){
   var v;
   if(current==="files") v=viewFiles();
-  else if(current==="understand") v=viewReports("understand","Understand","No understanding report yet. Save it as <code>.rungstone/reports/understand-*.md</code>.");
+  else if(current==="understand") v=viewReports("understand","Understand","No understanding report yet. Save it as <code>.rungstone/reports/understand-*.md</code>.")+viewGraphics(false);
   else if(current==="translate") v=viewTranslate();
   else if(current==="verify") v=viewVerify();
   else if(current==="deps") v=viewDeps();

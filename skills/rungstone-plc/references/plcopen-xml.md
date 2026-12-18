@@ -59,9 +59,10 @@ refLocalId="7" formalParameter="Q"` means "this input is fed by element 7's outp
   `actionBlock`/`action` (`qualifier` N, S, R, P, L, D...), `selectionDivergence`,
   `simultaneousDivergence`, `jumpStep`.
 
-The parser renders blocks as `TYPE<instance>(IN:=source, ...)`, outVariables as
-`target := source`, and steps/transitions as lines. Execution order inside a graphical body
-follows `executionOrderId` when present — otherwise state that order is approximate.
+The parser reads every body as an exact graph (elements, pins, wires, positions) and
+describes it as statements (`TON tDelay(IN := ..., PT := T#5S)`, `target := source`) and
+steps/transitions as lines. Execution order follows `executionOrderId` when present;
+otherwise the text says the export defines none. See `graphical-logic.md`.
 
 ## 4. CODESYS and TwinCAT specifics
 
@@ -77,7 +78,8 @@ follows `executionOrderId` when present — otherwise state that order is approx
   Process image is copied at task start/end per task.
 - TwinCAT `.TcPOU`: `<TcPlcObject><POU Name><Declaration>` (CDATA declaration text) and
   `<Implementation><ST>` (CDATA body); `Method`, `Action`, `Property/Get|Set` children.
-  LD/FBD in TcPOU are stored as NWL XML — ask for a PLCopen export instead.
+  LD/FBD/SFC/CFC in TcPOU are stored as a serialized object archive that is not read — ask for
+  a PLCopen export instead.
 - Safety: CODESYS Safety SIL2/SIL3 apps, PLCopen safety FBs (`SF_EmergencyStop`, `SF_ESPE`,
   `SF_GuardMonitoring`, `SF_TwoHandControl...`, `SAFEBOOL` types) and TwinSAFE are excluded.
 

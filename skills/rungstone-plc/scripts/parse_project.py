@@ -35,6 +35,7 @@ Usage:
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -44,6 +45,7 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 
 # --------------------------------------------------------------------------
 # Safety detection
@@ -265,60 +267,90 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             return
         out["lines"] = lines
     elif rtype == "FBD":
-        out["networks"] = l5x_fbd(kid(rt, "FBDContent"))
+        out["networks"] = graph_networks(project, gm.l5x_fbd_graphs(kid(rt, "FBDContent")), rid, program,
+                                         ROCKWELL_SAFETY_INSTR, "sheet")
     elif rtype == "SFC":
-        out["lines"] = l5x_sfc(kid(rt, "SFCContent"))
+        chart = gm.l5x_sfc_graph(kid(rt, "SFCContent"))
+        out["networks"] = graph_networks(project, [chart], rid, program, ROCKWELL_SAFETY_INSTR, "chart",
+                                         safety_re=ROCKWELL_SAFETY_RE)
+        if not any(n.get("withheld") for n in out["networks"]):
+            sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
     else:
         project["warnings"].append("%s: routine type %s not decoded." % (rid, rtype))
     project["routines"].append(compact(out))
 
 
-def l5x_fbd(content):
-    nets = []
-    if content is None:
-        return nets
-    for sheet in kids(content, "Sheet"):
-        parts, refs = [], []
-        for el in list(sheet):
-            n = lname(el)
-            op = el.attrib.get("Operand")
-            if n == "IRef":
-                parts.append("IRef(%s)" % op)
-                refs.append({"tag": op, "access": "read"})
-            elif n == "ORef":
-                parts.append("ORef(%s)" % op)
-                refs.append({"tag": op, "access": "write"})
-            elif n in ("Block", "AddOnInstruction", "JSR", "SBR", "RET", "Function"):
-                bt = el.attrib.get("Type") or el.attrib.get("Name") or n
-                pins = el.attrib.get("VisiblePins", "")
-                parts.append("%s(%s)%s" % (bt, op or "", (" pins=" + pins) if pins else ""))
-                if op:
-                    refs.append({"tag": op, "access": "write", "instr": bt})
-            elif n == "TextBox":
-                t = text_of(kid(el, "Text"))
-                if t:
-                    parts.append("/* %s */" % t)
-        nets.append({"number": int(sheet.attrib.get("Number", len(nets) + 1)), "text": "  ".join(parts), "refs": refs})
-    return nets
+def graph_texts(net):
+    """Every piece of text a network holds (types, instances, operands, ST bodies, conditions, presets), for the
+    safety checks: excluded logic must never be emitted, whichever element it hides in."""
+    for n in net.get("nodes", []):
+        for f in ("type", "instance", "operand", "expr", "body", "condition", "condition_tag", "name", "duration"):
+            if n.get(f):
+                yield n["kind"], str(n[f])
+        for v in (n.get("params") or {}).values():
+            yield n["kind"], str(v)
+        for a in n.get("actions") or []:
+            for f in ("body", "name", "duration"):
+                if a.get(f):
+                    yield "action", str(a[f])
 
 
-def l5x_sfc(content):
-    lines = []
-    if content is None:
-        return lines
-    n = 0
-    for el in content.iter():
-        ln = lname(el)
-        if ln == "Step":
-            lines.append({"number": n, "text": "STEP %s%s" % (el.attrib.get("Operand"), " (initial)" if el.attrib.get("InitialStep") == "true" else "")})
-            n += 1
-        elif ln == "Transition":
-            lines.append({"number": n, "text": "TRANSITION %s" % el.attrib.get("Operand")})
-            n += 1
-        elif ln == "Line" :
-            lines.append({"number": n, "text": "    " + (el.text or "").strip("\r\n").rstrip()})
-            n += 1
-    return lines
+def graph_networks(project, nets, rid, program, safety_types, label, safety_re=None):
+    """Network entries for a routine's graphs: exact text and references from the graph, the graph itself,
+    and any part of the export that could not be read ("gaps"). A network holding a safety instruction (as an
+    element, or written in an action body, transition condition or parameter) is withheld, as a rung is."""
+    out = []
+    for net in nets:
+        hit = sorted(set(n.get("type") for n in net.get("nodes", []) if (n.get("type") or "").upper().strip('"') in safety_types))
+        if not hit and safety_re is not None:
+            for _, t in graph_texts(net):
+                m = safety_re.search(t)
+                if m:
+                    hit = [m.group(1) if m.groups() else m.group(0)]
+                    break
+        where = "%s %s %s" % (rid, label if net.get("kind") != "condition" else "network", net.get("number"))
+        if hit:
+            exclude(project, "network", where, "contains safety instruction %s" % hit[0], "vendor-flagged", program=program)
+            out.append({"number": net.get("number"), "text": "[withheld: safety instruction %s]" % hit[0], "withheld": True})
+            continue
+        text, refs = gm.describe(nets, net)
+        entry = {"number": net.get("number"), "language": net.get("language"), "title": net.get("title"),
+                 "comment": net.get("comment"), "text": text, "refs": refs, "graph": net}
+        for g in net.get("gaps", []):
+            project["warnings"].append("%s: %s" % (where, g))
+        out.append(compact(entry))
+    return out
+
+
+def sfc_bodies(project, chart, program, routine, safety_re, logix=False):
+    """SFC action bodies and transition conditions written inline in ST, as ST routines of their own, so the
+    reference, check and diff paths read them like any other ST. Logix: id Program/Routine.Name; PLCopen: POU.Name."""
+    by_id = dict((n["id"], n) for n in chart.get("nodes", []))
+    step_of = dict((w["to"][0], by_id[w["from"][0]].get("name")) for w in chart.get("wires", [])
+                   if w["from"][1] == "action" and w["from"][0] in by_id)
+    for n in chart.get("nodes", []):
+        bodies = []
+        if n["kind"] == "action" and n.get("body"):
+            bodies.append(("sfc_action", n.get("name") or "action" + n["id"], n["body"]))
+        if n["kind"] == "action_block":
+            # named by the step it belongs to, not by the export's ids (renumbered on save)
+            step = step_of.get(n["id"]) or "actions"
+            inline = [a for a in n.get("actions", []) if a.get("body")]
+            for i, a in enumerate(inline):
+                bodies.append(("sfc_action", a.get("name") or "%s_action%s" % (step, "" if len(inline) == 1 else i + 1), a["body"]))
+        if n["kind"] == "transition" and n.get("condition"):
+            bodies.append(("sfc_transition", n.get("name") or "transition" + gm.transition_label(chart, n).lstrip("#"), n["condition"]))
+        for kind, sub, body in bodies:
+            if logix:
+                rid, prog, name = "%s/%s.%s" % (program, routine, sub), program, "%s.%s" % (routine, sub)
+            else:
+                rid, prog, name = "%s.%s" % (routine, sub), routine, sub
+            m = safety_re.search(body)
+            if m:
+                exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=prog)
+                continue
+            project["routines"].append({"id": rid, "program": prog, "name": name, "kind": kind, "language": "ST",
+                                        "lines": [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(body.splitlines())]})
 
 
 def l5x_aoi(project, aoi, ctx):
@@ -518,41 +550,122 @@ def sml_members(container, prefix=""):
     return out
 
 
-def sml_access(el):
-    """Render an <Access> element as SCL text."""
+SML_AREAS = {"Input": "I", "Output": "Q", "Memory": "M", "PeripheryInput": "PI", "PeripheryOutput": "PQ",
+             "Local": "L", "DB": "DB", "DI": "DI"}
+SML_SIZES = {"Bool": "X", "Byte": "B", "Char": "B", "SInt": "B", "USInt": "B", "Word": "W", "Int": "W", "UInt": "W",
+             "WChar": "W", "S5Time": "W", "Date": "W", "DWord": "D", "DInt": "D", "UDInt": "D", "Real": "D",
+             "Time": "D", "Time_Of_Day": "D", "LWord": "L", "LInt": "L", "ULInt": "L", "LReal": "L"}
+
+
+def sml_raw(el):
+    """A compact, stable fingerprint of an element the reader cannot render, so a change to it still shows."""
+    body = "".join("<%s %s>%s" % (lname(d), sorted((k, v) for k, v in d.attrib.items() if k != "UId"), (d.text or "").strip())
+                   for d in el.iter())
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:8]
+
+
+def sml_address(ad, problems):
+    """%I0.1, %QW64, %MD10, %DB1.DBX0.0 from <Address Area Type BitOffset BlockNumber>."""
+    if ad is None:
+        problems.append("an absolute address with no <Address> element")
+        return None
+    a = ad.attrib
+    area, typ, bits, block = a.get("Area"), a.get("Type"), gm.to_int(a.get("BitOffset")), a.get("BlockNumber")
+    letter, size = SML_AREAS.get(area), SML_SIZES.get(typ)
+    raw = "%%?(%s)" % ", ".join("%s=%s" % (k, v) for k, v in sorted(a.items()) if k != "Informative")
+    if area in ("Timer", "Counter") and gm.to_int(block) is not None:
+        return "%%%s%s" % ("T" if area == "Timer" else "C", block)
+    if letter is None or size is None or bits is None or bits < 0:
+        problems.append("the absolute address %s (area or type not read)" % raw)
+        return raw
+    byte, bit = divmod(bits, 8)
+    if size != "X" and bit:
+        problems.append("the absolute address %s (a %s that does not start on a byte)" % (raw, typ))
+        return raw
+    where = "%d.%d" % (byte, bit) if size == "X" else "%d" % byte
+    if letter in ("DB", "DI"):
+        if gm.to_int(block) is None and letter == "DB":
+            problems.append("the absolute address %s (no data block number)" % raw)
+            return raw
+        return "%%%s%s.%s%s%s" % (letter, block or "", letter, size, where)
+    return "%%%s%s%s" % (letter, "" if size == "X" else size, where)
+
+
+def sml_access(el, problems=None):
+    """Render an <Access> element as SCL text. Anything it cannot render exactly is added to problems
+    (when given) and shown as ?<scope>#<fingerprint>, so it never collapses to the same text as another."""
+    probs = problems if problems is not None else []
     scope = el.attrib.get("Scope", "")
+
+    def unread(why):
+        probs.append(why)
+        return "?%s#%s" % (scope or "Access", sml_raw(el))
     if scope in ("LiteralConstant", "TypedConstant"):
-        cv = None
-        for d in el.iter():
-            if lname(d) == "ConstantValue":
-                cv = d.text
-        return cv or "?"
+        con = kid(el, "Constant")
+        cv = kid(con, "ConstantValue") if con is not None else None
+        if cv is None or not (cv.text or "").strip():
+            return unread("a %s with no value" % scope)
+        return cv.text.strip()
+    if scope in ("LocalConstant", "GlobalConstant"):
+        con = kid(el, "Constant")
+        name = con.attrib.get("Name") if con is not None else None
+        if not name:
+            return unread("a %s with no name" % scope)
+        return ("#%s" if scope == "LocalConstant" else '"%s"') % name
+    if scope == "Address":
+        return sml_address(kid(el, "Address"), probs) or unread("an absolute address with no <Address>")
     if scope == "Call":
         return sml_call(kid(el, "CallInfo"))
+    if scope not in ("GlobalVariable", "LocalVariable"):
+        return unread("an operand of scope %r" % scope[:30])
     sym = kid(el, "Symbol")
     if sym is None:
-        cv = text_of(el)
-        return cv or "?"
+        return unread("a %s with no <Symbol>" % scope)
     parts = []
     prev_component = False
     first = True
     for c in list(sym):
         n = lname(c)
         if n == "Component":
-            name = c.attrib.get("Name", "")
+            a = c.attrib
+            name = a.get("Name", "")
+            if not name:
+                return unread("a %s component with no name" % scope)
             if first and scope == "GlobalVariable":
                 name = '"%s"' % name
             if prev_component:
                 parts.append(".")
-            idx = [sml_access(a) for a in kids(c, "Access")]
-            parts.append(name + ("[%s]" % ", ".join(idx) if idx else ""))
+            idx = [sml_access(x, probs) for x in kids(c, "Access")]
+            mod = a.get("AccessModifier")
+            if mod not in (None, "None", "Array", "Reference"):
+                probs.append("a component access modifier %r" % mod[:30])
+            if mod == "Array" and not idx:
+                probs.append("an array access with no index on %s" % name)
+            parts.append(name + ("[%s]" % ", ".join(idx) if idx else "") + ("^" if mod == "Reference" else ""))
+            sl = a.get("SliceAccessModifier")
+            if sl:
+                m = re.match(r"^([xbwdXBWD])(\d+)$", sl)
+                if m:
+                    parts.append(".%%%s%s" % (m.group(1).upper(), m.group(2)))
+                else:
+                    parts.append(".%%?%s" % sl[:20])
+                    probs.append("a slice access %r" % sl[:20])
+            other = set(a) - {"Name", "AccessModifier", "SliceAccessModifier", "UId"}
+            if other:
+                probs.append("component %s has attributes %s, which are not read" % (name, ", ".join(sorted(other))))
             prev_component = True
             first = False
         elif n == "Token":
             parts.append(c.attrib.get("Text", ""))
             prev_component = False
+        elif n == "Address":
+            continue  # the informative absolute address of a symbol; the symbol is what the code names
+        else:
+            parts.append("<not read: %s>" % n)  # the network reader lists it as a gap
     s = "".join(parts)
-    if scope in ("LocalVariable",):
+    if not s:
+        return unread("a %s with an empty <Symbol>" % scope)
+    if scope == "LocalVariable":
         s = "#" + s
     return s
 
@@ -599,57 +712,29 @@ def sml_structured_text(st, warnings, where):
     return "".join(out).replace("\r\n", "\n").replace("\r", "\n")
 
 
-WRITE_PINS = {"out", "q", "et", "cv", "qu", "qd", "ret_val", "out1", "out2", "eno", "ret"}
-WRITE_PARTS = {"coil", "scoil", "rcoil", "setcoil", "resetcoil", "pcoil", "ncoil", "sr", "rs",
-               "move", "set_bf", "reset_bf"}
-
-
-def sml_flgnet(fn):
-    """Summarise a LAD/FBD network: parts with their connected operands."""
-    access = {}
-    parts = []
-    for p in descendants(fn, "Access"):
-        if p.attrib.get("UId"):
-            access[p.attrib["UId"]] = sml_access(p)
-    for p in list(kid(fn, "Parts") if kid(fn, "Parts") is not None else []):
-        n = lname(p)
-        if n in ("Part", "Call"):
-            name = p.attrib.get("Name") or (kid(p, "CallInfo").attrib.get("Name") if kid(p, "CallInfo") is not None else "Call")
-            inst = kid(p, "Instance")
-            if inst is None and kid(p, "CallInfo") is not None:
-                inst = kid(kid(p, "CallInfo"), "Instance")
-            inst_name = None
-            if inst is not None:
-                comps = [c.attrib.get("Name") for c in inst.iter() if lname(c) == "Component"]
-                inst_name = ("#" if inst.attrib.get("Scope") == "LocalVariable" else '"') + ".".join(comps) + \
-                            ("" if inst.attrib.get("Scope") == "LocalVariable" else '"')
-            negated = set(x.attrib.get("Name") for x in kids(p, "Negated"))
-            parts.append({"uid": p.attrib.get("UId"), "name": name, "instance": inst_name, "pins": {}, "negated": negated})
-    by_uid = dict((p["uid"], p) for p in parts)
-    wires = kid(fn, "Wires")
-    order = []
-    for w in kids(wires, "Wire") if wires is not None else []:
-        ident = [access.get(c.attrib.get("UId")) for c in kids(w, "IdentCon")]
-        for name_con in kids(w, "NameCon"):
-            part = by_uid.get(name_con.attrib.get("UId"))
-            if part is None:
-                continue
-            if part["uid"] not in order:
-                order.append(part["uid"])
-            if ident and ident[0]:
-                part["pins"][name_con.attrib.get("Name")] = ident[0]
-    text, refs = [], []
-    for uid in order + [p["uid"] for p in parts if p["uid"] not in order]:
-        p = by_uid[uid]
-        pin_txt = ", ".join("%s%s=%s" % ("NOT " if k in p["negated"] else "", k, v) for k, v in p["pins"].items())
-        label = p["name"] + ("<%s>" % p["instance"] if p["instance"] else "")
-        text.append("%s(%s)" % (label, pin_txt))
-        if p["instance"]:
-            refs.append({"tag": p["instance"], "access": "write", "instr": p["name"]})
-        for pin, opnd in p["pins"].items():
-            written = p["name"].lower() in WRITE_PARTS and pin == "operand" or pin.lower() in WRITE_PINS or pin == "bit"
-            refs.append({"tag": opnd, "access": "write" if written else "read", "instr": p["name"]})
-    return " -> ".join(text), refs
+def sml_tokens_text(el, problems=None):
+    """Text of a GRAPH action (tokens, blanks and operands), without nested networks. An element it does not
+    know is shown as <not read: name> and added to problems (when given); its contents are not joined in."""
+    probs = problems if problems is not None else []
+    out = []
+    for c in list(el):
+        n = lname(c)
+        if not isinstance(c.tag, str):
+            continue
+        if n == "Token":
+            out.append(c.attrib.get("Text", ""))
+        elif n == "Blank":
+            out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 80)))
+        elif n == "NewLine":
+            out.append(" ")
+        elif n == "Access":
+            out.append(sml_access(c, probs))
+        elif n in ("FlgNet", "Comment", "Title", "Qualifier", "LineComment"):
+            continue
+        else:
+            out.append(" <not read: %s> " % n)
+            probs.append("<%s>" % n)
+    return re.sub(r"[ \t]+", " ", "".join(out)).strip()
 
 
 def sml_stl(sl):
@@ -744,6 +829,7 @@ def parse_simaticml(path_, root, ctx):
                  "language": lang, "title": ml_text(blk, "Title"), "description": ml_text(blk, "Comment"),
                  "interface": [{"section": s, "members": ms} for s, ms in sections if ms]}
         nets = []
+        graph_nets = []
         for i, cu in enumerate(descendants(blk, "SW.Blocks.CompileUnit")):
             cal = kid(cu, "AttributeList")
             src = path(cal, "NetworkSource") if cal is not None else None
@@ -756,20 +842,44 @@ def parse_simaticml(path_, root, ctx):
                 if bn == "StructuredText":
                     net["text"] = sml_structured_text(body, project["warnings"], where)
                 elif bn == "FlgNet":
-                    net["text"], net["refs"] = sml_flgnet(body)
-                    net["summarized"] = True
+                    g = gm.flgnet_graph(body, i + 1, clang or lang, sml_access, title=net.get("title"), comment=net.get("comment"))
+                    graph_nets.append(g)
+                    net["graph"] = g
+                elif bn == "Graph":
+                    gs = gm.sml_graph_networks(body, i + 1, sml_access, sml_tokens_text)
+                    graph_nets.extend(gs)
+                    net["graph"] = gs[0]
+                    net["extra_graphs"] = gs[1:]
                 elif bn == "StatementList":
                     net["text"] = sml_stl(body)
                 else:
                     project["warnings"].append("%s: network source %s not decoded." % (where, bn))
-            txt = net.get("text") or ""
-            m = SIEMENS_SAFETY_RE.search(txt)
-            if m:
-                exclude(project, "network", "%s network %d" % (name, i + 1), "calls safety instruction %s" % m.group(1),
-                        "vendor-flagged")
-                net = {"number": i + 1, "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True}
-            nets.append(compact(net))
-        entry["networks"] = nets
+            nets.append(net)
+        # graph networks: exact text and references now that every network of the block is known. A GRAPH
+        # chart is followed by its condition / operation networks, numbered <chart>.<k>
+        final = []
+        for net in nets:
+            g = net.pop("graph", None)
+            extra = net.pop("extra_graphs", [])
+            group = [net]
+            if g is not None:
+                net["text"], net["refs"] = gm.describe(graph_nets, g)
+                net["graph"] = g
+                for x in extra:
+                    sub_entry = {"number": x["number"], "language": x.get("language"), "title": x.get("title"),
+                                 "graph": x}
+                    sub_entry["text"], sub_entry["refs"] = gm.describe(graph_nets, x)
+                    group.append(sub_entry)
+            for e in group:
+                for gp in (e.get("graph") or {}).get("gaps", []):
+                    project["warnings"].append("%s network %s: %s" % (name, e["number"], gp))
+                m = SIEMENS_SAFETY_RE.search(e.get("text") or "")
+                if m:
+                    exclude(project, "network", "%s network %s" % (name, e["number"]), "calls safety instruction %s" % m.group(1),
+                            "vendor-flagged")
+                    e = {"number": e["number"], "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True}
+                final.append(compact(e))
+        entry["networks"] = final
         project["routines"].append(compact(entry))
     return project
 
@@ -1070,78 +1180,30 @@ def po_body(body):
     if lang == "addData":
         cfc = [d for d in kids(lang_el, "data") if (d.attrib.get("name") or "").lower().endswith("/cfc")]
         if cfc:
-            return "CFC", [po_graphic(cfc[0])]
+            inner = kids(cfc[0])
+            holder = inner[0] if len(inner) == 1 and lname(inner[0]) == "CFC" else cfc[0]
+            return "CFC", [gm.plcopen_graph(holder, "CFC")]
         return None, None
     if lang in ("ST", "IL"):
         txt = text_of(lang_el) or ""
         return lang, [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(txt.splitlines())]
     if lang in ("FBD", "LD", "SFC"):
-        return lang, [po_graphic(lang_el)]
+        extra = []   # macro step bodies: networks of their own, numbered 1.1, 1.2, ...
+        main = gm.plcopen_graph(lang_el, lang, 1, extra)
+        return lang, [main] + [x for x in extra if x]
     return lang, None
 
 
-def po_graphic(g):
-    by_id = {}
-    for el in g.iter():
-        if el.attrib.get("localId"):
-            by_id[el.attrib["localId"]] = el
-
-    def label(lid, fp=None):
-        el = by_id.get(lid)
-        if el is None:
-            return "?"
-        n = lname(el)
-        if n in ("inVariable", "inOutVariable", "outVariable"):
-            return text_of(kid(el, "expression")) or "?"
-        if n == "block":
-            return "%s.%s" % (el.attrib.get("instanceName") or el.attrib.get("typeName"), fp or "OUT")
-        if n in ("contact", "coil"):
-            return "%s(%s)" % (n, text_of(kid(el, "variable")))
-        if n == "leftPowerRail":
-            return "POWER"
-        return n
-
-    parts, refs = [], []
-    for el in g.iter():
-        n = lname(el)
-        if n == "block":
-            inst = el.attrib.get("instanceName")
-            ins = []
-            for v in descendants(kid(el, "inputVariables") if kid(el, "inputVariables") is not None else el, "variable"):
-                conns = descendants(v, "connection")
-                src = label(conns[0].attrib.get("refLocalId"), conns[0].attrib.get("formalParameter")) if conns else "-"
-                ins.append("%s:=%s" % (v.attrib.get("formalParameter"), src))
-            parts.append("%s%s(%s)" % (el.attrib.get("typeName"), "<%s>" % inst if inst else "", ", ".join(ins)))
-            if inst:
-                refs.append({"tag": inst, "access": "write", "instr": el.attrib.get("typeName")})
-        elif n in ("inVariable", "outVariable", "inOutVariable"):
-            expr = text_of(kid(el, "expression"))
-            if not expr:
-                continue
-            if n == "outVariable":
-                conns = descendants(el, "connection")
-                src = label(conns[0].attrib.get("refLocalId"), conns[0].attrib.get("formalParameter")) if conns else "?"
-                parts.append("%s := %s" % (expr, src))
-                refs.append({"tag": expr, "access": "write"})
-            else:
-                refs.append({"tag": expr, "access": "read" if n == "inVariable" else "unknown"})
-        elif n in ("contact", "coil"):
-            var = text_of(kid(el, "variable"))
-            neg = el.attrib.get("negated") == "true"
-            store = el.attrib.get("storage")
-            parts.append("%s%s(%s)%s" % ("NOT " if neg else "", n, var, " " + store if store else ""))
-            refs.append({"tag": var, "access": "write" if n == "coil" else "read",
-                         "instr": "coil:" + store if store else n})
-        elif n == "step":
-            parts.append("STEP %s%s" % (el.attrib.get("name"), " (initial)" if el.attrib.get("initialStep") == "true" else ""))
-        elif n == "transition":
-            cond = text_of(kid(el, "condition"))
-            if cond:
-                parts.append("TRANSITION %s" % cond.replace("\n", " "))
-        elif n == "action" and el.attrib.get("qualifier"):
-            ref = kid(el, "reference")
-            parts.append("ACTION %s %s" % (el.attrib.get("qualifier"), ref.attrib.get("name") if ref is not None else ""))
-    return {"number": 1, "text": "  ".join(parts), "refs": refs, "summarized": True}
+def po_networks(project, graphs, name, program=None):
+    """Network entries (text, references, graph) for PLCopen graphs; SFC inline ST bodies become routines."""
+    if not graphs or not isinstance(graphs[0], dict) or "nodes" not in graphs[0]:
+        return graphs
+    nets = graph_networks(project, graphs, name, program, set(), "body", safety_re=PLCOPEN_SAFETY_RE)
+    withheld = set(str(n.get("number")) for n in nets if n.get("withheld"))
+    for g in graphs:
+        if g.get("language") == "SFC" and str(g.get("number")) not in withheld:
+            sfc_bodies(project, g, program, name if not program else "%s.%s" % (program, name), PLCOPEN_SAFETY_RE)
+    return nets
 
 
 def po_attributes(el):
@@ -1212,7 +1274,7 @@ def parse_plcopen(path_, root, ctx):
         if lang in ("ST", "IL"):
             entry["lines"] = content
         elif content:
-            entry["networks"] = content
+            entry["networks"] = po_networks(project, content, name)
         if lang not in (None, "ST", "IL"):
             entry["content_digest"] = content_digest(kid(pou, "body"))
         project["routines"].append(compact(entry))
@@ -1244,7 +1306,7 @@ def parse_plcopen(path_, root, ctx):
                 if slang in ("ST", "IL"):
                     se["lines"] = scontent
                 elif scontent:
-                    se["networks"] = scontent
+                    se["networks"] = po_networks(project, scontent, sub.attrib.get("name"), name)
                 if slang not in (None, "ST", "IL"):
                     se["content_digest"] = content_digest(b)
                 project["routines"].append(compact(se))
@@ -1409,7 +1471,8 @@ def parse_twincat(path_, root, ctx):
             elif impl is not None and len(impl):
                 e["language"] = lname(list(impl)[0])
                 e["content_digest"] = content_digest(impl)
-                project["warnings"].append("%s: %s implementation not decoded; export as PLCopen XML for graphical languages." % (rid, e["language"]))
+                e["graph_gaps"] = [gm.twincat_gap(e["language"])]
+                project["warnings"].append("%s: %s" % (rid, gm.twincat_gap(e["language"])))
             project["routines"].append(compact(e))
 
         m = re.search(r"^\s*(FUNCTION_BLOCK|FUNCTION|PROGRAM)", decl, re.I | re.M)

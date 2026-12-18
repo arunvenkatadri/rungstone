@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.FB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Input">
+    <Member Name="StartWash" Datatype="Bool" />
+    <Member Name="DrainEmpty" Datatype="Bool" />
+  </Section>
+  <Section Name="Static">
+    <Member Name="Valve_In" Datatype="Bool" />
+    <Member Name="Pump" Datatype="Bool" />
+  </Section>
+</Sections></Interface>
+      <Name>FB_Wash</Name>
+      <Number>30</Number>
+      <ProgrammingLanguage>GRAPH</ProgrammingLanguage>
+    </AttributeList>
+    <ObjectList>
+      <SW.Blocks.CompileUnit ID="3" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><Graph xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/Graph/v5">
+  <PreOperations />
+  <Sequence>
+    <Title />
+    <Comment />
+    <Steps>
+      <Step Number="1" Init="true" Name="Idle" MaximumStepTime="T#10S" WarningTime="T#7S">
+        <Actions />
+        <Supervisions />
+        <Interlocks />
+      </Step>
+      <Step Number="2" Init="false" Name="Fill" MaximumStepTime="T#60S" WarningTime="T#45S">
+        <Actions>
+          <Action Qualifier="N"><Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Valve_In" /></Symbol></Access></Action>
+        </Actions>
+        <Supervisions />
+        <Interlocks />
+      </Step>
+      <Step Number="3" Init="false" Name="Drain" MaximumStepTime="T#60S" WarningTime="T#45S">
+        <Actions>
+          <Action Qualifier="N"><Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Pump" /></Symbol></Access></Action>
+        </Actions>
+        <Supervisions />
+        <Interlocks />
+      </Step>
+    </Steps>
+    <Transitions>
+      <Transition IsMissing="false" Name="T_Start" Number="1" ProgrammingLanguage="LAD">
+        <FlgNet>
+          <Parts>
+            <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="StartWash" /></Symbol></Access>
+            <Part Name="Contact" UId="22" />
+            <Part Name="TrCoil" UId="23" />
+          </Parts>
+          <Wires>
+            <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+            <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+            <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+          </Wires>
+        </FlgNet>
+      </Transition>
+      <Transition IsMissing="false" Name="T_Full" Number="2" ProgrammingLanguage="LAD">
+        <FlgNet>
+          <Parts>
+            <Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="Tank_High" /></Symbol></Access>
+            <Part Name="Contact" UId="22" />
+            <Part Name="TrCoil" UId="23" />
+          </Parts>
+          <Wires>
+            <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+            <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+            <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+          </Wires>
+        </FlgNet>
+      </Transition>
+      <Transition IsMissing="false" Name="T_Empty" Number="3" ProgrammingLanguage="LAD">
+        <FlgNet>
+          <Parts>
+            <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="DrainEmpty" /></Symbol></Access>
+            <Part Name="Contact" UId="22" />
+            <Part Name="TrCoil" UId="23" />
+          </Parts>
+          <Wires>
+            <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+            <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+            <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+          </Wires>
+        </FlgNet>
+      </Transition>
+    </Transitions>
+    <Branches />
+    <Connections>
+      <Connection><NodeFrom><StepRef Number="1" /></NodeFrom><NodeTo><TransitionRef Number="1" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><TransitionRef Number="1" /></NodeFrom><NodeTo><StepRef Number="2" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><StepRef Number="2" /></NodeFrom><NodeTo><TransitionRef Number="2" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><TransitionRef Number="2" /></NodeFrom><NodeTo><StepRef Number="3" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><StepRef Number="3" /></NodeFrom><NodeTo><TransitionRef Number="3" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><TransitionRef Number="3" /></NodeFrom><NodeTo><StepRef Number="1" /></NodeTo><LinkType>Jump</LinkType></Connection>
+    </Connections>
+  </Sequence>
+  <PostOperations />
+</Graph></NetworkSource>
+          <ProgrammingLanguage>GRAPH</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+    </ObjectList>
+  </SW.Blocks.FB>
+</Document>

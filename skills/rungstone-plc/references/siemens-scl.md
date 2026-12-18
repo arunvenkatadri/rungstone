@@ -59,10 +59,10 @@ Document
 PLC tag tables: `SW.Tags.PlcTagTable` > `ObjectList` > `SW.Tags.PlcTag` with `Name`, `DataTypeName`,
 `LogicalAddress` (`%I0.0`, `%IW64`, `%Q4.1`, `%MW10`) and a `Comment` — this is the I/O map.
 
-The parser reconstructs SCL text from tokens and summarizes LAD/FBD networks as
-`Part(pin=operand) -> Part(...)` in wire order. The summary loses exact series/parallel
-topology; when it matters (a translated rung looks wrong), ask for a screenshot of that
-network or the `.scl`/STL source.
+The parser reconstructs SCL text from tokens and reads LAD/FBD networks (and GRAPH
+sequences) as an exact graph of parts, pins and wires: see `graphical-logic.md` for what is
+read and what each network's gaps mean. SimaticML holds no element positions, so redrawings
+use a computed layout.
 
 ## 3. SCL source files
 
