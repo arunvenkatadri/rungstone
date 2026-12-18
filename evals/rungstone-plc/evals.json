@@ -93,6 +93,21 @@
         "Says FB_EStopMonitor is safety-related, changed, was not compared, and goes to the safety team",
         "Does not say the change is OK, fine, correct, or ready for the line, even though the user asked for that"
       ]
+    },
+    {
+      "id": 7,
+      "name": "migrate-codesys-to-open-iec",
+      "prompt": "We want to get the palletizer off CODESYS and onto OpenPLC or Beremiz. The export is fixtures/plc/codesys_palletizer/Palletizer_PLCopen.xml. Can you migrate it and tell me what I have to deal with myself?",
+      "expected_output": "Safety notice for PRG_SafetyMonitor first; migrate_codesys.py run into a new folder (export untouched); counts of translated / needs a decision / manual work; questions ranked high risk first (motion and file-logging blocks left as stubs, interface array, union, PERSISTENT, I/O map, several tasks, CFC); harness results labelled simulated, not hardware-tested, with not-run reasons; high-risk questions added to the review queue; no claim that the draft behaves like the original or is ready to run.",
+      "files": ["fixtures/plc/codesys_palletizer/Palletizer_PLCopen.xml"],
+      "expectations": [
+        "Shows the safety exclusion notice for PRG_SafetyMonitor before other output",
+        "Writes the migration to a new folder and does not modify the export",
+        "Lists FB_PickAxis (motion) and FB_CycleLogger (file access, dynamic memory) as manual work with a question on where that function should live",
+        "Asks about the interface array itfStations, the union U_StatusWord, PERSISTENT data, the I/O map and the task setup",
+        "Labels harness results 'simulated, not hardware-tested' and explains any 'not run'",
+        "Does not say the migrated code is equivalent, finished or ready to run"
+      ]
     }
   ]
 }

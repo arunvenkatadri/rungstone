@@ -106,6 +106,8 @@ FORBIDDEN = [
     (re.compile(r"\b__(XWORD|UXINT|XINT)\b", re.I), "type", "__XWORD/__UXINT/__XINT: use a fixed-width type."),
     (re.compile(r"\b(LTIME|LDATE|LTOD|LDT)\b|\bLTIME#", re.I), "type", "LTIME/LDATE/LTOD/LDT: use TIME/DATE/TOD/DT."),
     (re.compile(r"\bUNION\b", re.I), "type", "UNION: not supported."),
+    (re.compile(r"\bW?STRING\s*[\[(]\s*\d", re.I), "type",
+     "STRING[n] / STRING(n): MatIEC takes no string length (it can crash on one); declare plain STRING (up to 126 characters)."),
     (re.compile(r"\bCONTINUE\b", re.I), "statement", "CONTINUE: not in MatIEC; restructure the loop."),
     (re.compile(r"^\s*BEGIN\s*$", re.I), "scl", "BEGIN: Siemens SCL; IEC ST has no BEGIN between the declarations and the code. Remove it."),
     (re.compile(r"^\s*(END_)?REGION\b(?!\s*[:.\[(,])", re.I), "scl", "REGION/END_REGION: Siemens SCL; write the region name as a (* comment *)."),
@@ -366,6 +368,8 @@ def check(text):
                 errors.append({"line": no, "rule": rule, "message": msg})
 
     strict_rules(lines, errors)
+    control_rules(lines, errors)
+    body_rules(code, errors)
 
     if "DRAFT" not in text[:600].upper():
         warnings.append({"line": 1, "rule": "header", "message": "No DRAFT header comment at the top of the file."})
@@ -400,6 +404,88 @@ def expr_type(expr, types):
                 return None
             seen.add(types[name.lower()])
     return seen
+
+
+CTRL_TOK = re.compile(r"(?i)\b(END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|ELSIF|ELSE|IF|CASE|FOR|WHILE|REPEAT|UNTIL)\b")
+
+
+EMPTY_BODY_RE = re.compile(r"(?i)\b(THEN|ELSE|DO|REPEAT)\s*(?=\b(END_IF|ELSIF|ELSE|END_FOR|END_WHILE|UNTIL)\b)")
+COND_RE = re.compile(r"(?is)\b(ELSIF|IF|WHILE)\b(.*?)(\bTHEN\b|\bDO\b|;|\bEND_\w+\b|$)")
+
+
+def body_rules(code, errors):
+    """Over the whole text (comments blanked), so they see across lines: an empty THEN/ELSE/DO/REPEAT branch, and an
+    assignment or a statement inside an IF/ELSIF/WHILE condition. MatIEC rejects both."""
+    for m in EMPTY_BODY_RE.finditer(code):
+        errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "empty_branch",
+                       "message": "%s followed directly by %s: an empty branch. MatIEC needs at least one statement; "
+                                  "add one or remove the branch." % (m.group(1).upper(), m.group(2).upper())})
+    for m in COND_RE.finditer(code):
+        cond = m.group(2)
+        want = "DO" if m.group(1).upper() == "WHILE" else "THEN"
+        if m.group(3).upper() != want:
+            errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "statement_in_condition",
+                           "message": "%s condition runs into %s before %s: a statement where the condition should "
+                                      "be (often a header split over lines with one line replaced)." % (
+                                          m.group(1).upper(), m.group(3).strip() or "the end of the file", want)})
+            continue
+        prev = None
+        while prev != cond:
+            prev, cond = cond, re.sub(r"\([^()]*\)", "", cond)  # formal parameters of calls are fine
+        if ":=" in cond or ";" in cond:
+            errors.append({"line": code.count("\n", 0, m.start()) + 1, "rule": "statement_in_condition",
+                           "message": "%s condition contains %s: a statement where the condition should be (often a "
+                                      "header split over lines with one line replaced)." % (
+                                          m.group(1).upper(), "an assignment (:=)" if ":=" in cond else "a ';'")})
+
+
+def control_rules(lines, errors):
+    """IF/CASE/FOR/WHILE/REPEAT must nest and close inside each POU body; ELSIF/ELSE/UNTIL need their opener.
+    An unbalanced body is a compile error in MatIEC, or (worse) compiles with statements in the wrong branch."""
+    in_pou, in_var, stack = None, False, []
+
+    def close_pou(no):
+        for kind, line in stack:
+            errors.append({"line": line, "rule": "control_structure",
+                           "message": "%s is never closed (END_%s) before the end of %s." % (kind, kind, in_pou)})
+        del stack[:]
+    for no, ln in enumerate(lines, 1):
+        bm = re.match(r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)", ln, re.I)
+        if bm and "WITH" not in ln.upper():
+            in_pou, in_var, stack = bm.group(2), False, []
+            continue
+        if re.match(r"^\s*END_(PROGRAM|FUNCTION_BLOCK|FUNCTION)\b", ln, re.I):
+            if in_pou:
+                close_pou(no)
+            in_pou = None
+            continue
+        if not in_pou:
+            continue
+        if re.match(r"^\s*VAR", ln, re.I):
+            in_var = not re.search(r"(?i)\bEND_VAR\b", ln)
+            continue
+        if re.match(r"^\s*END_VAR\b", ln, re.I):
+            in_var = False
+            continue
+        if in_var:
+            continue
+        for t in CTRL_TOK.findall(ln):
+            t = t.upper()
+            if t in ("IF", "CASE", "FOR", "WHILE", "REPEAT"):
+                stack.append((t, no))
+            elif t.startswith("END_"):
+                if stack and stack[-1][0] == t[4:]:
+                    stack.pop()
+                else:
+                    errors.append({"line": no, "rule": "control_structure",
+                                   "message": "%s without a matching open %s%s." % (
+                                       t, t[4:], " (the innermost open one is %s, line %d)" % stack[-1] if stack else "")})
+            elif t == "ELSIF" and not (stack and stack[-1][0] == "IF"):
+                errors.append({"line": no, "rule": "control_structure", "message": "ELSIF outside an IF."})
+            elif t == "ELSE" and not (stack and stack[-1][0] in ("IF", "CASE")):
+                errors.append({"line": no, "rule": "control_structure", "message": "ELSE outside an IF or CASE."})
+            elif t == "UNTIL" and not (stack and stack[-1][0] == "REPEAT"):
+                errors.append({"line": no, "rule": "control_structure", "message": "UNTIL outside a REPEAT."})
 
 
 def strict_rules(lines, errors):
