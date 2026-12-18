@@ -10,6 +10,7 @@ Allowed wording: "simulated, not hardware-tested", "emulated on PRODUCT VERSION,
 
 python3 -m unittest discover -s tests -p 'test_*.py'
 """
+import html
 import importlib.util
 import json
 import os
@@ -67,23 +68,37 @@ def wording_hits(name, text):
 # the provider's servers and what the assistant reads is sent there. These phrases claimed otherwise and are
 # banned everywhere a user reads, with no quoted exception. Say what is true instead: read-only, never connects
 # to a PLC or plant network, reads exported project files, its own scripts run locally and make no network calls.
+# Each pattern needs the data/privacy sense, so ordinary PLC wording passes: "cannot leave step 3", "stays local
+# to the block", "sensor disconnected", "nothing is sent to the drive", "no internet access on the PLC".
+_PLACE = r"(?:your|the|this)\s+(?:machine|computer|laptop|pc|device|workstation|site|plant|network|premises|building|company)"
 LOCAL_CLAIM = re.compile(
     r"\boff[- ]?line\b"
-    r"|\blocal[- ]?(?:only|first)\b|\b(?:fully|entirely|completely|100%)\s+local\b"
-    r"|\b(?:nothing|never|no\s+data|data\s+never)\s+(?:ever\s+)?leaves\b"
-    r"|\b(?:does\s*not|doesn'?t|do\s+not|don'?t|never|won'?t|will\s+not|cannot|can'?t)\s+(?:ever\s+)?leave\b"
-    r"|\b(?:stays?|remains?|kept|keeps?\s+\w+)\s+(?:local|on\s+(?:your|the)\s+(?:machine|computer|device|site|premises))\b"
-    r"|\b(?:no|without(?:\s+an?)?)\s+internet\b|\binternet-?free\b"
-    r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?sent\b|\bnever\s+sent\b|\bsends\s+nothing\s+to\s+the\s+cloud\b"
-    r"|\bdisconnected\b|\bair-?gap(?:ped)?\b|\bon-?prem(?:ise|ises)?\b|\bprivate\s+by\s+design\b", re.I)
-# Unicode hyphens, dashes and spaces would otherwise slip past the patterns ("off\u2011line").
-_NORMALISE = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\ufe63\uff0d"}
-_NORMALISE.update({ord(c): " " for c in "\u00a0\u2007\u202f\u2009\u200a"})
-_NORMALISE[ord("\u2019")] = "'"
+    r"|\blocal[- ]?(?:only|first)\b|\b(?:fully|entirely|completely)\s+local\b|\b100\s*%\s*local\b"
+    r"|\b(?:nothing|no\s+data)\s+(?:ever\s+)?leaves\b|\bdata\s+(?:never|does\s*not|doesn'?t)\s+(?:ever\s+)?leaves?\b"
+    r"|\b(?:does\s*not|doesn'?t|do\s+not|don'?t|never|won'?t|will\s+not|cannot|can'?t)\s+(?:ever\s+)?leaves?\s+"
+    + _PLACE +
+    r"|\b(?:stays?|remains?|kept|keeps?\s+\w+)\s+(?:on\s+" + _PLACE + r"|on-?site|in\s+" + _PLACE + r"|in\s+your\s+\w+)\b"
+    r"|\b(?:data|files?|projects?|everything|it\s+all)\s+(?:stays?|remains?|is\s+kept|are\s+kept)\s+local\b"
+    r"|\b(?:runs?|works?|happens?)\s+(?:entirely|only|fully|completely)\s+on\s+your\b"
+    r"|\bno\s+internet\s+(?:needed|required)\b|\b(?:works?|runs?|use\s+it)\s+without(?:\s+an?)?\s+internet\b"
+    r"|\bwithout\s+an?\s+internet\s+connection\b|\binternet-?free\b"
+    r"|\b(?:works?|runs?)\s+(?:with\s+no|without(?:\s+an?)?)\s+network\b"
+    r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?sent\s+(?:anywhere|to\s+(?:the\s+cloud|any\s+server|anyone|a\s+server))"
+    r"|\bnever\s+sent\s+(?:anywhere|to\s+(?:the\s+cloud|any\s+server|anyone))"
+    r"|\bnothing\s+(?:is\s+)?(?:ever\s+)?uploaded\b|\bnever\s+(?:transmitted|uploaded)\b"
+    r"|\b(?:nothing|never)\s+goes\s+(?:anywhere|to\s+the\s+cloud)\b|\bnever\s+go\s+anywhere\b|\bno\s+cloud\b"
+    r"|\bdisconnected\s+(?:mode|operation|use)\b|\bair-?gap(?:ped)?\b|\bon-?prem(?:ise|ises)?\b"
+    r"|\bprivate\s+by\s+design\b", re.I)
+# Unicode hyphens, dashes and spaces, zero-width characters and HTML entities would otherwise slip past the
+# patterns ("off‑line", "of​fline", "off&#8209;line").
+_NORMALISE = {ord(c): "-" for c in "‐‑‒–—―−­﹣－"}
+_NORMALISE.update({ord(c): " " for c in "     "})
+_NORMALISE.update({ord(c): None for c in "​‌‍⁠﻿"})
+_NORMALISE[ord("’")] = "'"
 
 
 def _normalise(line):
-    return line.translate(_NORMALISE)
+    return html.unescape(line).translate(_NORMALISE)
 
 
 # Text a user reads that lives outside the lint's checked folders: the Codex and Grok READMEs and the
@@ -143,19 +158,31 @@ class WordingLintTests(unittest.TestCase):
 
     def test_local_claim_rule_bites(self):
         for bad in ("Offline, read-only toolkit", "troubleshoot stops offline", "works off-line", "off line",
-                    "off\u2011line", "off\u2010line", "off\u00a0line", "local-only", "Local only", "local\u2011only",
-                    "local-first", "fully local", "100% local", "Nothing leaves your machine", "your data never leaves",
-                    "no data leaves the site", "does not leave your machine", "doesn't leave", "doesn\u2019t leave",
-                    "won't leave the plant", "data stays local", "stays on your computer", "Stays on your machine",
-                    "remains local", "kept on the premises", "no internet needed", "works without internet",
-                    "without an internet connection", "nothing is sent", "never sent", "disconnected mode",
-                    "air-gapped", "air\u2011gapped", "airgap", "runs on-prem", "on-premises", "private by design"):
+                    "off\u2011line", "off\u2010line", "off\u00a0line", "off&#8209;line", "off&shy;line",
+                    "of\u200bfline", "off\ufeffline", "local-only", "Local only", "local\u2011only", "local-first",
+                    "fully local", "100% local", "100 % local", "Nothing leaves your machine", "your data never leaves",
+                    "no data leaves the site", "does not leave your machine", "doesn't leave your computer",
+                    "doesn\u2019t leave the plant", "won't leave the plant", "data stays local", "files remain local",
+                    "stays on your computer", "Stays on your machine", "stays on your laptop", "stays on-site",
+                    "data stays in your plant", "kept on the premises", "runs entirely on your machine",
+                    "no internet needed", "works without internet", "without an internet connection",
+                    "works with no network connection", "nothing is sent anywhere", "nothing is sent to the cloud",
+                    "never sent anywhere", "Nothing is uploaded", "never transmitted", "never uploaded",
+                    "your files never go anywhere", "nothing goes to the cloud", "no cloud involved",
+                    "disconnected mode", "air-gapped", "air\u2011gapped", "airgap", "runs on-prem", "on-premises",
+                    "private by design"):
             self.assertTrue(LOCAL_CLAIM.search(_normalise(bad)), bad)
         for ok in ("read-only", "never connects to a PLC or plant network", "its own scripts run locally",
                    "make no network calls", "may not leave the site", "exported data only", "online",
                    "a local page (127.0.0.1 only)", "localhost", "leave out files", "On your machine",
                    "parts of your project do leave your machine", "the hooks send nothing anywhere",
-                   "a deadline", "pipeline", "streamline"):
+                   "a deadline", "pipeline", "streamline",
+                   # ordinary PLC wording
+                   "The sequence cannot leave step 3 until LS_101 is made", "the step won't leave S4 while the timer runs",
+                   "A VAR_TEMP variable stays local to the block", "the value remains local to the FB",
+                   "alarm when the sensor is disconnected", "Wire break: input disconnected",
+                   "If the permissive is false, nothing is sent to the drive", "No internet access is needed on the PLC",
+                   "the drive does not leave fault state", "the tag stays on the HMI screen"):
             self.assertFalse(LOCAL_CLAIM.search(_normalise(ok)), ok)
 
     def test_built_packages(self):
@@ -189,6 +216,21 @@ class WordingLintTests(unittest.TestCase):
             if path.endswith(LINT.TEXT_EXT) or os.path.basename(path) == "LICENSE":
                 found += local_claim_hits("directory:" + path, data.decode("utf-8"))
         self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, "mcp", "historian")), "full edition only (branch full)")
+    def test_full_edition_names_the_historian_connection(self):
+        """On branch full the historian connector can open a connection to a historian or SCADA server inside the
+        site, so main's "never connects to a PLC or plant network" is not true there. The full edition keeps its
+        own wording in plugin.json and the README; this fails if a merge from main brings main's back."""
+        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            desc = json.load(f)["description"]
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        for name, text in (("plugin.json description", desc), ("README.md", readme)):
+            self.assertNotRegex(text, r"(?i)never\s+connects\s+to\s+a\s+PLC\s+or\s+plant\s+network", name)
+            self.assertIn("historian connector", text, name)
+        self.assertIn("never connects to a PLC", desc)
+        self.assertIn("**Leaves your machine if you turn on the historian connector**", readme)
 
     def test_data_section_present(self):
         """Both READMEs tell the reader where their data goes."""
