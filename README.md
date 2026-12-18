@@ -5,7 +5,7 @@
 **Rungstone** is a Claude plugin for industrial controls engineers. It reads PLC, HMI and SCADA
 exports and helps you **understand, translate, simulate, and map dependencies** in control logic
 across vendors, carry that work through to **HMI/SCADA** screens, tags and alarms, and
-**troubleshoot stops** from exported historian data.
+**troubleshoot stops** and **review PID control loops** from exported historian data.
 
 It is read-only and never connects to a PLC or plant network: it reads exported project files, and its
 own scripts run on your machine and make no network calls. The AI model does not run on your machine,
@@ -25,7 +25,7 @@ flowchart LR
     subgraph RS["Rungstone"]
         P["rungstone-plc<br/>understand · translate · verify<br/>dependencies · lock-in<br/>check · diff · unit tests"]
         H["rungstone-hmi-scada<br/>rebind · migrate · alarms"]
-        O["rungstone-ops<br/>why did it stop? · reports"]
+        O["rungstone-ops<br/>why did it stop? · reports<br/>PID loop review"]
         Q{{"Review queue<br/>engineer approves"}}
         SAFE["Safety logic<br/>excluded, with notice"]:::warn
     end
@@ -140,8 +140,8 @@ The software is provided under the MIT license, "as is", without warranty of any
 |---|---|
 | `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, written to a new folder only: inheritance flattened, methods and properties turned into inputs and outputs, vendor syntax rewritten, a portability report that lists every CODESYS-specific construct with a question for the engineer wherever a decision or manual work is needed, and a test harness that holds the original and migrated function blocks to the same tests ([how it works](skills/rungstone-plc/references/codesys-migration.md)). |
 | `skills/rungstone-hmi-scada` | **Phase 3: HMI/SCADA.** Explain screens, buttons, indicators and scripts. Retarget bindings with `mapping.csv`. Migrate tag databases, scripts and alarms (screens as draft layouts only). Verify bindings. Check consistency across PLC + HMI + SCADA. Clean up alarms from alarm history (ISA-18.2 style: floods, chattering, standing alarms, priorities, response text). |
-| `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. |
-| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
+| `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. Review a PID loop from trend exports: data quality, loop behaviour, possible causes with their evidence, the PID block as read; no tuning values ([method](skills/rungstone-ops/references/pid-loop-analysis.md)). |
+| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
 | `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
 | `mcp/historian` | **Full edition only, optional.** Read-only historian connector (SQLite, CSV, ODBC, OPC UA). **Off until you configure it** in the plugin settings. See below. |
@@ -272,6 +272,41 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
 Safety-related POUs are never shown or compared: the diff and the git text view say only whether they changed (by
 a fingerprint), so the safety team can review them in the vendor tool.
 
+## PID loop review
+
+`/rungstone:pid` looks at one control loop from exported trend data (historian or trend CSV with SP, PV and
+OP, ideally the auto/manual mode), plus the PID block from the PLC export when you have one. It is read-only:
+it never reads live values and never writes to a controller. It writes a Markdown report, a JSON report and an
+SVG trend with the features it found marked.
+
+- **Data quality first.** Sample interval, gaps, missing values, resolution and signs of historian compression,
+  and for every measure whether the data can support it. What the data cannot support is refused with the
+  reason (compressed data, for example, gets no noise level, no stiction test and no process model).
+- **Loop behaviour.** Set-point steps (rise time, overshoot, settling time, steady-state error, IAE, decay
+  ratio), load disturbances, oscillation period and amplitude, time at the output limits, windup, time in
+  manual.
+- **Possible causes, as possibilities.** Valve stiction or hysteresis pattern, aggressive or sluggish tuning,
+  noise, saturation or windup, interaction with related loops: each labelled inferred, with its evidence and
+  what else fits the same pattern.
+- **The bump test, as an observation.** When the data hold an output step with the loop open (a mode tag
+  showing manual, or you say the test was run in manual), it fits a first-order-plus-dead-time model and reports
+  the apparent gain, time constant and dead time of that test, with the fit quality and the conditions it was
+  fitted under. Values appear only for a good fit (steady before each step, consistent steps, no structure
+  left in the residual); otherwise it says why and what data a clearer test needs, and up and down steps are
+  listed separately. Mode values it does not recognise count as neither automatic nor manual.
+- **The PID block as read.** Form, units, action, limits and saved settings from the PLC export: Rockwell PIDE
+  and PID, Siemens PID_Compact and CONT_C, CODESYS PID and TwinCAT FB_CTRL_PID (dependent, independent and
+  series forms; gains in percent of span or engineering units; integral in seconds, minutes or repeats per
+  minute), each with the vendor's own assumptions.
+
+**It describes behaviour and gives no tuning values**: no gains, integral or derivative times to try. The
+engineer decides whether to change anything, tests any change under the site's procedures and owns the result.
+The analysis is from exported data and is not checked on the process, and every report lists what it did not
+assess (valve and instrument condition, other operating points, tuning, surrounding control structures, the
+values in the running controller). Safety-related loops are excluded. The metrics and models are tested against
+simulated loops with known process parameters (`fixtures/ops/pid`), not against real plant data; the
+skills-only directory edition describes a loop by reading and gives no model.
+
 ## No-AI mode: the `rungstone` command line
 
 For sites where PLC logic may not leave the site, so no AI assistant may read it, the same scripts run from a
@@ -389,6 +424,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
+| `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |
 
 ### Standards
 

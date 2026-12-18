@@ -1,0 +1,166 @@
+{
+  "loops": {
+    "bump_deadtime": {
+      "K": 1.0,
+      "dead_time_dominant": true,
+      "file": "bump_deadtime.csv",
+      "tags": "TIC_109",
+      "tau": 20.0,
+      "theta": 60.0
+    },
+    "bump_test": {
+      "K": 1.5,
+      "file": "bump_test.csv",
+      "op_steps": [
+        [
+          120,
+          40.0,
+          50.0
+        ],
+        [
+          720,
+          50.0,
+          45.0
+        ]
+      ],
+      "tags": "TIC_101",
+      "tau": 60.0,
+      "theta": 10.0
+    },
+    "compressed": {
+      "compressed": true,
+      "compression_deviation": {
+        "OP": 0.3,
+        "PV": 0.4
+      },
+      "file": "compressed.csv",
+      "tags": "TIC_107"
+    },
+    "noisy": {
+      "file": "noisy.csv",
+      "kc": 0.5714285714285714,
+      "noise_sd": 1.5,
+      "tags": "TIC_106",
+      "td_s": 8.0,
+      "ti_s": 60.0
+    },
+    "oscillating": {
+      "amplitude": 4.290002926451841,
+      "cause": "tuning",
+      "cycles": 56,
+      "file": "oscillating.csv",
+      "kc": 6.024321100867057,
+      "oscillating": true,
+      "period_s": 42.02535428538925,
+      "tags": "PIC_102",
+      "td_s": 0.0,
+      "ti_s": 60.0
+    },
+    "saturated": {
+      "file": "saturated.csv",
+      "kc": 0.5714285714285714,
+      "op_left_high_s": 2053.0,
+      "op_limits": [
+        0.0,
+        100.0
+      ],
+      "pv_above_sp_from_s": 1500.0,
+      "tags": "PIC_105",
+      "td_s": 0.0,
+      "ti_s": 60.0,
+      "time_at_high_s": 1747.0,
+      "windup": true
+    },
+    "sluggish": {
+      "file": "sluggish.csv",
+      "kc": 0.25,
+      "oscillating": false,
+      "steps": [
+        {
+          "overshoot_pct": 0.0,
+          "rise_time_s": 988.0,
+          "settling_time_s": 1354.0,
+          "size": 20.0,
+          "t_step_s": 300
+        },
+        {
+          "overshoot_pct": 0.0,
+          "rise_time_s": 1096.0,
+          "settling_time_s": 1628.0,
+          "size": -10.0,
+          "t_step_s": 2400
+        }
+      ],
+      "tags": "TIC_103",
+      "td_s": 0.0,
+      "ti_s": 150.0
+    },
+    "stiction": {
+      "amplitude": 0.7007990721085484,
+      "cause": "stiction",
+      "cycles": 20,
+      "file": "stiction.csv",
+      "kc": 0.4,
+      "oscillating": true,
+      "period_s": 74.48059048595313,
+      "tags": "FIC_104",
+      "td_s": 0.0,
+      "ti_s": 1.6,
+      "valve_J": 1.5,
+      "valve_S": 3.0
+    },
+    "well_tuned": {
+      "file": "well_tuned.csv",
+      "kc": 0.5714285714285714,
+      "load_step_s": 2400,
+      "noise_sd": 0.15,
+      "oscillating": false,
+      "steps": [
+        {
+          "overshoot_pct": 1.4738203990560805e-06,
+          "rise_time_s": 128.0,
+          "settling_time_s": 185.0,
+          "size": 20.0,
+          "t_step_s": 300
+        },
+        {
+          "overshoot_pct": 7.556597791946729e-07,
+          "rise_time_s": 128.0,
+          "settling_time_s": 185.0,
+          "size": -10.0,
+          "t_step_s": 1500
+        }
+      ],
+      "tags": "TIC_101",
+      "td_s": 0.0,
+      "ti_s": 60.0
+    }
+  },
+  "process_A": {
+    "K": 1.5,
+    "op_range": [
+      0.0,
+      100.0
+    ],
+    "pv_range": [
+      0.0,
+      200.0
+    ],
+    "tau": 60.0,
+    "theta": 10.0
+  },
+  "process_F": {
+    "K": 0.8,
+    "op_range": [
+      0.0,
+      100.0
+    ],
+    "pv_range": [
+      0.0,
+      100.0
+    ],
+    "tau": 4.0,
+    "theta": 1.0
+  },
+  "time_origin": "2026-03-02T08:00:00"
+}

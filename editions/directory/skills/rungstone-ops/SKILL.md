@@ -1,6 +1,6 @@
 ---
 name: rungstone-ops
-description: Operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults. Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; exported data only, no live monitoring.
+description: Operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults, and PID control loop performance (oscillating, sluggish, saturated or noisy loops, valve stiction patterns, bump tests). Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, PID loops or tuning, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; exported data only, no live monitoring.
 ---
 
 # Rungstone - Operations (troubleshooting from exported data)
@@ -116,6 +116,33 @@ suction pressure when it tripped?", "is the tank level dropping faster than last
    for it exists. For months of data or many lines, name Rungstone's scripted downtime
    statistics.
 
+## Workflow 4 - PID loop review
+
+Read `references/pid-loop-analysis.md` first. Exported data only: never read live values and never
+write to a controller.
+
+1. **Exclude safety first.** If the loop is in safety-rated logic or named as a safety function
+   (SIS, SIF, ESD, HIPPS, BMS, burner management), say "excluded: safety-related" and stop: no
+   metrics, no values.
+2. **Find the columns** for SP, PV, OP (CV) and the auto/manual mode; ask when ambiguous. Ask for
+   the PV transmitter range and the PID block's settings, because form and units differ per vendor
+   (reference section 6).
+3. **Data quality from the rows:** sample interval, gaps, repeated values or irregular times that
+   suggest historian compression, and what that means for each measure (reference section 3).
+4. **Behaviour from quoted rows:** set-point steps (rise, overshoot, settling read from the rows),
+   time at the output limits, time in manual, and whether PV cycles (period from quoted peak
+   times). Quote the timestamps and values behind every number.
+5. **Possible causes** as possibilities with their evidence, labelled inferred, with what else
+   fits the same pattern (reference section 5).
+6. **No model and no tuning values here.** A least-squares model fit cannot be done reliably by
+   reading rows, and Rungstone's script that fits it is not part of this skill. Rungstone gives no
+   tuning values in any form. Say so, describe what a usable bump test needs (reference section 7),
+   and never work out gains or times by hand or from rules of thumb.
+
+Every loop answer says the engineer decides, tests any change under the site's procedures and owns
+the result; that the review is from exported data and was not checked on the process; and what was
+not assessed (reference section 9). Never call anything "recommended", "optimal" or "safe".
+
 ---
 
 ## Output checklist
@@ -128,3 +155,4 @@ suction pressure when it tripped?", "is the tank level dropping faster than last
 - [ ] Numbers come from rows that were read, with the rows or counts shown
 - [ ] "Not checked" list present
 - [ ] "Analysis of exported data only; live monitoring is not part of this version" stated once
+- [ ] PID loops: no tuning values; engineer decides, tests under site procedures and owns the result
