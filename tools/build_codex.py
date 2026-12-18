@@ -132,10 +132,18 @@ Provided as is, without warranty (see LICENSE).
 
 Codex sees your files: any file content or report Codex reads is processed by OpenAI under your plan.
 Check your customer contracts, NDAs and export-control obligations first. The scripts themselves run
-locally and make no network connections. Privacy: PRIVACY.md.
+locally and make no network connections, but the AI model runs on OpenAI's servers, so Rungstone is not
+suitable where policy says PLC logic may not leave the site. How OpenAI handles your data depends on your plan
+and its terms; check them yourself. Privacy: PRIVACY.md.
 
 Full documentation: https://github.com/arunvenkatadri/rungstone
 """ % version
+
+
+def codex_description(desc):
+    """The Claude description without sentences about the historian connector, which only branch full's Claude
+    plugin has; the Codex package never includes it."""
+    return " ".join(x for x in re.split(r"(?<=\.)\s+", desc) if "historian connector" not in x)
 
 
 def main():
@@ -156,7 +164,7 @@ def main():
     manifest = {
         "name": "rungstone",
         "version": version,
-        "description": claude["description"],
+        "description": codex_description(claude["description"]),
         "author": {"name": claude["author"]["name"]},
         "homepage": claude.get("homepage"),
         "repository": claude.get("repository"),

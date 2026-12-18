@@ -46,7 +46,7 @@ Set it up so there is nothing to misuse:
 3. Paste this as its first message and send it:
 
 ```
-Your job: help a controls engineer with offline PLC, HMI/SCADA and historian exports using the
+Your job: help a controls engineer with exported PLC, HMI/SCADA and historian files using the
 Rungstone package on this computer. Remember these rules for every task:
 
 1. Work only on files the engineer uploads or that are already in ~/rungstone-work. Never open a

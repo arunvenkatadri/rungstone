@@ -27,7 +27,7 @@ Checks:
                more than one task; missing DRAFT header
 
 Optional: --iec2c PATH --iec-lib DIR also compiles the file with MatIEC's iec2c (as OpenPLC does)
-into a temporary folder and reports its errors. Nothing is uploaded or run.
+into a temporary folder and reports its errors. The file is not sent to an OpenPLC runtime or run.
 
 Usage:
   python3 openplc_check.py FILE.st [--iec2c PATH --iec-lib DIR] [-o out.json]

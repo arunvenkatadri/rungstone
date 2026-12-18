@@ -322,13 +322,16 @@ DESCRIPTION = (
     "Read-only skills for controls engineers: understand, translate, check, diff and dependency-map PLC code "
     "across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; draft unit "
     "tests; carry the work to HMI/SCADA tags, bindings and alarms; troubleshoot stops from exported historian "
-    "data. Works only on the files you give it. Safety-rated logic is always excluded, and traces are labelled "
-    "traced by reading, not simulated or hardware-tested.")
+    "data. Works only on the exported files you give it and never connects to a PLC or plant network. "
+    "Safety-rated logic is always excluded, and traces are labelled traced by reading, not simulated or "
+    "hardware-tested.")
 
 
 def manifest(data):
     obj = json.loads(data.decode("utf-8"))
     obj["description"] = DESCRIPTION
+    for key in ("hooks", "mcpServers", "lspServers", "userConfig"):  # full edition only (branch full)
+        obj.pop(key, None)
     return (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 

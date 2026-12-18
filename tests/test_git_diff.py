@@ -459,6 +459,33 @@ class GitTests(unittest.TestCase):
         self.assertIn("content_digest", res["routines"]["changed"][0]["meta"])
 
 
+class NoLazyFetchTests(unittest.TestCase):
+    """git_cmd() adds --no-lazy-fetch when git accepts it (2.44+) and falls back to plain git when it does not."""
+
+    def _load(self, script):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nlf_" + script[:-3], os.path.join(SCRIPTS, script))
+        mod = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, SCRIPTS)
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.path.remove(SCRIPTS)
+        return mod
+
+    def test_probe_result_decides(self):
+        from unittest import mock
+        for script in ("diff_exports.py", "git_setup.py"):
+            for rc, want in ((0, ["git", "--no-lazy-fetch"]), (129, ["git"])):
+                mod = self._load(script)
+                done = subprocess.CompletedProcess([], rc, b"", b"")
+                with mock.patch.object(mod.subprocess, "run", return_value=done) as run:
+                    self.assertEqual(mod.git_cmd(), want, (script, rc))
+                    self.assertEqual(mod.git_cmd(), want)  # cached: probed once
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args[0][0], ["git", "--no-lazy-fetch", "version"])
+
+
 class GraphicalTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

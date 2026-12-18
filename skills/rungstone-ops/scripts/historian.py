@@ -1,5 +1,5 @@
 """
-historian.py - offline analysis of historian exports (CSV, wide or long).
+historian.py - analysis of historian exports (CSV, wide or long).
 
 Subcommands
   summary  FILE                         signals, types, time range, sample rate, gaps, quality
