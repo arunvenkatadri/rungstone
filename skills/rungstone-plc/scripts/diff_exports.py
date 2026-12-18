@@ -557,7 +557,7 @@ def git(repo, *args):
     """git through git_safe: no repository-configured command runs, no transport is used."""
     r = git_safe.run(repo, *args)
     if r.returncode:
-        raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
+        raise SystemExit("git %s: %s" % (" ".join(args[:2]), git_safe.explain(r.stderr)))
     return r.stdout
 
 
@@ -584,7 +584,7 @@ def _names(raw):
     return [n for n in raw.decode("utf-8", "replace").split("\0") if n]
 
 
-MAX_WORKTREE_BYTES = 128 * 1024 * 1024   # working-tree files larger than this are listed as skipped, not read
+MAX_WORKTREE_BYTES = 128 * 1024 * 1024   # files (working tree or revision) larger than this are listed as skipped, not read
 
 
 def tree_blobs(repo, rev, paths):
@@ -615,8 +615,7 @@ def readable(repo, name):
     if os.path.islink(p) or not inside(p, repo) or not os.path.isfile(p):
         return "skipped (link or path outside the repository)"
     if os.path.getsize(p) > MAX_WORKTREE_BYTES:
-        cap = MAX_WORKTREE_BYTES
-        return "skipped (larger than %s)" % ("%d MiB" % (cap // 1048576) if cap >= 1048576 else "%d bytes" % cap)
+        return size_skip()
     return None
 
 
@@ -732,13 +731,27 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def blob_too_big(repo, rev, name):
+    """Why a file of a revision is not read (over the size cap), or None. git reports the size first."""
+    size = int(git(repo, "cat-file", "-s", "%s:%s" % (rev, name)).decode().strip() or 0)
+    return size_skip() if size > MAX_WORKTREE_BYTES else None
+
+
+def size_skip():
+    cap = MAX_WORKTREE_BYTES
+    return "skipped (larger than %s)" % ("%d MiB" % (cap // 1048576) if cap >= 1048576 else "%d bytes" % cap)
+
+
 def git_write(repo, rev, name, dest_root):
     """Copy one file of a revision (None = working tree) to dest_root. Returns None for a path that would
-    leave dest_root, or a working-tree file that is a link to somewhere outside the repository."""
+    leave dest_root, a working-tree file that is a link to somewhere outside the repository, or a file over
+    the size cap."""
     dest = os.path.join(dest_root, name)
     if not inside(dest, dest_root):
         return None
     if rev:
+        if blob_too_big(repo, rev, name):
+            return None
         data = git(repo, "cat-file", "blob", "%s:%s" % (rev, name))
     else:
         if readable(repo, name):
@@ -766,7 +779,8 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
         if (a and not fa) or (b and not fb):
             # not read: a link or path that leads outside the repository, a file over the size cap, or a file
             # gone meanwhile
-            why = (readable(top, b) if b and not rev_new else None) or "skipped (link or path outside the repository)"
+            why = ((readable(top, b) if not rev_new else blob_too_big(top, rev_new, b)) if b and not fb else None) or \
+                (blob_too_big(top, rev_old, a) if a and not fa else None) or "skipped (link or path outside the repository)"
             listing.append({"status": why, "path": b or a})
             continue
         old_files += [fa] if fa else []

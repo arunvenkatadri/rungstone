@@ -33,7 +33,8 @@ afterwards. Every git call goes through `git_safe.py`: no command the repository
 filters, diff drivers, external diff, pager, hooks) runs, git gets an environment built by the script (no
 inherited git settings, no user or system git config, every transport refused), and a repository that is a
 partial clone, whose config includes other files or sets `core.worktree`, or that borrows objects from
-elsewhere is refused. See
+elsewhere is refused. A submodule is read on its own (`--repo` set to its folder); a superproject's diff
+skips submodule entries. See
 [no-ai-mode.md](no-ai-mode.md#what-no-network-connections-covers).
 
 The result is a Markdown report and a JSON file (`.rungstone/diff.json`) with: POUs added, removed and changed

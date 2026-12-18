@@ -52,7 +52,7 @@ def git(repo, *args, check=True):
     """git through git_safe: no repository-configured command runs, no transport is used."""
     r = git_safe.run(repo, *args)
     if check and r.returncode:
-        raise SystemExit("git %s: %s" % (" ".join(args[:2]), r.stderr.decode("utf-8", "replace").strip()))
+        raise SystemExit("git %s: %s" % (" ".join(args[:2]), git_safe.explain(r.stderr)))
     return r.returncode, r.stdout.decode("utf-8", "replace").strip()
 
 

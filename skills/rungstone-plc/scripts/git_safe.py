@@ -26,6 +26,9 @@ here, whether the scripts run from the plugin or from the rungstone command line
   core.worktree, or is a partial clone (extensions.partialClone, a promisor remote), or whose object store
   borrows from another (objects/info/alternates), and a .git or commondir file that names a network path.
 
+- safe.directory entries (and only those) are read from the user's global git config, so a repository another
+  user owns (a share, another drive) is read when the user listed it there; git's refusal otherwise is explained.
+
 Not covered: input paths the user chooses on a network share.
 """
 
@@ -35,9 +38,9 @@ import re
 import subprocess
 import tempfile
 
-# per-transport overrides as a second lock (the empty GIT_ALLOW_PROTOCOL in child_env() already refuses every
-# transport, the remote shell one included)
-TRANSPORTS = ("file", "git", "http", "https", "ext", "fd")
+# per-transport overrides as a second lock behind the empty GIT_ALLOW_PROTOCOL in child_env(): a repository's own
+# protocol.<name>.allow=always would otherwise beat the plain protocol.allow=never
+TRANSPORTS = ("file", "git", "http", "https", "ssh", "ext", "fd")
 OVERRIDES = ("core.fsmonitor=false", "core.hooksPath=" + os.devnull, "diff.external=", "core.pager=",
              "protocol.allow=never", "core.untrackedCache=false") + \
     tuple("protocol.%s.allow=never" % t for t in TRANSPORTS)
@@ -71,8 +74,34 @@ def child_env():
            # user config there either
            "HOME": os.devnull, "XDG_CONFIG_HOME": os.devnull, "LC_ALL": "C"}
     if os.name == "nt":
-        env["SYSTEMROOT"] = os.path.expandvars("%SYSTEMROOT%")
+        sysroot = os.environ.get("SYSTEMROOT")
+        if sysroot:
+            env["SYSTEMROOT"] = sysroot
     return env
+
+
+def user_safe_directories(cmd):
+    """The safe.directory entries of the user's own global git config (~/.gitconfig, ~/.config/git/config), and
+    nothing else from it: git checks who owns a repository, and a repository on a share or another user's folder
+    is only read if the user listed it there (git config --global --add safe.directory PATH)."""
+    out = []
+    for p in (os.path.expanduser("~/.gitconfig"), os.path.expanduser("~/.config/git/config")):
+        if os.path.isfile(p):
+            r = subprocess.run(cmd + ["config", "--file", p, "--no-includes", "--get-all", "safe.directory"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                               env=child_env(), cwd=tempfile.gettempdir())
+            out += [v for v in r.stdout.decode("utf-8", "replace").splitlines() if v.strip()]
+    return out
+
+
+def explain(stderr):
+    """git's error text, with a Rungstone-specific note when git refused a repository another user owns."""
+    text = stderr.decode("utf-8", "replace").strip() if isinstance(stderr, bytes) else stderr.strip()
+    if "dubious ownership" in text:
+        return ("git refuses this repository because another user owns it. Rungstone reads only the safe.directory "
+                "entries of your global git config: add the repository there (git config --global --add "
+                "safe.directory <path>) and run again. git said: " + text.splitlines()[0])
+    return text
 
 
 def base():
@@ -83,6 +112,8 @@ def base():
             cmd += ["-c", o]
         r = subprocess.run(cmd + ["--no-lazy-fetch", "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            stdin=subprocess.DEVNULL, env=child_env())
+        for d in user_safe_directories(cmd):
+            cmd += ["-c", "safe.directory=" + d]
         _GIT.append(cmd + (["--no-lazy-fetch"] if r.returncode == 0 else []))
     return list(_GIT[0])
 
@@ -95,19 +126,20 @@ def run(repo, *args):
 
 
 def _git_dir(start):
-    """The .git folder for start (searching upward, as git does), following a "gitdir:" file. None if none."""
+    """(.git folder, the folder holding it, whether it was reached through a "gitdir:" file) for start, searching
+    upward as git does. None if none."""
     d = os.path.abspath(start)
     while True:
         cand = os.path.join(d, ".git")
         if os.path.isdir(cand):
-            return cand
+            return cand, d, False
         if os.path.isfile(cand):
             with open(cand, encoding="utf-8", errors="replace") as f:
                 line = f.readline().strip()
             target = line[len("gitdir:"):].strip() if line.startswith("gitdir:") else ""
             if NETWORK_PATH.match(target):
                 raise GitRefused("refused: %s points git at a network path (%s)" % (cand, target))
-            return os.path.normpath(os.path.join(d, target)) if target else None
+            return (os.path.normpath(os.path.join(d, target)), d, True) if target else None
         up = os.path.dirname(d)
         if up == d:
             return None
@@ -141,10 +173,13 @@ def refusal(key, value):
 
 def check_repo(repo):
     """Refuse a repository whose config pulls in other files, moves the work tree, or needs fetching, or whose
-    objects come from elsewhere. Reads only the repository's own files; runs no git command inside it."""
-    gd = _git_dir(repo)
-    if not gd:
+    objects come from elsewhere. Reads only the repository's own files; runs no git command inside it.
+    A submodule (or linked work tree) whose core.worktree names the very folder whose .git file points at it
+    is the usual layout and is read."""
+    found = _git_dir(repo)
+    if not found:
         return
+    gd, top, via_file = found
     dirs = [gd]
     common = os.path.join(gd, "commondir")
     if os.path.isfile(common):
@@ -158,7 +193,12 @@ def check_repo(repo):
             p = os.path.join(d, name)
             if os.path.isfile(p):
                 for k, v in config_entries(p):
+                    if k == "core.worktree" and via_file and \
+                            os.path.realpath(os.path.join(d, v)) == os.path.realpath(top):
+                        continue   # an absorbed submodule's git dir pointing back at its own folder
                     why = refusal(k, v)
+                    if why and k == "core.worktree" and "%smodules%s" % (os.sep, os.sep) in d + os.sep:
+                        why = ("is a submodule whose core.worktree (%s) is not the folder %s" % (v, top))
                     if why:
                         raise GitRefused("refused: the repository %s; Rungstone does not read such a repository "
                                          "(%s)" % (why, p))

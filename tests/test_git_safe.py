@@ -387,11 +387,104 @@ class LazyFetchTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.mark))
 
 
+@unittest.skipUnless(HAVE_GIT, "git not installed")
+class OwnershipAndSubmoduleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rungstone-own-")
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        git(self.repo, "init", "-q")
+        shutil.copy(os.path.join(FIX, "Dosing_v1_PLCopen.xml"), os.path.join(self.repo, "Dosing.xml"))
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "v1")
+        git_safe._GIT[:] = []
+
+    def tearDown(self):
+        git_safe._GIT[:] = []
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _sides(self, home, gitconfig):
+        """git_sides as if another user owned the repository (git's own test switch), with this HOME."""
+        import diff_exports as de
+        os.makedirs(home, exist_ok=True)
+        with open(os.path.join(home, ".gitconfig"), "w") as f:
+            f.write(gitconfig)
+        env = dict(git_safe.child_env(), GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
+        git_safe._GIT[:] = []
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}), \
+                mock.patch.object(git_safe, "child_env", return_value=env):
+            return de.git_sides(self.repo, "HEAD", None, [], tempfile.mkdtemp(dir=self.tmp))
+
+    def test_other_owner_refused_with_a_clear_message(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._sides(os.path.join(self.tmp, "home1"), "[user]\n\tname = x\n")
+        msg = str(cm.exception)
+        self.assertIn("another user owns it", msg)
+        self.assertIn("safe.directory", msg)
+
+    def test_users_own_safe_directory_is_honoured(self):
+        for entry in (os.path.realpath(self.repo), "*"):
+            of, nf, cf, listing = self._sides(os.path.join(self.tmp, "home2"),
+                                              "[safe]\n\tdirectory = %s\n" % entry)
+            self.assertEqual(listing, [])
+
+    def test_only_safe_directory_is_read_from_the_user_config(self):
+        home = os.path.join(self.tmp, "home3")
+        os.makedirs(home)
+        with open(os.path.join(home, ".gitconfig"), "w") as f:
+            f.write("[safe]\n\tdirectory = /some/share\n[core]\n\tfsmonitor = touch-me\n[include]\n\tpath = /x\n")
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            argv = git_safe.base()
+        self.assertIn("safe.directory=/some/share", argv)
+        self.assertNotIn("touch-me", " ".join(argv))
+        self.assertNotIn("core.fsmonitor=touch-me", argv)
+
+    @unittest.skipUnless(POSIX, "submodule paths")
+    def test_absorbed_submodule_is_read(self):
+        sup = os.path.join(self.tmp, "super")
+        os.makedirs(sup)
+        git(sup, "init", "-q")
+        git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q", self.repo, "sub")
+        git(sup, "commit", "-qm", "add sub")
+        sub = os.path.join(sup, "sub")
+        self.assertTrue(os.path.isfile(os.path.join(sub, ".git")))
+        shutil.copy(os.path.join(FIX, "Dosing_v2_PLCopen.xml"), os.path.join(sub, "Dosing.xml"))
+        p = script("diff_exports.py", "--git", "HEAD", "--repo", sub)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["files"], [{"status": "changed", "path": "Dosing.xml"}])
+        # the superproject's diff skips the gitlink
+        p = script("diff_exports.py", "--git", "HEAD", "--repo", sup)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # a submodule git dir whose core.worktree points elsewhere is refused, and the message says submodule
+        git(sub, "config", "core.worktree", os.path.join(self.tmp, "elsewhere"))
+        p = script("diff_exports.py", "--git", "HEAD", "--repo", sub)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("is a submodule", p.stderr)
+
+    def test_revision_reads_are_capped(self):
+        import diff_exports as de
+        shutil.copy(os.path.join(FIX, "Dosing_v2_PLCopen.xml"), os.path.join(self.repo, "Dosing.xml"))
+        git(self.repo, "commit", "-qam", "v2")
+        with mock.patch.object(de, "MAX_WORKTREE_BYTES", 100):
+            of, nf, cf, listing = de.git_sides(self.repo, "HEAD~1", "HEAD", [], tempfile.mkdtemp(dir=self.tmp))
+        self.assertEqual(listing, [{"status": "skipped (larger than 100 bytes)", "path": "Dosing.xml"}])
+        self.assertEqual((of, nf, cf), ([], [], []))
+
+
 class GitBinaryTests(unittest.TestCase):
+    def test_systemroot_passed_only_on_windows_and_only_when_set(self):
+        with mock.patch.object(git_safe.os, "name", "nt"):
+            with mock.patch.dict(os.environ, {"SYSTEMROOT": "C:\\Windows"}):
+                self.assertEqual(git_safe.child_env()["SYSTEMROOT"], "C:\\Windows")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("SYSTEMROOT", None)
+                self.assertNotIn("SYSTEMROOT", git_safe.child_env())
+
     def test_overrides_on_every_call(self):
         git_safe._GIT[:] = []
         done = subprocess.CompletedProcess([], 0, b"", b"")
         with mock.patch.object(git_safe, "find_git", return_value="/abs/git"), \
+                mock.patch.object(git_safe, "user_safe_directories", return_value=[]), \
                 mock.patch.object(git_safe.subprocess, "run", return_value=done) as run:
             git_safe.run("/r", "ls-files")
             git_safe.run("/r", "ls-files")
