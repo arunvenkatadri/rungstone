@@ -8,23 +8,29 @@ connection is guessed: when part of an export can't be read, that part is listed
 
 ## What is read, per format
 
+Coverage is tested against files written for Rungstone, including edited copies made to break the readers, not
+against real vendor exports. An element, child element or connection a reader does not recognise is always listed
+as a gap.
+
 | Format | Language | Read | What the export does not hold, or is not read |
 |---|---|---|---|
-| Rockwell L5X | RLL (ladder) | full: series and parallel branches, contacts, coils, every instruction with its operands | element positions (none in the export); a rung that does not parse is a gap |
-| Rockwell L5X | FBD sheets | full: IRef/ORef, ICon/OCon, blocks, functions, AOI calls, wires, feedback wires, text boxes, positions | execution order (Logix orders by data flow; not in the export); values of pins the export does not list |
-| Rockwell L5X | SFC | full: steps (initial), transitions with ST conditions, branches, actions (qualifier, ST body), stops, links, positions | non-ST transition conditions (listed as gaps) |
-| Siemens SimaticML | LAD, FBD | full: contacts, coils, boxes, calls with their parameters, negated pins, power rail, wires, variables and constants | element positions (none in the export) |
-| Siemens SimaticML | GRAPH | partly: steps, transitions with their condition networks, branches, jumps, interlocks and supervisions, step actions | read from authored files only; exports from a given TIA version may hold elements not read yet, and each one is listed as a gap |
-| PLCopen XML (CODESYS, TwinCAT, Beremiz) | LD, FBD | full: rails, contacts, coils, blocks, variables, connectors and continuations, labels, jumps, returns, comments, positions, execution order (`executionOrderId`) | nothing known |
-| PLCopen XML | SFC | full: steps, macro steps, transitions (inline, reference or wired condition), selection and simultaneous branches, jump steps, action blocks, positions | a divergence whose legs can't be told apart is a gap |
-| PLCopen XML (CODESYS) | CFC | full: as FBD, with the CFC execution order | vendor-specific elements without a TC6 meaning are listed as gaps |
-| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read: the implementation is a serialized object archive whose element meaning is not published | everything; export the POU as PLCopen XML from TwinCAT to read its graph |
+| Rockwell L5X | RLL (ladder) | fully: series and parallel branches, contacts, coils, every instruction with its operands | element positions; instruction behaviour beyond contacts and coils is not modelled |
+| Rockwell L5X | FBD sheets | fully: IRef/ORef, ICon/OCon, blocks, functions, AOI calls, wires, feedback wires, text boxes, positions | execution order (not in the export); values of pins the export does not list (tag data) |
+| Rockwell L5X | SFC | fully: steps with preset and limit expressions, transitions (ST condition, or the BOOL tag that drives them), branches, actions (qualifier, preset, ST body), stops, links | plain presets (tag data); conditions or bodies in another language (gaps) |
+| Siemens SimaticML | LAD, FBD | fully: contacts, coils, boxes, calls with their parameters, negated pins, labels, jumps, power rail, wires, constants | element positions (none in the export) |
+| Siemens SimaticML | GRAPH | partly: steps, transitions with their condition networks, branches, jumps, interlocks and supervisions, step actions | pre/post operation element names are not checked against real TIA exports; anything not recognised is a gap |
+| PLCopen XML | LD, FBD | fully: every TC6 element, pin negation and edges, positions; execution order when every executing element has its own distinct `executionOrderId` | nothing known |
+| PLCopen XML | SFC | partly: steps, macro steps and their bodies, transitions (inline ST, reference, wired or negated condition), branches, jump steps, action blocks | inline conditions or action bodies in FBD, LD or IL (gaps); divergence legs that can't be told apart (gaps) |
+| PLCopen XML (CODESYS) | CFC | partly: as FBD, with the CFC execution order | CODESYS-only elements (gaps) |
+| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read: the implementation is a serialized object archive whose element meaning is not published | everything; export the POU as PLCopen XML to read its graph |
 
 ## How the graph is used
 
 - **Understand:** each network is described as statements in execution order (`Motor := (Start OR Motor) AND NOT Stop`,
   `TON tDelay(IN := ..., PT := T#5S)`). For FBD and CFC the order comes from the export when it defines one
-  (shown as `(* order: ... *)`); otherwise the text says the order was not in the export. Charts are listed step by
+  (shown as `(* order: ... *)`), that is when every executing element carries its own distinct id; otherwise the
+  text follows data flow and says so. Functions without an instance name are named by type and position
+  (`LT#1`), never by the export's ids, so renumbering on save changes nothing. Charts are listed step by
   step with each transition's condition.
 - **Redrawings:** `graphics.py FILE... -o .rungstone/graphics` writes one SVG per network, using the export's
   positions when it has them and a simple layered layout when it doesn't. Every drawing carries the label
@@ -38,8 +44,12 @@ connection is guessed: when part of an export can't be read, that part is listed
   variables, steps, transitions, actions and comments added, removed or changed (parameters, negation, type,
   qualifier, conditions, execution order), and wires added or removed. Given a folder for drawings, `diff_exports.py` also writes a
   side-by-side drawing per changed network with removed elements in red, added in green and changed in amber.
-  The review asks about each removed condition, each changed parameter or preset, each sequence change and each
-  execution order change.
+  Execution order is compared as the relative order of the elements both versions have, so renumbering is not a
+  change. For each output, coil and block whose input now comes from a different expression (a rewired pin, a
+  parallel leg, a dropped condition) the diff gives the old and new expression. The review asks about each of
+  those, each removed or added condition, each changed parameter or preset, each sequence, jump or execution order
+  change, and always asks for a comparison in the vendor software when graphical logic changed, because rules can
+  miss a change.
 
 ## Limits
 

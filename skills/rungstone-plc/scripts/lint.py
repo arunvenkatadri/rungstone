@@ -139,7 +139,8 @@ WHY = {
                                     "sequence advances (some editors treat it as always true).",
                                     "Check the transition condition in the vendor software."),
     "graph_read_before_write": ("The export's execution order runs the reader before the writer, so the reader "
-                                "sees the value from the previous scan (one scan late).",
+                                "sees the value from the previous scan (one scan late). A seal-in or a deliberate "
+                                "one-scan delay is often built this way.",
                                 "Confirm the one-scan delay is intended, or change the execution order."),
 }
 
@@ -463,6 +464,8 @@ def lint_chart(where, net):
     if len(initial) != 1:
         out.append(finding("sfc_initial_step", "medium", where, "%d initial steps%s." % (
             len(initial), (": " + ", ".join(n.get("name") or n["id"] for n in initial)) if initial else "")))
+    if net.get("gaps"):
+        return out   # wires were left out: reachability and missing conditions can't be judged
     seen, todo = set(), [n["id"] for n in initial]
     while todo:
         i = todo.pop()
@@ -479,7 +482,8 @@ def lint_chart(where, net):
             out.append(finding("sfc_dead_end_step", "low", where, "step %s" % (n.get("name") or n["id"])))
     targets = {w["to"][0] for w in net.get("wires") or [] if w["to"][1] == "condition"}
     for n in nodes.values():
-        if n["kind"] == "transition" and not n.get("condition") and not n.get("condition_ref") and n["id"] not in targets:
+        if n["kind"] == "transition" and not n.get("condition") and not n.get("condition_ref") and n["id"] not in targets \
+                and not n.get("condition_tag") and not n.get("condition_unread"):
             out.append(finding("sfc_transition_no_condition", "medium", where, "transition %s" % (n.get("name") or n["id"])))
     return out
 
@@ -527,6 +531,12 @@ def lint_graphs(projects):
                 where = "%s %s %s" % (rid, g.get("kind") or "network", net.get("number"))
                 for gap in g.get("gaps") or []:
                     gaps.append({"name": where, "reason": "not read from the export: " + gap})
+                if g.get("gaps"):
+                    # part of the network was not read (a wire left out, an element not understood): reachability,
+                    # dead ends and execution order would be judged on an incomplete graph, so they are not assessed
+                    gaps.append({"name": where, "reason": "sequence and execution-order rules not run: part of this "
+                                                          "network was not read from the export"})
+                    continue
                 if g.get("kind") == "chart":
                     out += lint_chart(where, g)
                 else:

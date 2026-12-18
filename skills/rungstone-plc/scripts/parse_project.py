@@ -270,20 +270,43 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
                                          ROCKWELL_SAFETY_INSTR, "sheet")
     elif rtype == "SFC":
         chart = gm.l5x_sfc_graph(kid(rt, "SFCContent"))
-        out["networks"] = graph_networks(project, [chart], rid, program, ROCKWELL_SAFETY_INSTR, "chart")
-        sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
+        out["networks"] = graph_networks(project, [chart], rid, program, ROCKWELL_SAFETY_INSTR, "chart",
+                                         safety_re=ROCKWELL_SAFETY_RE)
+        if not any(n.get("withheld") for n in out["networks"]):
+            sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
     else:
         project["warnings"].append("%s: routine type %s not decoded." % (rid, rtype))
     project["routines"].append(compact(out))
 
 
-def graph_networks(project, nets, rid, program, safety_types, label):
+def graph_texts(net):
+    """Every piece of text a network holds (types, instances, operands, ST bodies, conditions, presets), for the
+    safety checks: excluded logic must never be emitted, whichever element it hides in."""
+    for n in net.get("nodes", []):
+        for f in ("type", "instance", "operand", "expr", "body", "condition", "condition_tag", "name", "duration"):
+            if n.get(f):
+                yield n["kind"], str(n[f])
+        for v in (n.get("params") or {}).values():
+            yield n["kind"], str(v)
+        for a in n.get("actions") or []:
+            for f in ("body", "name", "duration"):
+                if a.get(f):
+                    yield "action", str(a[f])
+
+
+def graph_networks(project, nets, rid, program, safety_types, label, safety_re=None):
     """Network entries for a routine's graphs: exact text and references from the graph, the graph itself,
-    and any part of the export that could not be read ("gaps"). A network holding a safety instruction is
-    withheld, as a rung is."""
+    and any part of the export that could not be read ("gaps"). A network holding a safety instruction (as an
+    element, or written in an action body, transition condition or parameter) is withheld, as a rung is."""
     out = []
     for net in nets:
         hit = sorted(set(n.get("type") for n in net.get("nodes", []) if (n.get("type") or "").upper().strip('"') in safety_types))
+        if not hit and safety_re is not None:
+            for _, t in graph_texts(net):
+                m = safety_re.search(t)
+                if m:
+                    hit = [m.group(1) if m.groups() else m.group(0)]
+                    break
         where = "%s %s %s" % (rid, label if net.get("kind") != "condition" else "network", net.get("number"))
         if hit:
             exclude(project, "network", where, "contains safety instruction %s" % hit[0], "vendor-flagged", program=program)
@@ -301,16 +324,21 @@ def graph_networks(project, nets, rid, program, safety_types, label):
 def sfc_bodies(project, chart, program, routine, safety_re, logix=False):
     """SFC action bodies and transition conditions written inline in ST, as ST routines of their own, so the
     reference, check and diff paths read them like any other ST. Logix: id Program/Routine.Name; PLCopen: POU.Name."""
+    by_id = dict((n["id"], n) for n in chart.get("nodes", []))
+    step_of = dict((w["to"][0], by_id[w["from"][0]].get("name")) for w in chart.get("wires", [])
+                   if w["from"][1] == "action" and w["from"][0] in by_id)
     for n in chart.get("nodes", []):
         bodies = []
         if n["kind"] == "action" and n.get("body"):
             bodies.append(("sfc_action", n.get("name") or "action" + n["id"], n["body"]))
         if n["kind"] == "action_block":
-            for i, a in enumerate(n.get("actions", [])):
-                if a.get("body"):
-                    bodies.append(("sfc_action", "action%s" % (a.get("localId") or "%s_%d" % (n["id"], i + 1)), a["body"]))
+            # named by the step it belongs to, not by the export's ids (renumbered on save)
+            step = step_of.get(n["id"]) or "actions"
+            inline = [a for a in n.get("actions", []) if a.get("body")]
+            for i, a in enumerate(inline):
+                bodies.append(("sfc_action", a.get("name") or "%s_action%s" % (step, "" if len(inline) == 1 else i + 1), a["body"]))
         if n["kind"] == "transition" and n.get("condition"):
-            bodies.append(("sfc_transition", n.get("name") or "transition" + n["id"], n["condition"]))
+            bodies.append(("sfc_transition", n.get("name") or "transition" + gm.transition_label(chart, n).lstrip("#"), n["condition"]))
         for kind, sub, body in bodies:
             if logix:
                 rid, prog, name = "%s/%s.%s" % (program, routine, sub), program, "%s.%s" % (routine, sub)
@@ -606,13 +634,16 @@ def sml_tokens_text(el):
     """Text of a GRAPH action (tokens, blanks and operands), without nested networks."""
     out = []
 
-    def walk(e):
+    def walk(e, depth=0):
+        if depth > 60:
+            out.append(" <nested too deeply> ")
+            return
         for c in list(e):
             n = lname(c)
             if n == "Token":
                 out.append(c.attrib.get("Text", ""))
             elif n == "Blank":
-                out.append(" " * int(c.attrib.get("Num", "1")))
+                out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 80)))
             elif n == "NewLine":
                 out.append(" ")
             elif n == "Access":
@@ -620,7 +651,7 @@ def sml_tokens_text(el):
             elif n in ("FlgNet", "Comment", "Title", "Qualifier"):
                 continue
             else:
-                walk(c)
+                walk(c, depth + 1)
     walk(el)
     return re.sub(r"[ \t]+", " ", "".join(out)).strip()
 
@@ -1076,7 +1107,9 @@ def po_body(body):
         txt = text_of(lang_el) or ""
         return lang, [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(txt.splitlines())]
     if lang in ("FBD", "LD", "SFC"):
-        return lang, [gm.plcopen_graph(lang_el, lang)]
+        extra = []   # macro step bodies: networks of their own, numbered 1.1, 1.2, ...
+        main = gm.plcopen_graph(lang_el, lang, 1, extra)
+        return lang, [main] + [x for x in extra if x]
     return lang, None
 
 
@@ -1084,9 +1117,10 @@ def po_networks(project, graphs, name, program=None):
     """Network entries (text, references, graph) for PLCopen graphs; SFC inline ST bodies become routines."""
     if not graphs or not isinstance(graphs[0], dict) or "nodes" not in graphs[0]:
         return graphs
-    nets = graph_networks(project, graphs, name, program, set(), "body")
+    nets = graph_networks(project, graphs, name, program, set(), "body", safety_re=PLCOPEN_SAFETY_RE)
+    withheld = set(str(n.get("number")) for n in nets if n.get("withheld"))
     for g in graphs:
-        if g.get("language") == "SFC":
+        if g.get("language") == "SFC" and str(g.get("number")) not in withheld:
             sfc_bodies(project, g, program, name if not program else "%s.%s" % (program, name), PLCOPEN_SAFETY_RE)
     return nets
 

@@ -30,25 +30,26 @@ import graph_svg as gs  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 SUPPORT = [
-    ("Rockwell L5X", "RLL (ladder rungs)", "full", "From the rung text (Logix neutral text): every instruction, series step and branch."),
+    ("Rockwell L5X", "RLL (ladder rungs)", "full", "From the rung text: every instruction, series step and branch. "
+                                                   "Instruction behaviour beyond contacts and coils is not modelled."),
     ("Rockwell L5X", "FBD sheets", "full", "IRef/ORef, blocks, functions, AOI blocks, ICon/OCon across sheets, text boxes and "
-                                          "every Wire with its pins. Not in the export: execution order (Logix orders by "
-                                          "data flow) and the values of unwired block pins (they live in tag data)."),
-    ("Rockwell L5X", "SFC", "full", "Steps, transitions with their ST conditions, selection and simultaneous branches, "
-                                    "stops, actions with their ST bodies, DirectedLinks. Conditions or actions written in "
-                                    "another language are listed as gaps."),
-    ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand and Wire. "
-                                                          "The export stores no positions, so the layout is computed."),
-    ("Siemens SimaticML", "GRAPH", "partial", "Steps, transitions (conditions as LAD/FBD networks), branches, connections "
-                                              "and jumps, action text, interlocks and supervisions as networks. Written to "
-                                              "the published Openness layout and tested on authored files only."),
-    ("PLCopen XML", "LD, FBD", "full", "All TC6 elements: rails, contacts, coils, blocks, variables, connectors, "
-                                      "jumps, labels, returns, comments, executionOrderId, routed wire points."),
-    ("PLCopen XML", "SFC", "full", "Steps, macro steps, transitions (inline, referenced or graphical conditions), "
-                                   "divergences and convergences, jump steps, action blocks."),
-    ("PLCopen XML (CODESYS)", "CFC", "full", "The CODESYS CFC body in addData, with execution order. Vendor elements "
-                                            "other than the TC6 ones (for example CODESYS composer or comment groups) "
-                                            "are listed as gaps."),
+                                          "every Wire with its pins. Not in the export: execution order and the values "
+                                          "of unwired pins (tag data)."),
+    ("Rockwell L5X", "SFC", "full", "Steps (with preset and limit expressions), transitions (ST conditions, or the BOOL "
+                                    "tag that drives them), branches, stops, actions with presets and ST bodies. Plain "
+                                    "presets live in tag data (not read); other languages are gaps."),
+    ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand, label, jump "
+                                                          "and Wire. No positions in the export, so the layout is computed."),
+    ("Siemens SimaticML", "GRAPH", "partial", "Steps, transitions (conditions as LAD/FBD networks), branches, connections, "
+                                              "jumps, actions, interlocks and supervisions. Pre/post operation names are "
+                                              "not checked against real TIA exports; anything not recognised is a gap."),
+    ("PLCopen XML", "LD, FBD", "full", "All TC6 elements, pin negation and edges, routed wire points. Execution order "
+                                      "only when every executing element has its own distinct executionOrderId."),
+    ("PLCopen XML", "SFC", "partial", "Steps, macro steps with their bodies, transitions (inline ST, referenced, wired or "
+                                      "negated conditions), divergences, jump steps, action blocks. Inline FBD/LD/IL "
+                                      "conditions and action bodies are gaps."),
+    ("PLCopen XML (CODESYS)", "CFC", "partial", "The CODESYS CFC body in addData, read like FBD. CODESYS-only elements "
+                                                "are gaps."),
     ("TwinCAT native (.TcPOU)", "LD/FBD (NWL), SFC, CFC", "none", gm.twincat_gap("NWL").split(";")[0] + ". Export the "
                                                                     "POUs as PLCopen XML to get their graphs."),
 ]

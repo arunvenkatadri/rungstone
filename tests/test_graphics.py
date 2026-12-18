@@ -134,7 +134,7 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(t[("CFC_Mix", "1")].splitlines()[1:], [
             "R_TRIG rtStart(CLK := StartPB)", "SR srRun(SET1 := rtStart.Q, RESET := StopPB)",
             "TON tMix(IN := Mixing, PT := T#30S)", "Mixing := srRun.Q1", "MixDone := tMix.Q"])
-        self.assertIn("TON tDelay(IN := (LT#12.OUT AND NOT Fault), PT := T#5S)", t[("FBD_Heater", "1")])
+        self.assertIn("TON tDelay(IN := (LT#1.OUT AND NOT Fault), PT := T#5S)", t[("FBD_Heater", "1")])
         self.assertIn("as exported", t[("FBD_Heater", "1")].splitlines()[0])
         self.assertIn("TRANSITION T_Full: Fill [alternative leg1] -> all of (Mix, Heat) WHEN Level >= 80.0",
                       t[("SFC_Fill", "1")])
@@ -371,10 +371,14 @@ class ReviewTests(unittest.TestCase):
         text = json.dumps(qs)
         self.assertIn("`Stop` was removed from this body", text)
         self.assertIn("Parameter `PT` of block tDelay changed (T#5S -> T#3S)", text)
-        self.assertIn("The execution order of block tMix changed (2 -> 3)", text)
+        self.assertIn("The execution order of block tMix changed (position 2 -> 3", text)
+        self.assertIn("What drives coil Motor (input in) changed: `(Start OR Motor) AND NOT Stop` before, `(Start OR Motor)` now", text)
         self.assertIn("step Drain was added to the sequence", text)
         self.assertIn("The condition of transition T_Full changed", text)
-        self.assertFalse([q for c, q in qs if c == "graphical"])
+        # the catch-all question stays: rules can miss a change, so a person compares in the vendor software
+        graphical = [q for c, q in qs if c == "graphical"]
+        self.assertEqual(len(graphical), 4)   # one per changed graphical POU
+        self.assertTrue(all("compared both versions" in q for q in graphical))
 
     def test_review_l5x_preset(self):
         rv = self.review("rockwell/Mixer_v1.L5X", "rockwell/Mixer_v2.L5X")
@@ -476,6 +480,357 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(out["LD_1.svg"]["diff"])
             self.assertIn("skipped", out["big.svg"])
             self.assertNotIn("svg", out["big.svg"])
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Regression tests from the independent review of this change: every adversarial input it used is rebuilt here.
+# ----------------------------------------------------------------------------------------------------------------
+
+from _shared import safe_xml  # noqa: E402
+import lint  # noqa: E402
+import re as _re  # noqa: E402
+import time as _time  # noqa: E402
+
+
+def X(text):
+    return safe_xml.fromstring(text)
+
+
+def text_of_net(net, nets=None):
+    return gm.describe(nets or [net], net)[0]
+
+
+def variant(rel, edit, d, name):
+    with open(os.path.join(G, rel), encoding="utf-8") as f:
+        src = f.read()
+    out = edit(src)
+    assert out != src, "the edit did not change the fixture"
+    p = os.path.join(d, name)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(out)
+    return p
+
+
+def review_q(a, b):
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "r.json")
+        run("review_change.py", a, b, "-o", p)
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)["questions"]
+
+
+REWIRE = ('<variable formalParameter="IN1"><connectionPointIn><connection refLocalId="12" formalParameter="OUT" /></connectionPointIn></variable>',
+          '<variable formalParameter="IN1"><connectionPointIn><connection refLocalId="10" /></connectionPointIn></variable>')
+RLL_A = "[XIC(Start_PB) ,XIC(Agitator) ]XIO(Stop_PB)XIC(Lid_Closed)OTE(Agitator);"
+RLL_C = "[XIC(Start_PB) ,XIC(Agitator) ][XIO(Stop_PB),XIC(Jog)]XIC(Lid_Closed)OTE(Agitator);"
+RLL_FIX = "[XIC(Start_PB) ,XIC(Agitator) ]XIO(Stop_PB)[XIC(Lid_Closed) ,XIC(Jog) ]OTE(Agitator);"
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    """Blocker: a rewired pin or a parallel leg that bypasses an interlock must raise a question, and the review must
+    never ask less than the content-digest path did."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_rewired_pin_asks_and_keeps_catch_all(self):
+        b = variant("plcopen/Batch_v1.xml", lambda s: s.replace(*REWIRE), self.d, "rewire.xml")
+        qs = review_q(os.path.join(G, "plcopen/Batch_v1.xml"), b)
+        cats = [q["category"] for q in qs]
+        self.assertIn("graphical", cats)
+        drives = [q["question"] for q in qs if q["question"].startswith("What drives block tDelay (input IN)")]
+        self.assertEqual(len(drives), 1)
+        self.assertIn("`Temp`", drives[0])
+        self.assertIn("no longer reads `LT#1.OUT`", drives[0])
+        self.assertFalse([q for q in qs if q["question"].startswith("A time value changed")])
+
+    def test_parallel_leg_bypassing_stop_asks(self):
+        a = variant("rockwell/Mixer_v1.L5X", lambda s: s.replace(RLL_FIX, RLL_A), self.d, "rll_a.L5X")
+        c = variant("rockwell/Mixer_v1.L5X", lambda s: s.replace(RLL_FIX, RLL_C), self.d, "rll_c.L5X")
+        qs = [q["question"] for q in review_q(a, c)]
+        self.assertTrue([q for q in qs if q.startswith("`Jog` was added") and "bypass" in q])
+        self.assertTrue([q for q in qs if "What drives coil Agitator" in q and "(NOT Stop_PB OR Jog)" in q])
+
+    def test_execution_order_renumbering_is_not_a_change(self):
+        def shift(s):
+            return _re.sub(r'executionOrderId="(\d+)"', lambda m: 'executionOrderId="%d"' % (int(m.group(1)) + 10), s)
+        b = variant("plcopen/Batch_v1.xml", shift, self.d, "order.xml")
+        res = json.loads(run("diff_exports.py", os.path.join(G, "plcopen/Batch_v1.xml"), b))
+        self.assertEqual(res["routines"]["changed"], [])
+        self.assertEqual(review_q(os.path.join(G, "plcopen/Batch_v1.xml"), b), [])
+
+    def test_inserted_block_does_not_reorder_the_others(self):
+        base = [fbd_iv(1, "A"), fbd_iv(2, "B"), fbd_blk(10, "AND", [("IN1", 1), ("IN2", 2)], 0), fbd_ov(20, "Q", 10, "OUT", 1)]
+        ins = [fbd_iv(1, "A"), fbd_iv(2, "B"), fbd_iv(3, "C"), fbd_blk(9, "NOT", [("IN", 3)], 0),
+               fbd_blk(10, "AND", [("IN1", 1), ("IN2", 2)], 1), fbd_ov(20, "Q", 10, "OUT", 2), fbd_ov(21, "R", 9, "OUT", 3)]
+        d = gd.diff_network(fbd(base), fbd(ins))
+        self.assertEqual(d["elements"]["changed"], [])
+
+    def test_id_renumbering_changes_no_text_and_asks_nothing(self):
+        def renum(s):
+            return _re.sub(r'(localId|refLocalId)="(\d+)"', lambda m: '%s="%d"' % (m.group(1), int(m.group(2)) + 1000), s)
+        b = variant("plcopen/Batch_v1.xml", renum, self.d, "renum.xml")
+        res = json.loads(run("diff_exports.py", os.path.join(G, "plcopen/Batch_v1.xml"), b))
+        self.assertEqual(res["routines"]["changed"], [])
+        self.assertEqual(res["routines"]["added"], [])
+        self.assertEqual(res["routines"]["removed"], [])
+        self.assertEqual(review_q(os.path.join(G, "plcopen/Batch_v1.xml"), b), [])
+
+    def test_jump_target_change_asks(self):
+        a = fbd([fbd_iv(1, "Fault"), '<jump localId="5" label="M1"><position x="1" y="1"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn></jump>'])
+        b = fbd([fbd_iv(1, "Fault"), '<jump localId="5" label="M2"><position x="1" y="1"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn></jump>'])
+        d = gd.diff_network(a, b)
+        self.assertEqual([e["element"] for e in d["elements"]["added"]], ["jump M2"])
+        import review_change as rc
+        rv = rc.Review()
+        rc.review_graph(rv, "R", {"graph": [dict(d, status="changed", old=1, new=1, kind="body")]}, {})
+        qs = [q["question"] for q in rv.items]
+        self.assertTrue([q for q in qs if q.startswith("jump M2 was added")])
+        self.assertTrue([q for q in qs if q.startswith("jump M1 was removed")])
+
+
+def fbd(elems, lang="FBD"):
+    return gm.plcopen_graph(X("<%s>%s</%s>" % (lang, "".join(elems), lang)), lang)
+
+
+def fbd_iv(i, e):
+    return '<inVariable localId="%s"><position x="0" y="0"/><connectionPointOut/><expression>%s</expression></inVariable>' % (i, e)
+
+
+def fbd_blk(i, t, ins, order=None, outs=("OUT",)):
+    s = '<block localId="%s" typeName="%s"%s><position x="5" y="5"/><inputVariables>' % (
+        i, t, ' executionOrderId="%s"' % order if order is not None else "")
+    for fp, src in ins:
+        s += '<variable formalParameter="%s"><connectionPointIn><connection refLocalId="%s"/></connectionPointIn></variable>' % (fp, src)
+    s += '</inputVariables><inOutVariables/><outputVariables>' + "".join(
+        '<variable formalParameter="%s"><connectionPointOut/></variable>' % o for o in outs) + '</outputVariables></block>'
+    return s
+
+
+def fbd_ov(i, e, src, pin=None, order=None):
+    return '<outVariable localId="%s"%s><position x="9" y="9"/><connectionPointIn><connection refLocalId="%s"%s/></connectionPointIn><expression>%s</expression></outVariable>' % (
+        i, ' executionOrderId="%s"' % order if order is not None else "", src, ' formalParameter="%s"' % pin if pin else "", e)
+
+
+P = '<position x="1" y="1"/>'
+
+
+class ReaderRegressionTests(unittest.TestCase):
+    """Nothing is dropped or misread silently: each construct is read, or listed as a gap."""
+
+    def test_plcopen_order_only_when_fully_defined(self):
+        zero = fbd([fbd_iv(1, "A"), fbd_iv(3, "G"), fbd_blk(10, "AND", [("IN1", 1), ("IN2", 3)], 0),
+                    fbd_blk(11, "OR", [("IN1", 10)], 0), fbd_ov(20, "Q", 11, "OUT", 0)])
+        self.assertEqual(zero["order"], "partial")
+        self.assertNotIn("as exported", text_of_net(zero))
+        some = fbd([fbd_iv(1, "A"), fbd_blk(10, "NOT", [("IN", 1)], 1), fbd_ov(20, "Q", 10, "OUT")])
+        self.assertEqual(some["order"], "partial")
+        full = fbd([fbd_iv(1, "A"), fbd_blk(10, "NOT", [("IN", 1)], 1), fbd_ov(20, "Q", 10, "OUT", 2)])
+        self.assertEqual(full["order"], "export")
+        none = fbd([fbd_iv(1, "A"), fbd_blk(10, "NOT", [("IN", 1)]), fbd_ov(20, "Q", 10, "OUT")])
+        self.assertNotIn("order", none)
+
+    def test_plcopen_negated_output_and_edge_input(self):
+        blk = ('<block localId="10" typeName="AND"><position x="1" y="1"/><inputVariables><variable formalParameter="IN1" edge="rising">'
+               '<connectionPointIn><connection refLocalId="1"/></connectionPointIn></variable></inputVariables><inOutVariables/>'
+               '<outputVariables><variable formalParameter="OUT" negated="true"><connectionPointOut/></variable></outputVariables></block>')
+        g = fbd([fbd_iv(1, "A"), blk, fbd_ov(20, "Q", 10, "OUT")])
+        self.assertIn("Q := NOT (R_EDGE(A))", text_of_net(g))
+        inst = ('<block localId="10" typeName="TON" instanceName="t1"><position x="1" y="1"/><inputVariables><variable formalParameter="IN">'
+                '<connectionPointIn><connection refLocalId="1"/></connectionPointIn></variable></inputVariables><inOutVariables/>'
+                '<outputVariables><variable formalParameter="Q" negated="true"><connectionPointOut/></variable></outputVariables></block>')
+        g = fbd([fbd_iv(1, "A"), inst, fbd_ov(20, "Q", 10, "Q")])
+        self.assertIn("Q := NOT t1.Q", text_of_net(g))
+
+    def test_plcopen_inout_negations_kept_apart(self):
+        io = ('<inOutVariable localId="5" negatedIn="true"><position x="1" y="1"/><connectionPointIn><connection refLocalId="1"/>'
+              '</connectionPointIn><connectionPointOut/><expression>V</expression></inOutVariable>')
+        g = fbd([fbd_iv(1, "A"), io, fbd_ov(20, "Q", 5)])
+        t = text_of_net(g)
+        self.assertIn("V := NOT A", t)
+        self.assertIn("Q := V", t)
+
+    def test_plcopen_sfc_macro_step_negated_and_graphical_conditions(self):
+        body = X('''<SFC><step localId="1" name="Init" initialStep="true">%s<connectionPointOut/></step>
+<transition localId="2">%s<connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><condition negated="true"><inline name="c"><FBD><inVariable localId="90"><position x="0" y="0"/><connectionPointOut/><expression>Ready</expression></inVariable></FBD></inline></condition></transition>
+<macroStep localId="3" name="Sub">%s<connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/><connectionPointOutAction/><body><SFC><step localId="100" name="Inner" initialStep="true"><position x="0" y="0"/></step></SFC></body></macroStep>
+<actionBlock localId="5">%s<connectionPointIn><connection refLocalId="3"/></connectionPointIn><action localId="6" qualifier="L" duration="T#10S"><reference name="Fill"/></action></actionBlock>
+<transition localId="8">%s<connectionPointIn><connection refLocalId="3"/></connectionPointIn><connectionPointOut/><condition negated="true"><inline name="d"><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Done</xhtml></ST></inline></condition></transition>
+<jumpStep localId="9" targetName="Init">%s<connectionPointIn><connection refLocalId="8"/></connectionPointIn></jumpStep></SFC>''' % (P, P, P, P, P, P))
+        extra = []
+        g = gm.plcopen_graph(body, "SFC", 1, extra)
+        self.assertEqual(g["gaps"], ["transition 2 has an inline condition in FBD, which is not read"])
+        self.assertEqual(len(extra), 1)
+        self.assertEqual(extra[0]["number"], "1.1")
+        self.assertEqual([n.get("name") for n in extra[0]["nodes"]], ["Inner"])
+        t = text_of_net(g, [g] + extra)
+        self.assertIn("MACRO STEP Sub (body: network 1.1)", t)
+        self.assertIn("  ACTION L Fill T#10S", t)
+        self.assertIn("WHEN NOT Done", t)
+        self.assertIn("WHEN NOT (<condition not read from the export>)", t)
+        self.assertEqual(lint.lint_chart("x", g), [])
+
+    def test_plcopen_macro_step_body_through_parse(self):
+        old = ('<step localId="37" name="Mix" height="30" width="80"><position x="20" y="260" /><connectionPointIn>'
+               '<connection refLocalId="36" formalParameter="leg1" /></connectionPointIn><connectionPointOut /></step>')
+        new = ('<macroStep localId="37" name="Mix" height="30" width="80"><position x="20" y="260" /><connectionPointIn>'
+               '<connection refLocalId="36" formalParameter="leg1" /></connectionPointIn><connectionPointOut />'
+               '<body><SFC><step localId="500" name="Stir" initialStep="true"><position x="0" y="0" /></step></SFC></body></macroStep>')
+        with tempfile.TemporaryDirectory() as d:
+            p = variant("plcopen/Batch_v1.xml", lambda s: s.replace(old, new), d, "macro.xml")
+            r = [r for r in pp.parse_file(p, pp.Ctx([]))["routines"] if r["name"] == "SFC_Fill"][0]
+            nums = [str(n.get("number")) for n in r["networks"]]
+            self.assertEqual(nums, ["1", "1.1"])
+            self.assertIn("MACRO STEP Mix (body: network 1.1)", r["networks"][0]["text"])
+            self.assertIn("STEP Stir (initial)", r["networks"][1]["text"])
+
+    def test_plcopen_unknown_children_are_gaps(self):
+        blk = fbd_blk(10, "NOT", [("IN", 1)]).replace("<inputVariables>", "<vendorThing/><inputVariables>")
+        g = fbd([fbd_iv(1, "A"), blk, fbd_ov(20, "Q", 10, "OUT")])
+        self.assertEqual(g["gaps"], ["<block> 10 holds <vendorThing>, which is not read"])
+
+    def test_plcopen_ambiguous_legs_do_not_fire_reachability(self):
+        g = gm.plcopen_graph(X('''<SFC><step localId="1" name="S0" initialStep="true">%s<connectionPointOut/></step>
+<selectionDivergence localId="2">%s<connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><connectionPointOut/></selectionDivergence>
+<transition localId="3">%s<connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/><condition><inline name="a"><ST>A</ST></inline></condition></transition>
+<step localId="6" name="S1">%s<connectionPointIn><connection refLocalId="3"/></connectionPointIn><connectionPointOut/></step></SFC>''' % (P, P, P, P)), "SFC")
+        self.assertTrue(g["gaps"])
+        self.assertEqual(lint.lint_chart("x", g), [])
+
+    def test_l5x_step_and_action_presets_and_bool_tag_transition(self):
+        g = gm.l5x_sfc_graph(X('''<SFCContent>
+<Step ID="0" X="1" Y="1" Operand="S0" InitialStep="true" PresetUsesExpr="true"><Preset><STContent><Line Number="0">T1_PRE*2</Line></STContent></Preset>
+<Action ID="5" Operand="Act" Qualifier="L" PresetUsesExpr="true"><Preset><STContent><Line Number="0">Dur</Line></STContent></Preset><Body><STContent><Line Number="0">X:=1;</Line></STContent></Body></Action></Step>
+<Transition ID="1" X="1" Y="2" Operand="T_Bool"/>
+<Step ID="2" X="1" Y="3" Operand="S1"/>
+<DirectedLink FromID="0" ToID="1"/><DirectedLink FromID="1" ToID="2"/><DirectedLink FromID="2" ToID="0"/>
+</SFCContent>'''))
+        self.assertNotIn("gaps", g)
+        text, refs = gm.describe([g], g)
+        self.assertIn("STEP S0 (initial) [Preset := T1_PRE*2]", text)
+        self.assertIn("  ACTION L Act Dur: X:=1;", text)
+        self.assertIn("WHEN T_Bool (its BOOL tag, set elsewhere)", text)
+        acc = {(r["tag"], r["access"]) for r in refs}
+        for want in (("T_Bool", "read"), ("T1_PRE", "read"), ("Dur", "read")):
+            self.assertIn(want, acc)
+        self.assertEqual(lint.lint_chart("x", g), [])
+
+    def test_l5x_unknown_children_are_gaps(self):
+        nets = gm.l5x_fbd_graphs(X('<FBDContent><Sheet Number="1"><Block ID="1" X="1" Y="1" Type="TONR" Operand="t"><Odd/></Block></Sheet></FBDContent>'))
+        self.assertEqual(nets[0]["gaps"], ["<Block> 1 holds <Odd>, which is not read"])
+        g = gm.l5x_sfc_graph(X('<SFCContent><Step ID="0" X="1" Y="1" Operand="S0" InitialStep="true"><Odd/></Step></SFCContent>'))
+        self.assertEqual(g["gaps"], ["<Step> S0 holds <Odd>, which is not read"])
+
+    def test_simaticml_jump_label_disabled_eno_and_open_input(self):
+        A = lambda u, n: '<Access Scope="GlobalVariable" UId="%s"><Symbol><Component Name="%s"/></Symbol></Access>' % (u, n)
+        fn = X('<FlgNet><Labels><LabelDeclaration UId="40"><Label Name="M1"/></LabelDeclaration></Labels><Parts>%s%s'
+               '<Part Name="Contact" UId="22"/><Part Name="Jump" UId="23"><Label Name="M1"/></Part>'
+               '<Part Name="Lt" UId="30" DisabledENO="true"><TemplateValue Name="SrcType" Type="Type">Int</TemplateValue></Part></Parts>'
+               '<Wires><Wire UId="1"><Powerrail/><NameCon UId="22" Name="in"/><NameCon UId="30" Name="pre"/></Wire>'
+               '<Wire UId="2"><IdentCon UId="21"/><NameCon UId="22" Name="operand"/></Wire>'
+               '<Wire UId="3"><NameCon UId="22" Name="out"/><NameCon UId="23" Name="en"/></Wire>'
+               '<Wire UId="4"><IdentCon UId="24"/><NameCon UId="30" Name="in1"/></Wire>'
+               '<Wire UId="5"><OpenCon UId="99"/><NameCon UId="30" Name="in2"/></Wire></Wires></FlgNet>' % (A(21, "Fault"), A(24, "Level")))
+        g = gm.flgnet_graph(fn, 1, "LAD", pp.sml_access)
+        self.assertNotIn("gaps", g)
+        t = text_of_net(g)
+        self.assertIn("LABEL M1:", t)
+        self.assertIn('JMP M1 IF "Fault"', t)
+        self.assertIn("[ENO not evaluated]", t)
+
+    def test_simaticml_unknown_part_child_is_a_gap(self):
+        fn = X('<FlgNet><Parts><Part Name="Contact" UId="22"><Mystery/></Part></Parts><Wires/></FlgNet>')
+        g = gm.flgnet_graph(fn, 1, "LAD", pp.sml_access)
+        self.assertIn("<Part Contact> (UId 22) holds <Mystery>, which is not read", g["gaps"])
+
+    def test_graph_unknown_elements_are_gaps(self):
+        g = X('''<Graph><PermanentPreOperations><FlgNet><Parts/><Wires/></FlgNet></PermanentPreOperations><Sequence><Title/>
+<Steps><Step Number="1" Init="true" Name="S1"><Actions><Action Qualifier="N"><Token Text="Valve"/></Action></Actions><Unknown1/></Step>
+<Step Number="2" Name="S2"/></Steps>
+<Transitions><Transition Number="1" Name="T1" ProgrammingLanguage="LAD"><FlgNet><Parts><Part Name="TrCoil" UId="1"/></Parts><Wires><Wire UId="2"><Powerrail/><NameCon UId="1" Name="in"/></Wire></Wires></FlgNet></Transition></Transitions>
+<Branches><Branch Number="1" Type="AltBegin"/></Branches><Connections>
+<Connection><NodeFrom><StepRef Number="1"/></NodeFrom><NodeTo><TransitionRef Number="1"/></NodeTo><LinkType>Direct</LinkType></Connection>
+<Connection><NodeFrom><TransitionRef Number="1"/></NodeFrom><NodeTo><StepRef Number="2"/></NodeTo><LinkType>Weird</LinkType></Connection>
+<Connection><NodeFrom><BranchRef Number="1" Out="x"/></NodeFrom><NodeTo><StepRef Number="2"/></NodeTo><LinkType>Direct</LinkType></Connection>
+</Connections><AlarmsSettings/></Sequence></Graph>''')
+        nets = gm.sml_graph_networks(g, 1, pp.sml_access, pp.sml_tokens_text)
+        gaps = nets[0]["gaps"]
+        for want in ("the GRAPH block holds <PermanentPreOperations>, which is not read",
+                     "the sequence holds <AlarmsSettings>, which is not read",
+                     "step S1 holds <Unknown1>, which is not read",
+                     "a connection has link type 'Weird', which is not read; it is left out"):
+            self.assertIn(want, gaps)
+        self.assertTrue([x for x in gaps if "leg number 'x'" in x])
+        self.assertFalse([w for w in nets[0]["wires"] if w["from"][0] == "T1"])
+
+    def test_bad_numbers_do_not_crash(self):
+        for xv in ("inf", "nan", "1e300", "-inf"):
+            nets = gm.l5x_fbd_graphs(X('<FBDContent><Sheet Number="1"><IRef ID="0" X="%s" Y="1" Operand="A"/>'
+                                       '<ORef ID="1" X="5" Y="1" Operand="B"/><Wire FromID="0" ToID="1"/></Sheet></FBDContent>' % xv))
+            self.assertTrue([x for x in nets[0]["gaps"] if "not a usable number" in x])
+            svg = gs.render(nets[0], "r", "f")
+            w = int(_re.search(r'width="(\d+)"', svg).group(1))
+            self.assertLess(w, 100000)
+        self.assertEqual(pp.sml_tokens_text(X('<Action><Blank Num="inf"/><Token Text="A"/></Action>')), "A")
+        with tempfile.TemporaryDirectory() as d:
+            p = variant("rockwell/Mixer_v1.L5X", lambda s: s.replace('<IRef ID="0" X="100" Y="140"', '<IRef ID="0" X="inf" Y="140"'), d, "inf.L5X")
+            res = json.loads(run("graphics.py", p, "-o", os.path.join(d, "out")))
+            self.assertGreaterEqual(res["gaps"], 1)
+
+
+class TextBoundTests(unittest.TestCase):
+    """Text generation stays linear: shared inputs are computed once, parallel legs factored, long inputs named."""
+
+    def test_sequential_branches_fast_and_factored(self):
+        rung = "".join("[XIC(a%d),XIC(b%d)]" % (i, i) for i in range(24)) + "OTE(o);"
+        g = gm.rll_graph(rung, 0)
+        t0 = _time.time()
+        t = text_of_net(g)
+        self.assertLess(_time.time() - t0, 2.0)
+        self.assertTrue(t.startswith("o := (a0 OR b0) AND (a1 OR b1) AND"))
+
+    def test_unfactorable_branches_bounded(self):
+        rung = "".join("[XIC(a%d)XIC(b%d),XIC(c%d)XIC(d%d)]" % (i, i, i, i) for i in range(30)) + "OTE(o);"
+        g = gm.rll_graph(rung, 0)
+        t0 = _time.time()
+        t = text_of_net(g)
+        self.assertLess(_time.time() - t0, 2.0)
+        self.assertLess(len(t), 20000)
+        self.assertIn("not shown in full", t)
+
+    def test_long_series_is_not_called_previous_scan(self):
+        g = gm.rll_graph("".join("XIC(a%d)" % i for i in range(400)) + "OTE(o);", 0)
+        self.assertNotIn("previous scan", text_of_net(g))
+        g = gm.rll_graph("".join("XIC(a%d)" % i for i in range(100)) + "OTE(o);", 0)
+        self.assertIn("a98 AND a99", text_of_net(g))
+
+    def test_feedback_still_previous_scan(self):
+        nets = gm.l5x_fbd_graphs(X('<FBDContent><Sheet Number="1"><IRef ID="0" X="1" Y="1" Operand="A"/>'
+                                   '<Function ID="1" X="2" Y="1" Type="ADD"/><ORef ID="2" X="3" Y="1" Operand="B"/>'
+                                   '<Wire FromID="0" ToID="1" ToParam="SourceA"/><Wire FromID="1" FromParam="Dest" ToID="1" ToParam="SourceB"/>'
+                                   '<Wire FromID="1" FromParam="Dest" ToID="2"/></Sheet></FBDContent>'))
+        self.assertIn("ADD#1.Dest (previous scan)", text_of_net(nets[0]))
+
+
+class SafetyRegressionTests(unittest.TestCase):
+    def test_safety_in_sfc_action_never_emitted(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = variant("rockwell/Mixer_v1.L5X", lambda s: s.replace("Dose_Valve := 1;", "ESTOP(MyEstop,Reset,Ch1,Ch2);"), d, "sfcsafety.L5X")
+            pr = pp.parse_file(p, pp.Ctx([]))
+            self.assertNotIn("ESTOP(", json.dumps(pr))
+            self.assertIn("Mixer/Sequence chart 1", [e["name"] for e in pr["excluded_safety"]])
+            out = os.path.join(d, "g")
+            run("graphics.py", p, "-o", out)
+            for f in os.listdir(out):
+                with open(os.path.join(out, f), encoding="utf-8") as fh:
+                    self.assertNotIn("ESTOP(", fh.read(), f)
+            for args in ((os.path.join(G, "rockwell/Mixer_v1.L5X"), p), (p, os.path.join(G, "rockwell/Mixer_v2.L5X"))):
+                self.assertNotIn("ESTOP(", run("diff_exports.py", *args))
+                self.assertNotIn("ESTOP(", json.dumps(review_q(*args)))
 
 
 if __name__ == "__main__":

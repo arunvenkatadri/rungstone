@@ -22,7 +22,9 @@ import graph_model as gm
 
 VIEW_FIELDS = ("kind", "type", "instance", "operand", "expr", "negated", "edge", "storage", "name", "initial",
                "qualifier", "condition", "condition_ref", "body", "target", "branch", "flow", "order", "template",
-               "priority", "duration", "element", "block_type", "version", "event", "cardinality")
+               "priority", "duration", "element", "block_type", "version", "event", "cardinality", "condition_tag",
+               "condition_negated", "condition_unread", "negated_in", "negated_out", "disabled_eno", "timer")
+SINKS = ("coil", "out_var", "inout_var", "block", "jump", "return", "result", "connector")
 CATEGORY = {"step": "steps", "macro_step": "steps", "jump_step": "steps", "stop": "steps", "transition": "transitions",
             "action": "actions", "action_block": "actions"}
 
@@ -127,6 +129,9 @@ def normalize(net):
         neg = sorted(x["name"] for x in n.get("pins", []) if x.get("negated"))
         if neg:
             v["negated_pins"] = neg
+        edges = sorted("%s %s" % (x["name"], x["edge"]) for x in n.get("pins", []) if x.get("edge"))
+        if edges:
+            v["edge_pins"] = edges
         if n["kind"] == "action_block":
             v["actions"] = [dict((f, a.get(f)) for f in ("qualifier", "name", "body", "duration", "indicator") if a.get(f))
                             for a in n.get("actions", [])]
@@ -139,17 +144,64 @@ def normalize(net):
     for i, w in wires:
         if w["from"][0] in key and w["to"][0] in key:
             wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1])
+    if net.get("order") != "export":
+        for v in views.values():
+            v.pop("order", None)
     return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params}
+
+
+def rank_orders(a, b):
+    """Execution order compared as the relative order of the elements both versions have, not as raw ids: an
+    export renumbers every id when one block is inserted, and that is not a change of the others' order."""
+    common = set(a["views"]) & set(b["views"])
+    for side in (a, b):
+        ranked = sorted((side["views"][k]["order"], k) for k in common if side["views"][k].get("order") is not None)
+        rank = dict((k, i) for i, (_, k) in enumerate(ranked))
+        for k, v in side["views"].items():
+            if "order" in v:
+                if k in rank:
+                    v["order"] = rank[k]
+                else:
+                    del v["order"]
+
+
+def sink_inputs(nets, net):
+    """{element key: {pin: input expression}} for every element that consumes values (outputs, coils, blocks,
+    jumps, results, connectors). Constants are left out (they are compared as parameters)."""
+    if not net:
+        return {}
+    d = gm.Describer(nets or [net])
+    if net.get("kind") == "chart":
+        return {}
+    d.statements(net)
+    by_id, into = d.index(net)
+    norm = normalize(net)
+    out = {}
+    for n in net.get("nodes", []):
+        if n["kind"] not in SINKS or n["id"] not in norm["key"]:
+            continue
+        pins = {}
+        for (nid, pin), ws in into.items():
+            if nid != n["id"]:
+                continue
+            if all(by_id[w["from"][0]]["kind"] == "in_var" and by_id[w["from"][0]].get("literal") for w in ws):
+                continue
+            pins[pin] = d.inp(net, n, pin)
+        out[norm["key"][n["id"]]] = pins
+    return out
 
 
 def wire_text(t):
     return "%s.%s -> %s.%s" % t
 
 
-def diff_network(old, new):
-    """Element and wire changes between two versions of one network, plus highlight maps for drawing."""
+def diff_network(old, new, old_nets=None, new_nets=None):
+    """Element and wire changes between two versions of one network, plus highlight maps for drawing.
+    "drives": for each element present in both versions whose inputs now come from a different expression
+    (a rewired pin, a contact added in parallel, a condition dropped), the old and new expression per pin."""
     a = normalize(old) if old else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     b = normalize(new) if new else {"key": {}, "views": {}, "pos": {}, "wires": {}}
+    rank_orders(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
     for k in sorted(kb - ka):
@@ -174,6 +226,14 @@ def diff_network(old, new):
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
     res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa)]
     res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb)]
+    res["drives"] = []
+    if old and new and (res["wires"]["added"] or res["wires"]["removed"] or any(res["elements"].values())):
+        sa, sb = sink_inputs(old_nets, old), sink_inputs(new_nets, new)
+        for k in sorted(set(sa) & set(sb)):
+            if sa[k] != sb[k]:
+                for pin in sorted(set(sa[k]).union(sb[k])):
+                    if sa[k].get(pin) != sb[k].get(pin):
+                        res["drives"].append({"element": k, "pin": pin, "old": sa[k].get(pin), "new": sb[k].get(pin)})
     counts = {"elements": 0, "steps": 0, "transitions": 0, "actions": 0, "parameters": 0, "wires": 0}
     for grp in ("added", "removed", "changed"):
         for e in res["elements"][grp]:
@@ -212,7 +272,7 @@ def diff_network(old, new):
 
 
 def is_empty(d):
-    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"])
+    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"] or d.get("drives"))
 
 
 def net_text(nets, n):
@@ -253,7 +313,7 @@ def diff_routine(old_r, new_r):
     pairs.sort(key=sort_key)
     out = []
     for o, n in pairs:
-        d = diff_network(o, n)
+        d = diff_network(o, n, ga, gb)
         if o is not None and n is not None and is_empty(d):
             continue
         d["status"] = "added" if o is None else "removed" if n is None else "changed"
@@ -320,6 +380,8 @@ def markdown(routine, diffs):
             out.append("  - wire added: %s" % w)
         for w in d["wires"]["removed"]:
             out.append("  - wire removed: %s" % w)
+        for x in d.get("drives") or []:
+            out.append("  - input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "nothing", x["old"] or "nothing"))
         if d["moved"] and not d.get("layout_only"):
             out.append("  - moved only: %s" % ", ".join(d["moved"]))
         for g in d.get("gaps", []):

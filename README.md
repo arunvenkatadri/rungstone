@@ -151,9 +151,9 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | In | Out |
 |---|---|
-| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; RLL, ST, FBD and SFC read as exact graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
+| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; RLL, ST, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
-| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as exact graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
+| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
 | PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
@@ -319,17 +319,24 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   CTU/CTD, moves, compares, basic math, and ST IF/CASE/assignments. Vendor-specific instructions (PID, motion,
   messaging, file/sequencer) show as **"not run"**. It does not model asynchronous I/O or exact task timing.
   Results are **simulated, not hardware-tested**.
-- Graphical logic is read as an exact graph where the format allows it (table below). Drawings are redrawings by
-  Rungstone, not the vendor editor view, and graphical networks are not simulated. TwinCAT's native graphical
-  implementations are not read: export those POUs as PLCopen XML. Nothing is guessed: what can't be read is listed
-  as a gap on its network.
+- Graphical logic is read as a graph of elements, pins and wires where the format allows it (table below). Drawings
+  are redrawings by Rungstone, not the vendor editor view, and graphical networks are not simulated. Nothing is
+  guessed: an element, child element or connection the reader does not recognise is listed as a gap on its network.
+  Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
+  against a corpus of real vendor exports.
 
-| Format | Fully read | Partly read | Not read |
+| Format | Language | Read | Not read, or caveats |
 |---|---|---|---|
-| Rockwell L5X | RLL, FBD sheets (no execution order in the export), SFC with ST conditions | | non-ST SFC conditions (listed as gaps) |
-| Siemens SimaticML | LAD, FBD (no positions in the export) | GRAPH (tested on authored files only; unknown elements listed as gaps) | |
-| PLCopen XML (CODESYS, TwinCAT, Beremiz) | LD, FBD, SFC, CFC (positions and execution order from the export) | | vendor-only CFC elements (listed as gaps) |
-| TwinCAT native `.TcPOU` | | | LD, FBD, SFC, CFC (serialized object archive; a content fingerprint shows that it changed) |
+| Rockwell L5X | RLL | fully (rung grammar) | instruction behaviour beyond contacts and coils is not modelled (shown as the instruction with its operands); no positions in the export |
+| Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
+| Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
+| Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps) | no positions in the export |
+| Siemens SimaticML | GRAPH | partly | element names for pre/post operations are not checked against real TIA exports; anything else not recognised is a gap |
+| PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
+| PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
+| PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
+| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read | serialized object archive: listed as a gap, a content fingerprint shows that it changed; export as PLCopen XML |
+
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
 
