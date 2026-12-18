@@ -1,0 +1,11 @@
+{
+  "blocks": [
+    {"type": "CONT_C", "name": "TIC_106", "params": {"GAIN": 0.5714, "TI": "T#60S", "TD": "T#8S", "D_SEL": true,
+     "LMN_HLM": 100.0, "LMN_LLM": 0.0, "CYCLE": "T#1S"}, "pv_range": [0, 200], "op_range": [0, 100]},
+    {"type": "FB_CTRL_PID", "name": "TIC_103", "params": {"fKp": 0.25, "tTn": "T#2M30S", "tTv": "T#0S",
+     "fOutMaxLimit": 100.0, "fOutMinLimit": 0.0, "tCtrlCycleTime": "T#2S"}},
+    {"type": "parallel", "name": "PIC_105", "params": {"Kp": 0.5714, "Ki": 0.009524, "Kd": 0.0, "action": "reverse"},
+     "op_range": [0, 100]},
+    {"type": "PIDE", "name": "BMS_FUEL_PIC", "params": {"PGain": 1.0, "IGain": 1.0, "DependIndepend": 0}}
+  ]
+}

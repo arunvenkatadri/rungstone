@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.InstanceDB ID="0">
+    <AttributeList>
+      <InstanceOfName>PID_Compact</InstanceOfName>
+      <InstanceOfType>FB</InstanceOfType>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+        <Section Name="Input">
+          <Member Name="Setpoint" Datatype="Real"><StartValue>80.0</StartValue></Member>
+        </Section>
+        <Section Name="Static">
+          <Member Name="Config" Datatype="PID_CompactConfig">
+            <Member Name="InvertControl" Datatype="Bool"><StartValue>false</StartValue></Member>
+            <Member Name="OutputUpperLimit" Datatype="Real"><StartValue>100.0</StartValue></Member>
+            <Member Name="OutputLowerLimit" Datatype="Real"><StartValue>0.0</StartValue></Member>
+            <Member Name="InputScaling" Datatype="PID_CompactInputScaling">
+              <Member Name="UpperPointOut" Datatype="Real"><StartValue>200.0</StartValue></Member>
+              <Member Name="LowerPointOut" Datatype="Real"><StartValue>0.0</StartValue></Member>
+            </Member>
+          </Member>
+          <Member Name="Retain" Datatype="PID_CompactRetain">
+            <Member Name="CtrlParams" Datatype="PID_CompactControllerParams">
+              <Member Name="Gain" Datatype="Real"><StartValue>6.0</StartValue></Member>
+              <Member Name="Ti" Datatype="Real"><StartValue>60.0</StartValue></Member>
+              <Member Name="Td" Datatype="Real"><StartValue>0.0</StartValue></Member>
+              <Member Name="Cycle" Datatype="Real"><StartValue>1.0</StartValue></Member>
+            </Member>
+          </Member>
+        </Section>
+      </Sections></Interface>
+      <MemoryLayout>Optimized</MemoryLayout>
+      <Name>PIC_102</Name>
+      <Number>12</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.InstanceDB>
+</Document>

@@ -1,6 +1,6 @@
 ---
 name: rungstone-ops
-description: Operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults. Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; exported data only, no live monitoring.
+description: Operations troubleshooting for industrial plants from exported data - why a line, machine, pump, conveyor or compressor stopped or tripped, downtime and stop causes, alarm and event logs, historian trends, first-out analysis, shift reports, MTBF/MTTR/availability, recurring faults, and PID control loop performance (oscillating, sluggish, saturated or noisy loops, valve stiction patterns, bump tests). Use this whenever the user asks why something stopped, tripped, faulted or went down, asks about downtime, alarms, trends, historian or SCADA data, shift or downtime reports, PID loops or tuning, or shares historian/alarm/event CSV exports (PI, Ignition, FactoryTalk, WinCC) - even if they do not say "troubleshoot". Ties the data back to the PLC logic that caused the stop. Part of Rungstone; exported data only, no live monitoring.
 ---
 
 # Rungstone - Operations (troubleshooting from exported data)
@@ -48,6 +48,8 @@ Run each as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script> ...` (local files only
 | `logic_trace.py --plc PROJECT --tag TAG [--depth 3]` | Rungs/lines that write TAG, what each condition requires (XIC=1, XIO=0), recursively; safety signals marked, not traced |
 | `downtime.py --run FILE --run-tag TAG --events EVENTS.csv` | Stops, first-out cause per stop, top causes, recurring issues, MTBF/MTTR, availability, per shift/day |
 | `chart.py FILE --tags a,b --around T --before 15m --after 3m [--alarms ALARMS.csv] --out chart.png` | Trend chart with numbered event markers (PNG via matplotlib, else SVG) |
+| `pid_loop.py FILE... --sp TAG --pv TAG --op TAG [--mode TAG] [--block EXPORT [--block-name NAME]] [--pv-range LO,HI] [--op-limits LO,HI] [--related TAGS] --out DIR` | PID loop analysis: data quality, behaviour metrics, possible causes, bump-test model and starting ranges to test; writes `pid-<loop>.md`, `.json` and `.svg` |
+| `pid_block.py EXPORT [--name TAG]` | PID blocks and their saved settings in an L5X, SimaticML, ST/TcPOU export or a JSON block description |
 
 `logic_trace.py` reads the PLC project through the sibling `rungstone-plc` skill's parser and
 dependency map (bundled in the same plugin, used read-only). For the full cross-reference (who
@@ -120,6 +122,34 @@ suction pressure when it tripped?", "is the tank level dropping faster than last
 4. For the top recurring cause, offer Workflow 1 on one representative stop if historian data
    for it exists.
 
+## Workflow 4 - PID loop review
+
+Read `references/pid-loop-analysis.md` the first time in a conversation. Exported data only; this never reads
+live values and never writes to a controller.
+
+1. **Exclude safety first.** If the loop is in safety-rated logic or named as a safety function (SIS, SIF,
+   ESD, HIPPS, BMS, burner management), say "excluded: safety-related" and stop: no metrics, no values.
+   `pid_loop.py` refuses it too (`--safety-related`, a safety-class block, or the name).
+2. **Find the tags.** `historian.py summary` on the export; map SP, PV, OP (CV) and the mode tag. Ask when
+   ambiguous. Ask for the PV transmitter range and the PLC export (or the block's settings) if tuning is the
+   question; `pid_block.py` lists the PID blocks an export holds.
+3. **Run** `pid_loop.py` with `--block` when there is a PLC export (`--block-name` picks the loop), and
+   `--related` for neighbouring loops' PVs when interaction is suspected.
+4. **Report** from its Markdown, in this order: the responsibility note, scope, data quality and what the data
+   could not support, behaviour, possible causes, model, starting ranges (or why there are none), the chart,
+   and "Not assessed". Quote numbers from the JSON only.
+
+Wording, strictly:
+- Starting ranges are **ranges to test**, never settings. Never write "recommended", "optimal", "safe",
+  "verified", "validated", "certified" or "guaranteed" about them, and never pick a single value for the user.
+- Every answer says the engineer decides, tests any change under the site's procedures and owns the result,
+  that the analysis is from exported data and was not checked on the process, and what was not assessed.
+- Possible causes are possibilities with evidence, labelled inferred; say what else fits the same pattern.
+- When the report gives no ranges (no bump test, poor fit, dead time dominates, compressed data), say why and
+  do not work some out by hand or from rules of thumb. Explain what a usable bump test needs instead.
+- Show each range in the block's own form and units as the report gives them, with the method, its source and
+  its assumptions; the block values are those saved in the export, not necessarily the running controller's.
+
 ---
 
 ## Writing to project state (optional)
@@ -128,7 +158,8 @@ If the project folder has a `.rungstone/` directory (created by the PLC skill or
 record conclusions so the team keeps an audit trail:
 `python3 ${CLAUDE_SKILL_DIR}/scripts/_shared/state.py log ops.finding "P-101 02:29:44 low suction (evidence-supported)"`.
 Also save the full report you showed as `.rungstone/reports/troubleshoot-<equipment>-<date>.md` (or
-`shift-<date>.md` / `downtime-<period>.md` for reports) so the workbench's Operations tab shows it.
+`shift-<date>.md` / `downtime-<period>.md` for reports, `pid-<loop>-<date>.md` for a loop review) so the
+workbench's Operations tab shows it.
 Never write anything else to the user's project without asking.
 
 ## Output checklist
@@ -140,3 +171,4 @@ Never write anything else to the user's project without asking.
 - [ ] Safety stops reported as "a safety function tripped", not analysed
 - [ ] "Not checked" list present
 - [ ] "Analysis of exported data only; live monitoring is not part of this version" stated once
+- [ ] PID loops: ranges only as the report gives them, called ranges to test; engineer decides and owns the result

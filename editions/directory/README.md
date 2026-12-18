@@ -7,7 +7,8 @@ through to HMI and SCADA screens, tags and alarms, and find out from exported da
 
 - `rungstone-plc`: understand, translate, trace, check and compare PLC code; lock-in reports; CODESYS to open IEC 61131-3 migration drafts; unit-test drafts.
 - `rungstone-hmi-scada`: explain screens, rebind tags, draft tag and alarm databases, alarm cleanup.
-- `rungstone-ops`: why a line stopped, plant questions, shift and downtime reports from exported data.
+- `rungstone-ops`: why a line stopped, plant questions, shift and downtime reports, and a PID loop review
+  (data quality, behaviour and possible causes, read from the rows; no tuning values) from exported data.
 
 > **Not for use on a production system without review and testing by a qualified engineer.** Provided as
 > is, without warranty.
