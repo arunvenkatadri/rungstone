@@ -1,0 +1,1315 @@
+"""
+graph_model.py - one vendor-neutral graph for graphical PLC logic, read exactly from the export.
+
+The readers below turn ladder, FBD, CFC and SFC/GRAPH content into the same structure:
+
+  network  {"number", "kind" (rung|sheet|network|body|chart|condition|operation), "language",
+            "title"?, "comment"?, "coords" (True when the export holds element positions),
+            "order" ("export" when the export defines execution order, else absent),
+            "nodes": [...], "wires": [...], "gaps": [...]}
+  node     {"id" (the export's own id), "kind", ...}  kinds: left_rail, right_rail, contact, coil,
+            block, in_var, out_var, inout_var, connector, continuation, label, jump, return,
+            comment, step, macro_step, transition, branch, jump_step, action, action_block, stop,
+            result (the output of a GRAPH transition condition network)
+  wire     {"from": [node id, pin], "to": [node id, pin]}  (+ "points" when the export routes it,
+            "feedback" for a Logix feedback wire, "jump" for a GRAPH jump)
+
+Every wire comes from an explicit reference in the export (an ID, a localId, a UId, a Name) or,
+for Logix rung text, from the language's own series/branch grammar. Nothing is inferred from
+positions or names. When a reference can't be resolved, or an element isn't understood, the
+network says so in "gaps" and the wire is left out: a connection is never guessed.
+
+Readers: Logix rung text (RLL), L5X FBD sheets and SFC, SimaticML FlgNet (LAD/FBD) and GRAPH,
+PLCopen XML LD/FBD/SFC and the CODESYS CFC body. TwinCAT's native graphical implementations are
+not read (see twincat_gap). Safety exclusion stays in parse_project.py, before these readers run.
+
+describe() turns a network into exact text (one statement per sink, in execution order when the
+export defines it) and the tag references with read/write access, for the understand, check,
+dependency-map and diff paths.
+"""
+
+import re
+
+SCHEMA = "rungstone/graph@1"
+
+
+# --------------------------------------------------------------------------
+# XML helpers (local copies: parse_project imports this module)
+# --------------------------------------------------------------------------
+
+def lname(el):
+    tag = el.tag
+    if not isinstance(tag, str):
+        return ""
+    return tag.split("}", 1)[1] if tag.startswith("{") else tag
+
+
+def kids(el, name=None):
+    return [c for c in list(el) if isinstance(c.tag, str) and (name is None or lname(c) == name)] if el is not None else []
+
+
+def kid(el, name):
+    for c in kids(el):
+        if lname(c) == name:
+            return c
+    return None
+
+
+def text_of(el):
+    if el is None:
+        return None
+    t = "".join(el.itertext()).strip()
+    return t or None
+
+
+def num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f == int(f) else f
+
+
+LITERAL_RE = re.compile(
+    r"^(?:[+-]?\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|TRUE|FALSE"
+    r"|(?:[A-Za-z_]+#)?(?:L?T|L?TIME|D|DATE|TOD|LTOD|TIME_OF_DAY|DT|LDT|DATE_AND_TIME|S5T|S5TIME|C)#\S+"
+    r"|(?:[A-Za-z_]+#)?\d+#[0-9A-Fa-f_]+|[A-Za-z_]+#[+-]?[\w.]+|'[^']*')$", re.I)
+
+
+def is_literal(text):
+    return bool(text) and bool(LITERAL_RE.match(text.strip()))
+
+
+# --------------------------------------------------------------------------
+# Network builder
+# --------------------------------------------------------------------------
+
+class Net(object):
+    def __init__(self, number, kind, language, **meta):
+        self.d = {"number": number, "kind": kind, "language": language}
+        self.d.update(dict((k, v) for k, v in meta.items() if keep(v)))
+        self.d["nodes"], self.d["wires"], self.d["gaps"] = [], [], []
+        self.by_id = {}
+
+    def node(self, nid, kind, **attrs):
+        n = {"id": str(nid), "kind": kind}
+        n.update(dict((k, v) for k, v in attrs.items() if keep(v)))
+        if n["id"] in self.by_id:
+            self.gap("two elements share the id %s; the second (%s) is left out" % (n["id"], kind))
+            return n
+        self.d["nodes"].append(n)
+        self.by_id[n["id"]] = n
+        return n
+
+    def pin(self, node, name, direction, **attrs):
+        pins = node.setdefault("pins", [])
+        for p in pins:
+            if p["name"] == name:
+                if p.get("dir") in (None, "?") and direction not in (None, "?"):
+                    p["dir"] = direction
+                p.update(dict((k, v) for k, v in attrs.items() if v))
+                return p
+        p = {"name": name, "dir": direction}
+        p.update(dict((k, v) for k, v in attrs.items() if v))
+        pins.append(p)
+        return p
+
+    def wire(self, src, spin, dst, dpin, **extra):
+        src, dst = str(src), str(dst)
+        if src not in self.by_id or dst not in self.by_id:
+            missing = src if src not in self.by_id else dst
+            self.gap("a wire refers to element %s, which is not in the export; that wire is left out" % missing)
+            return None
+        w = {"from": [src, spin], "to": [dst, dpin]}
+        w.update(dict((k, v) for k, v in extra.items() if v not in (None, False, [], "")))
+        self.d["wires"].append(w)
+        return w
+
+    def gap(self, msg):
+        if msg not in self.d["gaps"]:
+            self.d["gaps"].append(msg)
+
+    def done(self):
+        d = self.d
+        if not d["gaps"]:
+            del d["gaps"]
+        if d.get("coords") and not all(n.get("pos") for n in d["nodes"] if n["kind"] not in ("left_rail", "right_rail")):
+            d["coords"] = "partial"
+        return d
+
+
+def keep(v):
+    return not (v is None or v is False or (isinstance(v, (str, list, dict)) and not v))
+
+
+def pos_of(x, y):
+    x, y = num(x), num(y)
+    return [x, y] if x is not None and y is not None else None
+
+
+# --------------------------------------------------------------------------
+# Logix rung text (RLL): XIC(a)[XIO(b),XIC(c)]OTE(d);
+# --------------------------------------------------------------------------
+
+RLL_CONTACTS = {"XIC": False, "XIO": True}
+RLL_COILS = {"OTE": None, "OTL": "set", "OTU": "reset"}
+
+
+def split_args(s):
+    out, depth, cur, quote = [], 0, "", False
+    for ch in s:
+        if ch == "'" or ch == '"':
+            quote = not quote
+        if not quote and ch in "([":
+            depth += 1
+        elif not quote and ch in ")]":
+            depth -= 1
+        if ch == "," and depth == 0 and not quote:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip() or out:
+        out.append(cur.strip())
+    return out
+
+
+def rll_tokens(text):
+    """[("ins", mnemonic, args) | ("[",) | (",",) | ("]",)] or raises ValueError."""
+    toks, i, s = [], 0, text.strip().rstrip(";").strip()
+    while i < len(s):
+        c = s[i]
+        if c.isspace():
+            i += 1
+        elif c in "[,]":
+            toks.append((c,))
+            i += 1
+        else:
+            m = re.match(r"([A-Za-z_][\w.:]*)\s*\(", s[i:])
+            if not m:
+                m2 = re.match(r"([A-Za-z_]\w*)(?=\s*[\[\],;]|\s*$|\s+[A-Za-z_])", s[i:])
+                if m2:  # instruction without operands (NOP, AFI, TND...)
+                    toks.append(("ins", m2.group(1).upper(), []))
+                    i += m2.end()
+                    continue
+                raise ValueError("unexpected text at %r" % s[i:i + 20])
+            j, depth, quote = i + m.end(), 1, False
+            while j < len(s) and depth:
+                if s[j] in "'\"":
+                    quote = not quote
+                elif not quote and s[j] == "(":
+                    depth += 1
+                elif not quote and s[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth:
+                raise ValueError("unbalanced parentheses")
+            toks.append(("ins", m.group(1).upper(), split_args(s[i + m.end():j - 1])))
+            i = j
+    return toks
+
+
+def rll_graph(text, number, comment=None):
+    """A Logix rung as a graph: a left rail, one node per instruction, a wire for each series step,
+    branch start (fan-out) and branch end (fan-in). An empty branch leg is a wire straight across."""
+    net = Net(number, "rung", "RLL", comment=comment)
+    rail = net.node("rail", "left_rail")
+    net.pin(rail, "out", "out")
+    try:
+        toks = rll_tokens(text or "")
+    except ValueError as e:
+        net.gap("rung text not read (%s); the rung is shown as text only" % e)
+        return net.done()
+    pos = [0]
+    count = [0]
+
+    def seq(sources, stop):
+        cur = list(sources)
+        while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
+            t = toks[pos[0]]
+            if t[0] == "[":
+                pos[0] += 1
+                outs = []
+                while True:
+                    leg = seq(cur, (",", "]"))
+                    outs += [x for x in leg if x not in outs]
+                    if pos[0] >= len(toks):
+                        raise ValueError("branch not closed")
+                    sep = toks[pos[0]][0]
+                    pos[0] += 1
+                    if sep == "]":
+                        break
+                cur = outs
+                continue
+            if t[0] in (",", "]"):
+                raise ValueError("unexpected %s" % t[0])
+            pos[0] += 1
+            count[0] += 1
+            _, mn, args = t
+            nid = "i%d" % count[0]
+            if mn in RLL_CONTACTS:
+                n = net.node(nid, "contact", operand=args[0] if args else None, negated=RLL_CONTACTS[mn], type=mn)
+            elif mn in RLL_COILS:
+                n = net.node(nid, "coil", operand=args[0] if args else None, storage=RLL_COILS[mn], type=mn)
+            else:
+                n = net.node(nid, "block", type=mn, params=dict(("arg%d" % (k + 1), a) for k, a in enumerate(args)))
+            net.pin(n, "in", "in")
+            net.pin(n, "out", "out")
+            for s_ in cur:
+                net.wire(s_[0], s_[1], nid, "in")
+            cur = [(nid, "out")]
+        return cur
+    try:
+        seq([("rail", "out")], ())
+        if pos[0] < len(toks):
+            raise ValueError("unexpected %s" % toks[pos[0]][0])
+    except ValueError as e:
+        net.gap("rung text not read (%s); the rung is shown as text only" % e)
+        net.d["nodes"], net.d["wires"] = [rail], []
+        return net.done()
+    net.d["order"] = "export"
+    return net.done()
+
+
+# --------------------------------------------------------------------------
+# Rockwell L5X FBD sheets
+# --------------------------------------------------------------------------
+
+def l5x_fbd_graphs(content):
+    """One network per FBD sheet. Wires: <Wire FromID FromParam ToID ToParam>. ICon/OCon connectors join
+    sheets by Name (describe() resolves them across the routine)."""
+    nets = []
+    if content is None:
+        return nets
+    for k, sheet in enumerate(kids(content, "Sheet")):
+        net = Net(num(sheet.attrib.get("Number")) or k + 1, "sheet", "FBD", coords=True)
+        wires, attach = [], []
+        for el in kids(sheet):
+            n, a = lname(el), el.attrib
+            nid = a.get("ID")
+            p = pos_of(a.get("X"), a.get("Y"))
+            if n in ("Wire", "FeedbackWire"):
+                wires.append((el, n == "FeedbackWire" or a.get("Feedback") == "true"))
+                continue
+            if n == "Attachment":
+                attach.append(el)
+                continue
+            if nid is None:
+                net.gap("<%s> without an ID is left out" % n)
+                continue
+            if n == "IRef":
+                op = a.get("Operand")
+                x = net.node(nid, "in_var", expr=op, literal=is_literal(op), pos=p)
+                net.pin(x, "out", "out")
+            elif n == "ORef":
+                x = net.node(nid, "out_var", expr=a.get("Operand"), pos=p)
+                net.pin(x, "in", "in")
+            elif n == "ICon":
+                x = net.node(nid, "continuation", name=a.get("Name"), pos=p)
+                net.pin(x, "out", "out")
+            elif n == "OCon":
+                x = net.node(nid, "connector", name=a.get("Name"), pos=p)
+                net.pin(x, "in", "in")
+            elif n in ("Block", "Function", "AddOnInstruction", "JSR", "SBR", "RET"):
+                btype = a.get("Type") or a.get("Name") or n
+                params = dict((c.attrib.get("Name"), c.attrib.get("Argument")) for c in kids(el, "InOutParameter")
+                              if c.attrib.get("Name"))
+                if n in ("JSR", "SBR", "RET"):
+                    params.update(dict((k2, v) for k2, v in a.items() if k2 not in ("ID", "X", "Y", "HideDesc")))
+                x = net.node(nid, "block", type=btype, instance=a.get("Operand"), pos=p, params=params,
+                             element=n if n != "Block" else None)
+                for pn in (a.get("VisiblePins") or "").split():
+                    net.pin(x, pn, "?")
+            elif n == "TextBox":
+                net.node(nid, "comment", text=text_of(kid(el, "Text")), pos=p)
+            else:
+                net.gap("sheet element <%s> (ID %s) is not read" % (n, nid))
+        for el, fb in wires:
+            a = el.attrib
+            src, dst = net.by_id.get(a.get("FromID")), net.by_id.get(a.get("ToID"))
+            spin = a.get("FromParam") or ("out" if src is not None and src["kind"] != "block" else None)
+            dpin = a.get("ToParam") or ("in" if dst is not None and dst["kind"] != "block" else None)
+            if src is not None and src["kind"] == "block" and spin is None:
+                net.gap("a wire from block %s names no output pin; it is left out" % a.get("FromID"))
+                continue
+            if dst is not None and dst["kind"] == "block" and dpin is None:
+                net.gap("a wire into block %s names no input pin; it is left out" % a.get("ToID"))
+                continue
+            if src is not None and spin:
+                net.pin(src, spin, "out")
+            if dst is not None and dpin:
+                net.pin(dst, dpin, "in")
+            net.wire(a.get("FromID"), spin, a.get("ToID"), dpin, feedback=fb)
+        for el in attach:
+            c = net.by_id.get(el.attrib.get("FromID"))
+            if c is not None and c["kind"] == "comment":
+                c["attached_to"] = el.attrib.get("ToID")
+        nets.append(net.done())
+    return nets
+
+
+# --------------------------------------------------------------------------
+# Rockwell L5X SFC
+# --------------------------------------------------------------------------
+
+def st_lines_text(el):
+    if el is None:
+        return None
+    st = kid(el, "STContent")
+    if st is None:
+        return None
+    return "\n".join((ln.text or "").strip("\r\n").rstrip() for ln in kids(st, "Line"))
+
+
+def l5x_sfc_graph(content):
+    """The chart as one network. Steps, transitions, branches (legs are pins), stops, actions (as nodes
+    attached to their step) and DirectedLink wires. Action bodies and transition conditions are kept as
+    text; parse_project also lists them as ST routines so references and checks see them."""
+    net = Net(1, "chart", "SFC", coords=True)
+    if content is None:
+        return net.done()
+    legs = {}
+    links, attach = [], []
+    for el in kids(content):
+        n, a = lname(el), el.attrib
+        nid = a.get("ID")
+        p = pos_of(a.get("X"), a.get("Y"))
+        if n == "DirectedLink":
+            links.append(el)
+            continue
+        if n == "Attachment":
+            attach.append(el)
+            continue
+        if n == "Step":
+            s = net.node(nid, "step", name=a.get("Operand"), initial=a.get("InitialStep") == "true", pos=p)
+            net.pin(s, "in", "in")
+            net.pin(s, "out", "out")
+            for act in kids(el, "Action"):
+                aid = act.attrib.get("ID")
+                body = st_lines_text(kid(act, "Body"))
+                if body is None and kid(act, "Body") is not None:
+                    net.gap("action %s of step %s has a body that is not ST; it is not read" % (act.attrib.get("Operand"), a.get("Operand")))
+                an = net.node(aid, "action", name=act.attrib.get("Operand"), qualifier=act.attrib.get("Qualifier"),
+                              body=body, step=a.get("Operand"),
+                              boolean=act.attrib.get("IsBoolean") == "true")
+                net.pin(an, "in", "in")
+                net.pin(s, "action", "out")
+                net.wire(nid, "action", aid, "in")
+        elif n == "Transition":
+            cond_el = kid(el, "Condition")
+            cond = st_lines_text(cond_el)
+            if cond_el is not None and cond is None:
+                net.gap("transition %s has a condition that is not ST; it is not read" % a.get("Operand"))
+            t = net.node(nid, "transition", name=a.get("Operand"), condition=cond, pos=p)
+            net.pin(t, "in", "in")
+            net.pin(t, "out", "out")
+        elif n == "Branch":
+            kind = (a.get("BranchType") or "").lower()
+            flow = (a.get("BranchFlow") or "").lower()
+            b = net.node(nid, "branch", branch="simultaneous" if kind.startswith("simul") else "selection" if kind else None,
+                         flow="diverge" if flow.startswith("diverge") else "converge" if flow else None,
+                         priority=a.get("Priority") if a.get("Priority") not in (None, "Default") else None,
+                         pos=pos_of(a.get("X", 0), a.get("Y")))
+            if b.get("flow") is None or b.get("branch") is None:
+                net.gap("branch %s has no BranchType/BranchFlow; its kind is not known" % nid)
+            for i, leg in enumerate(kids(el, "Leg")):
+                pin = "leg%d" % (i + 1)
+                legs[leg.attrib.get("ID")] = (nid, pin)
+                net.pin(b, pin, "out" if b.get("flow") == "diverge" else "in")
+            net.pin(b, "in" if b.get("flow") == "diverge" else "out", "in" if b.get("flow") == "diverge" else "out")
+        elif n == "Stop":
+            s = net.node(nid, "stop", name=a.get("Operand"), pos=p)
+            net.pin(s, "in", "in")
+        elif n == "TextBox":
+            net.node(nid, "comment", text=text_of(kid(el, "Text")), pos=p)
+        else:
+            net.gap("chart element <%s> (ID %s) is not read" % (n, nid))
+    for el in links:
+        fa, ta = el.attrib.get("FromID"), el.attrib.get("ToID")
+        src = legs.get(fa, (fa, "out"))
+        dst = legs.get(ta, (ta, "in"))
+        net.wire(src[0], src[1], dst[0], dst[1])
+    for el in attach:
+        c = net.by_id.get(el.attrib.get("FromID"))
+        if c is not None and c["kind"] == "comment":
+            c["attached_to"] = el.attrib.get("ToID")
+    return net.done()
+
+
+# --------------------------------------------------------------------------
+# Siemens SimaticML FlgNet (LAD/FBD) and GRAPH
+# --------------------------------------------------------------------------
+
+SML_CONTACTS = {"Contact": None, "PContact": "rising", "NContact": "falling"}
+SML_COILS = {"Coil": (None, None), "SCoil": ("set", None), "RCoil": ("reset", None),
+             "PCoil": (None, "rising"), "NCoil": (None, "falling")}
+OPERAND_PINS = ("operand", "bit")
+
+
+def sml_instance(el, access_text):
+    inst = kid(el, "Instance")
+    if inst is None and kid(el, "CallInfo") is not None:
+        inst = kid(kid(el, "CallInfo"), "Instance")
+    if inst is None:
+        return None
+    comps = [c.attrib.get("Name") for c in inst.iter() if lname(c) == "Component"]
+    local = inst.attrib.get("Scope") == "LocalVariable"
+    return ("#" if local else '"') + ".".join(comps) + ("" if local else '"')
+
+
+def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
+    """A LAD/FBD network. Each <Wire> lists its source first and its targets after it. An Access used as a
+    contact's or coil's operand becomes that element's operand; other Accesses become variables."""
+    net = Net(number, kind, language, **meta)
+    parts_el = kid(fn, "Parts")
+    access, parts = {}, {}
+    for el in kids(parts_el):
+        n, uid = lname(el), el.attrib.get("UId")
+        if n == "Access":
+            scope = el.attrib.get("Scope", "")
+            access[uid] = {"text": access_text(el), "literal": scope in ("LiteralConstant", "TypedConstant"), "scope": scope}
+        elif n in ("Part", "Call"):
+            parts[uid] = el
+        else:
+            net.gap("network element <%s> (UId %s) is not read" % (n, uid))
+    wires = [[(lname(c), c.attrib.get("UId"), c.attrib.get("Name")) for c in kids(w)] for w in kids(kid(fn, "Wires"), "Wire")]
+    # operands: an Access wired straight into a contact's/coil's operand pin
+    operand_of = {}
+    for items in wires:
+        if len(items) == 2 and items[0][0] == "IdentCon" and items[1][0] == "NameCon" and items[1][2] in OPERAND_PINS:
+            operand_of.setdefault(items[1][1], {})[items[1][2]] = items[0][1]
+    folded = set()
+    negated_pins = {}
+    for uid, el in parts.items():
+        n = lname(el)
+        name = el.attrib.get("Name") if n == "Part" else (kid(el, "CallInfo").attrib.get("Name") if kid(el, "CallInfo") is not None else "?")
+        negated = set(x.attrib.get("Name") for x in kids(el, "Negated"))
+        tmpl = dict((t.attrib.get("Name"), text_of(t)) for t in kids(el, "TemplateValue") if t.attrib.get("Name"))
+        ops = operand_of.get(uid, {})
+        op_text = access[ops["operand"]]["text"] if ops.get("operand") in access else None
+        if n == "Part" and name in SML_CONTACTS and op_text is not None:
+            node = net.node(uid, "contact", operand=op_text, negated="operand" in negated, edge=SML_CONTACTS[name], type=name)
+            folded.add((ops["operand"], uid, "operand"))
+            if ops.get("bit") in access:
+                node["params"] = {"bit": access[ops["bit"]]["text"]}
+                folded.add((ops["bit"], uid, "bit"))
+        elif n == "Part" and name in SML_COILS and op_text is not None:
+            st, edge = SML_COILS[name]
+            node = net.node(uid, "coil", operand=op_text, negated="operand" in negated, storage=st, edge=edge, type=name)
+            folded.add((ops["operand"], uid, "operand"))
+            if ops.get("bit") in access:
+                node["params"] = {"bit": access[ops["bit"]]["text"]}
+                folded.add((ops["bit"], uid, "bit"))
+        elif n == "Part" and name == "TrCoil":
+            node = net.node(uid, "result", type=name)  # a GRAPH transition's (or interlock's) result
+        else:
+            node = net.node(uid, "block", type=name, instance=sml_instance(el, access_text), template=tmpl,
+                            version=el.attrib.get("Version"), element="Call" if n == "Call" else None)
+            ci = kid(el, "CallInfo")
+            if ci is not None:
+                node["block_type"] = ci.attrib.get("BlockType")
+                for p in kids(ci, "Parameter"):
+                    sec = (p.attrib.get("Section") or "").lower()
+                    net.pin(node, p.attrib.get("Name"), "in" if sec == "input" else "out" if sec in ("output", "return") else
+                            "inout" if sec == "inout" else "?", negated=p.attrib.get("Name") in negated)
+        if negated - {"operand"}:
+            negated_pins[uid] = negated - {"operand"}
+    var_nodes = {}
+
+    def var(uid, kind):
+        key = (uid, kind)
+        if key not in var_nodes:
+            a = access[uid]
+            nid = "%s%s" % (uid, "" if kind == "in_var" else "w")
+            x = net.node(nid, kind, expr=a["text"], literal=a["literal"] if kind == "in_var" else None)
+            net.pin(x, "out" if kind == "in_var" else "in", "out" if kind == "in_var" else "in")
+            var_nodes[key] = nid
+        return var_nodes[key]
+    rail = None
+    for items in wires:
+        if not items:
+            continue
+        src, targets = items[0], items[1:]
+        if src[0] == "IdentCon" and len(targets) == 1 and (src[1], targets[0][1], targets[0][2]) in folded:
+            continue
+        if src[0] == "Powerrail":
+            if rail is None:
+                rail = net.node("rail", "left_rail")
+                net.pin(rail, "out", "out")
+            s = ("rail", "out")
+        elif src[0] == "IdentCon":
+            if src[1] not in access:
+                net.gap("a wire starts at operand %s, which is not in the network; it is left out" % src[1])
+                continue
+            s = (var(src[1], "in_var"), "out")
+        elif src[0] == "NameCon":
+            if src[1] not in net.by_id:
+                net.gap("a wire starts at element %s, which is not in the network; it is left out" % src[1])
+                continue
+            net.pin(net.by_id[src[1]], src[2], "out")
+            s = (src[1], src[2])
+        else:
+            net.gap("a wire starts with <%s>, which is not read" % src[0])
+            continue
+        for t in targets:
+            if t[0] == "NameCon":
+                if t[1] not in net.by_id:
+                    net.gap("a wire ends at element %s, which is not in the network; it is left out" % t[1])
+                    continue
+                net.pin(net.by_id[t[1]], t[2], "in")
+                net.wire(s[0], s[1], t[1], t[2])
+            elif t[0] == "IdentCon":
+                if t[1] not in access:
+                    net.gap("a wire ends at operand %s, which is not in the network; it is left out" % t[1])
+                    continue
+                net.wire(s[0], s[1], var(t[1], "out_var"), "in")
+            elif t[0] == "OpenCon":
+                if s[0] in net.by_id:
+                    net.pin(net.by_id[s[0]], s[1], "out", open=True)
+            else:
+                net.gap("a wire ends at <%s>, which is not read" % t[0])
+    for uid, pins in negated_pins.items():
+        for pn in sorted(pins):
+            net.pin(net.by_id[uid], pn, "?", negated=True)
+    return net.done()
+
+
+def sml_graph_networks(g, start_number, access_text, flg_text):
+    """A GRAPH sequence: one chart network plus one network per transition condition, interlock,
+    supervision and pre/post operation (each a LAD/FBD FlgNet). flg_text(fn) renders tokens of actions."""
+    nets = []
+    chart = Net(start_number, "chart", "GRAPH")
+    nets.append(chart)
+    extra_no = [start_number]
+
+    def sub(fn, kind, title, lang):
+        extra_no[0] += 1
+        number = "%s.%d" % (start_number, extra_no[0] - start_number)
+        nets.append(flgnet_graph(fn, number, lang or "LAD", access_text, kind=kind, title=title))
+        return number
+    for op_name in ("PreOperations", "PostOperations"):
+        for op in [x for x in g.iter() if lname(x) == op_name]:
+            for i, fn in enumerate([x for x in op.iter() if lname(x) == "FlgNet"]):
+                sub(fn, "operation", "%s %d" % ("pre-operation" if op_name.startswith("Pre") else "post-operation", i + 1), None)
+    seqs = [x for x in g.iter() if lname(x) == "Sequence"]
+    if not seqs:
+        chart.gap("no <Sequence> in the GRAPH source")
+    for si, seq in enumerate(seqs):
+        pre = "s%d." % (si + 1) if len(seqs) > 1 else ""
+        for st in kids(kid(seq, "Steps"), "Step"):
+            a = st.attrib
+            sid = pre + "S%s" % a.get("Number")
+            params = dict((k, v) for k, v in a.items() if k not in ("Number", "Name", "Init"))
+            s = chart.node(sid, "step", name=a.get("Name") or "Step%s" % a.get("Number"), number=a.get("Number"),
+                           initial=a.get("Init") == "true", params=params)
+            chart.pin(s, "in", "in")
+            chart.pin(s, "out", "out")
+            for k, act in enumerate([x for x in st.iter() if lname(x) == "Action"]):
+                q = act.attrib.get("Qualifier") or text_of(kid(act, "Qualifier"))
+                body = flg_text(act).strip()
+                an = chart.node("%s.A%d" % (sid, k + 1), "action", qualifier=q, body=body or None, step=s["name"],
+                                event=act.attrib.get("Event") or None)
+                chart.pin(an, "in", "in")
+                chart.pin(s, "action", "out")
+                chart.wire(sid, "action", an["id"], "in")
+            for part in ("Interlocks", "Supervisions"):
+                for fn in [x for x in st.iter() if lname(x) == part for x in x.iter() if lname(x) == "FlgNet"]:
+                    s.setdefault(part.lower(), []).append(sub(fn, "condition", "%s of step %s" % (part[:-1].lower(), s["name"]), None))
+        for tr in kids(kid(seq, "Transitions"), "Transition"):
+            a = tr.attrib
+            tid = pre + "T%s" % a.get("Number")
+            t = chart.node(tid, "transition", name=a.get("Name") or "Trans%s" % a.get("Number"), number=a.get("Number"))
+            chart.pin(t, "in", "in")
+            chart.pin(t, "out", "out")
+            fns = [x for x in tr.iter() if lname(x) == "FlgNet"]
+            if fns:
+                t["condition_ref"] = sub(fns[0], "condition", "condition of transition %s" % t["name"],
+                                         a.get("ProgrammingLanguage"))
+            elif a.get("IsMissing") != "true":
+                chart.gap("transition %s has no condition network in the export" % t["name"])
+        for br in kids(kid(seq, "Branches"), "Branch"):
+            a = br.attrib
+            typ = a.get("Type") or ""
+            b = chart.node(pre + "B%s" % a.get("Number"), "branch",
+                           branch="simultaneous" if "sim" in typ.lower() else "selection" if "alt" in typ.lower() else None,
+                           flow="diverge" if "begin" in typ.lower() else "converge" if "end" in typ.lower() else None,
+                           cardinality=a.get("Cardinality"), type=typ)
+            if b.get("branch") is None or b.get("flow") is None:
+                chart.gap("branch %s has type %r, which is not read" % (a.get("Number"), typ))
+        for c in kids(kid(seq, "Connections"), "Connection"):
+            nf, nt = kid(c, "NodeFrom"), kid(c, "NodeTo")
+            link = text_of(kid(c, "LinkType")) or ""
+            ends = []
+            for side, holder in (("from", nf), ("to", nt)):
+                ref = kids(holder)[0] if kids(holder) else None
+                if ref is None:
+                    ends.append(None)
+                    continue
+                rn, ra = lname(ref), ref.attrib
+                if rn == "EndConnection":
+                    ends.append(("end", None))
+                    continue
+                prefix = {"StepRef": "S", "TransitionRef": "T", "BranchRef": "B"}.get(rn)
+                if prefix is None:
+                    ends.append(None)
+                    chart.gap("connection end <%s> is not read" % rn)
+                    continue
+                nid = pre + prefix + (ra.get("Number") or "")
+                if prefix == "B":
+                    leg = ra.get("Out") if side == "from" else ra.get("In")
+                    node = chart.by_id.get(nid)
+                    if node is not None and leg is not None:
+                        pin = "leg%d" % (int(leg) + 1)
+                        chart.pin(node, pin, "out" if side == "from" else "in")
+                    else:
+                        pin = "out" if side == "from" else "in"
+                        if node is not None:
+                            chart.pin(node, pin, "out" if side == "from" else "in")
+                    ends.append((nid, pin))
+                else:
+                    ends.append((nid, "out" if side == "from" else "in"))
+            if None in ends or ends[0][0] == "end":
+                if None in ends:
+                    chart.gap("a connection with an end that is not read is left out")
+                continue
+            if ends[1][0] == "end":
+                n_ = chart.by_id.get(ends[0][0])
+                if n_ is not None:
+                    n_["sequence_end"] = True
+                continue
+            chart.wire(ends[0][0], ends[0][1], ends[1][0], ends[1][1], jump=link.lower() == "jump")
+    nets[0] = chart.done()
+    return nets
+
+
+# --------------------------------------------------------------------------
+# PLCopen XML (LD, FBD, SFC) and the CODESYS CFC body
+# --------------------------------------------------------------------------
+
+PO_SKIP = {"position", "connectionPointIn", "connectionPointOut", "connectionPointOutAction", "addData",
+           "documentation", "expression", "variable", "inputVariables", "outputVariables", "inOutVariables",
+           "condition", "action", "content", "reference", "inline", "relPosition"}
+
+
+def po_points(conn):
+    pts = [pos_of(p.attrib.get("x"), p.attrib.get("y")) for p in kids(conn, "position")]
+    return [p for p in pts if p]
+
+
+def po_text(el):
+    """Text of an inline body / condition (ST text or the xhtml it is wrapped in)."""
+    if el is None:
+        return None
+    return text_of(el)
+
+
+def plcopen_graph(body, language, number=1):
+    """A PLCopen body (FBD, LD, SFC, or a CFC element) as one network. Wires come from each
+    connectionPointIn's <connection refLocalId formalParameter>."""
+    net = Net(number, "chart" if language == "SFC" else "body", language, coords=True)
+    ins = []   # (consumer id, pin, connectionPointIn element)
+    outs_named = {}
+    for el in kids(body):
+        n, a = lname(el), el.attrib
+        lid = a.get("localId")
+        if n in ("addData", "documentation"):
+            continue
+        if lid is None:
+            net.gap("<%s> without a localId is left out" % n)
+            continue
+        p = pos_of(path_attr(el, "position", "x"), path_attr(el, "position", "y"))
+        size = [num(a.get("width")), num(a.get("height"))] if a.get("width") and a.get("height") else None
+        order = num(a.get("executionOrderId"))
+        common = dict(pos=p, size=size, order=order)
+        if n in ("inVariable", "outVariable", "inOutVariable"):
+            kind = {"inVariable": "in_var", "outVariable": "out_var", "inOutVariable": "inout_var"}[n]
+            expr = text_of(kid(el, "expression"))
+            x = net.node(lid, kind, expr=expr, literal=kind == "in_var" and is_literal(expr),
+                         negated=a.get("negated") == "true" or a.get("negatedOut") == "true" or a.get("negatedIn") == "true",
+                         edge=a.get("edge") if a.get("edge") not in (None, "none") else None, **common)
+            if kind != "in_var":
+                net.pin(x, "in", "in")
+                ins.append((lid, "in", kid(el, "connectionPointIn")))
+            if kind != "out_var":
+                net.pin(x, "out", "out")
+        elif n == "block":
+            x = net.node(lid, "block", type=a.get("typeName"), instance=a.get("instanceName"), **common)
+            for sec, direction in (("inputVariables", "in"), ("inOutVariables", "inout"), ("outputVariables", "out")):
+                for v in kids(kid(el, sec), "variable"):
+                    fp = v.attrib.get("formalParameter")
+                    edge = v.attrib.get("edge") if v.attrib.get("edge") not in (None, "none") else None
+                    net.pin(x, fp, direction, negated=v.attrib.get("negated") == "true", edge=edge)
+                    if direction in ("in", "inout"):
+                        ins.append((lid, fp, kid(v, "connectionPointIn")))
+            outs_named[lid] = [pp["name"] for pp in x.get("pins", []) if pp["dir"] in ("out", "inout")]
+        elif n in ("contact", "coil"):
+            x = net.node(lid, n, operand=text_of(kid(el, "variable")), negated=a.get("negated") == "true",
+                         edge=a.get("edge") if a.get("edge") not in (None, "none") else None,
+                         storage=a.get("storage") if a.get("storage") not in (None, "none") else None, **common)
+            net.pin(x, "in", "in")
+            net.pin(x, "out", "out")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+        elif n == "leftPowerRail":
+            x = net.node(lid, "left_rail", **common)
+            names = [c.attrib.get("formalParameter") or "out" for c in kids(el, "connectionPointOut")] or ["out"]
+            for nm in names:
+                net.pin(x, nm, "out")
+            outs_named[lid] = names
+        elif n == "rightPowerRail":
+            x = net.node(lid, "right_rail", **common)
+            net.pin(x, "in", "in")
+            for cp in kids(el, "connectionPointIn"):
+                ins.append((lid, "in", cp))
+        elif n in ("connector", "continuation"):
+            x = net.node(lid, n, name=a.get("name"), **common)
+            if n == "connector":
+                net.pin(x, "in", "in")
+                ins.append((lid, "in", kid(el, "connectionPointIn")))
+            else:
+                net.pin(x, "out", "out")
+        elif n == "label":
+            net.node(lid, "label", name=a.get("label"), **common)
+        elif n == "jump":
+            x = net.node(lid, "jump", target=a.get("label"), **common)
+            net.pin(x, "in", "in")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+        elif n == "return":
+            x = net.node(lid, "return", **common)
+            net.pin(x, "in", "in")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+        elif n == "comment":
+            net.node(lid, "comment", text=text_of(kid(el, "content")), **common)
+        elif n in ("step", "macroStep"):
+            x = net.node(lid, "step" if n == "step" else "macro_step", name=a.get("name"),
+                         initial=a.get("initialStep") == "true", **common)
+            net.pin(x, "in", "in")
+            net.pin(x, "out", "out")
+            if kid(el, "connectionPointOutAction") is not None:
+                net.pin(x, "action", "out")
+            for cp in kids(el, "connectionPointIn"):
+                ins.append((lid, "in", cp))
+        elif n == "transition":
+            cond = kid(el, "condition")
+            x = net.node(lid, "transition", priority=a.get("priority"), **common)
+            net.pin(x, "in", "in")
+            net.pin(x, "out", "out")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+            if cond is not None:
+                ref, inline, cpi = kid(cond, "reference"), kid(cond, "inline"), kid(cond, "connectionPointIn")
+                if ref is not None:
+                    x["condition_ref"] = ref.attrib.get("name")
+                elif inline is not None:
+                    x["condition"] = po_text(inline)
+                    x["name"] = inline.attrib.get("name") or None
+                    if x["name"] is None:
+                        del x["name"]
+                elif cpi is not None:
+                    net.pin(x, "condition", "in")
+                    ins.append((lid, "condition", cpi))
+                else:
+                    net.gap("transition %s has a condition form that is not read" % lid)
+        elif n in ("selectionDivergence", "selectionConvergence", "simultaneousDivergence", "simultaneousConvergence"):
+            div = n.endswith("Divergence")
+            x = net.node(lid, "branch", branch="selection" if n.startswith("selection") else "simultaneous",
+                         flow="diverge" if div else "converge", **common)
+            if div:
+                net.pin(x, "in", "in")
+                ins.append((lid, "in", kid(el, "connectionPointIn")))
+                names = []
+                for i, c in enumerate(kids(el, "connectionPointOut")):
+                    nm = c.attrib.get("formalParameter") or "leg%d" % (i + 1)
+                    names.append(nm)
+                    net.pin(x, nm, "out")
+                outs_named[lid] = names
+            else:
+                net.pin(x, "out", "out")
+                for i, c in enumerate(kids(el, "connectionPointIn")):
+                    net.pin(x, "leg%d" % (i + 1), "in")
+                    ins.append((lid, "leg%d" % (i + 1), c))
+        elif n == "jumpStep":
+            x = net.node(lid, "jump_step", target=a.get("targetName"), **common)
+            net.pin(x, "in", "in")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+        elif n == "actionBlock":
+            acts = []
+            for act in kids(el, "action"):
+                ref, inline = kid(act, "reference"), kid(act, "inline")
+                acts.append(dict((k, v) for k, v in (
+                    ("localId", act.attrib.get("localId")), ("qualifier", act.attrib.get("qualifier")),
+                    ("duration", act.attrib.get("duration")), ("indicator", act.attrib.get("indicator")),
+                    ("name", ref.attrib.get("name") if ref is not None else None),
+                    ("body", po_text(inline) if inline is not None else None)) if v))
+            x = net.node(lid, "action_block", actions=acts, **common)
+            net.pin(x, "in", "in")
+            ins.append((lid, "in", kid(el, "connectionPointIn")))
+        else:
+            net.gap("element <%s> (localId %s) is not read" % (n, lid))
+    for lid, pin, cp in ins:
+        for c in kids(cp, "connection"):
+            ref = c.attrib.get("refLocalId")
+            src = net.by_id.get(ref)
+            if src is None:
+                net.gap("a connection into %s.%s refers to localId %s, which is not in the body; it is left out" % (lid, pin, ref))
+                continue
+            spin = c.attrib.get("formalParameter")
+            if not spin:
+                consumer = net.by_id.get(lid)
+                if src["kind"] == "step" and consumer is not None and consumer["kind"] == "action_block":
+                    spin = "action"
+                elif src["kind"] in ("block", "left_rail") or (src["kind"] == "branch" and src.get("flow") == "diverge"):
+                    named = outs_named.get(ref, [])
+                    if len(named) == 1:
+                        spin = named[0]
+                    else:
+                        net.gap("a connection into %s.%s names no output pin of %s (%s has %d); it is left out"
+                                % (lid, pin, ref, src["kind"], len(named)))
+                        continue
+                else:
+                    spin = "out"
+            net.pin(src, spin, "out")
+            net.wire(ref, spin, lid, pin, points=po_points(c))
+    if any(n.get("order") is not None for n in net.d["nodes"]):
+        net.d["order"] = "export"
+    return net.done()
+
+
+def path_attr(el, child, attr):
+    c = kid(el, child)
+    return c.attrib.get(attr) if c is not None else None
+
+
+# --------------------------------------------------------------------------
+# TwinCAT native graphical implementations
+# --------------------------------------------------------------------------
+
+TWINCAT_NAMES = {"NWL": "LD/FBD", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
+
+
+def twincat_gap(language):
+    return ("TwinCAT stores this %s implementation as a serialized object archive (XmlArchive) whose element "
+            "meaning is not published; no blocks, wires, steps or transitions are read from it. Export the POU "
+            "as PLCopen XML from TwinCAT to get its graph." % TWINCAT_NAMES.get(language, language))
+
+
+# --------------------------------------------------------------------------
+# Text and references
+# --------------------------------------------------------------------------
+
+BOOL_GATES = {"AND": "AND", "OR": "OR", "XOR": "XOR", "A": "AND", "O": "OR", "X": "XOR"}
+ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "TRUE", "FALSE", "IF", "THEN", "ELSE", "ELSIF", "END_IF", "AND_THEN",
+            "OR_ELSE", "CASE", "OF", "END_CASE"}
+IDENT_RE = re.compile(r'"[^"]+"(?:\.[A-Za-z_]\w*)*|#?[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*(?:\[[^\]]*\])?')
+
+
+def condition_reads(text):
+    """Identifiers read by a transition condition (an expression: everything in it is read)."""
+    text = re.sub(r"//.*$|\(\*.*?\*\)", " ", text or "", flags=re.S | re.M)
+    text = re.sub(r"'[^']*'", " ", text)
+    text = re.sub(r"\b(?:L?T|L?TIME|TOD|DT|D|DATE|S5T)#\S+", " ", text, flags=re.I)
+    out = []
+    for m in IDENT_RE.finditer(text):
+        w = m.group(0)
+        if w.upper() in ST_WORDS or re.match(r"^\d", w):
+            continue
+        if text[m.end():m.end() + 1] == "(":
+            continue  # a function name
+        if w not in out:
+            out.append(w)
+    return out
+
+
+class Describer(object):
+    """Exact text of a network: one statement per sink. Sources are rendered as expressions; power flow in
+    ladder follows IEC 61131-3 left-to-right semantics (a node's input is the OR of the wires into it).
+    Connectors (L5X OCon/ICon, PLCopen connector/continuation) are resolved by name across the routine."""
+
+    def __init__(self, nets, st=False):
+        self.nets = nets
+        self.st = st   # ST draft mode: functions inlined as calls, statements end with ";"
+        self.idx = {}
+        self.connectors = {}
+        for net in nets:
+            for n in net.get("nodes", []):
+                if n["kind"] == "connector" and n.get("name"):
+                    self.connectors.setdefault(n["name"], []).append((net, n))
+
+    def index(self, net):
+        key = id(net)
+        if key not in self.idx:
+            into = {}
+            for w in net.get("wires", []):
+                into.setdefault((w["to"][0], w["to"][1]), []).append(w)
+            self.idx[key] = (dict((n["id"], n) for n in net.get("nodes", [])), into)
+        return self.idx[key]
+
+    def ref(self, net, nid, pin, stack):
+        by_id, into = self.index(net)
+        n = by_id[nid]
+        k = n["kind"]
+        if k == "left_rail":
+            return "TRUE"
+        if k in ("in_var", "inout_var"):
+            e = n.get("expr") or "?"
+            return ("NOT " + paren(e)) if n.get("negated") else e
+        if k == "continuation":
+            srcs = []
+            for cn, c in self.connectors.get(n.get("name"), []):
+                s = self.inp(cn, c, "in", stack)
+                if s:
+                    srcs.append(s)
+            if not srcs:
+                return "<connector %s not found>" % n.get("name")
+            return srcs[0] if len(srcs) == 1 else "(" + " OR ".join(srcs) + ")"
+        if k == "contact":
+            v = n.get("operand") or "?"
+            if n.get("edge"):
+                v = "%s(%s)" % ("R_EDGE" if n["edge"] == "rising" else "F_EDGE", v)
+            if n.get("negated"):
+                v = "NOT " + v
+            return conj(self.inp(net, n, "in", stack), v)
+        if k == "coil":
+            return self.inp(net, n, "in", stack) or "<unconnected>"
+        if k == "block":
+            gate = gate_of(n)
+            if gate:
+                args = [self.inp(net, n, p["name"], stack) for p in n.get("pins", [])
+                        if p["dir"] in ("in", "?") and into.get((n["id"], p["name"]))]
+                return "(" + (" %s " % gate).join(a for a in args if a) + ")"
+            if self.st and not n.get("instance"):
+                args = [self.inp(net, n, p["name"], stack) or "?" for p in n.get("pins", []) if p["dir"] in ("in", "?")]
+                return "%s(%s)" % (n.get("type") or "?", ", ".join(args))
+            return "%s.%s" % (block_name(n), pin)
+        return "<%s %s>" % (k, nid)
+
+    def inp(self, net, n, pin, stack=None):
+        stack = stack if stack is not None else []
+        by_id, into = self.index(net)
+        ws = into.get((n["id"], pin), [])
+        if not ws:
+            return None
+        parts = []
+        for w in ws:
+            key = (id(net), w["from"][0], w["from"][1])
+            if key in stack or w.get("feedback") or len(stack) > 200:
+                parts.append("%s (previous scan)" % ref_short(by_id[w["from"][0]], w["from"][1]))
+                continue
+            stack.append(key)
+            try:
+                parts.append(self.ref(net, w["from"][0], w["from"][1], stack))
+            finally:
+                stack.pop()
+        neg = any(p.get("negated") for p in n.get("pins", []) if p["name"] == pin)
+        e = parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"
+        return ("NOT " + paren(e)) if neg else e
+
+    def statements(self, net):
+        by_id, into = self.index(net)
+        out = []
+        for n in ordered(net):
+            k = n["kind"]
+            if k == "coil":
+                e = self.inp(net, n, "in") or "<unconnected>"
+                tgt = n.get("operand") or "?"
+                if n.get("edge"):
+                    e = "%s(%s)" % ("R_EDGE" if n["edge"] == "rising" else "F_EDGE", e)
+                if n.get("storage") in ("set", "reset"):
+                    out.append((n, "IF %s THEN %s := %s; END_IF" % (e, tgt, "TRUE" if n["storage"] == "set" else "FALSE")))
+                else:
+                    out.append((n, "%s := %s" % (tgt, ("NOT " + paren(e)) if n.get("negated") else e)))
+            elif k in ("out_var", "inout_var") and into.get((n["id"], "in")):
+                e = self.inp(net, n, "in")
+                out.append((n, "%s := %s" % (n.get("expr") or "?", ("NOT " + paren(e)) if n.get("negated") else e)))
+            elif k == "out_var":
+                out.append((n, "%s := <unconnected>" % (n.get("expr") or "?")))
+            elif k == "block" and not gate_of(n):
+                args = []
+                for p in n.get("pins", []):
+                    if p["dir"] in ("in", "inout", "?") and into.get((n["id"], p["name"])):
+                        args.append("%s := %s" % (p["name"], self.inp(net, n, p["name"])))
+                for pk, pv in sorted((n.get("params") or {}).items()):
+                    args.append("%s := %s" % (pk, pv))
+                for tk, tv in sorted((n.get("template") or {}).items()):
+                    args.append("<%s> %s" % (tk, tv))
+                head = (n.get("type") or "?") + (" " + n["instance"] if n.get("instance") else "#" + n["id"])
+                out.append((n, "%s(%s)" % (head, ", ".join(args))))
+            elif k == "connector":
+                out.append((n, "connector %s := %s" % (n.get("name"), self.inp(net, n, "in") or "<unconnected>")))
+            elif k == "result":
+                out.append((n, "RESULT := %s" % (self.inp(net, n, "in") or "<unconnected>")))
+            elif k == "jump":
+                out.append((n, "JMP %s IF %s" % (n.get("target"), self.inp(net, n, "in") or "<unconnected>")))
+            elif k == "return":
+                out.append((n, "RETURN IF %s" % (self.inp(net, n, "in") or "<unconnected>")))
+            elif k == "label":
+                out.append((n, "LABEL %s:" % n.get("name")))
+            elif k == "comment" and n.get("text"):
+                out.append((n, "(* %s *)" % " ".join(n["text"].split())))
+        return out
+
+    def chart(self, net):
+        by_id, into = self.index(net)
+        outof, back = {}, {}
+        for w in net.get("wires", []):
+            outof.setdefault(w["from"][0], []).append(w)
+            back.setdefault(w["to"][0], []).append(w)
+
+        def walk(nid, forward, seen, start):
+            if nid in seen:
+                return []
+            seen.add(nid)
+            n = by_id.get(nid)
+            if n is None:
+                return []
+            if nid != start:
+                if n["kind"] in ("step", "macro_step", "stop", "transition"):
+                    return [n.get("name") or nid]
+                if n["kind"] == "jump_step":
+                    return ["%s (jump)" % n.get("target")]
+                if n["kind"] in ("action", "action_block"):
+                    return []
+            res = []
+            for w in (outof.get(nid, []) if forward else back.get(nid, [])):
+                if w["from"][1] == "action":
+                    continue
+                nxt = w["to"][0] if forward else w["from"][0]
+                for x in walk(nxt, forward, seen, start):
+                    x = "%s (jump)" % x if w.get("jump") and not x.endswith("(jump)") else x
+                    if x not in res:
+                        res.append(x)
+            return res
+        lines = []
+        for n in ordered(net):
+            k = n["kind"]
+            if k in ("step", "macro_step"):
+                lines.append((n, "%s %s%s" % ("STEP" if k == "step" else "MACRO STEP", n.get("name"),
+                                              " (initial)" if n.get("initial") else "")))
+                for w in outof.get(n["id"], []):
+                    a = by_id.get(w["to"][0])
+                    if w["from"][1] != "action" or a is None:
+                        continue
+                    acts = [a] if a["kind"] == "action" else a.get("actions", [])
+                    for x in acts:
+                        lines.append((a, "  ACTION %s %s%s%s" % (
+                            x.get("qualifier") or "N", x.get("name") or "",
+                            " " + x["duration"] if x.get("duration") else "",
+                            (": " + " ".join(x["body"].split())) if x.get("body") else "")))
+            elif k == "transition":
+                frm = walk(n["id"], False, set(), n["id"])
+                to = walk(n["id"], True, set(), n["id"])
+                if n.get("condition") is not None:
+                    cond = " ".join(n["condition"].split())
+                elif n.get("condition_ref") is not None:
+                    cond = "<condition %s>" % n["condition_ref"]
+                    for cn in self.nets:
+                        if cn is not net and str(cn.get("number")) == str(n["condition_ref"]):
+                            res = [x for x in cn.get("nodes", []) if x["kind"] == "result"]
+                            if res:
+                                cond = "%s (network %s)" % (self.inp(cn, res[0], "in") or "<unconnected>", cn["number"])
+                elif into.get((n["id"], "condition")):
+                    cond = self.inp(net, n, "condition")
+                else:
+                    cond = "<no condition>"
+                pre = [w for w in back.get(n["id"], []) if w["to"][1] == "in"]
+                post = outof.get(n["id"], [])
+                frm_s, to_s = ", ".join(frm) or "?", ", ".join(to) or "?"
+                for w in pre:
+                    b = by_id.get(w["from"][0], {})
+                    if b.get("kind") == "branch" and b.get("branch") == "simultaneous" and b.get("flow") == "converge":
+                        frm_s = "all of (%s)" % frm_s
+                    elif b.get("kind") == "branch" and b.get("branch") == "selection" and b.get("flow") == "diverge":
+                        frm_s += " [alternative %s]" % w["from"][1]
+                for w in post:
+                    b = by_id.get(w["to"][0], {})
+                    if b.get("kind") == "branch" and b.get("branch") == "simultaneous" and b.get("flow") == "diverge":
+                        to_s = "all of (%s)" % to_s
+                lines.append((n, "TRANSITION %s: %s -> %s WHEN %s" % (n.get("name") or n["id"], frm_s, to_s, cond)))
+            elif k == "stop":
+                lines.append((n, "STOP %s" % (n.get("name") or n["id"])))
+        return lines
+
+
+def gate_of(n):
+    return BOOL_GATES.get((n.get("type") or "").upper()) if n["kind"] == "block" and not n.get("instance") else None
+
+
+def ref_short(n, pin):
+    if n["kind"] == "block":
+        return "%s.%s" % (block_name(n), pin)
+    return n.get("operand") or n.get("expr") or n.get("name") or n["id"]
+
+
+def block_name(n):
+    return n.get("instance") or "%s#%s" % (n.get("type") or "?", n["id"])
+
+
+def paren(e):
+    return e if re.match(r"^[\w.#\"\[\]]+$", e or "") or (e.startswith("(") and e.endswith(")")) else "(%s)" % e
+
+
+def conj(a, b):
+    if a is None:
+        return "<unconnected> AND " + b
+    if a == "TRUE":
+        return b
+    return "%s AND %s" % (a, b)
+
+
+def ordered(net):
+    """Nodes in execution order when the export defines it (then by document order), otherwise in a data-flow
+    order (sources before the nodes they feed, ties in document order)."""
+    nodes = net.get("nodes", [])
+    pos = dict((n["id"], i) for i, n in enumerate(nodes))
+    if net.get("order") == "export":
+        return sorted(nodes, key=lambda n: (n.get("order") is None, n.get("order") or 0, pos[n["id"]]))
+    deps = dict((n["id"], set()) for n in nodes)
+    for w in net.get("wires", []):
+        if w["to"][0] in deps and w["from"][0] in deps and not w.get("feedback") and w["from"][0] != w["to"][0]:
+            deps[w["to"][0]].add(w["from"][0])
+    out, done = [], set()
+    remaining = [n["id"] for n in nodes]
+    while remaining:
+        ready = [x for x in remaining if deps[x] <= done]
+        if not ready:
+            ready = [remaining[0]]  # a cycle: break it at the first element in document order
+        x = ready[0]
+        out.append(x)
+        done.add(x)
+        remaining.remove(x)
+    by_id = dict((n["id"], n) for n in nodes)
+    return [by_id[x] for x in out]
+
+
+def describe(nets, net):
+    """(text, refs) for one network. refs: [{"tag", "access" (read|write|unknown), "instr", "via"}]."""
+    d = Describer(nets)
+    if net.get("kind") == "chart":
+        lines = d.chart(net)
+    else:
+        lines = d.statements(net)
+    header = []
+    if net.get("kind") != "chart" and net.get("language") not in ("RLL",):
+        header.append("(* order: %s *)" % ("as exported (execution order defined by the export)" if net.get("order") == "export"
+                                           else "data flow (the export does not store an execution order)"))
+    text = "\n".join(header + [s for _, s in lines])
+    return text, refs_of(net)
+
+
+def describe_lines(nets, net):
+    """[(statement text, refs)] for one network: each statement with the references of the elements that feed
+    it (its input cone up to the next block that is a statement of its own) and of the element itself."""
+    d = Describer(nets)
+    lines = d.chart(net) if net.get("kind") == "chart" else d.statements(net)
+    by_id = dict((n["id"], n) for n in net.get("nodes", []))
+    into = {}
+    for w in net.get("wires", []):
+        into.setdefault(w["to"][0], []).append(w)
+    all_refs = refs_of(net)
+    out = []
+    for n, text in lines:
+        if n["kind"] == "transition" or n["kind"] in ("step", "macro_step", "action", "action_block", "stop"):
+            cone = [n["id"]]
+            if n["kind"] == "transition":
+                cone += cone_of(n["id"], into, by_id, "condition")
+            sub = {"nodes": [by_id[x] for x in cone], "wires": [w for w in net.get("wires", []) if w["to"][0] in cone],
+                   "language": net.get("language")}
+            out.append((text, refs_of(sub) if n["kind"] != "step" else []))
+            continue
+        cone = [n["id"]] + cone_of(n["id"], into, by_id)
+        sub = {"nodes": [by_id[x] for x in cone], "language": net.get("language"),
+               "wires": [w for w in net.get("wires", []) if w["to"][0] in cone or w["from"][0] in cone]}
+        mine = [r for r in refs_of(sub) if r in all_refs]
+        out.append((text, mine))
+    return out
+
+
+def cone_of(nid, into, by_id, pin=None):
+    seen, todo = [], [w["from"][0] for w in into.get(nid, []) if pin is None or w["to"][1] == pin]
+    while todo:
+        x = todo.pop()
+        if x in seen or x not in by_id:
+            continue
+        n = by_id[x]
+        if n["kind"] == "block" and not gate_of(n):
+            continue  # another statement: referenced as instance.PIN, its inputs belong to it
+        seen.append(x)
+        todo += [w["from"][0] for w in into.get(x, [])]
+    return seen
+
+
+def refs_of(net):
+    by_id = dict((n["id"], n) for n in net.get("nodes", []))
+    feeds = {}
+    for w in net.get("wires", []):
+        feeds.setdefault(w["from"][0], []).append(w)
+    out = []
+
+    def add(tag, access, instr, via=None):
+        if not tag:
+            return
+        r = {"tag": tag, "access": access}
+        if instr:
+            r["instr"] = instr
+        if via:
+            r["via"] = via
+        if r not in out:
+            out.append(r)
+    for n in net.get("nodes", []):
+        k = n["kind"]
+        if k == "contact":
+            add(n.get("operand"), "read", "contact" + (" (negated)" if n.get("negated") else ""))
+            for pv in (n.get("params") or {}).values():
+                add(pv, "write", "edge memory")
+        elif k == "coil":
+            add(n.get("operand"), "write", "coil" + (" " + n["storage"] if n.get("storage") else ""))
+            for pv in (n.get("params") or {}).values():
+                add(pv, "write", "edge memory")
+        elif k == "in_var" and not n.get("literal"):
+            for w in feeds.get(n["id"], []) or [None]:
+                tgt = by_id.get(w["to"][0]) if w else None
+                via = "%s.%s" % (block_name(tgt), w["to"][1]) if tgt is not None and tgt["kind"] == "block" else None
+                add(n.get("expr"), "read", (tgt.get("type") if tgt is not None and tgt["kind"] == "block" else None), via)
+        elif k == "out_var":
+            srcs = [w for w in net.get("wires", []) if w["to"][0] == n["id"]]
+            src = by_id.get(srcs[0]["from"][0]) if srcs else None
+            via = "%s.%s" % (block_name(src), srcs[0]["from"][1]) if src is not None and src["kind"] == "block" else None
+            add(n.get("expr"), "write", src.get("type") if src is not None and src["kind"] == "block" else None, via)
+        elif k == "inout_var":
+            add(n.get("expr"), "unknown", None)
+        elif k == "block":
+            if n.get("instance"):
+                add(n["instance"], "write", n.get("type"))
+            for pk, pv in sorted((n.get("params") or {}).items()):
+                if n.get("element") in (None, "AddOnInstruction") and pv and not is_literal(pv) and net.get("language") != "RLL":
+                    add(pv, "unknown", n.get("type"), "%s.%s" % (block_name(n), pk))
+        if k == "action" and n.get("body") and net.get("language") == "GRAPH":
+            ids = condition_reads(n["body"])
+            if len(ids) == 1 and ids[0].strip("#\"") == re.sub(r"[\s#\"]", "", n["body"]).strip():
+                add(ids[0], "write", "action %s" % (n.get("qualifier") or "N"), n.get("step"))
+            else:
+                for t in ids:
+                    add(t, "unknown", "action %s" % (n.get("qualifier") or "N"), n.get("step"))
+        if k == "transition" and n.get("condition"):
+            for t in condition_reads(n["condition"]):
+                add(t, "read", "transition condition", n.get("name"))
+    return out
+
+
+def st_draft(nets, net):
+    """ST statements drafted from an FBD/CFC network in its execution order (instances called with formal
+    arguments, functions inlined, outputs assigned). A draft for review, used by the CODESYS migration."""
+    d = Describer(nets, st=True)
+    out = []
+    for n, stmt in d.statements(net):
+        if n["kind"] == "block" and not n.get("instance"):
+            continue
+        if n["kind"] == "block":
+            stmt = stmt.replace("%s %s(" % (n.get("type") or "?", n["instance"]), "%s(" % n["instance"], 1)
+        if n["kind"] in ("comment", "label", "connector"):
+            continue
+        out.append(stmt.rstrip(";") + ";")
+    return out
+
+
+def network_text_and_refs(nets):
+    """[(text, refs)] for a routine's networks, in order (connectors resolve across them)."""
+    return [describe(nets, n) for n in nets]

@@ -11,14 +11,14 @@ setup below.
 | Object | TwinCAT | CODESYS (PLCopen XML export) |
 |---|---|---|
 | POUs: programs, function blocks, functions, methods, actions, properties | `.TcPOU` | `<pou>` |
-| ST code, line by line; ladder rungs and FBD/CFC networks as summaries | yes | yes |
+| ST code, line by line | yes | yes |
 | Declarations, initial values and comments included | yes | yes |
 | Global variables (name, type, address, RETAIN/PERSISTENT/CONSTANT) | `.TcGVL` | `<globalVars>` |
 | Data types and their members | `.TcDUT` | `<dataType>` |
 | Tasks: cycle time, priority, called POUs | `.TcTTO` and the `.tsproj` real-time tasks | `<task>` |
 | I/O mapping: which PLC variable is linked to which device channel | `.tsproj` / `.xti` | AT addresses only (the device tree is not in a PLCopen export) |
 | Safety-related POUs | never compared; a fingerprint shows whether they changed | same |
-| Graphical implementations (LD, FBD, SFC, CFC) | not shown as text; a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool | network summaries plus the same digest |
+| Graphical implementations (LD, FBD, SFC, CFC) | native TwinCAT graphical POUs are not read: a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool (export them as PLCopen XML to get a graph diff) | exact graph diff: elements, parameters, steps, transitions and wires added, removed or changed, with side-by-side SVG redrawings (`--svg-dir`) and review questions per change |
 
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 

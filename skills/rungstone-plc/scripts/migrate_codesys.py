@@ -52,6 +52,7 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
+import graph_model as gm  # noqa: E402
 import portability  # noqa: E402
 import openplc_check  # noqa: E402
 import st_to_plcopen  # noqa: E402
@@ -1583,6 +1584,9 @@ class Migration(object):
             body_lines.append("(* TODO(%s): drafted from the CFC chart; check order, inputs and feedback paths. *)" % cid)
             draft = []
             for n in f["networks"]:
+                if n.get("graph"):
+                    draft += gm.st_draft([x["graph"] for x in f["networks"] if x.get("graph")], n["graph"])
+                    continue
                 for stmt in re.split(r"\s{2,}", n.get("text") or ""):
                     cm = re.match(r"^([\w.]+)<(\w+)>\((.*)\)$", stmt.strip())
                     if cm:

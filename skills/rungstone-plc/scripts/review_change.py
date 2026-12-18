@@ -42,6 +42,8 @@ CATEGORIES = [
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
     ("output", "What drives outputs"),
+    ("sequence", "Sequences (steps, transitions) and execution order"),
+    ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
     ("timer", "Timers and time values"),
     ("task", "Tasks and cycle times"),
@@ -105,9 +107,104 @@ class Review(object):
         self.items.append({"category": category, "where": where_, "question": question, "evidence": evidence or []})
 
 
+TIMER_TYPES = {"TON", "TOF", "TP", "TONR", "TOFR", "RTO", "LTON", "LTOF", "LTP", "TON_TIME", "TOF_TIME", "TP_TIME"}
+
+
+def graph_where(r, d):
+    return "%s %s %s" % (r, d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
+
+
+def graph_evidence(d):
+    import graph_diff as gd
+    return gd.markdown("", [d])[:12]
+
+
+def review_graph(rv, r, c, outputs):
+    """Questions from the element-by-element graph diff of a graphical routine."""
+    for d in c.get("graph") or []:
+        w = graph_where(r, d)
+        ev = graph_evidence(d)
+        if d.get("svg"):
+            ev = ev + ["side-by-side drawing: %s" % d["svg"]]
+        if d.get("gaps"):
+            rv.ask("graphical", w, "Part of this network was not read from the export (%s), so it was not compared. Has "
+                   "someone compared that part in the vendor software?" % "; ".join(d["gaps"]), ev)
+        if d["status"] in ("added", "removed"):
+            rv.ask("output" if d["status"] == "added" else "removed", w, "This %s was %s. What did it drive, and is that "
+                   "now done elsewhere or no longer needed?" % (d.get("kind") or "network", d["status"]), ev)
+            continue
+        for e in d["elements"]["removed"]:
+            if e["kind"] == "contact" or e["kind"] == "in_var":
+                name = e["element"].split(" ", 1)[1]
+                rv.ask("interlock", w, "`%s` was removed from this %s. Was dropping it as a condition intended, and what now "
+                       "stops the outputs it gated when it is not met?" % (name, d.get("kind") or "network"), ev)
+            elif e["kind"] in ("coil", "out_var"):
+                name = e["element"].split(" ", 1)[1]
+                rv.ask("interlock", w, "`%s` is no longer written here. Does something else write it now, or does it keep its "
+                       "last value?" % name, ev)
+            elif e["kind"] == "block":
+                rv.ask("output", w, "Block `%s` was removed. What did its outputs drive, and is that done elsewhere now?"
+                       % e["element"].split(" ", 1)[1], ev)
+            elif e["kind"] in ("step", "macro_step", "transition", "jump_step", "stop", "branch", "action", "action_block"):
+                rv.ask("sequence", w, "%s was removed from the sequence. Can the machine still reach every state it needs "
+                       "(including after a stop, a fault and a restart in the middle of the sequence)?" % e["element"], ev)
+        for e in d["elements"]["added"]:
+            if e["kind"] in ("coil", "out_var"):
+                name = e["element"].split(" ", 1)[1]
+                kind = outputs.get(name.split(" (")[0].lstrip("#"))
+                rv.ask("output", w, "`%s`%s is now written here. What should it do in every mode (auto, manual, fault, "
+                       "restart), and does anything else write it too?" % (name, " (%s)" % kind if kind else ""), ev)
+            elif e["kind"] == "block":
+                rv.ask("output", w, "Block `%s` was added. Which outputs does it drive, and in what order does it run "
+                       "relative to the blocks it reads from?" % e["element"].split(" ", 1)[1], ev)
+            elif e["kind"] in ("step", "macro_step", "transition", "jump_step", "stop", "branch"):
+                rv.ask("sequence", w, "%s was added to the sequence. What happens if the machine is stopped or faults "
+                       "while in it, and how does it leave it?" % e["element"], ev)
+        for e in d["elements"]["changed"]:
+            name = e["element"]
+            for f, v in e["changes"].items():
+                if f == "negated":
+                    rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (
+                        name, "normally closed" if v["old"] else "normally open", "normally closed" if v["new"] else "normally open"), ev)
+                elif f in ("storage", "edge"):
+                    rv.ask("output", w, "%s changed its %s (%s -> %s). Does the output still behave as intended on a "
+                           "restart and when the condition drops?" % (name, f, v["old"] or "none", v["new"] or "none"), ev)
+                elif f.startswith("parameter "):
+                    pin = f.split(" ", 1)[1]
+                    is_time = TIME_RE.search("%s %s" % (v["old"], v["new"])) or (e.get("kind") == "block" and
+                                                                                   name.split(" ")[-1].upper() in TIMER_TYPES)
+                    rv.ask("timer" if is_time else "parameter", w, "Parameter `%s` of %s changed (%s -> %s). What sets the "
+                           "new value, and does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
+                           % (pin, name, v["old"], v["new"]), ev)
+                elif f == "order":
+                    rv.ask("sequence", w, "The execution order of %s changed (%s -> %s). Does every block still read the "
+                           "values it needs from this scan, not the previous one?" % (name, v["old"], v["new"]), ev)
+                elif f == "condition" or f == "condition_ref":
+                    rv.ask("sequence", w, "The condition of %s changed (%s -> %s). Is the new condition reachable in "
+                           "every mode, and can the sequence still not advance when it should not?" % (name, v["old"], v["new"]), ev)
+                elif f == "initial":
+                    rv.ask("sequence", w, "%s is %s the initial step. What state does the sequence start in after a "
+                           "download, a restart and a reset?" % (name, "now" if v["new"] else "no longer"), ev)
+                elif f in ("type", "qualifier", "body", "negated_pins", "instance"):
+                    rv.ask("output", w, "%s changed (%s: %s -> %s). Is the new behaviour intended in every mode?" % (
+                        name, f, v["old"], v["new"]), ev)
+        driven = {}
+        for wt in d["wires"]["removed"] + d["wires"]["added"]:
+            tgt = wt.split(" -> ", 1)[1].rsplit(".", 1)[0]
+            if tgt.startswith(("coil ", "output ")):
+                driven.setdefault(tgt, []).append(wt)
+        for tgt, ws in sorted(driven.items()):
+            if any(e["element"] == tgt for grp in ("added", "removed") for e in d["elements"][grp]):
+                continue
+            rv.ask("output", w, "What drives %s changed (%s). Is the new condition what the machine should do in every "
+                   "mode (auto, manual, fault, restart)?" % (tgt, "; ".join(("removed: " if ww in d["wires"]["removed"] else "added: ") + ww
+                                                                        for ww in ws)), ev)
+
+
 def review_logic(rv, res, outputs):
     for c in res["routines"]["changed"]:
         r = c["routine"]
+        review_graph(rv, r, c, outputs)
         if "content_digest" in (c.get("meta") or {}):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
@@ -371,7 +468,12 @@ def change_lines(res):
     r = res["routines"]
     for c in r["changed"]:
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
-        out.append("- `%s`: %d change(s)%s" % (c["routine"], n, " and its declarations" if c.get("interface") else ""))
+        g = ""
+        if c.get("graph"):
+            import graph_diff as gd
+            g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
+                                                       gd.summary_line(d)) for d in c["graph"])
+        out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))
     out += ["- `%s` added" % x["routine"] for x in r["added"]] + ["- `%s` removed" % x["routine"] for x in r["removed"]]
     s = res.get("summary") or {}
     extra = [("%d tag(s) changed", s.get("tags_added", 0) + s.get("tags_removed", 0) + s.get("tags_changed", 0)),
