@@ -120,6 +120,9 @@ def graph_evidence(d):
     return gd.markdown("", [d])[:12]
 
 
+LADDER = ("LD", "LAD", "RLL")
+
+
 def review_graph(rv, r, c, outputs):
     """Questions from the element-by-element graph diff of a graphical routine. Returns True when every change
     in it was turned into at least one question (the caller then still asks the catch-all question when not)."""
@@ -161,10 +164,14 @@ def review_graph(rv, r, c, outputs):
                 kind = outputs.get(name.split(" (")[0].lstrip("#"))
                 rv.ask("output", w, "`%s`%s is now written here. What should it do in every mode (auto, manual, fault, "
                        "restart), and does anything else write it too?" % (name, " (%s)" % kind if kind else ""), ev)
-            elif e["kind"] in ("contact", "in_var"):
+            elif e["kind"] == "contact" or (e["kind"] == "in_var" and (d.get("language") or "").upper() in LADDER):
                 rv.ask("interlock", w, "`%s` was added. Where does it sit: a contact in series adds a condition, but one in a "
                        "parallel leg can switch the output on even when the conditions in series with that leg are not "
                        "met. Can it bypass an interlock or a stop?" % name, ev)
+            elif e["kind"] == "in_var":
+                rv.ask("interlock", w, "`%s` was added as an input. Which block input is it wired to? Wired into an AND it "
+                       "adds a condition; wired into an OR (or in place of a signal) it can turn the output on when the "
+                       "other inputs would keep it off. Can it bypass an interlock or a stop?" % name, ev)
             elif e["kind"] == "block":
                 rv.ask("output", w, "Block `%s` was added. Which outputs does it drive, and in what order does it run "
                        "relative to the blocks it reads from?" % name, ev)
@@ -194,7 +201,8 @@ def review_graph(rv, r, c, outputs):
                                                                                    name.split(" ")[-1].upper() in TIMER_TYPES)
                     rv.ask("timer" if is_time else "parameter", w, "Parameter `%s` of %s changed (%s -> %s). What sets the "
                            "new value, and does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
-                           % (pin, name, v["old"], v["new"]), ev)
+                           % (pin, name, "wired, not a constant" if v["old"] is None else v["old"],
+                              "wired, not a constant" if v["new"] is None else v["new"]), ev)
                 elif f == "order":
                     rv.ask("sequence", w, "The execution order of %s changed (position %s -> %s among the elements both "
                            "versions have). Does every block still read the values it needs from this scan, not the "
@@ -238,8 +246,9 @@ def drive_idents(e):
 
 
 def short(e, n=160):
-    e = e or "nothing"
-    return e if len(e) <= n else e[:n - 3] + "..."
+    e = e or "not connected"
+    # keep both ends: a cut expression ends with its digest, which is what tells two versions apart
+    return e if len(e) <= n else e[:n // 2 - 3] + " ... " + e[-(n - n // 2 - 2):]
 
 
 def gd_fmt(v):

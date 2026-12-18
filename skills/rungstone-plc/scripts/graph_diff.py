@@ -166,8 +166,8 @@ def rank_orders(a, b):
 
 
 def sink_inputs(nets, net):
-    """{element key: {pin: input expression}} for every element that consumes values (outputs, coils, blocks,
-    jumps, results, connectors). Constants are left out (they are compared as parameters)."""
+    """{element key: {pin: (input expression, fed by a constant)}} for every element that consumes values (outputs,
+    coils, blocks, jumps, results, connectors). A pin fed by a constant shows the constant itself."""
     if not net:
         return {}
     d = gm.Describer(nets or [net])
@@ -184,9 +184,8 @@ def sink_inputs(nets, net):
         for (nid, pin), ws in into.items():
             if nid != n["id"]:
                 continue
-            if all(by_id[w["from"][0]]["kind"] == "in_var" and by_id[w["from"][0]].get("literal") for w in ws):
-                continue
-            pins[pin] = d.inp(net, n, pin)
+            lit = all(by_id[w["from"][0]]["kind"] == "in_var" and by_id[w["from"][0]].get("literal") for w in ws)
+            pins[pin] = (d.inp(net, n, pin), lit)
         out[norm["key"][n["id"]]] = pins
     return out
 
@@ -232,8 +231,10 @@ def diff_network(old, new, old_nets=None, new_nets=None):
         for k in sorted(set(sa) & set(sb)):
             if sa[k] != sb[k]:
                 for pin in sorted(set(sa[k]).union(sb[k])):
-                    if sa[k].get(pin) != sb[k].get(pin):
-                        res["drives"].append({"element": k, "pin": pin, "old": sa[k].get(pin), "new": sb[k].get(pin)})
+                    o, w = sa[k].get(pin, (None, False)), sb[k].get(pin, (None, False))
+                    # constant to constant is a parameter change, reported with the element
+                    if o[0] != w[0] and not (o[1] and w[1]):
+                        res["drives"].append({"element": k, "pin": pin, "old": o[0], "new": w[0]})
     counts = {"elements": 0, "steps": 0, "transitions": 0, "actions": 0, "parameters": 0, "wires": 0}
     for grp in ("added", "removed", "changed"):
         for e in res["elements"][grp]:
@@ -381,7 +382,7 @@ def markdown(routine, diffs):
         for w in d["wires"]["removed"]:
             out.append("  - wire removed: %s" % w)
         for x in d.get("drives") or []:
-            out.append("  - input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "nothing", x["old"] or "nothing"))
+            out.append("  - input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected", x["old"] or "not connected"))
         if d["moved"] and not d.get("layout_only"):
             out.append("  - moved only: %s" % ", ".join(d["moved"]))
         for g in d.get("gaps", []):

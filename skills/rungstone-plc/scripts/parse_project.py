@@ -35,6 +35,7 @@ Usage:
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -549,41 +550,122 @@ def sml_members(container, prefix=""):
     return out
 
 
-def sml_access(el):
-    """Render an <Access> element as SCL text."""
+SML_AREAS = {"Input": "I", "Output": "Q", "Memory": "M", "PeripheryInput": "PI", "PeripheryOutput": "PQ",
+             "Local": "L", "DB": "DB", "DI": "DI"}
+SML_SIZES = {"Bool": "X", "Byte": "B", "Char": "B", "SInt": "B", "USInt": "B", "Word": "W", "Int": "W", "UInt": "W",
+             "WChar": "W", "S5Time": "W", "Date": "W", "DWord": "D", "DInt": "D", "UDInt": "D", "Real": "D",
+             "Time": "D", "Time_Of_Day": "D", "LWord": "L", "LInt": "L", "ULInt": "L", "LReal": "L"}
+
+
+def sml_raw(el):
+    """A compact, stable fingerprint of an element the reader cannot render, so a change to it still shows."""
+    body = "".join("<%s %s>%s" % (lname(d), sorted((k, v) for k, v in d.attrib.items() if k != "UId"), (d.text or "").strip())
+                   for d in el.iter())
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()[:8]
+
+
+def sml_address(ad, problems):
+    """%I0.1, %QW64, %MD10, %DB1.DBX0.0 from <Address Area Type BitOffset BlockNumber>."""
+    if ad is None:
+        problems.append("an absolute address with no <Address> element")
+        return None
+    a = ad.attrib
+    area, typ, bits, block = a.get("Area"), a.get("Type"), gm.to_int(a.get("BitOffset")), a.get("BlockNumber")
+    letter, size = SML_AREAS.get(area), SML_SIZES.get(typ)
+    raw = "%%?(%s)" % ", ".join("%s=%s" % (k, v) for k, v in sorted(a.items()) if k != "Informative")
+    if area in ("Timer", "Counter") and gm.to_int(block) is not None:
+        return "%%%s%s" % ("T" if area == "Timer" else "C", block)
+    if letter is None or size is None or bits is None or bits < 0:
+        problems.append("the absolute address %s (area or type not read)" % raw)
+        return raw
+    byte, bit = divmod(bits, 8)
+    if size != "X" and bit:
+        problems.append("the absolute address %s (a %s that does not start on a byte)" % (raw, typ))
+        return raw
+    where = "%d.%d" % (byte, bit) if size == "X" else "%d" % byte
+    if letter in ("DB", "DI"):
+        if gm.to_int(block) is None and letter == "DB":
+            problems.append("the absolute address %s (no data block number)" % raw)
+            return raw
+        return "%%%s%s.%s%s%s" % (letter, block or "", letter, size, where)
+    return "%%%s%s%s" % (letter, "" if size == "X" else size, where)
+
+
+def sml_access(el, problems=None):
+    """Render an <Access> element as SCL text. Anything it cannot render exactly is added to problems
+    (when given) and shown as ?<scope>#<fingerprint>, so it never collapses to the same text as another."""
+    probs = problems if problems is not None else []
     scope = el.attrib.get("Scope", "")
+
+    def unread(why):
+        probs.append(why)
+        return "?%s#%s" % (scope or "Access", sml_raw(el))
     if scope in ("LiteralConstant", "TypedConstant"):
-        cv = None
-        for d in el.iter():
-            if lname(d) == "ConstantValue":
-                cv = d.text
-        return cv or "?"
+        con = kid(el, "Constant")
+        cv = kid(con, "ConstantValue") if con is not None else None
+        if cv is None or not (cv.text or "").strip():
+            return unread("a %s with no value" % scope)
+        return cv.text.strip()
+    if scope in ("LocalConstant", "GlobalConstant"):
+        con = kid(el, "Constant")
+        name = con.attrib.get("Name") if con is not None else None
+        if not name:
+            return unread("a %s with no name" % scope)
+        return ("#%s" if scope == "LocalConstant" else '"%s"') % name
+    if scope == "Address":
+        return sml_address(kid(el, "Address"), probs) or unread("an absolute address with no <Address>")
     if scope == "Call":
         return sml_call(kid(el, "CallInfo"))
+    if scope not in ("GlobalVariable", "LocalVariable"):
+        return unread("an operand of scope %r" % scope[:30])
     sym = kid(el, "Symbol")
     if sym is None:
-        cv = text_of(el)
-        return cv or "?"
+        return unread("a %s with no <Symbol>" % scope)
     parts = []
     prev_component = False
     first = True
     for c in list(sym):
         n = lname(c)
         if n == "Component":
-            name = c.attrib.get("Name", "")
+            a = c.attrib
+            name = a.get("Name", "")
+            if not name:
+                return unread("a %s component with no name" % scope)
             if first and scope == "GlobalVariable":
                 name = '"%s"' % name
             if prev_component:
                 parts.append(".")
-            idx = [sml_access(a) for a in kids(c, "Access")]
-            parts.append(name + ("[%s]" % ", ".join(idx) if idx else ""))
+            idx = [sml_access(x, probs) for x in kids(c, "Access")]
+            mod = a.get("AccessModifier")
+            if mod not in (None, "None", "Array", "Reference"):
+                probs.append("a component access modifier %r" % mod[:30])
+            if mod == "Array" and not idx:
+                probs.append("an array access with no index on %s" % name)
+            parts.append(name + ("[%s]" % ", ".join(idx) if idx else "") + ("^" if mod == "Reference" else ""))
+            sl = a.get("SliceAccessModifier")
+            if sl:
+                m = re.match(r"^([xbwdXBWD])(\d+)$", sl)
+                if m:
+                    parts.append(".%%%s%s" % (m.group(1).upper(), m.group(2)))
+                else:
+                    parts.append(".%%?%s" % sl[:20])
+                    probs.append("a slice access %r" % sl[:20])
+            other = set(a) - {"Name", "AccessModifier", "SliceAccessModifier", "UId"}
+            if other:
+                probs.append("component %s has attributes %s, which are not read" % (name, ", ".join(sorted(other))))
             prev_component = True
             first = False
         elif n == "Token":
             parts.append(c.attrib.get("Text", ""))
             prev_component = False
+        elif n == "Address":
+            continue  # the informative absolute address of a symbol; the symbol is what the code names
+        else:
+            parts.append("<not read: %s>" % n)  # the network reader lists it as a gap
     s = "".join(parts)
-    if scope in ("LocalVariable",):
+    if not s:
+        return unread("a %s with an empty <Symbol>" % scope)
+    if scope == "LocalVariable":
         s = "#" + s
     return s
 
@@ -630,29 +712,28 @@ def sml_structured_text(st, warnings, where):
     return "".join(out).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def sml_tokens_text(el):
-    """Text of a GRAPH action (tokens, blanks and operands), without nested networks."""
+def sml_tokens_text(el, problems=None):
+    """Text of a GRAPH action (tokens, blanks and operands), without nested networks. An element it does not
+    know is shown as <not read: name> and added to problems (when given); its contents are not joined in."""
+    probs = problems if problems is not None else []
     out = []
-
-    def walk(e, depth=0):
-        if depth > 60:
-            out.append(" <nested too deeply> ")
-            return
-        for c in list(e):
-            n = lname(c)
-            if n == "Token":
-                out.append(c.attrib.get("Text", ""))
-            elif n == "Blank":
-                out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 80)))
-            elif n == "NewLine":
-                out.append(" ")
-            elif n == "Access":
-                out.append(sml_access(c))
-            elif n in ("FlgNet", "Comment", "Title", "Qualifier"):
-                continue
-            else:
-                walk(c, depth + 1)
-    walk(el)
+    for c in list(el):
+        n = lname(c)
+        if not isinstance(c.tag, str):
+            continue
+        if n == "Token":
+            out.append(c.attrib.get("Text", ""))
+        elif n == "Blank":
+            out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 80)))
+        elif n == "NewLine":
+            out.append(" ")
+        elif n == "Access":
+            out.append(sml_access(c, probs))
+        elif n in ("FlgNet", "Comment", "Title", "Qualifier", "LineComment"):
+            continue
+        else:
+            out.append(" <not read: %s> " % n)
+            probs.append("<%s>" % n)
     return re.sub(r"[ \t]+", " ", "".join(out)).strip()
 
 

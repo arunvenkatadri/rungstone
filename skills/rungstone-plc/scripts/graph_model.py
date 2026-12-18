@@ -29,6 +29,7 @@ dependency-map and diff paths.
 """
 
 import math
+import hashlib
 import re
 
 SCHEMA = "rungstone/graph@1"
@@ -158,6 +159,29 @@ class Net(object):
             if n not in allowed:
                 self.gap("%s holds <%s>, which is not read" % (what, n))
 
+    def tree(self, el, schema, what, path="", depth=0, parent=None):
+        """The whole subtree of a known element, checked against schema: schema[name] lists the child elements
+        the reader understands under <name> (FREE: free text such as documentation; a name not in schema
+        holds no child elements; "parent>name" overrides name under that parent). Anything else, at any depth,
+        is a gap: nothing is dropped without saying so."""
+        if el is None:
+            return
+        allowed = schema.get("%s>%s" % (parent, lname(el)), schema.get(lname(el), ()))
+        if allowed is FREE:
+            return
+        if depth > MAX_XML_DEPTH:
+            self.gap("%s is nested more than %d levels deep; the rest is not read" % (what, MAX_XML_DEPTH))
+            return
+        for c in kids(el):
+            n = lname(c)
+            if n not in allowed:
+                self.gap("%s holds <%s>%s, which is not read" % (what, n, " inside %s" % path if path else ""))
+            else:
+                tag = next((c.attrib[k] for k in ("Name", "Number", "Operand", "ID", "UId", "formalParameter",
+                                                  "refLocalId", "localId", "name") if c.attrib.get(k)), None)
+                self.tree(c, schema, what, "%s<%s%s>" % (path + "/" if path else "", n, " " + tag[:40] if tag else ""),
+                          depth + 1, lname(el))
+
     def done(self):
         d = self.d
         if not d["gaps"]:
@@ -165,6 +189,10 @@ class Net(object):
         if d.get("coords") and not all(n.get("pos") for n in d["nodes"] if n["kind"] not in ("left_rail", "right_rail")):
             d["coords"] = "partial"
         return d
+
+
+FREE = "free"  # a schema entry for free content (documentation, comments, vendor data)
+MAX_XML_DEPTH = 60
 
 
 def keep(v):
@@ -304,8 +332,8 @@ def rll_graph(text, number, comment=None):
 # Rockwell L5X FBD sheets
 # --------------------------------------------------------------------------
 
-L5X_FBD_CHILDREN = {"Block": ("InOutParameter",), "Function": ("InOutParameter",), "AddOnInstruction": ("InOutParameter",),
-                    "TextBox": ("Text",)}
+L5X_FBD_SCHEMA = {"Block": ("InOutParameter",), "Function": ("InOutParameter",), "AddOnInstruction": ("InOutParameter",),
+                  "TextBox": ("Text",)}
 
 
 def l5x_fbd_graphs(content):
@@ -314,14 +342,17 @@ def l5x_fbd_graphs(content):
     nets = []
     if content is None:
         return nets
+    stray = ["the FBD routine holds <%s>, which is not read" % lname(c) for c in kids(content) if lname(c) != "Sheet"]
     for k, sheet in enumerate(kids(content, "Sheet")):
         net = Net(to_int(sheet.attrib.get("Number")) or k + 1, "sheet", "FBD", coords=True)
+        for msg in stray if k == 0 else ():
+            net.gap(msg)
         wires, attach = [], []
         for el in kids(sheet):
             n, a = lname(el), el.attrib
             nid = a.get("ID")
             p = net.pos(a.get("X"), a.get("Y"), "<%s> %s" % (n, nid))
-            net.children(el, L5X_FBD_CHILDREN.get(n, ()), "<%s> %s" % (n, nid))
+            net.tree(el, L5X_FBD_SCHEMA, "<%s> %s" % (n, nid))
             if n in ("Wire", "FeedbackWire"):
                 wires.append((el, n == "FeedbackWire" or a.get("Feedback") == "true"))
                 continue
@@ -379,6 +410,11 @@ def l5x_fbd_graphs(content):
             if c is not None and c["kind"] == "comment":
                 c["attached_to"] = el.attrib.get("ToID")
         nets.append(net.done())
+    if stray and not nets:
+        net = Net(1, "sheet", "FBD")
+        for msg in stray:
+            net.gap(msg)
+        nets.append(net.done())
     return nets
 
 
@@ -395,8 +431,10 @@ def st_lines_text(el):
     return "\n".join((ln.text or "").strip("\r\n").rstrip() for ln in kids(st, "Line"))
 
 
-L5X_SFC_CHILDREN = {"Step": ("Action", "Preset", "LimitHigh", "LimitLow"), "Transition": ("Condition",),
-                    "Branch": ("Leg",), "TextBox": ("Text",)}
+L5X_SFC_SCHEMA = {"Step": ("Action", "Preset", "LimitHigh", "LimitLow"), "Transition": ("Condition",),
+                  "Branch": ("Leg",), "TextBox": ("Text",), "Action": ("Preset", "Body"),
+                  "Preset": ("STContent",), "LimitHigh": ("STContent",), "LimitLow": ("STContent",),
+                  "Body": ("STContent",), "Condition": ("STContent",), "STContent": ("Line",)}
 
 
 def l5x_exprs(net, el, names, what):
@@ -428,7 +466,7 @@ def l5x_sfc_graph(content):
         n, a = lname(el), el.attrib
         nid = a.get("ID")
         p = net.pos(a.get("X"), a.get("Y"), "<%s> %s" % (n, nid))
-        net.children(el, L5X_SFC_CHILDREN.get(n, ()), "<%s> %s" % (n, a.get("Operand") or nid))
+        net.tree(el, L5X_SFC_SCHEMA, "<%s> %s" % (n, a.get("Operand") or nid))
         if n == "DirectedLink":
             links.append(el)
             continue
@@ -443,7 +481,6 @@ def l5x_sfc_graph(content):
             net.pin(s, "out", "out")
             for act in kids(el, "Action"):
                 aid = act.attrib.get("ID")
-                net.children(act, ("Preset", "Body"), "action %s of step %s" % (act.attrib.get("Operand"), a.get("Operand")))
                 body = st_lines_text(kid(act, "Body"))
                 if body is None and kid(act, "Body") is not None:
                     net.gap("action %s of step %s has a body that is not ST; it is not read" % (act.attrib.get("Operand"), a.get("Operand")))
@@ -506,7 +543,32 @@ SML_COILS = {"Coil": (None, None), "SCoil": ("set", None), "RCoil": ("reset", No
              "PCoil": (None, "rising"), "NCoil": (None, "falling")}
 OPERAND_PINS = ("operand", "bit")
 SML_JUMPS = ("Jump", "JumpN", "Ret")
-SML_PART_CHILDREN = ("Negated", "TemplateValue", "Instance", "Label")
+SML_SCHEMA = {
+    "LabelDeclaration": ("Label", "Comment"), "Comment": FREE, "Title": FREE,
+    "Part": ("Negated", "TemplateValue", "Instance", "Label", "Comment"),
+    "Call": ("CallInfo", "Negated", "Instance", "Comment"),
+    "CallInfo": ("Instance", "Parameter"), "Parameter": ("StringAttribute",),
+    "Instance": ("Component", "Address"),
+    "Access": ("Symbol", "Constant", "Address", "CallInfo"),
+    "Symbol": ("Component", "Token", "Address"), "Component": ("Access",),
+    "Constant": ("ConstantType", "ConstantValue", "StringAttribute"),
+    "Wire": ("Powerrail", "IdentCon", "NameCon", "OpenCon"),
+}
+
+
+GRAPH_SCHEMA = dict(SML_SCHEMA)
+GRAPH_SCHEMA.update({
+    "PreOperations": ("FlgNet",), "PostOperations": ("FlgNet",), "FlgNet": FREE,  # flgnet_graph checks each network
+    "Sequences": ("Sequence",), "Sequence": ("Title", "Comment", "Steps", "Transitions", "Branches", "Connections"),
+    "Steps": ("Step",), "Transitions": ("Transition",), "Branches": ("Branch",), "Connections": ("Connection",),
+    "Step": ("Actions", "Supervisions", "Interlocks", "Title", "Comment"), "Actions": ("Action", "Title", "Comment"),
+    "Supervisions": ("FlgNet", "Title", "Comment"), "Interlocks": ("FlgNet", "Title", "Comment"),
+    "Action": ("Token", "Blank", "NewLine", "Access", "FlgNet", "Comment", "Title", "Qualifier", "LineComment"),
+    "LineComment": FREE,
+    "Transition": ("FlgNet", "Title", "Comment"), "Connection": ("NodeFrom", "NodeTo", "LinkType"),
+    "NodeFrom": ("StepRef", "TransitionRef", "BranchRef", "EndConnection"),
+    "NodeTo": ("StepRef", "TransitionRef", "BranchRef", "EndConnection"),
+})
 
 
 def sml_instance(el, access_text):
@@ -529,7 +591,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
         if lname(ld) != "LabelDeclaration":
             net.gap("label list holds <%s>, which is not read" % lname(ld))
             continue
-        net.children(ld, ("Label", "Comment"), "label declaration %s" % ld.attrib.get("UId"))
+        net.tree(ld, SML_SCHEMA, "label declaration %s" % ld.attrib.get("UId"))
         lab = kid(ld, "Label")
         net.node("L" + str(ld.attrib.get("UId")), "label", name=lab.attrib.get("Name") if lab is not None else None)
     parts_el = kid(fn, "Parts")
@@ -538,16 +600,23 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
         n, uid = lname(el), el.attrib.get("UId")
         if n == "Access":
             scope = el.attrib.get("Scope", "")
-            access[uid] = {"text": access_text(el), "literal": scope in ("LiteralConstant", "TypedConstant"), "scope": scope}
+            probs = []
+            access[uid] = {"text": access_text(el, probs), "literal": scope in ("LiteralConstant", "TypedConstant"), "scope": scope}
+            net.tree(el, SML_SCHEMA, "operand %s (UId %s)" % (access[uid]["text"], uid))
+            for pr in probs:
+                net.gap("operand UId %s: %s is not read exactly; it is shown as %s" % (uid, pr, access[uid]["text"]))
         elif n in ("Part", "Call"):
             parts[uid] = el
-            net.children(el, SML_PART_CHILDREN if n == "Part" else ("CallInfo", "Negated", "Instance"),
-                         "<%s %s> (UId %s)" % (n, el.attrib.get("Name") or "", uid))
-            if kid(el, "CallInfo") is not None:
-                net.children(kid(el, "CallInfo"), ("Instance", "Parameter"), "call info of UId %s" % uid)
+            net.tree(el, SML_SCHEMA, "<%s %s> (UId %s)" % (n, el.attrib.get("Name") or "", uid))
         else:
             net.gap("network element <%s> (UId %s) is not read" % (n, uid))
-    wires = [[(lname(c), c.attrib.get("UId"), c.attrib.get("Name")) for c in kids(w)] for w in kids(kid(fn, "Wires"), "Wire")]
+    net.children(kid(fn, "Wires"), ("Wire",), "the wire list")
+    wires = []
+    for w in kids(kid(fn, "Wires"), "Wire"):
+        for c in kids(w):
+            if lname(c) in SML_SCHEMA["Wire"]:
+                net.tree(c, SML_SCHEMA, "the <%s> of wire %s" % (lname(c), w.attrib.get("UId")))
+        wires.append([(lname(c), c.attrib.get("UId"), c.attrib.get("Name")) for c in kids(w)])
     # operands: an Access wired straight into a contact's/coil's operand pin
     operand_of = {}
     for items in wires:
@@ -675,31 +744,20 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
         number = "%s.%d" % (start_number, extra_no[0] - start_number)
         nets.append(flgnet_graph(fn, number, lang or "LAD", access_text, kind=kind, title=title))
         return number
-    chart.children(g, ("PreOperations", "PostOperations", "Sequence", "Sequences", "Title", "Comment"), "the GRAPH block")
+    schema = dict(GRAPH_SCHEMA)
+    schema[lname(g)] = ("PreOperations", "PostOperations", "Sequence", "Sequences", "Title", "Comment")
+    chart.tree(g, schema, "the GRAPH block")
     for op_name in ("PreOperations", "PostOperations"):
         for op in kids(g, op_name):
-            chart.children(op, ("FlgNet",), op_name)
             for i, fn in enumerate(kids(op, "FlgNet")):
                 sub(fn, "operation", "%s %d" % ("pre-operation" if op_name.startswith("Pre") else "post-operation", i + 1), None)
-    for ss in kids(g, "Sequences"):
-        chart.children(ss, ("Sequence",), "the sequence list")
     seqs = kids(g, "Sequence") + [x for ss in kids(g, "Sequences") for x in kids(ss, "Sequence")]
     if not seqs:
         chart.gap("no <Sequence> in the GRAPH source")
     for si, seq in enumerate(seqs):
         pre = "s%d." % (si + 1) if len(seqs) > 1 else ""
-        chart.children(seq, ("Title", "Comment", "Steps", "Transitions", "Branches", "Connections"), "the sequence")
-        for holder, child in (("Steps", "Step"), ("Transitions", "Transition"), ("Branches", "Branch"),
-                              ("Connections", "Connection")):
-            for h in kids(seq, holder):
-                chart.children(h, (child,), "<%s>" % holder)
         for st in kids(kid(seq, "Steps"), "Step"):
             a = st.attrib
-            chart.children(st, ("Actions", "Supervisions", "Interlocks", "Title", "Comment"), "step %s" % (a.get("Name") or a.get("Number")))
-            chart.children(kid(st, "Actions"), ("Action",), "the actions of step %s" % (a.get("Name") or a.get("Number")))
-            for part in ("Supervisions", "Interlocks"):
-                for h in kids(st, part):
-                    chart.children(h, ("FlgNet", "Title", "Comment"), "the %s of step %s" % (part.lower(), a.get("Name") or a.get("Number")))
             sid = pre + "S%s" % a.get("Number")
             params = dict((k, v) for k, v in a.items() if k not in ("Number", "Name", "Init"))
             s = chart.node(sid, "step", name=a.get("Name") or "Step%s" % a.get("Number"), number=a.get("Number"),
@@ -708,7 +766,10 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
             chart.pin(s, "out", "out")
             for k, act in enumerate(kids(kid(st, "Actions"), "Action")):
                 q = act.attrib.get("Qualifier") or text_of(kid(act, "Qualifier"))
-                body = flg_text(act).strip()
+                probs = []
+                body = flg_text(act, probs).strip()
+                for pr in probs:
+                    chart.gap("action %d of step %s: %s is not read exactly" % (k + 1, s["name"], pr))
                 an = chart.node("%s.A%d" % (sid, k + 1), "action", qualifier=q, body=body or None, step=s["name"],
                                 event=act.attrib.get("Event") or None)
                 chart.pin(an, "in", "in")
@@ -723,7 +784,6 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
             t = chart.node(tid, "transition", name=a.get("Name") or "Trans%s" % a.get("Number"), number=a.get("Number"))
             chart.pin(t, "in", "in")
             chart.pin(t, "out", "out")
-            chart.children(tr, ("FlgNet", "Title", "Comment"), "transition %s" % t["name"])
             fns = kids(tr, "FlgNet")
             if fns:
                 t["condition_ref"] = sub(fns[0], "condition", "condition of transition %s" % t["name"],
@@ -741,7 +801,6 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
                 chart.gap("branch %s has type %r, which is not read" % (a.get("Number"), typ))
         for c in kids(kid(seq, "Connections"), "Connection"):
             nf, nt = kid(c, "NodeFrom"), kid(c, "NodeTo")
-            chart.children(c, ("NodeFrom", "NodeTo", "LinkType"), "a connection")
             link = text_of(kid(c, "LinkType")) or ""
             if link.lower() not in ("direct", "jump", ""):
                 chart.gap("a connection has link type %r, which is not read; it is left out" % link[:30])
@@ -749,6 +808,8 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
             ends = []
             for side, holder in (("from", nf), ("to", nt)):
                 ref = kids(holder)[0] if kids(holder) else None
+                if len(kids(holder)) > 1:
+                    chart.gap("a connection end holds %d elements; only the first (<%s>) is read" % (len(kids(holder)), lname(ref)))
                 if ref is None:
                     ends.append(None)
                     continue
@@ -821,6 +882,19 @@ PO_CHILDREN = {
     "jumpStep": _PO_META + ("connectionPointIn",),
     "actionBlock": _PO_META + ("connectionPointIn", "action"),
 }
+PO_SCHEMA = dict(PO_CHILDREN)
+PO_SCHEMA.update({
+    "addData": FREE, "documentation": FREE, "content": FREE, "body": FREE,  # a macro step body is read as its own network
+    "connectionPointIn": ("relPosition", "connection", "addData"), "connection": ("position", "addData"),
+    "connectionPointOut": ("relPosition", "addData"), "connectionPointOutAction": ("relPosition", "addData"),
+    "inputVariables": ("variable",), "inOutVariables": ("variable",), "outputVariables": ("variable",),
+    "variable": ("connectionPointIn", "connectionPointOut", "documentation", "addData"),
+    "contact>variable": (), "coil>variable": (),
+    "condition": ("reference", "inline", "connectionPointIn", "documentation", "addData"),
+    "inline": ("ST", "IL", "FBD", "LD", "SFC", "xhtml", "documentation", "addData"),
+    "ST": FREE, "IL": FREE, "FBD": FREE, "LD": FREE, "SFC": FREE, "xhtml": FREE,  # a body in another language is a gap of its own
+    "action": ("relPosition", "reference", "inline", "connectionPointOut", "documentation", "addData"),
+})
 # elements that run in a body's execution order (the ones an executionOrderId must cover to define it)
 EXECUTABLE = ("block", "out_var", "inout_var", "coil", "jump", "return")
 
@@ -863,7 +937,7 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
             net.gap("<%s> without a localId is left out" % n)
             continue
         if n in PO_CHILDREN:
-            net.children(el, PO_CHILDREN[n], "<%s> %s" % (n, lid))
+            net.tree(el, PO_SCHEMA, "<%s> %s" % (n, lid))
         p = net.pos(path_attr(el, "position", "x"), path_attr(el, "position", "y"), "<%s> %s" % (n, lid))
         size = [num(a.get("width")), num(a.get("height"))] if num(a.get("width")) and num(a.get("height")) else None
         order = to_int(a.get("executionOrderId"))
@@ -888,10 +962,7 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
         elif n == "block":
             x = net.node(lid, "block", type=a.get("typeName"), instance=a.get("instanceName"), **common)
             for sec, direction in (("inputVariables", "in"), ("inOutVariables", "inout"), ("outputVariables", "out")):
-                net.children(kid(el, sec), ("variable",), "<block> %s %s" % (lid, sec))
                 for v in kids(kid(el, sec), "variable"):
-                    net.children(v, ("connectionPointIn", "connectionPointOut", "documentation", "addData"),
-                                 "pin %s of block %s" % (v.attrib.get("formalParameter"), lid))
                     fp = v.attrib.get("formalParameter")
                     edge = v.attrib.get("edge") if v.attrib.get("edge") not in (None, "none") else None
                     net.pin(x, fp, direction, negated=v.attrib.get("negated") == "true", edge=edge)
@@ -964,8 +1035,6 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
             net.pin(x, "out", "out")
             ins.append((lid, "in", kid(el, "connectionPointIn")))
             if cond is not None:
-                net.children(cond, ("reference", "inline", "connectionPointIn", "documentation", "addData"),
-                             "the condition of transition %s" % lid)
                 if cond.attrib.get("negated") == "true":
                     x["condition_negated"] = True
                 ref, inline, cpi = kid(cond, "reference"), kid(cond, "inline"), kid(cond, "connectionPointIn")
@@ -1011,8 +1080,6 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
         elif n == "actionBlock":
             acts = []
             for act in kids(el, "action"):
-                net.children(act, ("relPosition", "reference", "inline", "connectionPointOut", "documentation", "addData"),
-                             "an action of action block %s" % lid)
                 ref, inline = kid(act, "reference"), kid(act, "inline")
                 if inline is not None and po_text(inline) is None:
                     net.gap("an action of action block %s has an inline body in %s, which is not read" % (lid, po_lang(inline)))
@@ -1233,6 +1300,12 @@ class Describer(object):
             return ("NOT " + paren(e)) if neg_out else e
         return "<%s %s>" % (k, nid)
 
+    def pin_ref(self, net, n, pin):
+        """Which pin a cut expression feeds, e.g. "pin in of contact Stop" or "pin IN1 of block TON_1"."""
+        if n["kind"] == "block":
+            return "pin %s of block %s" % (pin, self.name(net, n))
+        return "pin %s of %s %s" % (pin, n["kind"].replace("_", " "), ref_short(n, pin))
+
     def inp(self, net, n, pin, stack=None):
         key = (id(net), n["id"], pin)
         if key in self.memo:
@@ -1244,7 +1317,8 @@ class Describer(object):
             return None
         if len(stack) > MAX_DEPTH:
             self.truncated.append("%s.%s" % (n.get("operand") or n.get("expr") or n["id"], pin))
-            return "<input of %s.%s: nested too deeply to show>" % (ref_short(n, pin, self.name(net, n) if n["kind"] == "block" else None), pin)
+            return "<the expression feeding %s: nested more than %d levels deep, not shown>" % (
+                self.pin_ref(net, n, pin), MAX_DEPTH)
         stack.append(key)
         try:
             e = self.combine(net, ws, stack)
@@ -1255,7 +1329,8 @@ class Describer(object):
             e = "NOT " + paren(e)
         if len(e) > MAX_EXPR:
             self.truncated.append("%s.%s" % (n.get("operand") or n.get("expr") or n["id"], pin))
-            e = "<input of %s: %d characters, not shown in full>" % (ref_short(n, pin, self.name(net, n) if n["kind"] == "block" else None), len(e))
+            e = "<the expression feeding %s: %d characters, not shown in full; it starts `%s`, ends `%s`, digest %s>" % (
+                self.pin_ref(net, n, pin), len(e), e[:60], e[-60:], hashlib.sha1(e.encode("utf-8")).hexdigest()[:10])
         self.memo[key] = e
         return e
 

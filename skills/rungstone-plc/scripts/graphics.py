@@ -38,8 +38,8 @@ SUPPORT = [
     ("Rockwell L5X", "SFC", "full", "Steps (with preset and limit expressions), transitions (ST conditions, or the BOOL "
                                     "tag that drives them), branches, stops, actions with presets and ST bodies. Plain "
                                     "presets live in tag data (not read); other languages are gaps."),
-    ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand, label, jump "
-                                                          "and Wire. No positions in the export, so the layout is computed."),
+    ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand (absolute "
+                                                          "addresses, slices and indexes included), label, jump and Wire. No positions in the export, so the layout is computed."),
     ("Siemens SimaticML", "GRAPH", "partial", "Steps, transitions (conditions as LAD/FBD networks), branches, connections, "
                                               "jumps, actions, interlocks and supervisions. Pre/post operation names are "
                                               "not checked against real TIA exports; anything not recognised is a gap."),

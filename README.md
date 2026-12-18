@@ -321,7 +321,8 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   Results are **simulated, not hardware-tested**.
 - Graphical logic is read as a graph of elements, pins and wires where the format allows it (table below). Drawings
   are redrawings by Rungstone, not the vendor editor view, and graphical networks are not simulated. Nothing is
-  guessed: an element, child element or connection the reader does not recognise is listed as a gap on its network.
+  guessed: an element, child element or connection the reader does not recognise, at any depth, is listed as a gap on
+  its network, and so is an operand it cannot render exactly.
   Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
   against a corpus of real vendor exports.
 
@@ -330,7 +331,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | Rockwell L5X | RLL | fully (rung grammar) | instruction behaviour beyond contacts and coils is not modelled (shown as the instruction with its operands); the export holds no positions |
 | Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
 | Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
-| Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps) | the export holds no positions |
+| Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
 | Siemens SimaticML | GRAPH | partly | element names for pre/post operations are not checked against real TIA exports; anything else not recognised is a gap |
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |

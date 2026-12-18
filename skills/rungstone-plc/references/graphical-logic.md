@@ -9,15 +9,15 @@ connection is guessed: when part of an export can't be read, that part is listed
 ## What is read, per format
 
 Coverage is tested against files written for Rungstone, including edited copies made to break the readers, not
-against real vendor exports. An element, child element or connection a reader does not recognise is always listed
-as a gap.
+against real vendor exports. An element, child element or connection a reader does not recognise, at any depth, is
+listed as a gap, and so is an operand it cannot render exactly.
 
 | Format | Language | Read | What the export does not hold, or is not read |
 |---|---|---|---|
 | Rockwell L5X | RLL (ladder) | fully: series and parallel branches, contacts, coils, every instruction with its operands | element positions; instruction behaviour beyond contacts and coils is not modelled |
 | Rockwell L5X | FBD sheets | fully: IRef/ORef, ICon/OCon, blocks, functions, AOI calls, wires, feedback wires, text boxes, positions | execution order (not in the export); values of pins the export does not list (tag data) |
 | Rockwell L5X | SFC | fully: steps with preset and limit expressions, transitions (ST condition, or the BOOL tag that drives them), branches, actions (qualifier, preset, ST body), stops, links | plain presets (tag data); conditions or bodies in another language (gaps) |
-| Siemens SimaticML | LAD, FBD | fully: contacts, coils, boxes, calls with their parameters, negated pins, labels, jumps, power rail, wires, constants | element positions (none in the export) |
+| Siemens SimaticML | LAD, FBD | fully: contacts, coils, boxes, calls with their parameters, negated pins, labels, jumps, power rail, wires, constants, operands including absolute addresses (%I0.1, %DB1.DBX0.0), slices and indexes | element positions (none in the export) |
 | Siemens SimaticML | GRAPH | partly: steps, transitions with their condition networks, branches, jumps, interlocks and supervisions, step actions | pre/post operation element names are not checked against real TIA exports; anything not recognised is a gap |
 | PLCopen XML | LD, FBD | fully: every TC6 element, pin negation and edges, positions; execution order when every executing element has its own distinct `executionOrderId` | nothing known |
 | PLCopen XML | SFC | partly: steps, macro steps and their bodies, transitions (inline ST, reference, wired or negated condition), branches, jump steps, action blocks | inline conditions or action bodies in FBD, LD or IL (gaps); divergence legs that can't be told apart (gaps) |

@@ -760,8 +760,8 @@ class ReaderRegressionTests(unittest.TestCase):
         nets = gm.sml_graph_networks(g, 1, pp.sml_access, pp.sml_tokens_text)
         gaps = nets[0]["gaps"]
         for want in ("the GRAPH block holds <PermanentPreOperations>, which is not read",
-                     "the sequence holds <AlarmsSettings>, which is not read",
-                     "step S1 holds <Unknown1>, which is not read",
+                     "the GRAPH block holds <AlarmsSettings> inside <Sequence>, which is not read",
+                     "the GRAPH block holds <Unknown1> inside <Sequence>/<Steps>/<Step S1>, which is not read",
                      "a connection has link type 'Weird', which is not read; it is left out"):
             self.assertIn(want, gaps)
         self.assertTrue([x for x in gaps if "leg number 'x'" in x])
@@ -831,6 +831,196 @@ class SafetyRegressionTests(unittest.TestCase):
             for args in ((os.path.join(G, "rockwell/Mixer_v1.L5X"), p), (p, os.path.join(G, "rockwell/Mixer_v2.L5X"))):
                 self.assertNotIn("ESTOP(", run("diff_exports.py", *args))
                 self.assertNotIn("ESTOP(", json.dumps(review_q(*args)))
+
+
+def po_gaps(body, lang="FBD"):
+    g = gm.plcopen_graph(X("<%s>%s</%s>" % (lang, body, lang)), lang)
+    return g.get("gaps") or [], gm.describe([g], g)[0]
+
+
+def sml_net(body):
+    g = gm.flgnet_graph(X("<FlgNet>%s</FlgNet>" % body), 1, "LAD", pp.sml_access)
+    return g.get("gaps") or [], gm.describe([g], g)[0]
+
+
+def sml_acc(xml):
+    probs = []
+    return pp.sml_access(X(xml), probs), probs
+
+
+BYPASS_OR = ('<inVariable localId="90"><position x="140" y="160" /><connectionPointOut /><expression>Bypass</expression></inVariable>'
+             '<block localId="91" typeName="OR" executionOrderId="9"><position x="200" y="20" /><inputVariables>'
+             '<variable formalParameter="IN1"><connectionPointIn><connection refLocalId="12" formalParameter="OUT" /></connectionPointIn></variable>'
+             '<variable formalParameter="IN2"><connectionPointIn><connection refLocalId="90" /></connectionPointIn></variable>'
+             '</inputVariables><inOutVariables /><outputVariables><variable formalParameter="OUT"><connectionPointOut /></variable>'
+             '</outputVariables></block></FBD>')
+
+
+class DepthAndOperandTests(unittest.TestCase):
+    """Second review: unknown content is a gap at any depth, SimaticML operands are read exactly (absolute addresses
+    included), constants are named, FBD gets FBD wording, and a cut expression says what was cut."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def assertGap(self, gaps, *parts):
+        self.assertTrue([g for g in gaps if all(p in g for p in parts)], "no gap with %s in %s" % (parts, gaps))
+
+    def test_plcopen_unknown_content_at_any_depth(self):
+        iv = '<inVariable localId="1">%s<connectionPointOut/><expression>A</expression></inVariable>' % P
+        gaps, _ = po_gaps(iv + '<outVariable localId="2">%s<connectionPointIn><connection refLocalId="1"><weird/></connection>'
+                          '</connectionPointIn><expression>Q</expression></outVariable>' % P)
+        self.assertGap(gaps, "<outVariable> 2 holds <weird>", "<connectionPointIn>/<connection 1>")
+        gaps, _ = po_gaps(iv + '<outVariable localId="2">%s<connectionPointIn><connection refLocalId="1"/><weird/>'
+                          '</connectionPointIn><expression>Q</expression></outVariable>' % P)
+        self.assertGap(gaps, "<outVariable> 2 holds <weird> inside <connectionPointIn>")
+        gaps, _ = po_gaps('<block localId="1" typeName="AND">%s<inputVariables><variable formalParameter="IN1"><connectionPointIn/>'
+                          '<weird/></variable></inputVariables><inOutVariables/><outputVariables/></block>' % P)
+        self.assertGap(gaps, "<block> 1 holds <weird>", "<variable IN1>")
+        gaps, _ = po_gaps(iv + '<outVariable localId="2">%s<connectionPointIn><expression>B</expression></connectionPointIn>'
+                          '<expression>Q</expression></outVariable>' % P)
+        self.assertGap(gaps, "holds <expression> inside <connectionPointIn>")
+
+    def test_simaticml_unknown_content_at_any_depth(self):
+        gaps, _ = sml_net('<Parts><Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="A"><Weird/></Component>'
+                          '</Symbol></Access></Parts><Wires/>')
+        self.assertGap(gaps, "holds <Weird> inside <Symbol>/<Component A>")
+        gaps, _ = sml_net('<Parts><Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="A"/><Weird/></Symbol></Access>'
+                          '</Parts><Wires/>')
+        self.assertGap(gaps, "holds <Weird> inside <Symbol>")
+        gaps, _ = sml_net('<Parts><Part Name="Coil" UId="23"/><Access Scope="Weird" UId="21"><Strange/></Access></Parts><Wires>'
+                          '<Wire UId="4"><IdentCon UId="21"/><NameCon UId="23" Name="operand"><Odd/></NameCon></Wire></Wires>')
+        self.assertGap(gaps, "an operand of scope 'Weird'")
+        self.assertGap(gaps, "holds <Strange>")
+        self.assertGap(gaps, "the <NameCon> of wire 4 holds <Odd>")
+
+    def test_l5x_unknown_content_at_any_depth(self):
+        nets = gm.l5x_fbd_graphs(X('<FBDContent><Sheet Number="1"><Block Type="TON" ID="1" X="1" Y="1" Operand="t">'
+                                   '<InOutParameter Name="x"><Weird/></InOutParameter></Block></Sheet><Weird2/></FBDContent>'))
+        self.assertGap(nets[0]["gaps"], "the FBD routine holds <Weird2>")
+        self.assertGap(nets[0]["gaps"], "<Block> 1 holds <Weird> inside <InOutParameter x>")
+        self.assertTrue(gm.l5x_fbd_graphs(X('<FBDContent><Weird2/></FBDContent>'))[0]["gaps"])
+        s = gm.l5x_sfc_graph(X('<SFCContent><Transition ID="1" X="1" Y="1" Operand="T"><Condition><STContent><Line Number="0">A'
+                               '</Line><Weird/></STContent><Weird2/></Condition></Transition></SFCContent>'))
+        self.assertGap(s["gaps"], "holds <Weird> inside <Condition>/<STContent>")
+        self.assertGap(s["gaps"], "holds <Weird2> inside <Condition>")
+
+    def test_graph_action_unknown_element_is_not_joined(self):
+        g = X('<Graph><Sequence><Steps><Step Number="1" Init="true" Name="S1"><Actions><Action Qualifier="N"><Token Text="Valve"/>'
+              '<Weird><Token Text="Hidden"/></Weird></Action></Actions></Step></Steps><Transitions/><Branches><Branch Number="1" '
+              'Type="AltBegin"><Weird/></Branch></Branches><Connections/></Sequence></Graph>')
+        nets = gm.sml_graph_networks(g, 1, pp.sml_access, pp.sml_tokens_text)
+        txt = gm.describe(nets, nets[0])[0]
+        self.assertNotIn("ValveHidden", txt)
+        self.assertNotIn("Hidden", txt)
+        self.assertIn("<not read: Weird>", txt)
+        self.assertGap(nets[0]["gaps"], "<Weird> inside <Sequence>/<Steps>/<Step S1>/<Actions>/<Action>")
+        self.assertGap(nets[0]["gaps"], "<Weird> inside <Sequence>/<Branches>/<Branch 1>")
+
+    def test_simaticml_operand_scopes(self):
+        cases = [
+            ('<Access Scope="Address"><Address Area="Input" Type="Bool" BitOffset="1"/></Access>', "%I0.1"),
+            ('<Access Scope="Address"><Address Area="Input" Type="Bool" BitOffset="10"/></Access>', "%I1.2"),
+            ('<Access Scope="Address"><Address Area="Output" Type="Word" BitOffset="512"/></Access>', "%QW64"),
+            ('<Access Scope="Address"><Address Area="Memory" Type="DInt" BitOffset="80"/></Access>', "%MD10"),
+            ('<Access Scope="Address"><Address Area="Memory" Type="Byte" BitOffset="16"/></Access>', "%MB2"),
+            ('<Access Scope="Address"><Address Area="DB" Type="Bool" BlockNumber="1" BitOffset="3"/></Access>', "%DB1.DBX0.3"),
+            ('<Access Scope="Address"><Address Area="DB" Type="Int" BlockNumber="7" BitOffset="16"/></Access>', "%DB7.DBW2"),
+            ('<Access Scope="LiteralConstant"><Constant><ConstantType>Int</ConstantType><ConstantValue>5</ConstantValue></Constant></Access>', "5"),
+            ('<Access Scope="TypedConstant"><Constant><ConstantValue>T#5s</ConstantValue></Constant></Access>', "T#5s"),
+            ('<Access Scope="LocalConstant"><Constant Name="MAX"/></Access>', "#MAX"),
+            ('<Access Scope="GlobalConstant"><Constant Name="MAX"/></Access>', '"MAX"'),
+            ('<Access Scope="LocalVariable"><Symbol><Component Name="a"/><Component Name="b"/></Symbol></Access>', "#a.b"),
+            ('<Access Scope="GlobalVariable"><Symbol><Component Name="DB"/><Component Name="v" AccessModifier="Array"><Access Scope="LiteralConstant">'
+             '<Constant><ConstantValue>3</ConstantValue></Constant></Access></Component></Symbol></Access>', '"DB".v[3]'),
+            ('<Access Scope="GlobalVariable"><Symbol><Component Name="W" SliceAccessModifier="x3"/></Symbol></Access>', '"W".%X3'),
+            ('<Access Scope="LocalVariable"><Symbol><Component Name="p" AccessModifier="Reference"/></Symbol></Access>', "#p^"),
+            ('<Access Scope="GlobalVariable"><Symbol><Component Name="Start"/><Address Area="Input" Type="Bool" BitOffset="1" '
+             'Informative="true"/></Symbol></Access>', '"Start"'),
+        ]
+        for xml, want in cases:
+            got, probs = sml_acc(xml)
+            self.assertEqual((got, probs), (want, []), xml)
+        # anything not read exactly is a problem and never a bare "?" (two such operands must not read the same)
+        bad = ['<Access Scope="Address"><Address Area="Weird" Type="Bool" BitOffset="1"/></Access>',
+               '<Access Scope="Address"><Address Area="Weird" Type="Bool" BitOffset="2"/></Access>',
+               '<Access Scope="Weird"><Strange/></Access>',
+               '<Access Scope="LiteralConstant"><Constant/></Access>',
+               '<Access Scope="LocalVariable"/>',
+               '<Access Scope="Address"><Address Area="Output" Type="Word" BitOffset="3"/></Access>',
+               '<Access Scope="GlobalVariable"><Symbol><Component Name="W" SliceAccessModifier="q9"/></Symbol></Access>']
+        seen = set()
+        for xml in bad:
+            got, probs = sml_acc(xml)
+            self.assertTrue(probs, xml)
+            self.assertNotEqual(got, "?")
+            self.assertNotIn(got, seen)
+            seen.add(got)
+        # an unread operand in a network is a gap
+        gaps, _ = sml_net('<Parts><Part Name="Coil" UId="23"/><Access Scope="Address" UId="21"><Address Area="Weird" Type="Bool" '
+                          'BitOffset="1"/></Access></Parts><Wires><Wire UId="4"><IdentCon UId="21"/><NameCon UId="23" Name="operand"/>'
+                          '</Wire></Wires>')
+        self.assertGap(gaps, "operand UId 21", "absolute address")
+
+    def test_changed_absolute_address_shows_in_diff_and_review(self):
+        start = '<Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Start" /></Symbol></Access>'
+        addr = '<Access Scope="Address" UId="21"><Address Area="Input" Type="Bool" BitOffset="%d" /></Access>'
+        a = variant("siemens/FB_Conveyor_LAD_v1.xml", lambda s: s.replace(start, addr % 1), self.d, "a1.xml")
+        b = variant("siemens/FB_Conveyor_LAD_v1.xml", lambda s: s.replace(start, addr % 2), self.d, "a2.xml")
+        qs = [q["question"] for q in review_q(a, b)]
+        self.assertTrue([q for q in qs if "`%I0.1` was removed" in q], qs)
+        self.assertTrue([q for q in qs if "`%I0.2` was added" in q], qs)
+
+    def test_constant_driving_a_pin_is_named(self):
+        old = fbd([fbd_iv(1, "Temp"), fbd_iv(2, "80.0"), fbd_blk(3, "LT", (("IN1", 1), ("IN2", 2))), fbd_ov(4, "Permit", 3, "OUT")])
+        new = fbd([fbd_iv(1, "Temp"), fbd_iv(2, "80.0"), fbd_blk(3, "LT", (("IN1", 1), ("IN2", 2))), fbd_iv(5, "TRUE"),
+                   fbd_ov(4, "Permit", 5)])
+        d = gd.diff_network(old, new, [old], [new])
+        drv = [x for x in d["drives"] if x["element"].endswith("Permit")]
+        self.assertEqual(len(drv), 1)
+        self.assertEqual(drv[0]["new"], "TRUE")
+        self.assertIn("LT", drv[0]["old"])
+        # constant to constant stays a parameter change, not a "what drives" question
+        new2 = fbd([fbd_iv(1, "Temp"), fbd_iv(2, "800.0"), fbd_blk(3, "LT", (("IN1", 1), ("IN2", 2))), fbd_ov(4, "Permit", 3, "OUT")])
+        d2 = gd.diff_network(old, new2, [old], [new2])
+        self.assertFalse(d2["drives"])
+        self.assertTrue(d2["elements"]["changed"])
+
+    def test_fbd_bypass_question_uses_block_and_wire_wording(self):
+        b = variant("plcopen/Batch_v1.xml", lambda s: s.replace(REWIRE[0], REWIRE[0].replace('"12" formalParameter', '"91" formalParameter'))
+                    .replace("</FBD>", BYPASS_OR), self.d, "orpar.xml")
+        qs = [q["question"] for q in review_q(os.path.join(G, "plcopen/Batch_v1.xml"), b)]
+        added = [q for q in qs if q.startswith("`Bypass` was added")]
+        self.assertEqual(len(added), 1)
+        self.assertIn("block input", added[0])
+        self.assertIn("OR", added[0])
+        self.assertNotIn("contact", added[0])
+        self.assertNotIn("parallel leg", added[0])
+
+    def test_cut_expression_says_what_was_cut(self):
+        legs = ",".join("XIC(Some_Long_Interlock_Tag_Name_%03d)XIC(Another_Guard_%03d)" % (i, i) for i in range(60))
+        r1 = "XIC(Start)[" + legs + "]XIO(Stop)OTE(Motor);"
+        r2 = r1.replace("XIC(Another_Guard_030)", "XIO(Another_Guard_030)")
+        a, b = gm.rll_graph(r1, 0), gm.rll_graph(r2, 0)
+        txt = gm.describe([a], a)[0]
+        self.assertIn("<the expression feeding pin in of contact Stop:", txt)
+        self.assertIn("it starts `(Start AND Some_Long_Interlock_Tag_Name_000", txt)
+        self.assertIn("digest", txt)
+        d = gd.diff_network(a, b, [a], [b])
+        x = d["drives"][0]
+        self.assertNotEqual(x["old"], x["new"])
+        import review_change as rc
+        self.assertNotEqual(rc.short(x["old"]), rc.short(x["new"]))
+        # a same-length change still differs (digest)
+        r3 = r1.replace("Another_Guard_030", "Another_Guard_031", 1)
+        c = gm.rll_graph(r3, 0)
+        ta, tc = gm.describe([a], a)[0], gm.describe([c], c)[0]
+        self.assertNotEqual(ta, tc)
+        self.assertNotEqual(rc.short(ta.splitlines()[0]), rc.short(tc.splitlines()[0]))
 
 
 if __name__ == "__main__":
