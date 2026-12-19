@@ -133,8 +133,8 @@ When a command returns 1:
 | `parse`, `deps`, `lockin`, `tests`, `workbench` | only when some input was not read (as every command) |
 | `experimental-plcopen` | never (0 when written, 3 when refused) |
 
-A file Rungstone recognises but has no reader for (STEP 7 STL source `.awl`, S7-200 statement list, Rockwell
-`.L5K`, a vendor mnemonic list, an alarm or event log saved as CSV) and a routine or block it cannot read (an
+A file Rungstone recognises but has no reader for (an S7-200 statement list, a vendor mnemonic list, an
+alarm or event log saved as CSV) and a routine or block it cannot read (an
 IL body, textual SFC, a body Rungstone's Structured Text reader cannot read) are never analysed as something else. Every
 command, named file or folder alike, lists them under "Not read" (`not_read` in `--json`, with `coverage` saying
 `complete`, `partial` or `none`) and says so at the top of its report:

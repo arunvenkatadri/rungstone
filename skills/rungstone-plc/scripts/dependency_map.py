@@ -165,6 +165,11 @@ def norm_slc(addr):
     return a
 
 
+# Siemens absolute addresses (as the SimaticML and STL readers write them): %I0.1, %QW64, %MD10, %T2, %DB1.DBX0.0
+SIEMENS_ABS_RE = re.compile(r"%(?:p?[iqeam]|m|l)[xbwd]?\d+(?:\.\d+)?|%[tcz]\d+|%d[bi]\d*\.d[bi][xbwd]\d+(?:\.\d+)?",
+                            re.I)
+
+
 def norm_path(s):
     s = s.strip().strip("{}").strip()
     if SLC_RE.fullmatch(s):
@@ -205,6 +210,8 @@ class Index(object):
 
     def resolve(self, path, prefixes):
         """Return (base_key, member) for a normalised path, trying scope prefixes."""
+        if SIEMENS_ABS_RE.fullmatch(path):
+            return path, ""   # %I0.1 is input bit 1 of byte 0, not member "1" of a tag %I0
         if SLC_RE.fullmatch(path.upper()) or path.upper().startswith(("I:", "O:", "S:")):
             base = re.split(r"[./]", path, 1)[0] if re.match(r"^[TCR]\d*:\d+[./]", path.upper()) else path
             if re.match(r"^(N|F|L|B|ST|A|D)\d*:\d+/\d+$", path.upper()):
@@ -549,7 +556,7 @@ def code_refs(projects):
         siemens = fmt.startswith("siemens")
         for r in pr.get("routines", []):
             rid = r["id"]
-            if fmt == "rockwell-l5x":
+            if fmt in pp.LOGIX_FORMATS:
                 prog = r.get("program") or ""
                 prefixes = ["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []
                 prefixes += ["program:%s." % prog.lower(), ""]
