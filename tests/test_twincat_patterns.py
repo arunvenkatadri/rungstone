@@ -180,17 +180,21 @@ class SafetyChangeTests(unittest.TestCase):
             f.write(b"<!-- changed -->\r\n")
 
     def check_outputs(self, args, names):
+        rc, out, err = cli("diff", "--json", *args)
+        res = json.loads(out)
+        self.assertGreater(res["summary"]["safety_changed"], 0)
+        # never exit 0: 1 for a change, or 3 (the command line's "nothing analysed") when the input on both sides
+        # was only excluded safety content
+        expect = 3 if res["coverage"]["status"] == "none" else 1
+        self.assertEqual(rc, expect, err)
         rc, out, err = cli("diff", *args)
-        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(rc, expect, out + err)
         for n in names:
             self.assertIn(n, out)
         self.assertIn("bytes differ", out)
         self.assertNotIn("SafetyGroup", out)
-        rc, out, err = cli("diff", "--json", *args)
-        res = json.loads(out)
-        self.assertGreater(res["summary"]["safety_changed"], 0)
         rc, out, err = cli("review", *args)
-        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(rc, expect, out + err)
         for n in names:
             self.assertIn(n, out)
         self.assertNotIn("No questions came up", out)

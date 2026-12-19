@@ -25,7 +25,7 @@ versions; when something here disagrees with the file in front of you, trust the
 | SCL blocks as text | Program blocks > select > right-click **Generate source from blocks** -> `.scl` (exact text, best input) |
 | LAD/FBD/STL, DBs, tag tables, UDTs | TIA Openness export or Version Control Interface -> SimaticML `.xml` (one file per object) |
 | PLC tag table | PLC tags > tag table > Export -> `.xlsx` (convert to CSV or read with openpyxl) or SimaticML |
-| S7-300/400 classic (STEP 7 v5.x) | `.awl` (STL source) / `.scl` source export; symbol table `.sdf`/`.asc` |
+| S7-300/400 classic (STEP 7 v5.x) | `.scl` source export; symbol table `.sdf`/`.asc`. STL source (`.awl`) is recognised but not read: `parse_project.py` lists it under "Not read" and never reads it as SCL. An `.awl` that holds only DBs or UDTs is read. |
 | `.ap17`…`.ap20` / `.zap` archives | Binary project — ask for the exports above |
 
 ## 2. SimaticML structure
@@ -58,6 +58,21 @@ Document
 `LiteralConstant`, `TypedConstant`, `LocalConstant`, `GlobalConstant`, `Call`.
 PLC tag tables: `SW.Tags.PlcTagTable` > `ObjectList` > `SW.Tags.PlcTag` with `Name`, `DataTypeName`,
 `LogicalAddress` (`%I0.0`, `%IW64`, `%Q4.1`, `%MW10`) and a `Comment` — this is the I/O map.
+
+Calls (`Access Scope="Call"`) come in two forms, and the parser reads both:
+
+- SCL: `<Instruction>` (named for instructions such as `NORM_X`; unnamed after an FB instance operand) or
+  `<CallInfo Name>` (blocks), with `Token`, `Blank`, `NewLine` and `<Parameter Name>` children that hold each
+  argument. The export gives no parameter section here, so an argument passed to an InOut parameter is
+  counted as read only.
+- STL: `CALL` followed by `<Instruction>` or `<CallInfo>` whose `<Parameter Name Section>` each hold one operand.
+  Outputs (and `Ret_Val` of instructions) are shown with `=>` and counted as written; InOut as read and written.
+- Any other call form is shown as `?<element>#<fingerprint>()` and listed as not read exactly.
+
+STL statements are `<StlStatement>` with `<StlToken Text>` naming the instruction (`Assign` is `=`, `Rise` and
+`Fall` are `FP` and `FN`) and the operand as `<Access>`; `EMPTY_LINE` and `COMMENT` only mark blank or
+comment-only lines. Each operand is a read or a write by instruction (`A`, `O`, `X`, `L` read; `=`, `S`, `R`,
+`T` write; `FP`/`FN` both); an instruction outside these groups gets access "unknown".
 
 The parser reconstructs SCL text from tokens and reads LAD/FBD networks (and GRAPH
 sequences) as an exact graph of parts, pins and wires: see `graphical-logic.md` for what is

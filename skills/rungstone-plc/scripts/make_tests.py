@@ -40,10 +40,16 @@ ASSERT_TYPES = {"BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "INT", "DINT",
 
 def find_fb(path, entry):
     projects = [pp.parse_file(path, pp.Ctx())]
+    not_read = dict((x["item"], x["reason"]) for x in pp.not_read_items(projects))
     for pr in projects:
         for r in pr["routines"]:
             if (r.get("name") or "").lower() == entry.lower() and not r.get("program"):
+                if r.get("id") in not_read:
+                    raise SystemExit("POU %s was not read, so no tests are written for it: %s" % (entry, not_read[r["id"]]))
                 return r
+    if not_read:
+        raise SystemExit("POU %s not found in %s. Not read: %s" % (entry, path, "; ".join(
+            "%s: %s" % kv for kv in not_read.items())))
     raise SystemExit("POU %s not found in %s" % (entry, path))
 
 

@@ -8,12 +8,15 @@ the result into an exit code. Every command runs with this process's network cal
 says what that covers and what it does not (files on network shares).
 
 Exit codes (the same for every command):
-  0  ran; nothing to flag
+  0  ran; everything given was analysed and there is nothing to flag
   1  ran; the result needs attention (see each command's --help: check findings at or above --fail-on, a diff
      with changes, review questions, simulation scenarios that differ or did not run, a migration whose
-     harness differs or whose output fails the OpenPLC check, a git setup check that is not ready)
+     harness differs or whose output fails the OpenPLC check, a git setup check that is not ready), or some
+     of the input was not read (the report starts by saying so and lists it under Not read). --exit-zero and
+     --fail-on none do not hide input that was not read.
   2  usage error: unknown command or option, missing argument
-  3  input error: a file is missing, unreadable or not a supported export; the script refused the input
+  3  input error: a file is missing or unreadable, the script refused the input, or nothing given could be
+     read, so nothing was analysed (the report starts by saying so)
   4  a network call was attempted and refused (should never happen; please report it)
   5  internal error (a bug; run again with --debug for the traceback)
 """
@@ -41,8 +44,9 @@ SEVERITIES = ("high", "medium", "low")
 
 OK, ATTENTION, USAGE, INPUT, NETWORK, INTERNAL = 0, 1, 2, 3, 4, 5
 
-EPILOG = """exit codes: 0 nothing to flag, 1 result needs attention, 2 usage error, 3 input error,
-4 network call refused, 5 internal error. See docs/no-ai-mode.md."""
+EPILOG = """exit codes: 0 everything analysed, nothing to flag; 1 result needs attention or some input was not
+read; 2 usage error; 3 input error or nothing analysed; 4 network call refused; 5 internal error.
+See docs/no-ai-mode.md."""
 
 
 class CliError(Exception):
@@ -82,7 +86,28 @@ def _module(name, folder=SCRIPTS):
 
 def call(name, argv, folder=SCRIPTS):
     """Run script NAME's main(argv) in this process. Returns (return value, stdout text, stderr text)."""
-    mod = _module(name, folder)
+    return run_main(_module(name, folder), name, argv)
+
+
+def experimental(name):
+    """An experimental draft writer from rungstone/experimental/, or None when this copy does not have it."""
+    full = "rungstone.experimental." + name
+    try:
+        if importlib.util.find_spec(full) is None:
+            return None
+    except ImportError:
+        return None
+    return importlib.import_module(full)
+
+
+def call_experimental(name, argv):
+    mod = experimental(name)
+    if mod is None:
+        raise CliError(INTERNAL, "rungstone/experimental/%s.py is not in this copy of Rungstone" % name)
+    return run_main(mod, name, argv)
+
+
+def run_main(mod, name, argv):
     out, err = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -107,12 +132,13 @@ def need_files(paths, dirs_ok=True):
 
 NOT_PLC_EXT = (".md", ".markdown", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".htm", ".html", ".png", ".jpg",
                ".jpeg", ".gif", ".svg", ".zip", ".7z", ".py", ".js", ".exe", ".dll")
-UNREADABLE = ("unknown", "unknown-xml", "binary-project", "refused-xml")
 
 
 def plc_files(paths, json_ok=False):
     """Files as given; folders searched for PLC project files the same way diff_exports.py does. A named file
-    that is not a PLC file (by extension, or because parse_project.py cannot identify it) is an input error."""
+    that is not a PLC file (by extension, or because parse_project.py cannot identify its format at all) is an
+    input error. A file recognised as a PLC export that Rungstone has no reader for is run like any other: the
+    report lists it under Not read and the exit code says so (covered())."""
     need_files(paths)
     pp = _module("parse_project")
     for p in paths:
@@ -120,14 +146,26 @@ def plc_files(paths, json_ok=False):
             continue
         if p.lower().endswith(NOT_PLC_EXT):
             raise CliError(INPUT, "%s is not a supported PLC file" % p)
-        pr = pp.parse_file(p, pp.Ctx([]))
-        if pr.get("format") in UNREADABLE:
-            why = "; ".join(pr.get("warnings") or []) or "its format could not be identified"
-            raise CliError(INPUT, "%s is not a supported PLC file: %s" % (p, why))
+        if pp.parse_file(p, pp.Ctx([])).get("format") == "unknown":
+            raise CliError(INPUT, "%s is not a supported PLC file: its format could not be identified" % p)
     files = _module("diff_exports").expand(paths)
     if not files:
         raise CliError(INPUT, "no PLC project files found in %s" % ", ".join(paths))
     return files
+
+
+def covered(rc, res):
+    """The exit code once what was not read is counted: 3 when nothing was analysed, at least 1 when some
+    input was not read. Every command's result carries parse_project.coverage() as "coverage"."""
+    cov = (res or {}).get("coverage") or {}
+    if cov.get("status") == "none":
+        sys.stderr.write("rungstone: nothing was analysed: no logic or tags in the input given could be read (see Not read)\n")
+        return INPUT
+    if cov.get("status") == "partial":
+        sys.stderr.write("rungstone: not everything was analysed: %d file(s) or object(s) were not read "
+                         "(see Not read)\n" % cov.get("items_not_read", 0))
+        return max(rc, ATTENTION)
+    return rc
 
 
 def emit(args, md, data):
@@ -136,7 +174,7 @@ def emit(args, md, data):
     if args.output:
         d = os.path.dirname(os.path.abspath(args.output))
         os.makedirs(d, exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as f:
+        with open(args.output, "x" if getattr(args, "_no_overwrite", False) else "w", encoding="utf-8") as f:
             f.write(text)
         sys.stderr.write("wrote %s\n" % args.output)
     else:
@@ -182,7 +220,7 @@ def cmd_parse(a):
     with Scratch() as s:
         call("parse_project", a.files + ["-o", s.path("parse.json")] + suspected(a))
         res = s.read("parse.json", True)
-    lines = ["# Parse summary", ""]
+    lines = ["# Parse summary", ""] + _module("parse_project").coverage_md(res.get("coverage"))
     for pr in res.get("projects", []):
         st = pr.get("stats", {})
         lines += ["## %s" % pr.get("file"), "", "- Format: %s" % pr.get("format", "?")]
@@ -217,12 +255,18 @@ def cmd_parse(a):
         lines += ["| %s | %s | %s | %s |" % (md_cell(e.get("name")), e.get("kind"), md_cell(e.get("reason")),
                                              e.get("confidence")) for e in res["excluded_safety"]]
         lines.append("")
+    if res.get("not_read"):
+        lines += ["## Not read", "", "These were not read or analysed.", "",
+                  "| File | Item | Why |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (md_cell(e.get("file")), md_cell(e.get("item")), md_cell(e.get("reason")))
+                  for e in res["not_read"]]
+        lines.append("")
     if res.get("third_party"):
         lines += ["## Looks like library, vendor or OEM code", ""]
         lines += ["- %s (%s)" % (e.get("name"), e.get("file")) for e in res["third_party"]] + [""]
     lines += ["Tag data values are intentionally left out. `--json` gives the full parse."]
     emit(a, "\n".join(lines), res)
-    return OK
+    return covered(OK, res)
 
 
 def cmd_check(a):
@@ -232,6 +276,20 @@ def cmd_check(a):
              ["--title", a.title or ", ".join(os.path.basename(os.path.normpath(x)) for x in a.files)] +
              suspected(a))
         res, md = s.read("check.json", True), s.read("check.md")
+    emit(a, md, res)
+    if a.fail_on == "none":
+        return covered(OK, res)
+    levels = SEVERITIES[:SEVERITIES.index(a.fail_on) + 1]
+    return covered(ATTENTION if any(res.get("summary", {}).get(l, 0) for l in levels) else OK, res)
+
+
+def cmd_motion(a):
+    files = plc_files(a.files)
+    with Scratch() as s:
+        call("motion_check", files + ["-o", s.path("motion.json"), "--md", s.path("motion.md")] +
+             ["--title", a.title or ", ".join(os.path.basename(os.path.normpath(x)) for x in a.files)] +
+             suspected(a))
+        res, md = s.read("motion.json", True), s.read("motion.md")
     emit(a, md, res)
     if a.fail_on == "none":
         return OK
@@ -279,7 +337,7 @@ def cmd_diff(a):
         call("diff_exports", argv + ["--context", str(a.context), "-o", s.path("diff.json"), "--md", s.path("diff.md")])
         res, md = s.read("diff.json", True), s.read("diff.md")
     emit(a, md, res)
-    return ATTENTION if diff_has_changes(res) and not a.exit_zero else OK
+    return covered(ATTENTION if diff_has_changes(res) and not a.exit_zero else OK, res)
 
 
 def cmd_review(a):
@@ -294,7 +352,7 @@ def cmd_review(a):
         call("review_change", argv + ["-o", s.path("review.json"), "--md", s.path("review.md")])
         res, md = s.read("review.json", True), s.read("review.md")
     emit(a, md, res)
-    return ATTENTION if res.get("questions") and not a.exit_zero else OK
+    return covered(ATTENTION if res.get("questions") and not a.exit_zero else OK, res)
 
 
 def cmd_deps(a):
@@ -310,11 +368,12 @@ def cmd_deps(a):
         call("dependency_map", argv + suspected(a) + ["-o", s.path("deps.json"), "--md", s.path("deps.md")])
         res, md = s.read("deps.json", True), s.read("deps.md")
     emit(a, md, res)
-    return OK
+    return covered(OK, res)
 
 
 def _sim_md_run(res):
-    lines = ["# Simulation: %s" % res.get("program"), "", "Results are %s." % LABEL, "",
+    lines = ["# Simulation: %s" % res.get("program"), ""] + _module("parse_project").coverage_md(res.get("coverage")) + [
+             "Results are %s." % LABEL, "",
              "| Scenario | Name | Result | Final values |", "|---|---|---|---|"]
     for sc in res.get("scenarios", []):
         fin = ", ".join("%s=%s" % (k, json.dumps(v)) for k, v in (sc.get("final") or {}).items())
@@ -327,8 +386,8 @@ def _sim_md_run(res):
 
 def _sim_md_compare(res):
     sm = res.get("summary", {})
-    lines = ["# Simulation compare: %s vs %s" % (res.get("source"), res.get("target")), "",
-             "Results are %s." % LABEL, "",
+    lines = ["# Simulation compare: %s vs %s" % (res.get("source"), res.get("target")), ""] + \
+        _module("parse_project").coverage_md(res.get("coverage")) + ["Results are %s." % LABEL, "",
              "Summary: %s" % ", ".join("%s %s" % (v, k) for k, v in sm.items()), "",
              "| Scenario | Name | Result | Detail |", "|---|---|---|---|"]
     for r in res.get("runs", []):
@@ -364,7 +423,7 @@ def cmd_simulate(a):
     else:
         emit(a, _sim_md_compare(res), res)
         bad = [x for x in res.get("runs", []) if x.get("verdict") != "match"]
-    return ATTENTION if bad and not a.exit_zero else OK
+    return covered(ATTENTION if bad and not a.exit_zero else OK, res)
 
 
 def cmd_tests(a):
@@ -399,7 +458,7 @@ def cmd_lockin(a):
         call("portability", argv + suspected(a) + ["-o", s.path("lockin.json"), "--md", s.path("lockin.md")])
         res, md = s.read("lockin.json", True), s.read("lockin.md")
     emit(a, md, res)
-    return OK
+    return covered(OK, res)
 
 
 def cmd_migrate(a):
@@ -415,7 +474,8 @@ def cmd_migrate(a):
     _, out, _ = call("migrate_codesys", argv + suspected(a))
     res = json.loads(out)
     c = res.get("counts", {})
-    lines = ["# CODESYS migration draft", "", "Output folder: `%s`. Full report: `%s`." % (res.get("written"), res.get("report")),
+    lines = ["# CODESYS migration draft", ""] + _module("parse_project").coverage_md(res.get("coverage")) + [
+             "Output folder: `%s`. Full report: `%s`." % (res.get("written"), res.get("report")),
              "", "This is a draft for an engineer to review. Harness results are %s." % LABEL, "",
              "| Result | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in c.items()]
     lines += ["", "- TODO markers left for an engineer: %s" % res.get("todo_markers"),
@@ -426,10 +486,12 @@ def cmd_migrate(a):
         lines += ["", "| Harness block | Status | Compare |", "|---|---|---|"]
         lines += ["| %s | %s | %s |" % (h.get("fb"), h.get("status"), md_cell(json.dumps(h.get("compare"))))
                   for h in res["harness"]]
+    if res.get("not_read"):
+        lines += [""] + _module("parse_project").not_read_md(res["not_read"], "## Not read: not migrated, interface only")
     emit(a, "\n".join(lines), res)
     differs = any(isinstance(h.get("compare"), dict) and h["compare"].get("differs")
                   for h in res.get("harness", []))
-    return ATTENTION if (differs or res.get("openplc_check")) and not a.exit_zero else OK
+    return covered(ATTENTION if (differs or res.get("openplc_check")) and not a.exit_zero else OK, res)
 
 
 def cmd_git_setup(a):
@@ -488,6 +550,51 @@ def cmd_workbench(a):
     return OK
 
 
+DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into Studio 5000 Logix Designer and "
+                 "Logix Designer has not checked it. For an engineer to review; the engineer owns every decision "
+                 "about it.")
+
+
+def cmd_l5x_rungs(a):
+    from rungstone.experimental import printable
+    guard_report(a, a.export, a.out)
+    need_files([a.export], dirs_ok=False)
+    _, out, _ = call_experimental("l5x_rungs", [a.export, "--routine", a.routine, "--out", a.out])
+    res = json.loads(out)
+    lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
+             "- Routine: `%s`, %d rungs" % (res["routine"], res["rungs"]),
+             "- Each rung's graph, re-read from the written file, is identical to the graph written: %s"
+             % ("yes" if res.get("graphs_identical") else "no"),
+             "- Rung text identical to the export's, ignoring spaces: %d of %d"
+             % (res["text_identical_ignoring_spaces"], res["rungs"])]
+    if res.get("rungs_with_placeholder_operands"):
+        lines.append("- Rungs with a ? operand (an unset value; real Studio 5000 exports carry these, the "
+                     "import/export manual does not describe them), written as the export had them: %s"
+                     % ", ".join(map(str, res["rungs_with_placeholder_operands"])))
+    lines += ["", res["notice"]]
+    ctx = res.get("context") or {}
+    if any(ctx.values()):
+        lines.append("Copied from the source export: %s." % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
+    if res.get("tags_not_in_source"):
+        lines.append("Names the rungs use that the source export does not define as tags, data types, add-on "
+                     "instructions, routines or programs, so nothing was copied for them (they must already exist in "
+                     "the project): %s." % ", ".join(res["tags_not_in_source"]))
+    for x in res.get("not_established") or []:
+        lines.append("Not established: `%s`: %s." % (x["reference"], x["why"]))
+    if res.get("safety_check"):
+        lines += ["", res["safety_check"]]
+    if res.get("draft_marker"):
+        lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."
+                     % res["draft_marker"])
+    emit(a, printable("\n".join(lines)), dict(res, warning=DRAFT_WARNING))
+    return OK
+
+
 # ---------------------------------------------------------------- doctor
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
@@ -500,6 +607,8 @@ def self_tests():
     return [
         ("parse", ["parse", f("estop", "Conveyor_Cell.L5X")]),
         ("check", ["check", pal, "--fail-on", "none"]),
+        ("motion", ["motion", f("motion", "st", "Axis_Good.st"), f("motion", "rockwell", "Lift_Bad.L5X"),
+                    "--fail-on", "none"]),
         ("diff", ["diff", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
                   "--exit-zero"]),
         ("diff (graphical, SVG)", ["diff", f("graphical", "plcopen", "Batch_v1.xml"), f("graphical", "plcopen", "Batch_v2.xml"),
@@ -516,6 +625,8 @@ def self_tests():
                    f("codesys_palletizer", "tests", "scenarios_layercounter.json"), "--framework", "plain",
                    "--out", "{tmp}/tests"]),
         ("lockin", ["lockin", pal]),
+        ("experimental-l5x-rungs", ["experimental-l5x-rungs", "roundtrip", f("timers_hmi", "Fill_Station.L5X"),
+                                    "--routine", "MainProgram/MainRoutine", "--out", "{tmp}/draft_rungs.L5X"]),
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
@@ -589,6 +700,22 @@ def _out_flags(p):
     g.add_argument("-o", "--output", metavar="FILE", help="write the result to FILE instead of standard output")
 
 
+def _draft_out_flags(p):
+    """-o/--json for the experimental writers. Their -o report, like their draft, only ever goes to a new file."""
+    _out_flags(p)
+    p.set_defaults(_no_overwrite=True)
+
+
+def guard_report(a, *others):
+    """Refuse an -o report path that exists (a link counts) or is an input or the draft itself."""
+    if not getattr(a, "output", None):
+        return
+    from rungstone.experimental._files import refuse_existing
+    why = refuse_existing(a.output, [x for x in others if x], what="-o report")
+    if why:
+        raise CliError(INPUT, why)
+
+
 def _suspected_flag(p):
     p.add_argument("--allow-suspected", action="append", default=[], metavar="NAME",
                    help="release a name-based safety exclusion for NAME after an engineer confirmed it is not "
@@ -639,6 +766,21 @@ def build_parser():
     p.add_argument("files", nargs="+", help="exports or project folders")
     p.add_argument("--fail-on", choices=SEVERITIES + ("none",), default="high",
                    help="lowest severity that makes the exit code 1 (default: high)")
+    p.add_argument("--title", help="report title")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("motion", "motion review: things to look at in code that commands servo axes", cmd_motion,
+            desc="Motion review of standard control code (PLCopen MC_* blocks and vendor variants; Rockwell motion "
+                 "instructions are experimental): motion block errors nobody reads, and hard-coded motion values. "
+                 "Power-on, homing, stopping, sequencing and travel limits are not checked. Traced by reading, not "
+                 "simulated or hardware-tested; safety motion functions are excluded. Findings are medium (an unread "
+                 "motion error) or low (a hard-coded value), so this command's --fail-on default is medium. Exit 1 "
+                 "when a finding at or above --fail-on is found.")
+    p.add_argument("files", nargs="+", help="exports or project folders")
+    p.add_argument("--fail-on", choices=SEVERITIES + ("none",), default="medium",
+                   help="lowest severity that makes the exit code 1 (default: medium; this review raises no high "
+                        "findings)")
     p.add_argument("--title", help="report title")
     _suspected_flag(p)
     _out_flags(p)
@@ -720,6 +862,25 @@ def build_parser():
     p.add_argument("--title")
     _suspected_flag(p)
     _out_flags(p)
+
+    p = add("experimental-l5x-rungs", "EXPERIMENTAL: write ladder rungs as a rung-level .L5X draft (untested in "
+                                      "Studio 5000)", cmd_l5x_rungs,
+            desc="EXPERIMENTAL. Write Logix ladder rungs into a new rung-level .L5X file, as an untested draft for an "
+                 "engineer to review: it has not been imported into Studio 5000 Logix Designer. 'roundtrip' reads a "
+                 "routine's rungs from an export and writes them back. Every rung is re-read from the written text "
+                 "and must give the same graph, or nothing is written. An export that shows safety content anywhere "
+                 "is refused whole, and safety-related logic is refused. Input files are only read; no file is ever "
+                 "overwritten, including the -o report. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read a routine's rungs from an .L5X export and write them back", epilog=EPILOG,
+                      description="Read PROGRAM/ROUTINE's rungs from an .L5X export as graphs and write them back as "
+                                  "an untested rung-level .L5X draft.")
+    r.add_argument("export", help=".L5X export (only read)")
+    r.add_argument("--routine", required=True, metavar="PROGRAM/ROUTINE")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _draft_out_flags(r)
+    r.set_defaults(_error=r.error)
 
     p = add("migrate", "draft a CODESYS project as plain IEC 61131-3 for open runtimes", cmd_migrate,
             desc="Migrate CODESYS PLCopen XML exports to plain IEC 61131-3 in a new folder, with a report, TODO "

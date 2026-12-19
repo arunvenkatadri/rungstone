@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V21" />
+  <SW.Blocks.FB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Input">
+    <Member Name="Start" Datatype="Bool" />
+    <Member Name="GuardClosed" Datatype="Bool" />
+    <Member Name="AtBottom" Datatype="Bool" />
+    <Member Name="Reset" Datatype="Bool" />
+  </Section>
+  <Section Name="Static">
+    <Member Name="Ram" Datatype="Bool" />
+    <Member Name="Ready" Datatype="Bool" />
+  </Section>
+</Sections></Interface>
+      <Name>FB_Press</Name>
+      <Number>55</Number>
+      <ProgrammingLanguage>GRAPH</ProgrammingLanguage>
+    </AttributeList>
+    <ObjectList>
+      <SW.Blocks.CompileUnit ID="3" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><Graph xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/Graph/v6">
+  <PreOperations>
+    <PermanentOperation ProgrammingLanguage="LAD">
+      <FlgNet>
+        <Parts>
+          <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Reset" /></Symbol></Access>
+          <Access Scope="LocalVariable" UId="22"><Symbol><Component Name="Ready" /></Symbol></Access>
+          <Part Name="Contact" UId="23" />
+          <Part Name="Coil" UId="24" />
+        </Parts>
+        <Wires>
+          <Wire UId="25"><Powerrail /><NameCon UId="23" Name="in" /></Wire>
+          <Wire UId="26"><IdentCon UId="21" /><NameCon UId="23" Name="operand" /></Wire>
+          <Wire UId="27"><NameCon UId="23" Name="out" /><NameCon UId="24" Name="in" /></Wire>
+          <Wire UId="28"><IdentCon UId="22" /><NameCon UId="24" Name="operand" /></Wire>
+        </Wires>
+      </FlgNet>
+    </PermanentOperation>
+  </PreOperations>
+  <PostOperations>
+    <PermanentOperation ProgrammingLanguage="LAD" />
+  </PostOperations>
+  <Sequence>
+    <Title />
+    <Steps>
+      <Step Number="1" Init="true" Name="Wait" MaximumStepTime="T#10S" WarningTime="T#7S">
+        <Actions><Action /></Actions>
+        <Supervisions>
+          <Supervision ProgrammingLanguage="LAD">
+            <FlgNet><Parts><Part Name="SvCoil" UId="21" /></Parts><Wires><Wire UId="22"><Powerrail /><NameCon UId="21" Name="in" /></Wire></Wires></FlgNet>
+          </Supervision>
+        </Supervisions>
+        <Interlocks>
+          <Interlock ProgrammingLanguage="LAD">
+            <FlgNet><Parts><Part Name="IlCoil" UId="21" /></Parts><Wires><Wire UId="22"><Powerrail /><NameCon UId="21" Name="in" /></Wire></Wires></FlgNet>
+          </Interlock>
+        </Interlocks>
+      </Step>
+      <Step Number="2" Init="false" Name="PressDown" MaximumStepTime="T#20S" WarningTime="T#15S">
+        <Actions>
+          <Action Qualifier="N"><Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Ram" /></Symbol></Access></Action>
+        </Actions>
+        <Supervisions>
+          <Supervision ProgrammingLanguage="LAD">
+            <AlarmText><MultiLanguageText Lang="en-US">Ram did not reach the bottom</MultiLanguageText></AlarmText>
+            <FlgNet>
+              <Parts>
+                <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="AtBottom" /></Symbol></Access>
+                <Part Name="Contact" UId="22"><Negated Name="operand" /></Part>
+                <Part Name="SvCoil" UId="23" />
+              </Parts>
+              <Wires>
+                <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+                <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+                <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+              </Wires>
+            </FlgNet>
+          </Supervision>
+        </Supervisions>
+        <Interlocks>
+          <Interlock ProgrammingLanguage="LAD">
+            <FlgNet>
+              <Parts>
+                <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="GuardClosed" /></Symbol></Access>
+                <Part Name="Contact" UId="22" />
+                <Part Name="IlCoil" UId="23" />
+              </Parts>
+              <Wires>
+                <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+                <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+                <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+              </Wires>
+            </FlgNet>
+          </Interlock>
+        </Interlocks>
+      </Step>
+    </Steps>
+    <Transitions>
+      <Transition IsMissing="false" Name="T_Start" Number="1" ProgrammingLanguage="LAD">
+        <FlgNet>
+          <Parts>
+            <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Start" /></Symbol></Access>
+            <Part Name="Contact" UId="22" />
+            <Part Name="TrCoil" UId="23" />
+          </Parts>
+          <Wires>
+            <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+            <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+            <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+          </Wires>
+        </FlgNet>
+      </Transition>
+      <Transition IsMissing="false" Name="T_Down" Number="2" ProgrammingLanguage="LAD">
+        <FlgNet>
+          <Parts>
+            <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="AtBottom" /></Symbol></Access>
+            <Part Name="Contact" UId="22" />
+            <Part Name="TrCoil" UId="23" />
+          </Parts>
+          <Wires>
+            <Wire UId="24"><Powerrail /><NameCon UId="22" Name="in" /></Wire>
+            <Wire UId="25"><IdentCon UId="21" /><NameCon UId="22" Name="operand" /></Wire>
+            <Wire UId="26"><NameCon UId="22" Name="out" /><NameCon UId="23" Name="in" /></Wire>
+          </Wires>
+        </FlgNet>
+      </Transition>
+    </Transitions>
+    <Branches />
+    <Connections>
+      <Connection><NodeFrom><StepRef Number="1" /></NodeFrom><NodeTo><TransitionRef Number="1" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><TransitionRef Number="1" /></NodeFrom><NodeTo><StepRef Number="2" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><StepRef Number="2" /></NodeFrom><NodeTo><TransitionRef Number="2" /></NodeTo><LinkType>Direct</LinkType></Connection>
+      <Connection><NodeFrom><TransitionRef Number="2" /></NodeFrom><NodeTo><StepRef Number="1" /></NodeTo><LinkType>Jump</LinkType></Connection>
+    </Connections>
+  </Sequence>
+</Graph></NetworkSource>
+          <ProgrammingLanguage>GRAPH</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+    </ObjectList>
+  </SW.Blocks.FB>
+</Document>

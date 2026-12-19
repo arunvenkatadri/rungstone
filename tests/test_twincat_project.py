@@ -495,7 +495,10 @@ class CliTests(unittest.TestCase):
 
     def test_parse_folder(self):
         code, out, err = self.run_cli("parse", V1)
-        self.assertEqual(code, 0, err)
+        # exit 1: the folder holds graphical bodies and a visualization that are not read (main's exit codes count
+        # what was not read: 1 when some input was not read)
+        self.assertEqual(code, 1, err)
+        self.assertIn("not everything was analysed", err)
         self.assertIn("| Language in this file | Read |", out)
         self.assertIn("| NWL | not read |", out)
         self.assertIn("| VISUs/Visu_Cell.TcVIS | not read: visualization |", out)

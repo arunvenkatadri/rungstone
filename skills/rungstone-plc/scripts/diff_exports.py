@@ -54,7 +54,7 @@ import plc_text  # noqa: E402
 # folder searches (too common); name them directly to include them.
 PLC_EXT = dm.pp.PLC_EXT          # one list for folder mode, git mode and parse_project.py
 SKIP_DIRS = dm.pp.SKIP_DIRS
-DROP_FORMATS = ("unknown", "unknown-xml")
+DROP_FORMATS = dm.pp.NOT_READ_FORMATS   # reported under "Not read", never compared
 
 
 def norm(text):
@@ -493,7 +493,7 @@ def code(lines, sign):
 
 def to_markdown(res, old_name, new_name):
     s = res["summary"]
-    out = ["# Changes: %s -> %s" % (old_name, new_name), "",
+    out = ["# Changes: %s -> %s" % (old_name, new_name), ""] + dm.pp.coverage_md(res.get("coverage")) + [
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
            "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s)."
            % (s["routines_changed"], s["items_changed"], s["routines_added"], s["routines_removed"],
@@ -522,9 +522,15 @@ def to_markdown(res, old_name, new_name):
         for a in res["affects"]:
             out.append("| %s | %s | %s |" % (a["tag"], "; ".join(a["changed_in"]), "; ".join(a["read_by"]) or "nothing else"))
         out.append("")
-    if res["routines"]["changed"]:
-        out += ["## Logic changes", ""]
-        for c in res["routines"]["changed"]:
+    changed = res["routines"]["changed"]
+    comment_only = [c for c in changed if c["hunks"] and all(h["op"] == "comment" for h in c["hunks"])
+                    and not (c.get("graph") or c.get("graph_gaps") or c["meta"] or c["interface"])]
+    for heading, group in (("## Logic changes", [c for c in changed if c not in comment_only]),
+                           ("## Comment-only changes (no logic changed)", comment_only)):
+        if not group:
+            continue
+        out += [heading, ""]
+        for c in group:
             out.append("### %s" % c["routine"])
             if c.get("graph"):
                 out.append("Graph changes (element by element, wire by wire):")
@@ -536,6 +542,11 @@ def to_markdown(res, old_name, new_name):
             for g in c.get("graph_gaps") or []:
                 out.append("- %s" % g)
             for k, v in c["meta"].items():
+                if k == "content_digest" and (c.get("language") or "").upper() == "IL":
+                    out.append("- IL body changed (digest %s -> %s). Rungstone does not read Instruction List, so the "
+                               "change is not shown line by line: compare both versions in the vendor tool."
+                               % (v["old"], v["new"]))
+                    continue
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
                                "both versions in the vendor tool." % (graphical_label(c.get("language")), v["old"], v["new"]))
@@ -653,9 +664,16 @@ def expand(paths):
     return dm.pp.expand_inputs(paths)
 
 
-def load_side(files, allow, listing_only=False):
-    """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
-    projects = [pr for pr in dm.load_projects(files, allow, listing_only) if pr.get("format") not in DROP_FORMATS]
+def load_side(files, allow, not_read=None, covs=None, listing_only=False):
+    """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
+    comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
+    side's coverage (parse_project.coverage) when the side has files. listing_only: see pp.Ctx."""
+    loaded = dm.load_projects(files, allow, listing_only)
+    if not_read is not None:
+        not_read.extend(dm.pp.not_read_items(loaded))
+    if covs is not None and loaded:
+        covs.append(dm.pp.coverage(loaded))
+    projects = [pr for pr in loaded if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
@@ -1054,17 +1072,34 @@ def compact_entry(d):
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), listing_only=False):
     """listing_only: the files were copied out of git without their whole project folder (see pp.Ctx)."""
-    po, oo = load_side(old_files, allow, listing_only)
-    pn, on = load_side(new_files, allow, listing_only)
+    nr_old, nr_new, covs = [], [], []
+    po, oo = load_side(old_files, allow, nr_old, covs, listing_only)
+    pn, on = load_side(new_files, allow, nr_new, covs, listing_only)
     cp = [pr for pr in dm.load_projects(ctx_files, allow, listing_only) if pr.get("format") not in DROP_FORMATS] \
         if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
+    add_not_read(res, nr_old, nr_new)
+    res["coverage"] = dm.pp.merge_coverage(*covs) or {"status": "complete", "files": 0, "files_not_read": 0,
+                                                     "items_not_read": 0}
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+def add_not_read(res, old, new):
+    """Files and objects that were not read on either side: listed, counted, and never reported as unchanged."""
+    if not (old or new):
+        return
+    res["not_read"] = {"old": old, "new": new}
+    res["summary"]["not_read"] = len(old) + len(new)
+    for side, items in (("old", old), ("new", new)):
+        for x in items:
+            where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
+            res["not_compared"].insert(0, "Not read (%s version) %s: %s Any change in it is not shown."
+                                       % (side, where, x["reason"]))
 
 
 def write_drawings(res, drawings, svg_dir, labels):

@@ -15,7 +15,7 @@ take it. Everything is read from the files; nothing is written to them.
 | SFC | partly: step actions and transitions that TwinCAT keeps as their own objects below the POU are read when written in ST. The chart itself (steps, their order, branches, action qualifiers) is not read. |
 | LD, FBD, IL, CFC, UML | not read. TwinCAT stores these bodies as a serialized object archive whose element meaning is not published. Each one is listed as a gap on its POU, method or action in every command, with a fingerprint that shows when it changed. Export the POU as PLCopen XML to read its graph. |
 | `.TcVis`, `.TcVMO`, `.TcGTLO`, `.TcTLO`, `.TcIPO`, `.TcTLEO`, `.TcCD` | not read: reported as not read. |
-| TwinSAFE | never read. A folder holding a `.splcproj` (and no PLC or system project) is the TwinSAFE project's own folder, all safety logic: the `.splcproj` is reported as excluded and nothing else in that folder is read, in folder mode and in git mode. A change to it is never reported as no differences: diff and review compare the bytes of each file in the folder (a fingerprint, no analysis, as the what-changed report does for excluded safety content), name every file whose bytes differ or that was added or removed (`.sal`, `.sds`, configuration, the `.splcproj` itself), ask the safety team's question, and exit 1. A `.tsproj` that references a TwinSAFE project names it as excluded too. |
+| TwinSAFE | never read. A folder holding a `.splcproj` (and no PLC or system project) is the TwinSAFE project's own folder, all safety logic: the `.splcproj` is reported as excluded and nothing else in that folder is read, in folder mode and in git mode. A change to it is never reported as no differences: diff and review compare the bytes of each file in the folder (a fingerprint, no analysis, as the what-changed report does for excluded safety content), name every file whose bytes differ or that was added or removed (`.sal`, `.sds`, configuration, the `.splcproj` itself), ask the safety team's question, and exit 1 (or 3, the command line's "nothing analysed", when the input on both sides held only excluded safety content, such as a commit that changed only the `.splcproj`); never 0. A `.tsproj` that references a TwinSAFE project names it as excluded too. |
 
 Nothing that is not read is skipped silently: `check` lists it under "Not assessed (not read)", the dependency
 map under "Not read", and diff and review under "Not compared" and as questions.
@@ -62,11 +62,11 @@ Found there and fixed since (each with a test on authored files that failed befo
 |---|---|---|
 | Library parameters and compiler defines in the `.plcproj` were not compared | Compared in diff and review; other project settings are named when they change; "Not compared" says what is not | changes shown: 0 before, 3 parameter and define changes plus 1 settings change after |
 | A TwinSAFE project in a sibling folder was skipped without being reported; its `TargetSystemConfig.xml` was read as unknown XML | The folder is reported as excluded and none of it is read (folder and git mode); the `.tsproj` reference names it too | exclusions reported: 0 before, 2 after |
-| (re-run) In git mode, a commit that changed only TwinSAFE `.sal` or `.sds` files gave no differences and exit 0 | Every changed file in the TwinSAFE folder is named with whether its bytes differ, in git and folder mode; diff and review exit 1 and ask the safety team's question; nothing is read | on an authored git history: `.sal` only, `.sds` added, `.splcproj` only: exit 0 with no differences before, exit 1 naming the file after |
+| (re-run) In git mode, a commit that changed only TwinSAFE `.sal` or `.sds` files gave no differences and exit 0 | Every changed file in the TwinSAFE folder is named with whether its bytes differ, in git and folder mode; diff and review exit 1 (3 when both sides held only excluded safety content) and ask the safety team's question; nothing is read | on an authored git history: `.sal` only, `.sds` added, `.splcproj` only: exit 0 with no differences before, exit 1 naming the file after |
 | A method's own variables were judged against the whole POU, hiding real findings | The POU-wide view applies only to variables the POU itself declares | real findings hidden: 2 before, 0 after |
 | `wStatus.0 := x` was read as a read of `wStatus`, a new false finding for CODESYS too | Bit access is a write of the word | false `read_never_written`: 1 before (and 1 in the CODESYS fixture), 0 after |
 | `F_` names were excluded as safety logic: in TwinCAT and CODESYS `F_` is the ordinary prefix for functions | The `F_` / `F-` name rule is no longer applied to TwinCAT files, PLCopen XML or IEC text that is not Siemens SCL. It still applies to Siemens (SimaticML, SCL) and, as before, to Rockwell L5X, IEC 61499 and ladder text, where it errs toward excluding; other safety names apply everywhere | functions excluded: 4 before, 0 after; a Siemens `F_` block is still excluded |
-| `overwritten_assignment` flagged a default result set before an early `RETURN` | Not reported when a `RETURN` lies between the two assignments | high findings: 2 before (1 false), 1 after (the real one), on the authored fixture only. On the 16 real projects this removed 146 of 5,682; the rule is still mostly wrong there (see Known gaps) |
+| `overwritten_assignment` flagged a default result set before an early `RETURN` | Not reported when a `RETURN` lies between the two assignments | high findings: 2 before (1 false), 1 after (the real one), on the authored fixture only. On the 16 real projects this removed 146 of 5,682, measured before the rule was reworked in main (#38; see Known gaps) |
 
 The same check run over every other fixture (13 sets, all vendors) gave the same findings and exclusions
 before and after these fixes, apart from the CODESYS false finding above.
@@ -80,13 +80,14 @@ before and after these fixes, apart from the CODESYS false finding above.
 - Real SFC charts often keep actions and transitions inside the chart archive rather than as their own objects,
   so "partly" usually adds little beyond the gap.
 - Not evaluated in `.plcproj` files: `Condition`, `Exclude` and `Remove` (reported), escaped wildcards.
-- `overwritten_assignment` (high) is mostly wrong on real code, in every vendor's ST and SCL, not only TwinCAT.
-  The independent re-run on the 16 real projects counted 5,536 findings; 5,249 of them (94.8%) are named
+- `overwritten_assignment` (high) was mostly wrong on real code, in every vendor's ST and SCL, not only TwinCAT,
+  when the independent re-run measured it (at c404555, before main's rework of the rule in #38). It counted
+  5,536 findings on the 16 real projects; 5,249 of them (94.8%) are named
   arguments of calls written over several lines (`Message := '...'` inside a call), read as assignments. A
   hand-check of 30 random findings found 0 right; of 10 among the 287 plain statements, 1 was right (the
   others: `__TRY`/`__CATCH` branches, a property setter called twice, values read through a reference,
-  pointer or union in between). The rule is in main and is being fixed in its own pull request; until then,
-  treat its findings as leads to check, not as findings.
+  pointer or union in between). #38 has since changed the rule in main (named call arguments, TRY/CATCH,
+  RETURN and jumps, calls that may read a value); it has not been re-measured on these 16 projects.
 - Line numbers after blank leading lines: in 225 of 8,660 TwinCAT ST bodies (2.6%, in 128 of 2,798 POU files)
   finding line numbers point 1 to 3 lines earlier than the editor (185 by 1, 37 by 2, 3 by 3). It affects every
   format and is left for a separate change.
