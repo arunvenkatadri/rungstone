@@ -483,8 +483,8 @@ FIX = os.path.join(ROOT, "fixtures", "plc")
 
 
 DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into Studio 5000 Logix Designer and "
-                 "Logix Designer has not checked it. The tags the rungs use are not in the file. For an engineer to "
-                 "review; the engineer owns every decision about it.")
+                 "Logix Designer has not checked it. For an engineer to review; the engineer owns every decision "
+                 "about it.")
 
 
 def cmd_l5x_rungs(a):
@@ -508,11 +508,19 @@ def cmd_l5x_rungs(a):
         lines.append("- Rung text identical to the export's, ignoring spaces: %d of %d"
                      % (res["text_identical_ignoring_spaces"], res["rungs"]))
         if res.get("rungs_with_placeholder_operands"):
-            lines.append("- Rungs with a ? operand, written as the export had them (the import/export manual does "
-                         "not describe ? as neutral text; check these first): %s"
+            lines.append("- Rungs with a ? operand (an unset value; real Studio 5000 exports carry these, the "
+                         "import/export manual does not describe them), written as the export had them: %s"
                          % ", ".join(map(str, res["rungs_with_placeholder_operands"])))
     else:
         lines += ["", "```"] + res.get("rung_text", []) + ["```"]
+    lines += ["", res["notice"]]
+    ctx = res.get("context") or {}
+    if any(ctx.values()):
+        lines.append("Copied from the source export: %s." % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
+    if res.get("io_tags_not_in_source"):
+        lines.append("Module I/O tags the rungs use that the source export does not hold as tags (they must already "
+                     "exist in the project): %s." % ", ".join(res["io_tags_not_in_source"]))
     emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))
     return OK
 

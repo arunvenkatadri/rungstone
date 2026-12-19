@@ -1,35 +1,100 @@
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix Designer and nothing in it has been checked by Logix Designer. The tags these rungs use are not in this file. For an engineer to review; the engineer owns every decision about it. -->
-<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetType="Rung" TargetCount="7" ContainsContext="true" ExportDate="Fri Dec 18 19:40:49 2026" ExportOptions="Context">
+﻿<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix Designer and nothing in it has been checked by Logix Designer. The tag, data type and add-on instruction definitions these rungs use were copied unchanged from the source export, tag values included. I/O modules are not in this file, and module I/O tags (names such as Local:1:I) are in it only when the source export carried them as tags. For an engineer to review; the engineer owns every decision about it. -->
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetType="Rung" TargetCount="7" ContainsContext="true" ExportDate="Fri Dec 18 20:05:48 2026" ExportOptions="References NoRawData L5KData DecoratedData Context RoutineLabels AliasExtras IOTags NoStringData ForceProtectedEncoding AllProjDocTrans">
 <Controller Use="Context" Name="Fill_Station">
+<DataTypes Use="Context">
+</DataTypes>
+<Tags Use="Context">
+<Tag Name="Batch_Count" TagType="Base" DataType="COUNTER" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[Rejected batches]]></Description>
+<Data Format="L5K"><![CDATA[[0,100,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="COUNTER"><DataValueMember Name="PRE" DataType="DINT" Radix="Decimal" Value="100"/><DataValueMember Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Cycle_Done" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[One-scan pulse at end of fill]]></Description>
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Fill_Active" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[Fill cycle in progress]]></Description>
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Fill_Timer" TagType="Base" DataType="TIMER" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[Fill duration timer]]></Description>
+<Data Format="L5K"><![CDATA[[0,30000,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="TIMER"><DataValueMember Name="PRE" DataType="DINT" Radix="Decimal" Value="30000"/><DataValueMember Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/><DataValueMember Name="EN" DataType="BOOL" Value="0"/><DataValueMember Name="TT" DataType="BOOL" Value="0"/><DataValueMember Name="DN" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Fill_Valve" TagType="Alias" AliasFor="Local:2:O.Data.0" Radix="Decimal" ExternalAccess="Read/Write">
+<Description><![CDATA[Fill valve solenoid]]></Description>
+</Tag>
+<Tag Name="HMI_Reset_Count" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[HMI reset batch counter]]></Description>
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Start_OS" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Start_PB" TagType="Alias" AliasFor="Local:1:I.Data.0" Radix="Decimal" ExternalAccess="Read/Write">
+<Description><![CDATA[Start pushbutton]]></Description>
+</Tag>
+<Tag Name="Stop_PB" TagType="Alias" AliasFor="Local:1:I.Data.1" Radix="Decimal" ExternalAccess="Read/Write">
+<Description><![CDATA[Stop pushbutton, wired normally closed]]></Description>
+</Tag>
+<Tag Name="Tank_Full" TagType="Alias" AliasFor="Local:1:I.Data.2" Radix="Decimal" ExternalAccess="Read/Write">
+<Description><![CDATA[Tank high level switch]]></Description>
+</Tag>
+</Tags>
 <Programs Use="Context">
 <Program Use="Context" Name="MainProgram">
 <Routines Use="Context">
-<Routine Use="Context" Name="MainRoutine" Type="RLL">
-<RLLContent>
+<Routine Use="Context" Name="MainRoutine">
+<RLLContent Use="Context">
 <Rung Use="Target" Number="0" Type="N">
-<Comment><![CDATA[Operator start latches the fill cycle]]></Comment>
-<Text><![CDATA[XIC(Start_PB)ONS(Start_OS)XIO(Fill_Active)OTL(Fill_Active);]]></Text>
+<Comment>
+<![CDATA[Operator start latches the fill cycle]]>
+</Comment>
+<Text>
+<![CDATA[XIC(Start_PB)ONS(Start_OS)XIO(Fill_Active)OTL(Fill_Active);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="1" Type="N">
-<Comment><![CDATA[Fill for the preset time. Preset is adjustable from the HMI.]]></Comment>
-<Text><![CDATA[XIC(Fill_Active)TON(Fill_Timer,?,?);]]></Text>
+<Comment>
+<![CDATA[Fill for the preset time. Preset is adjustable from the HMI.]]>
+</Comment>
+<Text>
+<![CDATA[XIC(Fill_Active)TON(Fill_Timer,?,?);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="2" Type="N">
-<Text><![CDATA[XIC(Fill_Active)XIO(Fill_Timer.DN)XIO(Tank_Full)OTE(Fill_Valve);]]></Text>
+<Text>
+<![CDATA[XIC(Fill_Active)XIO(Fill_Timer.DN)XIO(Tank_Full)OTE(Fill_Valve);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="3" Type="N">
-<Comment><![CDATA[End of fill on time or high level]]></Comment>
-<Text><![CDATA[XIC(Fill_Active)[XIC(Fill_Timer.DN) ,XIC(Tank_Full) ]OTU(Fill_Active)OTE(Cycle_Done);]]></Text>
+<Comment>
+<![CDATA[End of fill on time or high level]]>
+</Comment>
+<Text>
+<![CDATA[XIC(Fill_Active)[XIC(Fill_Timer.DN) ,XIC(Tank_Full) ]OTU(Fill_Active)OTE(Cycle_Done);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="4" Type="N">
-<Text><![CDATA[XIO(Stop_PB)OTU(Fill_Active);]]></Text>
+<Text>
+<![CDATA[XIO(Stop_PB)OTU(Fill_Active);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="5" Type="N">
-<Text><![CDATA[XIC(Cycle_Done)CTU(Batch_Count,?,?);]]></Text>
+<Text>
+<![CDATA[XIC(Cycle_Done)CTU(Batch_Count,?,?);]]>
+</Text>
 </Rung>
 <Rung Use="Target" Number="6" Type="N">
-<Text><![CDATA[XIC(HMI_Reset_Count)RES(Batch_Count);]]></Text>
+<Text>
+<![CDATA[XIC(HMI_Reset_Count)RES(Batch_Count);]]>
+</Text>
 </Rung>
 </RLLContent>
 </Routine>

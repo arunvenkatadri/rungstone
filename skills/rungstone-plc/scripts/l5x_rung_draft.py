@@ -36,9 +36,14 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
 
-NOTICE = ("UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix "
-          "Designer and nothing in it has been checked by Logix Designer. The tags these rungs use are not in "
-          "this file. For an engineer to review; the engineer owns every decision about it.")
+NOTICE_BASE = ("UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix "
+               "Designer and nothing in it has been checked by Logix Designer. %s For an engineer to review; the "
+               "engineer owns every decision about it.")
+NOTICE_COPIED = ("The tag, data type and add-on instruction definitions these rungs use were copied unchanged from the "
+                 "source export, tag values included. I/O modules are not in this file, and module I/O tags (names "
+                 "such as Local:1:I) are in it only when the source export carried them as tags.")
+NOTICE_NO_TAGS = "The tags these rungs use are not in this file; they must already exist in the project."
+NOTICE = NOTICE_BASE % NOTICE_NO_TAGS
 SEARCH_BUDGET = 200000
 MAX_NEST = 4  # branches opened at one point of a rung before its first instruction
 MNEMONIC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -81,7 +86,7 @@ def instruction_text(n):
             if "arg%d" % k not in params:
                 raise DraftError("block %s: parameters must be arg1..argN, got %s" % (n["id"], sorted(params)))
             args.append(str(params["arg%d" % k]))
-        return "%s(%s)" % (mn.upper(), ",".join(args))
+        return "%s(%s)" % (mn, ",".join(args))
     raise DraftError("element %s of kind %s cannot be written as a Logix ladder instruction" % (n.get("id"), kind))
 
 
@@ -162,7 +167,7 @@ def rung_text(net):
                 if empty and empty_used:
                     continue
                 outs2 = outs + tuple(x for x in c2 if x not in outs)
-                e2, n2, leg = empty_used or empty, min(n + 1, 2), "".join(t)
+                e2, n2, leg = empty_used or empty, min(n + 1, 2), " ".join(t)  # real exports: XIC(a) OTE(b) inside a leg
                 if n2 >= 2 and k2 > k0:
                     res.setdefault((k2, outs2, e2), [leg])
                 for (k3, o3, e3), rest in legs(k2, outs2, n2, e2).items():
@@ -173,7 +178,9 @@ def rung_text(net):
         memo_branch[key] = out
         return out
 
-    want = (net.get("nodes"), net.get("wires"))
+    # The reader upper-cases mnemonics; an add-on instruction is written in its own spelling, so compare upper case.
+    want = ([dict(n, type=n["type"].upper()) if n.get("kind") == "block" and n.get("type") else n
+             for n in net.get("nodes")], net.get("wires"))
     for (k2, _cur), toks in seq(0, ("rail",), 0).items():
         if k2 != N:
             continue
@@ -190,9 +197,9 @@ def rung_text(net):
 # --------------------------------------------------------------------------
 
 def placeholder_rungs(nets):
-    """Numbers of rungs with a ? operand. Logix exports can show ? for an operand that has no tag (for example a
-    timer's preset and accum, written TON(timer,preset,accum) in 1756-RM014E p.221); the manual does not describe ?
-    as neutral text, so a draft containing it may not import as written."""
+    """Numbers of rungs with a ? operand. The manual writes TON(timer,preset,accum) (1756-RM014E p.221) and does not
+    describe ?; real Studio 5000 exports write TON(Watchdog_Timer,?,?) (see reports/importable-output.md). Both forms
+    are written as given; these rungs are listed so the engineer checks them first."""
     out = []
     for net in nets:
         for n in net.get("nodes", []):
@@ -227,34 +234,151 @@ def cdata(s):
     return "<![CDATA[%s]]>" % str(s).replace("]]>", "]]]]><![CDATA[>")
 
 
-def l5x_document(controller, program, routine, rungs, software_revision):
-    """A rung-level .L5X (TargetType Rung): the controller, program and routine are context, each rung a target.
+# ExportOptions of real Studio 5000 rung exports (v32.02, v33.01, v37.00; links in reports/importable-output.md)
+EXPORT_OPTIONS = ("References NoRawData L5KData DecoratedData Context RoutineLabels AliasExtras IOTags NoStringData "
+                  "ForceProtectedEncoding AllProjDocTrans")
+
+
+def l5x_document(controller, program, routine, rungs, software_revision, context=None, notice=None):
+    """A rung-level .L5X laid out like a real Studio 5000 rung export: root TargetType="Rung" TargetCount
+    ContainsContext="true" (no TargetName); the controller, data types, add-on instructions, tags, program, routine
+    and RLLContent are context (Use="Context"), each rung a target (Use="Target"). The routine element carries no
+    Type in a rung export. context: raw definitions copied verbatim from the source export, each list in the order
+    the manual requires (a definition before anything that uses it, 1756-RM014E pp.78 and 101):
+    {"datatypes": [...], "aois": [...], "controller_tags": [...], "program_tags": [...]}.
     rungs: [{"number", "text", "comment"?, "type"?}]."""
     if not re.match(r"^\d+\.\d+$", software_revision or ""):
         raise DraftError("software revision must look like 33.01, got %r" % software_revision)
+    c = context or {}
     out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-           "<!-- %s -->" % NOTICE.replace("--", "- -"),
-           # Root and Use attributes follow the partial-export example in 1756-RM014E p.117 (ContainsContext="true",
-           # no TargetName, ExportOptions="Context", containers Use="Context", the exported item Use="Target").
-           # TargetType="Rung" and TargetCount are not shown anywhere in that manual: unconfirmed until an import trial.
+           "<!-- %s -->" % (notice or NOTICE).replace("--", "- -"),
            '<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision=%s TargetType="Rung" TargetCount="%d" '
-           'ContainsContext="true" ExportDate=%s ExportOptions="Context">'
-           % (quoteattr(software_revision), len(rungs), quoteattr(time.strftime("%a %b %d %H:%M:%S %Y"))),
+           'ContainsContext="true" ExportDate=%s ExportOptions="%s">'
+           % (quoteattr(software_revision), len(rungs), quoteattr(time.strftime("%a %b %d %H:%M:%S %Y")),
+              EXPORT_OPTIONS if any(c.values()) else EXPORT_OPTIONS.replace("References ", "")),
            '<Controller Use="Context" Name=%s>' % quoteattr(controller),
-           '<Programs Use="Context">',
-           '<Program Use="Context" Name=%s>' % quoteattr(program),
-           '<Routines Use="Context">',
-           '<Routine Use="Context" Name=%s Type="RLL">' % quoteattr(routine),
-           "<RLLContent>"]
+           '<DataTypes Use="Context">'] + list(c.get("datatypes") or []) + ['</DataTypes>']
+    if c.get("aois"):
+        out += ['<AddOnInstructionDefinitions Use="Context">'] + c["aois"] + ['</AddOnInstructionDefinitions>']
+    if c.get("controller_tags"):
+        out += ['<Tags Use="Context">'] + c["controller_tags"] + ['</Tags>']
+    out += ['<Programs Use="Context">', '<Program Use="Context" Name=%s>' % quoteattr(program)]
+    if c.get("program_tags"):
+        out += ['<Tags Use="Context">'] + c["program_tags"] + ['</Tags>']
+    out += ['<Routines Use="Context">',
+            '<Routine Use="Context" Name=%s>' % quoteattr(routine),
+            '<RLLContent Use="Context">']
     for r in rungs:
         out.append('<Rung Use="Target" Number="%d" Type=%s>' % (int(r["number"]), quoteattr(r.get("type") or "N")))
         if r.get("comment"):
-            out.append("<Comment>%s</Comment>" % cdata(r["comment"]))
-        out.append("<Text>%s</Text>" % cdata(r["text"]))
+            out.append("<Comment>\n%s\n</Comment>" % cdata(r["comment"]))
+        out.append("<Text>\n%s\n</Text>" % cdata(r["text"]))
         out.append("</Rung>")
     out += ["</RLLContent>", "</Routine>", "</Routines>", "</Program>", "</Programs>", "</Controller>",
             "</RSLogix5000Content>", ""]
     return "\n".join(out)
+
+
+# --------------------------------------------------------------------------
+# Referenced definitions, copied verbatim from the source export
+# --------------------------------------------------------------------------
+
+# A tag name, with the :slot:type parts of a module I/O tag such as Local:1:I kept.
+IDENT_RE = re.compile(r"(?<![.\w#$:])([A-Za-z_]\w*(?::\w+)*)")
+
+
+def raw_elements(section, tag):
+    """{Name: raw text} of every <tag Name=...> element in section, copied byte for byte (CDATA kept). Tag, DataType
+    and AddOnInstructionDefinition elements never nest inside themselves, so the first closing tag ends each one."""
+    out = {}
+    for m in re.finditer(r'<%s\b[^>]*?\bName="([^"]*)"[^>]*?(/?)>' % tag, section):
+        if m.group(2):
+            out[m.group(1)] = m.group(0)
+            continue
+        end = section.find("</%s>" % tag, m.end())
+        if end < 0:
+            raise DraftError("the source export has an unterminated <%s Name=\"%s\">" % (tag, m.group(1)))
+        out[m.group(1)] = section[m.start():end + len(tag) + 3]
+    return out
+
+
+def referenced_context(src_text, program, nets):
+    """The definitions a real rung export would carry for these rungs: the program and controller tags the rungs name
+    (program scope first), their alias targets, the user data types and add-on instructions those tags and
+    instructions use, with everything they depend on, in dependency order."""
+    pi = src_text.find("<Programs")
+    head = src_text if pi < 0 else src_text[:pi]
+    pm = re.search(r'<Program\b[^>]*\bName="%s"' % re.escape(program), src_text)
+    prog = ""
+    if pm:
+        prog = src_text[pm.start():src_text.find("</Program>", pm.end())]
+        ri = prog.find("<Routines")
+        prog = prog if ri < 0 else prog[:ri]
+    ctrl_tags, prog_tags = raw_elements(head, "Tag"), raw_elements(prog, "Tag")
+    types, aois = raw_elements(head, "DataType"), raw_elements(head, "AddOnInstructionDefinition")
+    names = set()
+    for net in nets:
+        for n in net.get("nodes", []):
+            if n.get("kind") == "block" and n.get("type") in aois:
+                names.add(n["type"])
+            for v in [n.get("operand")] + list((n.get("params") or {}).values()):
+                names.update(IDENT_RE.findall(str(v or "")))
+    used_p, used_c, todo = [], [], [x for x in sorted(names) if x in prog_tags or x in ctrl_tags]
+    seen = set()
+    while todo:
+        t = todo.pop(0)
+        if t in seen:
+            continue
+        seen.add(t)
+        raw = prog_tags.get(t) or ctrl_tags.get(t)
+        (used_p if t in prog_tags else used_c).append(t)
+        alias = re.search(r'\bAliasFor="([^"]+)"', raw.split(">", 1)[0])
+        if alias:
+            todo += [x for x in IDENT_RE.findall(alias.group(1))[:1] if x in prog_tags or x in ctrl_tags]
+    out_types, out_aois, state = [], [], {}
+
+    def need(name):
+        """Depth-first: dependencies are appended before the definition that uses them."""
+        if name in state or (name not in types and name not in aois):
+            return
+        state[name] = 1
+        raw = types.get(name) or aois.get(name)
+        deps = re.findall(r'\bDataType="([^"]+)"', raw) + re.findall(r'<Dependency\b[^>]*\bName="([^"]+)"', raw)
+        for d in deps:
+            if d != name:
+                need(d)
+        (out_types if name in types else out_aois).append(name)
+    for t in used_p + used_c:
+        dt = re.search(r'\bDataType="([^"]+)"', (prog_tags.get(t) or ctrl_tags.get(t)).split(">", 1)[0])
+        if dt:
+            need(dt.group(1))
+    for n in sorted(names):
+        if n in aois:
+            need(n)
+    ctx = {"datatypes": [types[x] for x in out_types], "aois": [aois[x] for x in out_aois],
+           "controller_tags": [ctrl_tags[x] for x in used_c], "program_tags": [prog_tags[x] for x in used_p]}
+    for raw in ctx["controller_tags"] + ctx["program_tags"] + ctx["aois"] + ctx["datatypes"]:
+        if re.search(r'\bClass="Safety"', raw.split(">", 1)[0]):
+            raise DraftError("refused: a referenced definition is safety-class (%s). Rungstone does not write "
+                             "safety-related logic." % raw.split(">", 1)[0][:80])
+    names_out = {"datatypes": out_types, "aois": out_aois, "controller_tags": used_c, "program_tags": used_p}
+    io_missing = sorted(x for x in names if ":" in x and x not in seen)
+    return ctx, names_out, io_missing
+
+
+def aoi_cased(src_text, nets):
+    """Copies of nets whose add-on instruction calls carry the definition's own spelling (aoi_Test, not AOI_TEST), as
+    real exports write them. The reader upper-cases every mnemonic, so the graphs read back the same either way."""
+    spell = dict((x.upper(), x) for x in re.findall(r'<AddOnInstructionDefinition\b[^>]*?\bName="([^"]+)"', src_text))
+    out = []
+    for net in nets:
+        nodes = []
+        for n in net.get("nodes", []):
+            if n.get("kind") == "block" and (n.get("type") or "").upper() in spell:
+                n = dict(n, type=spell[n["type"].upper()])
+            nodes.append(n)
+        out.append(dict(net, nodes=nodes))
+    return out
 
 
 def new_output(path, inputs):
@@ -269,7 +393,9 @@ def new_output(path, inputs):
 
 
 def write_new(path, text):
-    with open(path, "x", encoding="utf-8") as f:
+    """Write a new file (never an existing one) with a UTF-8 byte order mark, as Studio 5000 exports have, and the
+    line endings already in text."""
+    with open(path, "x", encoding="utf-8-sig", newline="") as f:
         f.write(text)
 
 
@@ -327,23 +453,52 @@ def roundtrip(src, routine_id, out):
                              "(Type N) are written" % (x.get("number"), routine_id, x["type"]))
         nets.append(gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment")))
     refuse_safety(program, routine, nets)
-    rungs = []
-    for x, net in zip(r["rungs"], nets):
-        rungs.append({"number": x["number"], "text": rung_text(net), "comment": x.get("comment")})
     with open(src, encoding="utf-8-sig", errors="replace") as f:
-        sw = re.search(r'SoftwareRevision="([^"]+)"', f.read(4000))
-    doc = l5x_document((pr.get("controller") or {}).get("name") or "Controller", program, routine, rungs, sw.group(1) if sw else "")
+        src_text = f.read()
+    with open(src, "rb") as f:
+        crlf = b"\r\n" in f.read(4000)
+    cased = aoi_cased(src_text, nets)
+    rungs = []
+    for x, net in zip(r["rungs"], cased):
+        rungs.append({"number": x["number"], "text": rung_text(net), "comment": x.get("comment")})
+    sw = re.search(r'SoftwareRevision="([^"]+)"', src_text[:4000])
+    ctx, ctx_names, io_missing = referenced_context(src_text, program, cased)
+    for e in pr.get("excluded_safety", []):
+        if e.get("kind") == "aoi" and e.get("name") in ctx_names["aois"]:
+            raise DraftError("refused: add-on instruction %s is excluded as safety-related (%s). Rungstone does not "
+                             "write safety-related logic." % (e.get("name"), e.get("reason")))
+    doc = l5x_document((pr.get("controller") or {}).get("name") or "Controller", program, routine, rungs,
+                       sw.group(1) if sw else "", ctx, NOTICE_BASE % NOTICE_COPIED)
+    if crlf:  # keep the source export's line endings, so copied definitions stay byte for byte the same
+        doc = doc.replace("\n", "\r\n")
     back = reread_text(doc, out, program, routine)
     diffs = compare(nets, gd.routine_graphs(back))
     if [x.get("type") for x in r["rungs"]] != [x.get("type") for x in back.get("rungs", [])]:
         diffs.append("rung types read back differently")
+    got = context_names(out, doc)
+    if got != ctx_names:
+        diffs.append("the copied definitions read back as %s, not %s" % (got, ctx_names))
     if diffs:
         raise DraftError("round trip failed, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
     same_text = sum(1 for x, y in zip(r["rungs"], rungs) if re.sub(r"\s+", "", x.get("text") or "") == re.sub(r"\s+", "", y["text"]))
     return {"mode": "roundtrip", "written": out, "routine": routine_id, "rungs": len(rungs),
             "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
-            "rungs_with_placeholder_operands": placeholder_rungs(nets), "notice": NOTICE}
+            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": ctx_names,
+            "io_tags_not_in_source": io_missing, "notice": NOTICE_BASE % NOTICE_COPIED}
+
+
+def context_names(out, doc):
+    """The names of the definitions in a written document, read with the XML parser (not the regexes that copied
+    them), so a copy that cut an element short or swallowed its neighbour shows up as a difference."""
+    root = pp.safe_xml.fromstring(doc)
+    ctrl = root.find("Controller")
+    prog = ctrl.find("Programs/Program")
+
+    def names(el, path):
+        return [x.attrib.get("Name") for x in el.findall(path)] if el is not None else []
+    return {"datatypes": names(ctrl, "DataTypes/DataType"), "aois": names(ctrl, "AddOnInstructionDefinitions/AddOnInstructionDefinition"),
+            "controller_tags": names(ctrl, "Tags/Tag"), "program_tags": names(prog, "Tags/Tag")}
 
 
 def reread_text(doc, out, program, routine):
@@ -419,10 +574,6 @@ def new(model_path, program, routine, software_revision, out, controller=None):
             raise DraftError("only Logix ladder rungs (language RLL, kind rung) can be written")
     nets = [canonical(n, n.get("number", k)) for k, n in enumerate(raw)]
     refuse_safety(program, routine, nets)
-    ph = placeholder_rungs(nets)
-    if ph:
-        raise DraftError("rung(s) %s use ? as an operand; 1756-RM014E gives every operand a value (for example "
-                         "TON(timer,preset,accum), p.221), so give the value in the model" % ", ".join(map(str, ph)))
     rungs = [{"number": net["number"], "text": rung_text(net), "comment": net.get("comment")} for net in nets]
     doc = l5x_document(controller or "Controller", program, routine, rungs, software_revision)
     back = reread_text(doc, out, program, routine)
@@ -431,7 +582,8 @@ def new(model_path, program, routine, software_revision, out, controller=None):
         raise DraftError("the written rungs do not read back as the model, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
     return {"mode": "new", "written": out, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
-            "graphs_identical": True, "rung_text": [r["text"] for r in rungs], "notice": NOTICE}
+            "graphs_identical": True, "rung_text": [r["text"] for r in rungs],
+            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "notice": NOTICE}
 
 
 def main(argv=None):

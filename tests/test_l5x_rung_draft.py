@@ -29,6 +29,37 @@ ESTOP = os.path.join(FIX, "estop", "Conveyor_Cell.L5X")
 MODEL = os.path.join(FIX, "graphical", "rockwell", "new_rungs_model.json")
 
 
+# An original export-shaped source with user data types, an add-on instruction and tags, for the definition copy.
+DEPS_EXPORT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="C" TargetType="Controller" ContainsContext="false">
+<Controller Use="Target" Name="C">
+<DataTypes>
+<DataType Name="Outer" Family="NoFamily" Class="User"><Members><Member Name="In" DataType="Inner" Dimension="0"/></Members></DataType>
+<DataType Name="Inner" Family="NoFamily" Class="User"><Members><Member Name="V" DataType="DINT" Dimension="0"/></Members></DataType>
+<DataType Name="Unused" Family="NoFamily" Class="User"><Members><Member Name="V" DataType="DINT" Dimension="0"/></Members></DataType>
+</DataTypes>
+<AddOnInstructionDefinitions>
+<AddOnInstructionDefinition Name="Ramp" Revision="1.0"><Parameters><Parameter Name="EnableIn" DataType="BOOL" Usage="Input"/></Parameters>
+<Routines><Routine Name="Logic" Type="RLL"><RLLContent><Rung Number="0" Type="N"><Text><![CDATA[NOP();]]></Text></Rung></RLLContent></Routine></Routines>
+</AddOnInstructionDefinition>
+</AddOnInstructionDefinitions>
+<Tags>
+<Tag Name="Cfg" TagType="Base" DataType="Outer" ExternalAccess="Read/Write"/>
+<Tag Name="Other" TagType="Base" DataType="DINT" ExternalAccess="Read/Write"/>
+</Tags>
+<Programs>
+<Program Name="P" MainRoutineName="R">
+<Tags><Tag Name="Ramp1" TagType="Base" DataType="Ramp" ExternalAccess="Read/Write"/></Tags>
+<Routines><Routine Name="R" Type="RLL"><RLLContent>
+<Rung Number="0" Type="N"><Text><![CDATA[XIC(Cfg.In.V.0)Ramp(Ramp1);]]></Text></Rung>
+</RLLContent></Routine></Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>
+"""
+
+
 def sha(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -77,25 +108,92 @@ class RoundTripTests(Base):
             text = f.read()
         self.assertIn('TargetType="Rung"', text)
         self.assertIn('<Rung Use="Target" Number="3" Type="N">', text)
-        self.assertIn('<Routine Use="Context" Name="MainRoutine" Type="RLL">', text)
+        # as in real Studio 5000 rung exports: no Type on the context routine, RLLContent is context too
+        self.assertIn('<Routine Use="Context" Name="MainRoutine">', text)
+        self.assertIn('<RLLContent Use="Context">', text)
         pr = pp.parse_file(self.out(), pp.Ctx())
         self.assertEqual(pr["format"], "rockwell-l5x")
 
-    def test_root_follows_the_manuals_partial_export_example(self):
-        """1756-RM014E p.117: a partial export has ContainsContext="true", no TargetName, ExportOptions="Context",
-        Use="Context" on the controller and collections, Use="Target" on the exported item."""
+    def test_root_and_layout_follow_real_rung_exports(self):
+        """Real Studio 5000 rung exports (links in reports/importable-output.md): TargetType="Rung" TargetCount
+        ContainsContext="true", no TargetName, their ExportOptions; DataTypes, Tags, Programs, Program, Routines,
+        Routine and RLLContent all Use="Context", each rung Use="Target"."""
         dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
         with open(self.out(), encoding="utf-8") as f:
             text = f.read()
         root = text[text.index("<RSLogix5000Content"):text.index(">", text.index("<RSLogix5000Content"))]
         self.assertIn('SchemaRevision="1.0"', root)
-        self.assertIn('ContainsContext="true"', root)
-        self.assertIn('ExportOptions="Context"', root)
+        self.assertIn('TargetType="Rung" TargetCount="7" ContainsContext="true"', root)
+        self.assertIn('ExportOptions="%s"' % dr.EXPORT_OPTIONS, root)
         self.assertNotIn("TargetName", root)
-        for el in ("Controller", "Programs", "Program", "Routines", "Routine"):
+        for el in ("Controller", "DataTypes", "Tags", "Programs", "Program", "Routines", "Routine", "RLLContent"):
             self.assertIn('<%s Use="Context"' % el, text)
         self.assertEqual(text.count('Use="Target"'), 7)
-        self.assertTrue(text.startswith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'))
+        self.assertTrue(text.startswith('\ufeff<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'))
+
+    def test_referenced_tags_are_copied_unchanged(self):
+        res = dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
+        self.assertEqual(sorted(res["context"]["controller_tags"]),
+                         ["Batch_Count", "Cycle_Done", "Fill_Active", "Fill_Timer", "Fill_Valve", "HMI_Reset_Count",
+                          "Start_OS", "Start_PB", "Stop_PB", "Tank_Full"])
+        with open(FILL, encoding="utf-8") as f:
+            src = f.read()
+        with open(self.out(), encoding="utf-8") as f:
+            out = f.read()
+        for name, raw in dr.raw_elements(src[:src.index("<Programs")], "Tag").items():
+            self.assertIn(raw, out, name)   # byte for byte, CDATA kept
+        pr = pp.parse_file(self.out(), pp.Ctx())
+        self.assertEqual(len(pr["tags"]), 10)
+        self.assertIn("copied unchanged", res["notice"])
+
+    def test_dependencies_come_before_their_users(self):
+        """A UDT used by another UDT, and an AOI used by a tag, come first (1756-RM014E pp.78 and 101)."""
+        src = os.path.join(self.tmp, "deps.L5X")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(DEPS_EXPORT)
+        res = dr.roundtrip(src, "P/R", self.out())
+        self.assertEqual(res["context"], {"datatypes": ["Inner", "Outer"], "aois": ["Ramp"],
+                                          "controller_tags": ["Cfg"], "program_tags": ["Ramp1"]})
+        with open(self.out(), encoding="utf-8") as f:
+            out = f.read()
+        self.assertLess(out.index('<DataType Name="Inner"'), out.index('<DataType Name="Outer"'))
+        self.assertNotIn("Unused", out)
+
+    def test_aoi_call_keeps_the_definition_spelling(self):
+        """Real rung exports write an AOI call with the definition's own case (e.g. aoi_Test(...)), not upper case."""
+        src = os.path.join(self.tmp, "deps.L5X")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(DEPS_EXPORT)
+        dr.roundtrip(src, "P/R", self.out())
+        with open(self.out(), encoding="utf-8") as f:
+            out = f.read()
+        self.assertIn("Ramp(Ramp1);", out)
+        self.assertNotIn("RAMP(", out)
+
+    def test_module_io_tag_is_copied_when_present_and_listed_when_not(self):
+        """Rung exports carry referenced module I/O tags (names like Rack:5:I) as controller tags."""
+        io_tag = '<Tag Name="Rack:5:I" TagType="Base" DataType="AB:Fake:I:0" ExternalAccess="Read/Write" IO="true"></Tag>\n'
+        text = DEPS_EXPORT.replace("XIC(Cfg.In.V.0)", "XIC(Rack:5:I.Data.0)XIC(Cfg.In.V.0)")
+        src = os.path.join(self.tmp, "io_missing.L5X")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text)
+        res = dr.roundtrip(src, "P/R", self.out())
+        self.assertEqual(res["io_tags_not_in_source"], ["Rack:5:I"])
+        src2 = os.path.join(self.tmp, "io_present.L5X")
+        with open(src2, "w", encoding="utf-8") as f:
+            f.write(text.replace('<Tag Name="Cfg"', io_tag + '<Tag Name="Cfg"', 1))
+        out2 = os.path.join(self.tmp, "io_out.L5X")
+        res2 = dr.roundtrip(src2, "P/R", out2)
+        self.assertEqual(res2["io_tags_not_in_source"], [])
+        self.assertIn("Rack:5:I", res2["context"]["controller_tags"])
+
+    def test_safety_class_definition_is_refused(self):
+        src = os.path.join(self.tmp, "deps.L5X")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(DEPS_EXPORT.replace('<Tag Name="Cfg" TagType="Base"', '<Tag Name="Cfg" TagType="Base" Class="Safety"'))
+        with self.assertRaises(dr.DraftError):
+            dr.roundtrip(src, "P/R", self.out())
+        self.assertFalse(os.path.exists(self.out()))
 
     def test_placeholder_operands_are_reported(self):
         res = dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
@@ -171,7 +269,7 @@ class NewRungTests(Base):
         with open(self.out(), encoding="utf-8") as f:
             self.assertIn("UNTESTED DRAFT", f.read())
 
-    def test_placeholder_operand_in_a_model_is_refused(self):
+    def test_placeholder_operand_in_a_model_is_written_and_listed(self):
         m = os.path.join(self.tmp, "ph.json")
         with open(m, "w", encoding="utf-8") as f:
             json.dump([{"nodes": [{"id": "rail", "kind": "left_rail"},
@@ -179,10 +277,9 @@ class NewRungTests(Base):
                                   {"id": "t", "kind": "block", "type": "TON", "params": {"arg1": "T1", "arg2": "?", "arg3": "?"}}],
                         "wires": [{"from": ["rail", "out"], "to": ["a", "in"]},
                                   {"from": ["a", "out"], "to": ["t", "in"]}]}], f)
-        with self.assertRaises(dr.DraftError) as cm:
-            dr.new(m, "MainProgram", "Cell", "33.01", self.out())
-        self.assertIn("?", str(cm.exception))
-        self.assertFalse(os.path.exists(self.out()))
+        res = dr.new(m, "MainProgram", "Cell", "33.01", self.out())
+        self.assertEqual(res["rungs_with_placeholder_operands"], [0])
+        self.assertEqual(res["rung_text"], ["XIC(Ready)TON(T1,?,?);"])
 
     def test_model_with_unknown_kind_is_refused(self):
         bad = os.path.join(self.tmp, "bad.json")
