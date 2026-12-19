@@ -1,0 +1,12 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <GVL Name="GVL_IO" Id="{00000000-0000-4000-8000-000000000030}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL
+	bStart AT %I* : BOOL;
+	wStatus : WORD;
+	rRaw : REAL;
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

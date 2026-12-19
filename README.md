@@ -151,33 +151,65 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | In | Out |
 |---|---|
-| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
+| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) and `.L5K` (ladder and ST routines, tags, UDTs, modules, tasks: see [STL source and L5K](#stl-source-and-l5k)) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
-| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
-| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
+| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs), SCL source `.scl`, and STEP 7 Classic STL source `.awl` (see [STL source and L5K](#stl-source-and-l5k)) | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
+| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT 3 project folders: `.plcproj` (which files are compiled, libraries), `.TcPOU/.TcGVL/.TcDUT/.TcIO/.TcTTO` (ST bodies, methods, properties, actions, transitions) and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
 | | SVG redrawings of graphical networks, and side-by-side SVGs of graph diffs (read-only views, not importable files) |
 | | Unit tests: CfUnit (CODESYS), TcUnit `.TcPOU` (TwinCAT), plain IEC ST |
 | I/O lists (CSV; XLSX when `openpyxl` is installed) | HMI/SCADA rebind reports, draft tag/alarm databases |
-| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML, WinCC exports, tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
+| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML and project export `.zip` ([what is read](skills/rungstone-hmi-scada/references/ignition.md); project export tested on files written for Rungstone only), WinCC exports, AVEVA InTouch DBDump and System Platform Galaxy dump CSV ([what is read](skills/rungstone-hmi-scada/references/aveva.md); tested on files written for Rungstone only), tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
 | Historian and alarm/event CSV exports | Charts (PNG with matplotlib, otherwise SVG) |
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
 
-Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), S7-200 (Micro/WIN)
-statement lists, Rockwell `.L5K`, Instruction List (IL) bodies, textual SFC, vendor mnemonic lists, and alarm or
-event logs saved as CSV. Rungstone never analyses them as another language. A text body is analysed as
-Structured Text or SCL only on positive evidence: Rungstone's own ST/SCL reader, the one the simulator runs,
-must read its statements, with at most one in ten it cannot read; otherwise it is reported as not read,
-whatever it turns out to be. Ladder text is read only when every rung is RSLogix 500
-ASCII (`SOR ... EOR`) or Rockwell neutral text. Every command lists what it did not read under "Not read" and
-says at the top of its report when nothing, or not everything, was analysed; the command line's exit code says
-it too (3 for nothing, at least 1 for part). For any pass or fail gate (a CI job, a merge check, a script), use
-the command line, `python3 -m rungstone`, and its exit code: the skill scripts list what was not read in their
-output but return 0 whenever they ran. How each of these is recognised, and the documentation it was
-checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two checks are
-experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
+Some text formats are recognised but not read: S7-200 (Micro/WIN) statement lists, Instruction List (IL)
+bodies, textual SFC, vendor mnemonic lists, and alarm or event logs given as an I/O list CSV (the operations tools
+read those logs). Rungstone never analyses them as another language. A text body is analysed as Structured Text or SCL only on positive evidence: Rungstone's own ST/SCL reader, the one
+the simulator runs, must read its statements, with at most one in ten it cannot read; otherwise it is reported as
+not read, whatever it turns out to be. Ladder text is read
+only when every rung is RSLogix 500 ASCII (`SOR ... EOR`) or Rockwell neutral text. Every command lists what it
+did not read under "Not read" and says at the top of its report when nothing, or not everything, was analysed;
+the command line's exit code says it too (3 for nothing, at least 1 for part). For any pass or fail gate (a CI
+job, a merge check, a script), use the command line, `python3 -m rungstone`, and its exit code: the skill scripts
+list what was not read in their output but return 0 whenever they ran. How each of these is recognised,
+and the documentation it was checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md).
+Two checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
+
+### STL source and L5K
+
+The STL reader was tested on files written for Rungstone; its format details were checked against Siemens' own
+manuals (see [fixtures/plc/stl/README.md](fixtures/plc/stl/README.md)). The L5K reader's format details were
+checked against Rockwell's Import/Export manual (1756-RM014E, November 2026), part by part, and on two real
+exports its model equals the `.L5X` export of the same project, with two differences: the controller's minor
+revision, which an L5K does not carry, and `ExternalAccess` on 30 tags (18 and 12), which those L5K files leave
+out where the `.L5X` writes `Read/Write`; the manual gives no default (p.129), so the L5K model has none for
+them. [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md)
+lists each part with its page, whether real files had it, and the few details the manual does not give (the unit
+of a task `Rate`, kept as written). The `.L5X` export is still the fuller path: FBD, SFC and add-on instructions
+are read from `.L5X` only.
+
+| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` |
+|---|---|---|
+| parse | blocks, properties, declarations, UDTs, DBs, networks (title, comment, statements), CALL parameters | the same model as the `.L5X` reader (controller, UDTs, modules, tags with aliases, descriptions and member comments, programs, ladder and ST routines, tasks), except that TON/TOF/RTO/CTU/CTD keep their preset and accum operands as written in L5K (`TON(t,30000,0)`, `?` in `.L5X`) and a task rate is kept as written |
+| dependency map, cross-reference, logic trace | yes: each operand is read or written by its instruction; a CALL parameter takes its direction from the called block when that block is in the same file, otherwise it is "unknown"; a DB-relative access (`DBX 0.0`) is a tag of the DB opened before it in the same block, or a warning when that DB is not known | yes, as for `.L5X` |
+| diff and review | yes, statement by statement; review questions come from what each network reads and writes, and an STL change that raised no other question always gets one | yes, as for `.L5X` |
+| lint (`check`) | no: the report says so at the top, and the command line exits 3 when nothing else was checked, at least 1 otherwise | yes, as for `.L5X` |
+| simulate, unit tests | no: refused with the reason | simulate as for `.L5X` ladder and ST; unit tests are for ST/SCL blocks |
+| translate, lock-in report | no | as for `.L5X` |
+| graphics | nothing to draw (a text language) | rungs drawn as for `.L5X` |
+
+Not read, and listed as not read: blocks with the `KNOW_HOW_PROTECT` property, L5K FBD and SFC routines, ST
+routines with online edits, add-on instruction definitions, a `CHILD_PROGRAMS` block with content, any other
+component the reader does not know, a tag statement in no documented form, the routines of a program used as a
+folder (`UseAsFolder`, in `.L5X` too: the controller does not execute them), and every program of a GuardLogix
+(safety) controller: a catalog number with an S in its suffix, or a safety marking in the file (`Class := Safety`
+on a program or task, safety tags or safety signature attributes). A controller type the reader does not
+recognise, with neither, is read as standard logic and the output says the type was not recognised. An L5K file
+whose declared programs and routines do not all reach the model is not read at all, rather than read in part. Tag data values are not read from either format.
+STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warning and gives no reference.
 
 ## Install
 
@@ -301,7 +333,7 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
   variables, data types, task cycle times and priorities, TwinCAT I/O mapping links, and where else each written
   tag is read. Git is only read (`git diff --name-status` and `git show`); nothing is checked out or changed.
 - **`/rungstone:git-diff`** sets up a git textconv filter for one repository, so plain `git diff`, `git log -p`
-  and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.tsproj` and `.xti` files (and PLCopen exports you
+  and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.plcproj`, `.tsproj` and `.xti` files (and PLCopen exports you
   name) as readable text. It shows what it would change first, and only touches `.gitattributes` and the
   repository's own git config when you agree. See [docs/git-diff-review.md](docs/git-diff-review.md).
 - **`/rungstone:review`** reads the diff and lists questions for the engineer who owns the change: safety-related
@@ -422,6 +454,17 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   its network, and so is an operand it cannot render exactly.
   Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
   against a corpus of real vendor exports.
+- TwinCAT 3 project folders are read natively: give the PLC project folder (the one with the `.plcproj`), or the `.plcproj` itself, to
+  understand, check, diff, review or the dependency map, as you would an export. ST is read in full, in POU bodies,
+  methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
+  `.plcproj` lists are read; listed files that are missing, files in the folder it does not list, and objects of a
+  kind not read (visualizations, text lists) are reported, and a TwinSAFE project folder is excluded as safety
+  logic (diff and review still say which of its files changed, from their bytes, and never read them). Library parameters and compiler defines are compared in diff and review. The tests run on project files
+  written for Rungstone; the reader has also been run on 16 real public TwinCAT 3 projects by an independent
+  reviewer, and the patterns found there are reproduced in authored fixtures.
+  [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were checked against
+  Beckhoff's and Microsoft's documentation, against authored files, or on the real projects, and what was not
+  confirmed.
 
 | Format | Language | Read | Not read, or caveats |
 |---|---|---|---|
@@ -433,7 +476,8 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
-| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read | serialized object archive: listed as a gap, a content fingerprint shows that it changed; export as PLCopen XML |
+| TwinCAT native `.TcPOU` | LD, FBD, IL, CFC, UML | not read | serialized object archive whose element meaning is not published: each body is listed as a gap on its POU, method or action in every command (parse, check, dependency map, diff, review), and a content fingerprint shows that it changed; export as PLCopen XML to read the graph |
+| TwinCAT native `.TcPOU` | SFC | partly | step actions and transitions TwinCAT keeps as their own objects are read when written in ST; the chart (steps, order, branches, qualifiers) is a gap, as above |
 
 - Motion review has two checks (unread motion errors, hard-coded motion values). An independent review ran them on
   real open-licence TwinCAT and CODESYS projects; Siemens and Rockwell code was tested on authored files only, and
@@ -464,6 +508,8 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/codesys_palletizer` | CODESYS-style PLCopen XML palletizer cell (inheritance, interfaces, motion, file logging, CFC, a safety POU) and unit-test scenarios for its layer counter | authored for Rungstone |
 | `fixtures/plc/motion` | Motion review examples: PLCopen ST (including arrays of axes and blocks, axes held by reference), Siemens SCL, PLCopen XML FBD and SFC, Logix ladder L5X | authored for Rungstone |
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
+| `fixtures/plc/twincat_project` | Two versions of a TwinCAT-style pick-and-place PLC project folder: `.plcproj` with libraries, POUs with methods, properties, actions and transitions, an LD and an SFC POU and a CFC action (placeholder archives, reported as not read), GVL, DUTs, interface, task, a visualization, and a file the project does not list | authored for Rungstone |
+| `fixtures/plc/twincat_patterns` | Two versions of a TwinCAT-style cell project reproducing patterns found in real public projects: UTF-8 BOM and CRLF, a sibling TwinSAFE project referenced from the `.tsproj`, library parameters and compiler defines, `F_` functions, early-`RETURN` methods, method locals, bit writes | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |
@@ -471,8 +517,13 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
-| `fixtures/plc/not_read` | STEP 7 STL source, Rockwell L5K, IL bodies (IEC text and PLCopen) and a mnemonic list, all reported as not read; `tests/test_language_table.py` adds S7-200 STL, IL with labels and multi-line CAL, textual SFC, Omron-style mnemonics and an alarm-log CSV, and the ST, SCL and ladder forms that must stay read | authored for Rungstone |
+| `fixtures/plc/not_read` | IL bodies (IEC text and PLCopen) and a mnemonic list, reported as not read; `tests/test_language_table.py` adds S7-200 STL, IL with labels and multi-line CAL, textual SFC, Omron-style mnemonics and an alarm-log CSV, and the ST, SCL, STL, L5K and ladder forms that must stay read | authored for Rungstone |
+| `fixtures/plc/stl` | STEP 7 Classic STL sources: a conveyor FB with its OB, and two versions of a mixer (UDT, FC, FB, DBs, OB) for diff and review | authored for Rungstone |
+| `fixtures/plc/l5k` | Rockwell L5K: the Fill_Station project of `timers_hmi` transcribed to L5K, a case packer (UDT bit members, ST and FBD routines, an AOI), a GuardLogix controller | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
+| `fixtures/hmi/aveva` | InTouch DBDump and System Platform Galaxy dump CSV for a fill line, written by hand from AVEVA's public format documentation | authored for Rungstone |
+| `fixtures/hmi/ignition_project` | Ignition UDT tag export and project folder (zipped by the tests), written from the Ignition manual | authored for Rungstone |
+| `fixtures/hmi/ignition_review` | Ignition nested UDTs, split definition and instance files, a project with named queries, view scripts and gateway-resource tags, and folders that are not projects; reproduce patterns seen in public exports, none copied | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |
 

@@ -6,7 +6,8 @@ PLC inputs (--plc): anything parse_project.py reads (.L5X, SimaticML .xml,
   .scl, .st, PLCopen .xml, .TcPOU/.TcGVL, ladder text, I/O-map .csv) or a JSON
   file previously written by parse_project.py.
 HMI/SCADA inputs (--hmi): tag exports (.csv, e.g. FactoryTalk View, WinCC,
-  Ignition CSV), display/screen/project XML, Ignition .json (tags, views),
+  Ignition CSV, AVEVA InTouch DBDump and System Platform Galaxy dump),
+  display/screen/project XML, Ignition .json (tags, views),
   scripts (.vbs .vba .bas .js .py .cs .txt ...).
 
 Conflicts reported:
@@ -42,7 +43,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
-from _shared import safe_xml  # noqa: E402
+from _shared import ignition, safe_xml  # noqa: E402
+from _shared import aveva  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Instruction knowledge (Logix 5000 and SLC/PLC-5)
@@ -139,7 +141,7 @@ MEMBER_RULES = {
 STOPWORDS = {"the", "a", "an", "of", "to", "for", "and", "or", "in", "on", "at", "is", "pb", "no", "normally", "closed", "open", "-", "1", "2"}
 
 ST_KEYWORDS = set("""IF THEN ELSE ELSIF END_IF CASE OF END_CASE FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL
-END_REPEAT AND OR XOR NOT MOD TRUE FALSE RETURN EXIT CONTINUE REGION END_REGION GOTO JMP BEGIN VAR END_VAR
+END_REPEAT AND OR XOR NOT MOD DIV TRUE FALSE RETURN EXIT CONTINUE REGION END_REGION GOTO JMP BEGIN VAR END_VAR
 AND_THEN OR_ELSE THIS SUPER NULL""".split())
 ST_FUNCS = set("""ABS SQRT SQR LN LOG EXP SIN COS TAN ASIN ACOS ATAN EXPT MIN MAX LIMIT SEL MUX MOVE SHL SHR ROL ROR
 LEN LEFT RIGHT MID CONCAT INSERT DELETE REPLACE FIND TRUNC ROUND CEIL FLOOR NORM_X SCALE_X SIZEOF ADR REF
@@ -163,6 +165,11 @@ def norm_slc(addr):
         a = "%s:%s/%s" % m.groups()
     a = re.sub(r"/(ACC|PRE|DN|EN|TT|CU|CD|OV|UN|UA|LEN|POS|ER|EU|EM|FD|IN|UL|RN|FN|SP|PV|CV)$", r".\1", a)
     return a
+
+
+# Siemens absolute addresses (as the SimaticML and STL readers write them): %I0.1, %QW64, %MD10, %T2, %DB1.DBX0.0
+SIEMENS_ABS_RE = re.compile(r"%(?:p?[iqeam]|m|l)[xbwd]?\d+(?:\.\d+)?|%[tcz]\d+|%d[bi]\d*\.d[bi][xbwd]\d+(?:\.\d+)?",
+                            re.I)
 
 
 def norm_path(s):
@@ -189,6 +196,8 @@ class Index(object):
 
     def __init__(self):
         self.sym = {}
+        self.gvls = set()     # global variable list names: GVL_IO.bStart is the global bStart
+        self.enums = set()    # enumeration type names and their values: constants, never tags
 
     def add(self, key, **info):
         key = key.lower()
@@ -203,6 +212,8 @@ class Index(object):
 
     def resolve(self, path, prefixes):
         """Return (base_key, member) for a normalised path, trying scope prefixes."""
+        if SIEMENS_ABS_RE.fullmatch(path):
+            return path, ""   # %I0.1 is input bit 1 of byte 0, not member "1" of a tag %I0
         if SLC_RE.fullmatch(path.upper()) or path.upper().startswith(("I:", "O:", "S:")):
             base = re.split(r"[./]", path, 1)[0] if re.match(r"^[TCR]\d*:\d+[./]", path.upper()) else path
             if re.match(r"^(N|F|L|B|ST|A|D)\d*:\d+/\d+$", path.upper()):
@@ -210,6 +221,8 @@ class Index(object):
             member = path[len(base) + 1:] if len(path) > len(base) else ""
             return base.upper(), member.lower()
         parts = re.split(r"(?<=[^\\])\.", unindexed(path))
+        if len(parts) > 1 and parts[0] in self.gvls and parts[1] in self.sym:
+            return parts[1], ".".join(parts[2:])   # a qualified global: GVL name, then the variable
         for pre in prefixes:
             for n in range(len(parts), 0, -1):
                 cand = pre + ".".join(parts[:n])
@@ -233,9 +246,15 @@ def build_index(projects):
                 io_labels[key] = c.get("comment")
                 idx.add(key, label=c.get("comment"), label_source="io module comment", physical_input=c["direction"] == "input",
                         safety=m.get("safety"))
+        for dt in pr.get("data_types", []):
+            if dt.get("kind") == "enum":
+                idx.enums.add(dt["name"].lower())
+                idx.enums.update(v.lower() for v in dt.get("values") or [])
         for t in pr.get("tags", []):
             name = t.get("name") or ""
             scope = t.get("scope", "")
+            if scope.startswith("global:") and scope != "global:":
+                idx.gvls.add(scope.split(":", 1)[1].lower())
             if scope.startswith("program:"):
                 key = "program:%s.%s" % (scope.split(":", 1)[1], name)
             else:
@@ -244,7 +263,7 @@ def build_index(projects):
             alias = t.get("alias_for")
             addr = t.get("address")
             phys_in = bool(
-                (alias and re.search(r":I(\.|$)", alias, re.I)) or (addr and re.match(r"^%?I[XBWD]?\d", addr, re.I)) or
+                (alias and re.search(r":I(\.|$)", alias, re.I)) or (addr and re.match(r"^%?I[XBWD]?(\d|\*)", addr, re.I)) or
                 (addr and re.match(r"^I:", addr, re.I)) or re.match(r"^I:", name, re.I) or t.get("usage") == "Input")
             info = idx.add(key, display=name if not scope.startswith("program:") else "Program:%s.%s" % (scope.split(":", 1)[1], name),
                            data_type=t.get("data_type"), alias_for=alias, address=addr, physical_input=phys_in or None,
@@ -259,6 +278,12 @@ def build_index(projects):
                 idx.add(a, display=addr, label=t.get("description"), label_source="io map")
         for r in pr.get("routines", []):
             owner = r["id"].lower()
+            if r.get("kind") in ("method", "property", "function"):
+                # a method, property or function assigns its own name to return a value
+                ret = r["id"].rsplit(".", 1)[0] if r.get("kind") == "property" else r["id"]
+                rkey = ret.lower() if r.get("kind") != "function" else "%s.%s" % (owner, owner)
+                idx.add(rkey, display="%s (%s value)" % (ret, "property" if r.get("kind") == "property" else "return"),
+                        scope="local:" + ret)
             for sec in r.get("interface", []):
                 s = sec["section"].lower()
                 for m in sec["members"]:
@@ -458,8 +483,10 @@ def strip_st(text, siemens):
     return text
 
 
+# A member may be a bit number (wStatus.3 := TRUE writes bit 3 of wStatus, IEC 61131-3 bit access): without
+# it the write was read as wStatus written by nothing, then ".3" dropped, and a false read_never_written followed.
 ST_OPERAND_RE = re.compile(
-    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*)(?:\s*\[[^\]]*\])?)*')
+    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
 
 
 def refs_from_st(text, siemens, known_types, positions=False):
@@ -531,7 +558,7 @@ def code_refs(projects):
         siemens = fmt.startswith("siemens")
         for r in pr.get("routines", []):
             rid = r["id"]
-            if fmt == "rockwell-l5x":
+            if fmt in pp.LOGIX_FORMATS:
                 prog = r.get("program") or ""
                 prefixes = ["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []
                 prefixes += ["program:%s." % prog.lower(), ""]
@@ -736,12 +763,79 @@ def scan_xml(path_, text, known):
     return out
 
 
-def scan_json(path_, text, ign_map):
+IGN_TYPES = {}  # UDT definitions of every tag export in the run (scan_hmi_files fills it first)
+
+
+def scan_ign_tags(path_, data, ign_map, known):
+    """Ignition tag export through the shared reader: UDT parameter bindings, reference tags, tag event scripts.
+    Definitions (and their members, whose bindings are filled per instance) give no address."""
+    got = ignition.read_tags(path_, data, IGN_TYPES)
+    out = [{"error": g} for g in got["gaps"]]
+    base = os.path.basename(path_)
+    for t in got["tags"]:
+        if t.get("tag_type") in ("UdtInstance", "UdtType") or t.get("udt_definition"):
+            continue
+        full = t["name"]
+        lab = t.get("documentation") or t.get("tooltip")
+        if t.get("opc_item_path") and not t.get("opc_unresolved"):
+            item = t["opc_item_path"]
+            r = hmi_ref(item) or (None, item)
+            m = re.match(r"^\s*ns=\d+;s=(?:\[([^\]]+)\])?(.+?)\s*$", item)
+            if m:
+                r = (m.group(1), m.group(2))
+            ign_map[full.lower()] = r
+            out.append({"device": r[0], "path": r[1], "access": "read" if t.get("read_only") else "may_write",
+                        "label": lab, "hmi_name": full, "where": "%s tag %s" % (base, full)})
+        elif t.get("source_tag"):
+            out.append({"ignition_path": "[~]" + t["source_tag"], "access": "read" if t.get("read_only") else "may_write",
+                        "label": lab, "hmi_name": full, "alias": full,
+                        "where": "%s tag %s (%s of %s)" % (base, full, t.get("value_source"), t["source_tag"])})
+        for ev in t.get("event_scripts", []):
+            folder = t.get("folder", "")
+            text = re.sub(r"([\"'])\[[.~]\]([^\"']*)\1",
+                          lambda m: m.group(1) + "[~]" + (ignition.relative_path(m.group(0)[1:-1],
+                                                                                 folder.split("/") if folder else [])
+                                                          or m.group(0)[1:-1]) + m.group(1), ev["script"])
+            for g in scan_script(path_, text, known):
+                if "where" in g:
+                    g["where"] = "%s tag %s %s script %s" % (base, full, ev.get("event"), g["where"].split(" ", 1)[-1])
+                out.append(g)
+    return out
+
+
+def scan_project(path_, known, ign_map):
+    """Ignition project export or folder: views, .py scripts and experimental JSON picks; the rest are gaps."""
+    proj = ignition.read_project(path_)
+    out = [{"error": g} for g in proj["gaps"]]
+    for where, data in proj["tag_exports"]:
+        for g in scan_ign_tags(where, data, ign_map, known):
+            g["file"] = where
+            out.append(g)
+    for name, where, data in proj["views"]:
+        for g in scan_json(where, json.dumps(data), ign_map, known):
+            g["file"] = where
+            out.append(g)
+    for sc in proj["scripts"]:
+        for g in scan_script(sc["file"], sc["text"], known):
+            if sc["status"] == "experimental" and "where" in g:
+                g["where"] += " (experimental: script picked from an undocumented JSON resource)"
+            g["file"] = sc["file"]
+            out.append(g)
+    for e in proj["experimental"]:
+        out.append({"ignition_path": e["value"], "access": "read", "label": None, "file": e["file"],
+                    "where": "%s %s (experimental: tag path picked from an undocumented JSON resource; direction "
+                             "not known)" % (os.path.basename(e["file"]), e["pointer"])})
+    return out
+
+
+def scan_json(path_, text, ign_map, known=None):
     out = []
     try:
         data = json.loads(text)
     except ValueError as e:
         return [{"error": "JSON parse error in %s: %s" % (path_, e)}]
+    if ignition.is_tag_export(data) and not (isinstance(data, dict) and isinstance(data.get("root"), dict)):
+        return scan_ign_tags(path_, data, ign_map, known or set())
 
     def walk(o, folder, label):
         if isinstance(o, dict):
@@ -760,6 +854,14 @@ def scan_json(path_, text, ign_map):
                             "label": lab, "where": "%s binding %s" % (os.path.basename(path_), tp)})
             sub = folder + [name] if o.get("tagType") == "Folder" and name else folder
             for k, v in o.items():
+                if k in ("script", "code") and isinstance(v, str):
+                    # Perspective scripts: event scripts, property change scripts, message handlers, custom methods
+                    # (key script) and script transforms (key code)
+                    for g in scan_script(path_, v, known or set()):
+                        if "where" in g:
+                            g["where"] = "%s script %s" % (os.path.basename(path_), g["where"].split(" ", 1)[-1])
+                        out.append(g)
+                    continue
                 walk(v, sub, lab)
         elif isinstance(o, list):
             for v in o:
@@ -777,6 +879,11 @@ def scan_script(path_, text, known):
         write = bool(SCRIPT_WRITE_RE.search(line))
         for m in re.finditer(r"\"([^\"]+)\"|'([^']+)'", line):
             s = m.group(1) or m.group(2)
+            if re.match(r"^\[[^\]]*\][^\s\[\]]*/[^\s\[\]]*$", s.strip()) or re.match(r"^\[[.~]\]\S", s.strip()):
+                # an Ignition tag path ([provider]Folder/Tag): resolved through the tag exports, not read as a PLC address
+                out.append({"ignition_path": s.strip(), "access": "write" if write else "read",
+                            "where": "%s line %d" % (os.path.basename(path_), n)})
+                continue
             r = hmi_ref(s)
             if r is None and (SLC_RE.fullmatch(s.strip()) or s.strip().lower() in known):
                 r = (None, s.strip())
@@ -793,13 +900,39 @@ def scan_script(path_, text, known):
 def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
+    IGN_TYPES.clear()
+    for f in files:  # UDT definitions first, so an instance can use a definition exported in another file
+        try:
+            if ignition.is_project(f):
+                for _, data in ignition.read_project(f)["tag_exports"]:
+                    ignition.collect_types(data, IGN_TYPES)
+            elif f.lower().endswith(".json"):
+                data = json.loads(pp.read_text(f))
+                if ignition.is_tag_export(data):
+                    ignition.collect_types(data, IGN_TYPES)
+        except (ValueError, OSError):
+            pass
     for f in files:
-        text = pp.read_text(f)
+        if ignition.is_project(f):
+            for g in scan_project(f, known, ign_map):
+                g.setdefault("file", f)
+                if "error" in g:
+                    errors.append(g["error"])
+                elif "ignition_path" in g:
+                    pending_ign.append(g)
+                else:
+                    refs.append(g)
+            continue
+        text, enc = pp.read_text_enc(f)
         ext = os.path.splitext(f)[1].lower()
-        if ext == ".csv":
+        av = aveva.read(f, text, enc) if ext == ".csv" and aveva.detect(text) else None
+        if av:
+            got = aveva.plc_refs(av)
+            errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])
+        elif ext == ".csv":
             got = scan_csv(f, text)
         elif ext == ".json":
-            got = scan_json(f, text, ign_map)
+            got = scan_json(f, text, ign_map, known)
         elif text.lstrip().startswith("<"):
             got = scan_xml(f, text, known)
         elif ext in SCRIPT_EXT or True:
@@ -812,9 +945,20 @@ def scan_hmi_files(files, known):
                 pending_ign.append(g)
             else:
                 refs.append(g)
+    aliases = [g for g in pending_ign if g.get("alias")]
+    for _ in range(8):
+        found = False
+        for g in aliases:
+            r = ign_map.get(re.sub(r"^\[[^\]]*\]", "", g["ignition_path"]).lower())
+            if r and g["alias"].lower() not in ign_map:
+                ign_map[g["alias"].lower()] = r
+                found = True
+        if not found:
+            break
     for g in pending_ign:
         tp = re.sub(r"^\[[^\]]*\]", "", g["ignition_path"]).lower()
         r = ign_map.get(tp)
+        g.pop("alias", None)
         if r:
             g = dict(g, device=r[0], path=r[1])
             refs.append(g)
@@ -946,6 +1090,8 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     for c in code_refs(projects):
         path_, prefixes = code_token_path(c["token"], c["siemens"], c["prefixes"])
         base, member = idx.resolve(path_, prefixes)
+        if base not in idx.sym and base.rsplit(".", 1)[-1] in idx.enums:
+            continue   # an enumeration value (E_State.IDLE or IDLE): a constant, not a tag
         refs.append({"base": base, "member": member, "path": base + ("." + member if member else ""),
                      "display": c["token"], "access": c["access"], "instr": c["instr"], "system": "plc",
                      "where": c["where"], "file": os.path.basename(c["file"]), "routine": c["routine"]})
@@ -1144,6 +1290,10 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     conflicts.sort(key=lambda c: (sev_rank.get(c["severity"], 9), c["type"], c["tag"]))
     excluded = [dict(e, file=os.path.basename(pr["file"])) for pr in projects for e in pr.get("excluded_safety", [])]
     not_read = pp.not_read_items(projects)
+    # TwinCAT parts read only in part or not at all, and what a .plcproj leaves out, that the readers do not
+    # mark as not read themselves (each listed once)
+    seen = {(x["file"], x["item"]) for x in not_read}
+    not_read += [x for x in not_read_parts(projects) if (x["file"], x["item"]) not in seen]
     notes = ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
              "communications instructions can hide additional readers/writers.",
              "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."]
@@ -1167,6 +1317,26 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     }
 
 
+def not_read_parts(projects):
+    """Code the parser saw but could not read (a TwinCAT graphical body, a file a TwinCAT project lists but
+    Rungstone does not read): readers and writers in it are missing from the map, so each one is listed."""
+    out = []
+    for pr in projects:
+        f = os.path.basename(pr.get("file") or "")
+        for r in pr.get("routines", []):
+            for g in r.get("graph_gaps") or []:
+                out.append({"item": r["id"], "file": f, "reason": g})
+        if pr.get("format") == "beckhoff-twincat-plcproj":
+            for w in pr.get("warnings") or []:
+                out.append({"item": f, "file": f, "reason": w})
+        elif pr.get("format") == "beckhoff-twincat":
+            gapped = {r["id"] for r in pr.get("routines", []) if r.get("graph_gaps")}
+            for w in pr.get("warnings") or []:
+                if w.split(":", 1)[0] not in gapped:
+                    out.append({"item": w.split(":", 1)[0], "file": f, "reason": w.split(":", 1)[-1].strip()})
+    return out
+
+
 # --------------------------------------------------------------------------
 # Markdown
 # --------------------------------------------------------------------------
@@ -1187,6 +1357,11 @@ def to_markdown(res):
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
             L.append("| %s | %s | %s | %s | %s |" % (md_cell(e["name"]), e["kind"], md_cell(e["reason"]), e["confidence"], e["file"]))
+    if res.get("not_read"):
+        L += ["", "## Not read (readers and writers in these are missing from this map)", "",
+              "| Item | File | Why |", "|---|---|---|"]
+        for e in res["not_read"]:
+            L.append("| %s | %s | %s |" % (md_cell(e["item"]), md_cell(e["file"]), md_cell(e["reason"])))
     L += ["", "## Conflicts", "", "| Severity | Type | Tag | Detail | Evidence |", "|---|---|---|---|---|"]
     for c in res["conflicts"]:
         L.append("| %s | %s | %s | %s | %s |" % (c["severity"], c["type"], md_cell(c["tag"]), md_cell(c["detail"]),
@@ -1218,8 +1393,8 @@ def to_markdown(res):
     return "\n".join(L) + "\n"
 
 
-def load_projects(files, allow):
-    ctx = pp.Ctx(allow)
+def load_projects(files, allow, listing_only=False):
+    ctx = pp.Ctx(allow, listing_only)
     projects = []
     for f in files:
         if f.lower().endswith(".json"):
@@ -1249,6 +1424,7 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="write JSON here (default stdout)")
     ap.add_argument("--md", help="also write a Markdown report here")
     args = ap.parse_args(argv)
+    pp.textdecode.reset()  # encoding warnings are per run
 
     projects = load_projects(args.plc, args.allow_suspected)
     idx = build_index(projects)
@@ -1261,6 +1437,9 @@ def main(argv=None):
         res["warnings"] = errors
     for pr in projects:
         for w in pr.get("warnings", []):
+            res.setdefault("warnings", []).append(w)
+    for w in pp.textdecode.not_utf8_warnings():
+        if w not in res.get("warnings", []):
             res.setdefault("warnings", []).append(w)
     s = json.dumps(res, indent=2, ensure_ascii=False)
     if args.output:

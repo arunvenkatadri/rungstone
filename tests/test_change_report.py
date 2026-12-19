@@ -143,9 +143,10 @@ class MixedChange(Base):
         rr = self.r["reach"]
         self.assertEqual(sorted(o["tag"] for o in rr["outputs_written"]), ["GVL.bInfeedMotor", "GVL.bPressDown"])
         press = next(a for a in rr["affects"] if a["tag"] == "GVL.bPressDown")
-        # readers of this GVL member only, not of every other member of the GVL
-        self.assertTrue(press["read_by"])
-        self.assertTrue(all("(.bpressdown)" in x for x in press["read_by"]), press["read_by"])
+        # readers of this GVL member only, not of every other member of the GVL. The dependency map files a
+        # qualified global (GVL.bPressDown) under the variable itself (PR #30), so its readers are listed as they
+        # are: line 1 (tDwell IN) and line 3 (NOT GVL.bPressDown), and not line 2, which only writes it
+        self.assertEqual(press["read_by"], ["PRG_Press line 1", "PRG_Press line 3"])
 
     def test_gaps_never_silent(self):
         g = self.r["gaps"]
@@ -749,3 +750,99 @@ class WhereReportsGo(unittest.TestCase):
             cmd = f.read()
         self.assertIn("the project's `.rungstone/` folder", cmd)
         self.assertIn("export files are never modified", cmd)
+
+
+NOT_READ_FIX = os.path.join(FIX, "not_read")
+
+
+class NotReadFromTheReader(Base):
+    """Whether a file was read comes from what the reader reports for it (refused, or nothing in it read), not
+    from a list kept here, so a format the reader refuses now or later is listed under Not read and counted."""
+
+    def refused(self, path):
+        pp = cr.pp
+        pr = pp.parse_file(path, pp.Ctx([]))
+        whole = any(n.get("item") in (None, os.path.basename(path)) for n in pr.get("not_read") or [])
+        return pr.get("format") in pp.NOT_READ_FORMATS or (whole and pp.coverage([pr])["status"] == "none")
+
+    def check_refused(self, r, md, name):
+        mine = [g for g in r["gaps"] if g["what"] == name]
+        self.assertEqual([g["kind"] for g in mine], ["not_read"], mine)
+        self.assertGreaterEqual(r["summary"]["gaps"]["not_read"], 1)
+        self.assertNotRegex(md, r"\(0 file\(s\) not read")
+        row = [x for x in r["inputs"] if x["path"] == name]
+        self.assertTrue(row and all(x["status"] == "not read" for x in row), row)
+
+    def test_refused_fixtures_are_not_read_and_counted(self):
+        # holds whichever of these the readers refuse: the STL and L5K readers (PR #35) turn two of them read
+        names = sorted(f for f in os.listdir(NOT_READ_FIX) if f != "README.md")
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(name=name):
+                src = os.path.join(NOT_READ_FIX, name)
+                with open(src, "rb") as f:
+                    data = f.read()
+                tmp = os.path.join(self.tmp, name + ".d")
+                b, a = pair(tmp, {"Main.st": st(GUARDED), name: data}, {"Main.st": st(GUARDED), name: data + b"\n"})
+                r, md = self.report(b, a, svg=False)
+                if self.refused(src):
+                    self.check_refused(r, md, name)
+                    self.assertTrue(any(name in x["why"] for x in r["attention"] if x["where"] == "files not compared"))
+                else:
+                    self.assertFalse([g for g in r["gaps"] if g["what"] == name and g["kind"] == "not_read"])
+
+    def test_a_format_added_later_cannot_fall_through(self):
+        pp = cr.pp
+        real = pp.parse_file
+
+        def parse(p, ctx):
+            if os.path.basename(p) == "Future.st":
+                return pp.not_read_project(p, "some-future-format", "A format the reader refuses.")
+            return real(p, ctx)
+
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED), "Future.st": "one\n"},
+                    {"Main.st": st(GUARDED), "Future.st": "two\n"})
+        pp.parse_file = parse
+        try:
+            r, md = self.report(b, a, svg=False)
+        finally:
+            pp.parse_file = real
+        self.check_refused(r, md, "Future.st")
+        why = next(g["why"] for g in r["gaps"] if g["what"] == "Future.st")
+        self.assertTrue(why.startswith("A format the reader refuses."), why)
+
+    def test_skipped_preamble_is_not_the_whole_file(self):
+        pre = "dateTimeComponents : CLASS\n  TYPE x\nEND_CLASS\n\n"
+        b, a = pair(self.tmp, {"Main.st": pre + st(GUARDED)}, {"Main.st": pre + st(UNGUARDED)})
+        r, _ = self.report(b, a, svg=False)
+        self.assertFalse([g for g in r["gaps"] if g["what"] == "Main.st" and g["kind"] == "not_read"], r["gaps"])
+        part = [g for g in r["gaps"] if g["kind"] == "partly_read" and "Text before the first block header" in g["why"]]
+        self.assertTrue(part and all(g["what"] != "Main.st" and g["what"].startswith("Main.st") for g in part), part)
+        self.assertEqual(r["summary"]["gaps"]["not_read"], 0)
+        self.assertEqual(r["summary"]["textual_routines_changed"], 1)
+        # whether that text changed is known only from the file's bytes, so a changed file stays in attention
+        self.assertEqual(part[0]["bytes"], "differ")
+        self.assertTrue(any("Main.st" in x["why"] for x in r["attention"] if x["where"] == "files not compared"))
+
+    def test_a_file_named_once_in_attention(self):
+        # sniffed as a mnemonic list on one side and not identified on the other: two gaps, one name
+        b, a = pair(self.tmp, {"Main.il": "LD xStart\nAND xGuard\nST xMotor\n"}, {"Main.il": "LD xStart\nST xMotor\n"})
+        r, _ = self.report(b, a, svg=False)
+        att = next(x for x in r["attention"] if x["where"] == "files not compared")
+        self.assertEqual(att["why"].count("`Main.il`"), 1, att["why"])
+
+    def test_no_missing_fingerprint_printed(self):
+        il = ("PROGRAM Main\nVAR\n  xStart : BOOL;\n  xGuard : BOOL;\n  xMotor : BOOL;\nEND_VAR\n"
+              "LD xStart\nST xMotor\nEND_PROGRAM\n")
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED)}, {"Main.st": il})
+        r, md = self.report(b, a, svg=False)
+        self.assertNotIn("None", " ".join(g["why"] for g in r["gaps"]))
+        self.assertNotIn("fingerprint None", md)
+        self.assertNotIn("-> None", md)
+
+    def test_cr_only_line_endings_read_like_lf(self):
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED)}, {"Main.st": st(UNGUARDED).replace("\n", "\r")})
+        r, _ = self.report(b, a, svg=False)
+        self.assertFalse([x for x in r["attention"] if "interface" in x["why"]], r["attention"])
+        self.assertFalse(r["summary"]["declarations_changed"])
+        self.assertTrue(any("xGuard" in x["why"] for x in r["attention"]), r["attention"])

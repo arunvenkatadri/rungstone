@@ -1,0 +1,19 @@
+{
+  "name": "line_core",
+  "tagType": "Folder",
+  "tags": [
+    {
+      "name": "Line",
+      "tagType": "UdtType",
+      "parameters": {"LineID": {"dataType": "Integer", "value": 0}},
+      "tags": [
+        {"name": "Running", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Boolean",
+         "opcServer": "Ignition OPC UA Server",
+         "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[Logix]Line[{LineID}].Running"}},
+        {"name": "Pressure", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4",
+         "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[Logix]Line[{LineID}].Pressure"},
+         "alarms": [{"name": "High pressure", "mode": "AboveValue", "setpointA": 900, "priority": "High"}]}
+      ]
+    }
+  ]
+}

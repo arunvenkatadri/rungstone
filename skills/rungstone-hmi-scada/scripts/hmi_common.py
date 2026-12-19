@@ -23,7 +23,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from _shared import safe_xml  # noqa: E402
+from _shared import safe_xml, textdecode  # noqa: E402
 
 PLC_SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "..", "rungstone-plc", "scripts"))
 dm = None
@@ -248,14 +248,13 @@ def jaccard(a, b):
 # --------------------------------------------------------------------------
 
 def read_text(p):
-    with open(p, "rb") as f:
-        data = f.read()
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("latin-1")
+    """File text; see _shared/textdecode.py for the encoding order (UTF-16 only with a BOM or its byte pattern)."""
+    return textdecode.read_text(p)
+
+
+def read_text_enc(p):
+    """(text, encoding used)."""
+    return textdecode.read_text_enc(p)
 
 
 def sniff_rows(text):

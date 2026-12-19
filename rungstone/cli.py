@@ -233,6 +233,17 @@ def cmd_parse(a):
         lines.append("")
         if st:
             lines += ["| Item | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in st.items()] + [""]
+        if pr.get("language_support"):
+            lines += ["| Language in this file | Read |", "|---|---|"] + \
+                     ["| %s | %s |" % (k, md_cell(v)) for k, v in pr["language_support"].items()] + [""]
+        pl = pr.get("project_listing") or {}
+        if pl.get("files"):
+            lines += ["| Listed file | Status |", "|---|---|"] + \
+                     ["| %s | %s |" % (md_cell(f["path"]), md_cell(f.get("status"))) for f in pl["files"]] + [""]
+        if pl.get("libraries"):
+            lines += ["| Library | Kind | Resolution |", "|---|---|---|"] + \
+                     ["| %s | %s | %s |" % (md_cell(x["name"]), x.get("kind"),
+                                           md_cell(x.get("resolution_set") or x.get("resolution") or "")) for x in pl["libraries"]] + [""]
         for w in pr.get("warnings", []) or []:
             lines.append("- Warning: %s" % md_cell(w if isinstance(w, str) else json.dumps(w)))
         if pr.get("warnings"):
@@ -907,7 +918,7 @@ def build_parser():
             cmd_deps, aliases=("dependencies",),
             desc="Cross-reference every tag and address across PLC code and HMI/SCADA files. Exit 0.")
     p.add_argument("--plc", nargs="+", required=True, help="PLC exports or project folders")
-    p.add_argument("--hmi", nargs="+", default=[], help="HMI/SCADA files: tag CSV, display XML, Ignition JSON, scripts")
+    p.add_argument("--hmi", nargs="+", default=[], help="HMI/SCADA files: tag CSV (including AVEVA InTouch DBDump and Galaxy dump), display XML, Ignition JSON or project export (.zip or folder), scripts")
     p.add_argument("--target", choices=["siemens-scl", "iec-st", "rockwell", "openplc", "iec61499"],
                    help="planned translation target")
     p.add_argument("--mapping", help="CSV with old,new columns (address mapping from a translation)")

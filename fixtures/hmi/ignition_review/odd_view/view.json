@@ -1,0 +1,12 @@
+{
+  "custom": {},
+  "params": {},
+  "props": {},
+  "root": {
+    "type": "ia.container.flex",
+    "meta": {"name": "root"},
+    "propConfig": {"props.style": "see notes", "props.text": {"binding": {"type": "tag", "config": {"tagPath": "[default]Area/Level"}}}},
+    "events": {"dom": "none"},
+    "children": ["placeholder", {"type": "ia.display.label", "meta": {"name": "Label"}, "propConfig": {"props.text": {"binding": "pending"}}}]
+  }
+}

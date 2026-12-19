@@ -1,0 +1,28 @@
+:mode=ask
+; Fill line 3 tag dictionary. Written for Rungstone's tests by hand, following the DBDump layout in AVEVA's InTouch HMI documentation.
+:IOAccess,Application,Topic,AdviseActive,DDEProtocol,SecApplication,SecTopic,SecAdviseActive,SecDDEProtocol,FailoverExpression,FailoverDeadband,DFOFlag,FBDFlag,FailbackDeadband
+"FILL_PLC","DASABCIP","FILL_PLC",Yes,No,"","",,,"",,No,No,
+"UTIL_PLC","DASABCIP","UTIL_PLC",Yes,No,"","",,,"",,No,No,
+:AlarmGroup,Group,Comment,EventLogged,EventLoggingPriority,LoLoAlarmDisable,LoAlarmDisable,HiAlarmDisable,HiHiAlarmDisable,MinDevAlarmDisable,MajDevAlarmDisable,RocAlarmDisable,DSCAlarmDisable,LoLoAlarmInhibitor,LoAlarmInhibitor,HiAlarmInhibitor,HiHiAlarmInhibitor,MinDevAlarmInhibitor,MajDevAlarmInhibitor,RocAlarmInhibitor,DSCAlarmInhibitor
+"FillLine","$System","Fill line 3",No,0,0,0,0,0,0,0,0,0,"","","","","","","",""
+"Utility","$System","Plant air and water",No,0,0,1,0,0,0,0,0,0,"","","","","","","",""
+:Group=FillLine
+:MemoryDisc,Group,Comment,Logged,EventLogged,EventLoggingPriority,RetentiveValue,InitialDisc,OffMsg,OnMsg,AlarmState,AlarmPri,AlarmComment,AlarmAckModel,DSCAlarmDisable,DSCAlarmInhibitor,SymbolicName
+"ShiftActive",,"Shift running (memory tag, not in the PLC)",No,No,0,No,Off,"","",None,1,"",0,0,"",""
+:RESET
+:IODisc,Group,Comment,Logged,EventLogged,EventLoggingPriority,RetentiveValue,InitialDisc,OffMsg,OnMsg,AlarmState,AlarmPri,DConversion,AccessName,ItemUseTagname,ItemName,ReadOnly,AlarmComment,AlarmAckModel,DSCAlarmDisable,DSCAlarmInhibitor,SymbolicName
+"TankFull","FillLine","Tank high level",No,No,0,No,Off,"OK","HIGH",On,100,Direct,"FILL_PLC",No,"Tank_Full",Yes,"Fill tank high level - check XV-301 closes",0,0,"",""
+"FillValve","FillLine","Fill valve open",No,No,0,No,Off,"CLOSED","OPEN",None,1,Direct,"FILL_PLC",No,"Fill_Valve",Yes,"",0,0,"",""
+"ResetCount","FillLine","Reset batch counter",No,No,0,No,Off,"","",None,1,Direct,"FILL_PLC",No,"HMI_Reset_Count",No,"",0,0,"",""
+"Fill_Active","FillLine","Fill cycle in progress",No,No,0,No,\
+Off,"","",None,1,Direct,"FILL_PLC",Yes,"",Yes,"",0,0,"",""
+"AirLow","Utility","Plant air pressure low",No,No,0,No,Off,"","",On,300,Direct,"AIR_PLC",No,"Air_Low",Yes,"",0,0,"",""
+:IOInt,Group,Comment,Logged,EventLogged,EventLoggingPriority,RetentiveValue,RetentiveAlarmParameters,AlarmValueDeadband,AlarmDevDeadband,EngUnits,InitialValue,MinEU,MaxEU,Deadband,LogDeadband,LoLoAlarmState,LoLoAlarmValue,LoLoAlarmPri,LoAlarmState,LoAlarmValue,LoAlarmPri,HiAlarmState,HiAlarmValue,HiAlarmPri,HiHiAlarmState,HiHiAlarmValue,HiHiAlarmPri,MinorDevAlarmState,MinorDevAlarmValue,MinorDevAlarmPri,MajorDevAlarmState,MajorDevAlarmValue,MajorDevAlarmPri,DevTarget,ROCAlarmState,ROCAlarmValue,ROCAlarmPri,ROCTimeBase,MinRaw,MaxRaw,Conversion,AccessName,ItemUseTagname,ItemName,ReadOnly,AlarmComment,AlarmAckModel,LoLoAlarmDisable,LoAlarmDisable,HiAlarmDisable,HiHiAlarmDisable,MinDevAlarmDisable,MajDevAlarmDisable,RocAlarmDisable,LoLoAlarmInhibitor,LoAlarmInhibitor,HiAlarmInhibitor,HiHiAlarmInhibitor,MinDevAlarmInhibitor,MajDevAlarmInhibitor,RocAlarmInhibitor,SymbolicName
+"FillTimeElapsed","FillLine","Fill time elapsed (ms)",No,No,0,No,No,0,0,"ms",0,0,60000,0,0,Off,0,1,Off,0,1,Off,0,1,Off,0,1,Off,0,1,Off,0,1,0,Off,0,1,Min,0,60000,Linear,"FILL_PLC",No,"Fill_Timer.ACC",Yes,"",0,0,0,0,0,0,0,0,"","","","","","","",""
+"FillTimePreset","FillLine","Fill time setpoint (ms)",No,No,0,No,No,0,0,"ms",0,0,60000,0,0,Off,0,1,Off,0,1,On,30000,400,Off,0,1,Off,0,1,Off,0,1,0,Off,0,1,Min,0,60000,Linear,"FILL_PLC",No,"Fill_Timer.PRE",No,"Fill preset above 30 s",0,0,0,0,0,0,0,0,"","","","","","","",""
+"BatchCount","FillLine","Batches completed today",No,No,0,No,No,0,0,"",0,0,32767,0,0,Off,0,1,Off,0,1,Off,0,1,Off,0,1,Off,0,1,Off,0,1,0,Off,0,1,Min,0,32767,Linear,"FILL_PLC",No,"Batch_Count.ACC",Yes,"",0,0,0,0,0,0,0,0,"","","","","","","",""
+:IOReal,Group,Comment,Logged,EventLogged,EventLoggingPriority,RetentiveValue,RetentiveAlarmParameters,AlarmValueDeadband,AlarmDevDeadband,EngUnits,InitialValue,MinEU,MaxEU,Deadband,LogDeadband,LoLoAlarmState,LoLoAlarmValue,LoLoAlarmPri,LoAlarmState,LoAlarmValue,LoAlarmPri,HiAlarmState,HiAlarmValue,HiAlarmPri,HiHiAlarmState,HiHiAlarmValue,HiHiAlarmPri,MinorDevAlarmState,MinorDevAlarmValue,MinorDevAlarmPri,MajorDevAlarmState,MajorDevAlarmValue,MajorDevAlarmPri,DevTarget,ROCAlarmState,ROCAlarmValue,ROCAlarmPri,ROCTimeBase,MinRaw,MaxRaw,Conversion,AccessName,ItemUseTagname,ItemName,ReadOnly,AlarmComment,AlarmAckModel,LoLoAlarmDisable,LoAlarmDisable,HiAlarmDisable,HiHiAlarmDisable,MinDevAlarmDisable,MajDevAlarmDisable,RocAlarmDisable,LoLoAlarmInhibitor,LoAlarmInhibitor,HiAlarmInhibitor,HiHiAlarmInhibitor,MinDevAlarmInhibitor,MajDevAlarmInhibitor,RocAlarmInhibitor,SymbolicName
+"TankLevel","FillLine","Fill tank level",No,No,0,No,No,1,0,"%",0,0,100,0,0,On,5,50,On,15,300,On,85,300,On,95,50,Off,0,1,Off,0,1,0,On,20,500,Min,0,32767,Linear,"FILL_PLC",No,"Tank_Level",Yes,"Fill tank level",0,0,0,0,0,0,0,0,"","","","","","","",""
+"AirPressure","Utility","Plant air header pressure",No,No,0,No,No,0,0,"bar",0,0,10,0,0,Off,0,1,On,4.5,250,Off,0,1,Off,0,1,On,10,600,Off,0,1,6,Off,0,1,Min,0,32767,Linear,"UTIL_PLC",No,"Air_Pressure",Yes,"",0,0,0,0,0,0,0,0,"","","","","","","",""
+:IOMsg,Group,Comment,Logged,EventLogged,EventLoggingPriority,RetentiveValue,MaxLength,InitialMessage,AccessName,ItemUseTagname,ItemName,ReadOnly,AlarmComment,SymbolicName
+"RecipeName","FillLine","Active recipe name",No,No,0,No,32,"","FILL_PLC",No,"Recipe_Name",No,"",""

@@ -53,6 +53,7 @@ CATEGORIES = [
 ]
 INTERLOCK_WORD_RE = re.compile(r"(?i)(interlock|permissive|perm_|_perm\b|guard|estop|e_stop|emerg|light_?curtain|"
                                r"safe|fault|trip|limit|lockout|enable|ready|ok\b|_ok|full|overload|door)")
+COND_RE = re.compile(r"^\s*(IF|ELSIF|WHILE)\b.*\b(THEN|DO)\b", re.I)
 IDENT_RE = re.compile(r"(?<![#\w.])([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
 # a duration literal (T#5S, TIME#1h30m, LT#-2.5s), not a name such as LT#1.OUT (the first LT function block)
 TIME_RE = re.compile(r"\b(L?T|L?TIME)#-?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s)(?:_?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))*\b", re.I)
@@ -79,6 +80,22 @@ def idents(lines):
             w = m.group(1)
             if w.upper() not in ST_KEYWORDS and not re.match(r"^\d", w) and not re.match(r"^[A-Za-z_]+#\d+$", w):
                 out.add(w)
+    return out
+
+
+def stl_idents(lines):
+    """Operands an STL network's statements use (mnemonics and labels are not conditions)."""
+    import stl_source
+    out = set()
+    for l in lines:
+        for stmt in (l.get("text") or "").split("\n"):
+            stmt = stl_source.LABEL_RE.sub("", stmt.strip().rstrip(";").strip())
+            refs, _ = stl_source.statement_refs(stmt, {}, set(), [], "")
+            out.update(r["tag"].lstrip("#") for r in refs)
+            # a DB-relative access has no DB here (one statement alone): compare it as written
+            parts = stmt.split(None, 1)
+            if len(parts) == 2 and stl_source.DB_REL_RE.match(parts[1].strip()):
+                out.add(re.sub(r"\s+", "", parts[1].strip().upper()))
     return out
 
 
@@ -282,12 +299,15 @@ def review_logic(rv, res, outputs):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
+        asked_before = len(rv.items)
+        stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
             w = where(r, h)
             ev = snippet(h)
-            old_ids, new_ids = idents(h.get("old") or []), idents(h.get("new") or [])
+            ids = stl_idents if (c.get("language") or "").upper() == "STL" else idents
+            old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])
             writes = set(h.get("writes") or [])
             gone = sorted(i for i in old_ids - new_ids if i not in writes and i.split(".")[0] not in writes)
             touched = sorted(i for i in old_ids.union(new_ids) if pp.SAFETY_NAME_RE.search(i))
@@ -305,6 +325,15 @@ def review_logic(rv, res, outputs):
                            % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
                               "it" if len(gl) == 1 else "them", "`%s`" % target,
                               "that condition" if len(gl) == 1 else "those conditions"), ev)
+            elif h["op"] == "changed" and not writes and gone and any(
+                    COND_RE.search(x.get("text") or "") for x in h.get("old") or []):
+                # an IF / ELSIF / WHILE condition lost a term: the statements under it now run without it
+                gl = [g for g in gone if INTERLOCK_WORD_RE.search(g)] or gone
+                rv.ask("interlock", w, "%s no longer appear%s in a condition (%s). Was removing %s intended, and what "
+                       "now stops the statements under that condition when %s is not met?"
+                       % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "",
+                          "; ".join((x.get("text") or "").strip() for x in h.get("new") or []) or "removed",
+                          "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
             if h["op"] == "removed" and h.get("writes_removed"):
                 rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
                        "keep its last value?" % ", ".join("`%s`" % x for x in h["writes_removed"]), ev)
@@ -320,6 +349,15 @@ def review_logic(rv, res, outputs):
             review_timers(rv, w, h, ev)
             if h.get("kind") == "line":
                 review_st_conditions(rv, w, h, ev, (c.get("language") or "").upper() == "SCL")
+        if stl_change and len(rv.items) == asked_before:
+            # the rules above can miss an STL change (an inverted contact A -> AN, a changed jump): it must still
+            # reach a person
+            nets = sorted(set(str(x["number"]).split(".")[0] for h in c["hunks"] if h["op"] != "comment"
+                              for x in (h.get("new") or h.get("old") or []) if x.get("number") is not None))
+            rv.ask("interlock", r, "The STL logic of `%s` changed (network %s), and none of Rungstone's rules raised "
+                   "a question about it. They do not cover every STL change, such as a contact inverted (A to AN) "
+                   "or a jump changed. Has someone checked the change statement by statement?"
+                   % (r, ", ".join(nets) or "?"), snippet(c["hunks"][0]))
 
 
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"
@@ -584,14 +622,50 @@ def review_io(rv, res):
                "last or default value), and does the device on that channel still need driving?" % (x["plc"], "; ".join(x["device"])))
 
 
+def review_listing(rv, res):
+    """Questions about the TwinCAT project file: what is compiled, and which library versions."""
+    pl = res.get("project_listing") or {}
+    for x in pl.get("libraries_changed", []):
+        ch = de.library_changes(x["changes"])
+        rv.ask("library", x["name"], "Library `%s` changed (%s). Which of its blocks does this project call, what do the "
+               "library's release notes say changed in them, and has the machine run with the new version under the "
+               "site's procedure?" % (x["name"], ch))
+    for x in pl.get("libraries_added", []):
+        rv.ask("library", x["name"], "Library `%s` was added (%s). Which blocks from it are used, and is it the version "
+               "the target runtime has?" % (x["name"], x.get("resolution_set") or x.get("resolution") or "version not set"))
+    for x in pl.get("libraries_removed", []):
+        rv.ask("library", x["name"], "Library `%s` was removed. Does any POU still call a block or use a type from it?"
+               % x["name"])
+    cd = pl.get("compiler_defines") or {}
+    if cd.get("added") or cd.get("removed"):
+        what = "; ".join(x for x in ("added %s" % ", ".join(cd["added"]) if cd.get("added") else "",
+                                     "removed %s" % ", ".join(cd["removed"]) if cd.get("removed") else "") if x)
+        rv.ask("library", "compiler defines", "Compiler defines changed (%s). Code inside {IF defined(...)} is "
+               "compiled in or out by these: which parts of the program does that switch, and was the build with "
+               "the new set run on the machine under the site's procedure?" % what)
+    if pl.get("project_settings_changed"):
+        rv.ask("library", "project settings", "Other project settings changed in the .plcproj (%s). Rungstone names "
+               "them but does not compare their content: what changed, and does it affect the compiled program?"
+               % ", ".join(pl["project_settings_changed"]))
+    for x in pl.get("files_removed", []):
+        rv.ask("removed", x["path"], "`%s` is no longer listed in the project, so TwinCAT no longer compiles it. Was it "
+               "meant to leave the build, and does anything still call what it held?" % x["path"])
+    for x in pl.get("not_listed_added", []):
+        rv.ask("removed", x, "`%s` is in the project folder but the project does not list it, so it is not compiled "
+               "(and Rungstone did not read it). Should it be part of the project?" % x)
+
+
 def review_removed_and_safety(rv, res):
     for s in res.get("safety") or []:
         if s["change"] in ("added", "removed"):
             rv.ask("safety", s["name"], "Safety-related item `%s` was %s (%s). Rungstone does not read it. Has the safety "
                    "team reviewed this change in the vendor tool?" % (s["name"], s["change"], s.get("reason") or ""))
         elif s["change"].startswith("changed"):
+            files = [f for f in s.get("files") or [] if f["change"] != "same bytes"]
+            which = (" Files: %s." % ", ".join("`%s` (%s)" % (f["path"], f["change"]) for f in files)) if files else ""
             rv.ask("safety", s["name"], "Safety-related `%s` changed in this commit (its fingerprint differs; Rungstone does "
-                   "not read its content). Has the safety team reviewed the change in the vendor tool?" % s["name"])
+                   "not read its content).%s Has the safety team reviewed the change in the vendor tool?"
+                   % (s["name"], which))
         elif not s["change"].startswith("unchanged"):
             rv.ask("safety", s["name"], "`%s` is safety-related and was not compared (%s). Did it change in this commit? "
                    "If so, the safety team reviews it." % (s["name"], s.get("reason") or ""))
@@ -622,6 +696,7 @@ def review(res):
     review_declared(rv, res)
     review_tasks(rv, res)
     review_io(rv, res)
+    review_listing(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):
@@ -634,9 +709,18 @@ def review(res):
             "coverage": res.get("coverage"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
-            "not_looked_at": (res.get("not_compared") or []) + [
+            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [
                 "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
                 "or a test on the machine under the site's procedure."]}
+
+
+def stl_not_looked(res):
+    stl = sorted(c["routine"] for c in res["routines"]["changed"] if (c.get("language") or "").upper() == "STL")
+    if not stl:
+        return []
+    return ["STEP 7 STL blocks (%s): questions come from the operands each network reads and writes. The rules that "
+            "read ST or ladder text (a condition removed from one assignment, timer presets in an instruction) do not "
+            "read STL, so read the diff." % ", ".join(stl)]
 
 
 def change_lines(res):
@@ -657,13 +741,22 @@ def change_lines(res):
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0))]
     out += ["- " + f % n for f, n in extra if n]
+    if s.get("project_listing_changed"):
+        out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
+    for x in res.get("safety") or []:
+        if x["change"] in ("added", "removed") or x["change"].startswith("changed"):
+            files = [f["path"] for f in x.get("files") or [] if f["change"] != "same bytes"]
+            out.append("- safety-related content changed: `%s` %s%s (not read; its bytes differ)" % (
+                x["name"], x["change"], " (%s)" % ", ".join("`%s`" % f for f in files) if files else ""))
     return out or ["- no differences in what Rungstone compares"]
 
 
 def to_markdown(rv, res):
     cov = rv.get("coverage") or {}
     out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
-           ("Rungstone could not read this change, so it asks nothing about it." if cov.get("status") == "none" else
+           (("Rungstone could not read the logic in this change; the questions below come only from what it "
+             "could compare (file fingerprints and project file entries)." if rv.get("questions") else
+             "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
             "Rungstone read this change and lists what an engineer would usually ask about it.") +
            " These are questions, not findings: nothing here says the change is right or wrong. The engineer who "
            "owns the change answers them and decides.", "", "## The change", ""]
@@ -715,7 +808,8 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-review-")
         try:
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
-            res = de.run(of, nf, a.allow_suspected, 1, cf)
+            res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
+            de.add_git_safety(res, listing)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing

@@ -106,7 +106,11 @@ def hmi_bindings(inv):
                         "label_source": "tag description", "device": r.get("device"), "path": r["path"],
                         "norm": r.get("norm") or hc.norm_path(r["path"]),
                         "access": "may_write" if t.get("access") == "read/write" else "read"})
-        elif t.get("value_source") in ("memory", "expression", "derived", "reference", "query"):
+        elif t.get("opc_unresolved") or t.get("source_unresolved"):
+            out.append({"where": "tag %s" % t["name"], "file": t["file"], "status_hint": "ignition_unresolved",
+                        "access": "read", "label": t.get("description"),
+                        "why": t.get("opc_unresolved") or t.get("source_unresolved")})
+        elif t.get("value_source") in ("memory", "expression", "expr", "derived", "reference", "query", "db"):
             out.append({"where": "tag %s" % t["name"], "file": t["file"], "status_hint": "not_plc", "access": "read",
                         "label": t.get("description")})
     for a in inv["alarms"]:
@@ -118,8 +122,11 @@ def hmi_bindings(inv):
     for s in inv["scripts"]:
         for key, acc in (("plc_reads", "read"), ("plc_writes", "write")):
             for r in s.get(key, []):
-                out.append({"where": "script %s:%s" % (os.path.basename(s["file"]), s["name"]), "file": s["file"],
-                            "device": r.get("device"), "path": r["path"], "norm": r["norm"], "access": acc})
+                b = {"where": "script %s:%s" % (os.path.basename(s["file"]), s["name"]), "file": s["file"],
+                     "device": r.get("device"), "path": r["path"], "norm": r["norm"], "access": acc}
+                if s.get("status") == "experimental":
+                    b["experimental"] = s.get("reading") or "experimental"
+                out.append(b)
     return out
 
 
@@ -196,13 +203,15 @@ def verify(inv, model, target=None):
     for b in bindings:
         rec = {"where": b["where"], "path": b.get("path") or b.get("ignition_path"), "access": b["access"],
                "label": b.get("label")}
+        if b.get("experimental"):
+            rec["experimental"] = b["experimental"]
         if b.get("status_hint") == "not_plc":
             rec["status"] = "not_plc"
             results.append(rec)
             continue
         if b.get("status_hint") == "ignition_unresolved":
             rec["status"] = "broken"
-            rec["why"] = "Ignition tag path not found in the supplied tag exports"
+            rec["why"] = b.get("why") or "Ignition tag path not found in the supplied tag exports"
             results.append(rec)
             continue
         if model is None or not model.sym and model.idx is None:

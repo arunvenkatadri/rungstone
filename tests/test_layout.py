@@ -14,6 +14,8 @@ def files():
     for dp, dns, fns in os.walk(ROOT):
         dns[:] = [d for d in dns if d not in SKIP and not d.endswith("-workspace")]
         for fn in fns:
+            if fn in SKIP:
+                continue   # a git worktree's .git is a file pointing at the repository, not part of the plugin
             yield os.path.join(dp, fn)
 
 

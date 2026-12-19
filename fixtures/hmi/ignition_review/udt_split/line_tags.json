@@ -1,0 +1,8 @@
+{
+  "name": "",
+  "tagType": "Provider",
+  "tags": [
+    {"name": "Line2", "tagType": "UdtInstance", "typeId": "line_core/Line",
+     "parameters": {"LineID": {"dataType": "Integer", "value": 2}}}
+  ]
+}

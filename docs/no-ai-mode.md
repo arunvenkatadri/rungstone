@@ -70,7 +70,7 @@ instead, and `-o FILE` writes either to a file.
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
 | `what-changed BEFORE AFTER` | One review report of a change, for example one an AI assistant made in the vendor editor: what needs the engineer's attention first (interlocks, permissives, stops, guards, safety-related items), textual and graphical logic changes with before/after drawings, tags and data, what else the change can reach, the review questions, and a separate list of everything that could not be read or compared. Files, folders, or `--git REV [REV]`. `--html FILE` adds the visual page with changed ladder rungs drawn before and after. See [review-ai-changes.md](review-ai-changes.md) and [exports-in-git.md](exports-in-git.md) | `change_report.py` |
-| `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files | `dependency_map.py` |
+| `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files (an Ignition project export, `.zip` or folder, is one HMI/SCADA input; AVEVA InTouch DBDump and Galaxy dump CSV included) | `dependency_map.py` |
 | `simulate run` | Run scenarios against a program on the scan-cycle simulator (simulated, not hardware-tested) | `simulate.py` |
 | `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
 | `tests` | Generate unit tests for a function block: CfUnit, TcUnit `.TcPOU` or plain IEC ST, with expected values from the simulator | `make_tests.py` |
@@ -134,8 +134,8 @@ When a command returns 1:
 | `parse`, `deps`, `lockin`, `tests`, `workbench` | only when some input was not read (as every command) |
 | `experimental-plcopen` | never (0 when written, 3 when refused) |
 
-A file Rungstone recognises but has no reader for (STEP 7 STL source `.awl`, S7-200 statement list, Rockwell
-`.L5K`, a vendor mnemonic list, an alarm or event log saved as CSV) and a routine or block it cannot read (an
+A file Rungstone recognises but has no reader for (an S7-200 statement list, a vendor mnemonic list, an
+alarm or event log saved as CSV) and a routine or block it cannot read (an
 IL body, textual SFC, a body Rungstone's Structured Text reader cannot read) are never analysed as something else. Every
 command, named file or folder alike, lists them under "Not read" (`not_read` in `--json`, with `coverage` saying
 `complete`, `partial` or `none`) and says so at the top of its report:

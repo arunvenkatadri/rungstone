@@ -82,6 +82,20 @@ ALLOWED_LINES = {
         "to git; git_safe.py is not in the directory edition",
     ("skills/rungstone-plc/scripts/git_safe.py", 'TRANSPORTS = ("file", "git", "http", "https", "ssh", "ext", "fd")'):
         "git transport names, as data: each gets protocol.<name>.allow=never so git refuses it; nothing is run",
+    ("docs/git-diff-review.md", '| Which files are part of the project, and libraries with their versions | `.plcproj` (folder mode reads only the files it lists; files in the folder it does not list are reported) | not in a PLCopen export |'):
+        "a Markdown table cell ending in the noun 'export' (a PLCopen export file), not the shell builtin; docs/ "
+        "is not part of the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py",
+     'prm = {key: {"old": pa.get(key), "new": pb.get(key)} for key in sorted(set(pa) | set(pb))'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py",
+     'out["project_settings_changed"] = sorted(k for k in set(a["settings"]) | set(b["settings"])'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py", 'for k in sorted(set(a) | set(b), key=str.lower):'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
     ("docs/review-ai-changes.md",
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "

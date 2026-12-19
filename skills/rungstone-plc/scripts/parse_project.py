@@ -8,8 +8,10 @@ Supported inputs (auto-detected from content, not just extension):
     SCL token streams, LAD/FBD FlgNet networks, STL)
   * Siemens SCL source .scl / IEC Structured Text source .st / .exp
   * PLCopen XML (CODESYS, Beckhoff export, Beremiz, ...)
-  * Beckhoff TwinCAT 3 native .TcPOU / .TcGVL / .TcDUT / .TcTTO (task), and the
-    system manager files .tsproj / .xti (real-time tasks and I/O mapping links)
+  * Beckhoff TwinCAT 3 native .TcPOU / .TcGVL / .TcDUT / .TcIO / .TcTTO (task), the
+    PLC project file .plcproj (which files make up the project, libraries), and the
+    system manager files .tsproj / .xti (real-time tasks and I/O mapping links).
+    Graphical bodies (LD/FBD/IL, CFC, SFC charts, UML) are listed as gaps, not read
   * Ladder neutral text / RSLogix 500 ASCII (.txt, .rll, .lad): one rung per
     line, e.g. "XIC(I:1/14)OTE(O:2/15);" or "SOR XIC I:1/14 OTE O:2/15 EOR"
   * I/O map / tag list .csv  (address + description columns)
@@ -44,8 +46,10 @@ import sys
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
+import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
+import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
 
@@ -63,6 +67,12 @@ SAFETY_NAME_RE = re.compile(
 )
 # ^f_ is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
 # falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.
+# The same list without the F_ / F- prefix.  In Siemens code (STEP 7 Safety) an F_ or F- name marks a
+# fail-safe block; in TwinCAT and CODESYS F_ is the ordinary prefix for any FUNCTION (an independent run over
+# real TwinCAT projects found it excluded every ordinary function).  Formats that are not Siemens use this one.
+_F_PREFIX_ALT = r"|^f_(?!trig(?:_?\d+)?$)|^f-)"
+assert SAFETY_NAME_RE.pattern.endswith(_F_PREFIX_ALT), "SAFETY_NAME_RE changed: update _F_PREFIX_ALT"
+SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern[:-len(_F_PREFIX_ALT)] + ")")
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.
@@ -97,12 +107,17 @@ SAFETY_MODULE_RE = re.compile(
 class Ctx(object):
     """Per-run options shared by the format parsers."""
 
-    def __init__(self, allow_suspected=None):
+    def __init__(self, allow_suspected=None, listing_only=False):
         self.allow_suspected = set(n.lower() for n in (allow_suspected or []))
+        # True when a file is read away from its project folder (git mode copies only changed files; the git
+        # text view gets a temporary file): a .plcproj is then read as a listing only, with no folder checks
+        self.listing_only = listing_only
 
-    def name_is_suspected(self, *names):
+    def name_is_suspected(self, *names, **kw):
+        """kw f_prefix=False: do not treat an F_ / F- name as safety (TwinCAT, CODESYS, IEC text)."""
+        rx = SAFETY_NAME_RE if kw.get("f_prefix", True) else SAFETY_NAME_NO_F_RE
         for n in names:
-            if n and SAFETY_NAME_RE.search(n) and n.lower() not in self.allow_suspected:
+            if n and rx.search(n) and n.lower() not in self.allow_suspected:
                 return n
         return None
 
@@ -134,7 +149,10 @@ LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDr
 
 # Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
 # command lists it so that nothing is silently left out or analysed as a different language.
-NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "siemens-stl-source", "rockwell-l5k",
+# Rockwell Logix project formats: both give the same model (an .L5K is read into the L5X element tree).
+LOGIX_FORMATS = ("rockwell-l5x", "rockwell-l5k")
+
+NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "rockwell-l5k-unread",
                     "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv",
                     "codesys-library-list")
 
@@ -174,7 +192,8 @@ def not_read_md(items, heading="## Not read"):
 def coverage(projects):
     """How much of the input was analysed: {"status": "complete" | "partial" | "none", "files", "files_not_read",
     "items_not_read"}. "none" when no file gave any logic, tag or type to analyse (every file was not read, or
-    every body in it was); "partial" when something was analysed and something was not read. Every command
+    every body in it was; a read .plcproj and a fingerprint-compared TwinSAFE project count as analysed);
+    "partial" when something was analysed and something was not read. Every command
     puts this in its result and says it at the top of its report, and the command line turns it into the exit
     code (3 for none, at least 1 for partial)."""
     items = not_read_items(projects)
@@ -187,6 +206,12 @@ def coverage(projects):
         marked = set(n.get("item") for n in pr.get("not_read") or [])
         if pr.get("tags") or pr.get("data_types") or pr.get("aois") or any(
                 r.get("id") not in marked and r.get("name") not in marked for r in pr.get("routines") or []):
+            analysed = True
+        # a TwinCAT project file that was read (its files, libraries, parameters, defines and settings are
+        # compared), and a TwinSAFE project compared by the fingerprints of its files' bytes (never read): diff and
+        # review compare both, so a change to them is a change found, not "nothing analysed"
+        if pr.get("project_listing") or (pr.get("format") == "twinsafe" and any(
+                e.get("files") or e.get("fingerprint") for e in pr.get("excluded_safety") or [])):
             analysed = True
     status = "none" if not analysed else ("partial" if items else "complete")
     return {"status": status, "files": len(projects), "files_not_read": whole, "items_not_read": len(items)}
@@ -650,12 +675,78 @@ def parse_l5x(path_, root, ctx):
                     size="%d routines" % n_rt, content=p)
             continue
         routines = kid(p, "Routines")
+        if (p.attrib.get("UseAsFolder") or "").strip().lower() in ("1", "true"):
+            # RM014E p.197: the controller "does not execute any routines" of a program used as a folder
+            for rt in kids(routines, "Routine") if routines is not None else []:
+                mark_not_read(project, "%s/%s" % (pname, rt.attrib.get("Name")), FOLDER_NOT_READ % pname)
+            continue
         for rt in kids(routines, "Routine") if routines is not None else []:
             l5x_routine(project, rt, pname, "routine", ctx, None)
         if p.attrib.get("MainRoutineName"):
             for r in project["routines"]:
                 if r["program"] == pname and r["name"] == p.attrib["MainRoutineName"]:
                     r["main"] = True
+    return project
+
+
+
+
+FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
+                   "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
+
+
+L5K_NOTE = ("L5K reader: the format was checked against Rockwell's Import/Export manual (1756-RM014E, November "
+            "2026), and on two real exports the model matched the .L5X export of the same project. FBD and SFC "
+            "routines, add-on instruction definitions and online edits are read from .L5X only, so the .L5X "
+            "export is the fuller path.")
+
+
+def parse_l5k(path_, text, ctx):
+    """Rockwell .L5K: the text is turned into the element tree an .L5X export gives, then read by parse_l5x."""
+    try:
+        root, notes = l5k_source.to_l5x_tree(text, SAFETY_MODULE_RE)
+    except l5k_source.L5KError as e:
+        return not_read_project(path_, "rockwell-l5k-unread", "Rockwell .L5K that could not be read (%s), so nothing "
+                                "in it was read or analysed." % e)
+    project = parse_l5x(path_, root, ctx)
+    project["format"] = "rockwell-l5k"
+    project["target"].pop("type", None)
+    for t in project["tags"]:
+        if t.get("source") == "l5x":
+            t["source"] = "l5k"
+    if (project.get("controller") or {}).get("revision", "").endswith(".None"):
+        project["controller"]["revision"] = project["controller"]["revision"][:-5]
+    if notes.get("ie_ver"):
+        project["target"]["ie_ver"] = notes["ie_ver"]
+    # task rate: kept as written for every version. RM014E gives microseconds (p.313) but its safety task example
+    # is in milliseconds (p.315), so the unit is not certain and it is never converted.
+    for el, t in zip(root.iter("Task"), project["tasks"]):
+        raw = el.attrib.get("RateL5K")
+        if not raw:
+            continue
+        t.pop("rate_ms", None)
+        t["rate_raw"] = raw
+        project["warnings"].append("Task %s: Rate := %s is kept as written; its unit is not confirmed for IE_VER %s "
+                                   "(Rockwell 1756-RM014E gives microseconds on p.313 but milliseconds in an example on p.315)."
+                                   % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
+    project["warnings"].insert(0, L5K_NOTE)
+    excluded = set(e.get("name") for e in project["excluded_safety"])
+    for prog, item, lang, reason in notes["unread"]:
+        if prog and prog in excluded:
+            continue
+        rid = "%s/%s" % (prog, item) if prog else item
+        if lang:
+            project["routines"].append({"id": rid, "program": prog, "name": item, "language": lang, "kind": "routine"})
+        mark_not_read(project, rid, reason)
+    if notes.get("type_note"):
+        project["warnings"].append(notes["type_note"])
+    if notes.get("guardlogix"):
+        # every program of a (possible) safety controller is excluded, standard ones too: the safe side
+        for prog in notes["programs"]:
+            exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. Safety logic is never "
+                    "analysed, and this reader excludes every program, routine and tag of such a controller, "
+                    "standard ones included, rather than rely on each program's Class attribute (1756-RM014E "
+                    "p.196). Export it as .L5X for the standard programs." % notes.get("safety_reason"), "suspected")
     return project
 
 
@@ -1228,6 +1319,13 @@ def type_kind(text):
     return "alias"
 
 
+def enum_values(text):
+    """The value names of a TYPE X : ( A := 0, B ) ... END_TYPE enumeration."""
+    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
+    m = re.search(r":\s*\((.*?)\)", body, re.S)
+    return [v for v in re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?::=[^,]*)?", m.group(1))] if m else []
+
+
 def struct_as_var(text):
     """A TYPE ... STRUCT / UNION ... END_TYPE text with the outer STRUCT/UNION read as a VAR block, so
     parse_decls() lists its members (nested STRUCTs stay nested)."""
@@ -1349,15 +1447,16 @@ def text_safety_match(body):
     return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
 
 
-def text_block_safety(project, ctx, kind, name, body, element=None):
-    """Return True if this textual block must be excluded. The fingerprint is taken from element when given (an
-    XML object, digested without its GUIDs and line ids), else from body."""
+def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None):
+    """Return True if this textual block must be excluded.  f_prefix: an F_ name counts (Siemens only). The
+    fingerprint is taken from element when given (an XML object, digested without its GUIDs and line ids), else
+    from body."""
     fp_of = body if element is None else element
     m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged", content=fp_of)
         return True
-    hit = ctx.name_is_suspected(name)
+    hit = ctx.name_is_suspected(name, f_prefix=f_prefix)
     if hit:
         exclude(project, kind, name, "name suggests a safety function (%s)" % hit, "suspected", content=fp_of)
         return True
@@ -1396,8 +1495,56 @@ def parse_configuration(project, text):
     return CONFIG_RE.sub(take, text)
 
 
+STL_BLOCK_NO_RE = re.compile(r"^(\s*(?:ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|TYPE)\s+)(OB|FB|FC|DB|UDT)\s+(\d+)\b",
+                             re.I | re.M)
+STL_LOGIC_KINDS = ("ORGANIZATION_BLOCK", "FUNCTION_BLOCK", "FUNCTION")
+
+
+def stl_interfaces(starts_text):
+    """{BLOCK: {PARAM: section}} for the FBs and FCs of an STL source, so CALL parameters get a direction."""
+    out = {}
+    for kind, name, chunk, _ in starts_text:
+        if kind in ("FUNCTION_BLOCK", "FUNCTION"):
+            out[name.upper()] = dict((d["name"].upper(), sec) for sec, d in parse_decls(chunk))
+            if kind == "FUNCTION":
+                out[name.upper()]["RET_VAL"] = "VAR_OUTPUT"   # a function's return value
+    return out
+
+
+def stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces):
+    """Code section of an OB/FB/FC in an STL source: networks with their statements and references."""
+    head = "\n".join(textsniff_strip(l) for l in lines[:body_start])
+    entry["language"] = "STL"
+    entry.pop("lines", None)
+    if re.search(r"^\s*KNOW_HOW_PROTECT\b", head, re.I | re.M):
+        entry["protected"] = True
+        mark_not_read(project, name, "has the KNOW_HOW_PROTECT block property, so it is treated as know-how "
+                                     "protected and its code was not read.")
+        return
+    body = []
+    for i, ln in enumerate(lines[body_start:], start=body_start):
+        if re.match(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK)\b", ln, re.I):
+            break
+        body.append({"number": first_line + i, "text": ln.rstrip()})
+    local = set()
+    for sec in entry.get("interface") or []:
+        for m in sec.get("members") or []:
+            local.add(m["name"].split(".")[0].upper())
+    if entry["kind"] == "function":
+        local.add("RET_VAL")
+    nets, problems = stl_source.networks(body, interfaces, local, name)
+    entry["networks"] = nets
+    project["warnings"].extend(problems)
+
+
+def textsniff_strip(line):
+    return stl_source.split_comment(line)[0]
+
+
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
+    if fmt == "siemens-stl":
+        text = STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     text = parse_configuration(project, text)
     # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
     # byte-order mark is not text before a header
@@ -1424,8 +1571,9 @@ def parse_iec_text(path_, text, ctx, fmt):
             begin = line_starts[i]
             end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
             starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[begin:end], text.count("\n", 0, begin) + 1))
+    interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
     for kind, name, chunk, first_line in starts_text:
-        decls = parse_decls(chunk)
+        decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
             project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
                                                   "members": [d for s, d in decls if not s.startswith("VAR_GLOBAL")],
@@ -1444,7 +1592,7 @@ def parse_iec_text(path_, text, ctx, fmt):
                 t["scope"] = "db:" + name
                 project["tags"].append(t)
             continue
-        if text_block_safety(project, ctx, kind.lower(), name, chunk):
+        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens")):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
@@ -1473,13 +1621,15 @@ def parse_iec_text(path_, text, ctx, fmt):
             if not s.startswith("VAR_GLOBAL"):
                 sections.setdefault(s, []).append(d)
         entry = {"id": name, "program": None, "name": name, "kind": kind.lower(),
-                 "language": "SCL" if fmt == "siemens-scl" else "ST",
+                 "language": "SCL" if fmt in ("siemens-scl", "siemens-stl") else "ST",
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()],
                  "lines": body}
         entry.update(decl_meta("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0]))
         if kind == "INTERFACE":
             entry.pop("lines", None)
-        elif fmt != "siemens-scl" and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
+        elif fmt == "siemens-stl" and kind in STL_LOGIC_KINDS:
+            stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces)
+        elif not fmt.startswith("siemens") and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
             m = next(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body if textsniff.CODESYS23_BODY_RE.match(b["text"]))
             entry["language"] = m.group(1).upper()
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
@@ -1487,7 +1637,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             mark_not_read(project, name, "%s body in a CODESYS V2.3 export (experimental check: the line %s is taken as its start; this layout is not publicly documented): Rungstone does not "
                                          "read this layout, so its logic was not read (not analysed as Structured "
                                          "Text). Check it in the vendor tool." % (entry["language"], m.group(0).strip()))
-        elif fmt != "siemens-scl" and textsniff.is_il_body([b["text"] for b in body]):
+        elif not fmt.startswith("siemens") and textsniff.is_il_body([b["text"] for b in body]):
             entry["language"] = "IL"
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
             entry.pop("lines", None)
@@ -1694,7 +1844,7 @@ def parse_plcopen(path_, root, ctx):
         ptype = pou.attrib.get("pouType")
         iface = kid(pou, "interface")
         raw = ET.tostring(pou, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw, element=pou):
+        if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=pou):  # PLCopen XML: CODESYS-family, F_ is an ordinary prefix
             continue
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
@@ -1850,8 +2000,29 @@ def parse_61499(path_, root, ctx):
 # Beckhoff TwinCAT native (.TcPOU / .TcGVL / .TcDUT)
 # --------------------------------------------------------------------------
 
+# What a TwinCAT implementation element holds, and how much of it is read. ST is text and read in full. The
+# graphical editors save a serialized object archive (XmlArchive) whose element meaning Beckhoff does not
+# publish, so nothing in it is read or guessed: each one becomes a gap on its POU, method, action or property.
+TC_READ = {"ST": "full",
+           "NWL": "not read",
+           "CFC": "not read",
+           "UML": "not read",
+           "SFC": "partly: the chart is not read; step actions and transitions kept as their own Action and "
+                  "Transition objects are read when written in ST"}
+TC_POU_PARTS = {"Method", "Action", "Transition", "Property"}
+TC_POU_NOISE = {"Declaration", "Implementation", "LineIds", "ObjectProperties"}
+
+
+def tc_not_read(project, where, what):
+    """Record a part of a TwinCAT object that is not read, so it is never left out silently."""
+    msg = "%s: %s" % (where, what)
+    if msg not in project["warnings"]:
+        project["warnings"].append(msg)
+
+
 def parse_twincat(path_, root, ctx):
     project = new_project(path_, "beckhoff-twincat")
+    langs = {}
     for obj in list(root):
         kind = lname(obj)
         name = obj.attrib.get("Name")
@@ -1863,28 +2034,34 @@ def parse_twincat(path_, root, ctx):
                 project["tags"].append(t)
             continue
         if kind == "DUT":
-            project["data_types"].append(compact({"name": name, "kind": type_kind(decl),
+            tk = type_kind(decl)
+            project["data_types"].append(compact({"name": name, "kind": tk,
                                                   "members": [d for _, d in parse_decls(struct_as_var(decl))],
+                                                  "values": enum_values(decl) if tk == "enum" else None,
                                                   "pragmas": decl_meta(decl).get("pragmas")}))
             continue
         if kind == "Itf":
             meta = decl_meta(decl)
             methods = sorted(m.attrib.get("Name") for m in kids(obj, "Method") if m.attrib.get("Name"))
+            props = sorted(m.attrib.get("Name") for m in kids(obj, "Property") if m.attrib.get("Name"))
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": "interface",
-                                                "methods": methods, "extends": meta.get("extends")}))
+                                                "methods": methods, "properties": props,
+                                                "extends": meta.get("extends")}))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
             continue
         if kind != "POU":
+            tc_not_read(project, name or os.path.basename(path_),
+                        "TwinCAT <%s> object, not read (Rungstone reads POUs, methods, properties, actions, "
+                        "transitions, GVLs, DUTs, interfaces and tasks)" % kind)
             continue
         raw = ET.tostring(obj, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw, element=obj):
+        if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=obj):  # TwinCAT: F_ is the ordinary function prefix
             continue
 
-        def add(el, rid, sub_kind):
+        def add(el, rid, sub_kind, prop_type=None):
             impl = kid(el, "Implementation")
-            st = kid(impl, "ST") if impl is not None else None
             d = text_of(kid(el, "Declaration")) or ""
             sections = {}
             for s, dd in parse_decls(d):
@@ -1894,25 +2071,57 @@ def parse_twincat(path_, root, ctx):
             e.update(decl_meta(d))
             if rid != name:
                 e.pop("header", None)
+            if prop_type:
+                e["property_type"] = prop_type
+            bodies = list(impl) if impl is not None else []
+            st = kid(impl, "ST") if impl is not None else None
             if st is not None:
                 e["language"] = "ST"
                 e["lines"] = [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate((text_of(st) or "").splitlines())]
-            elif impl is not None and len(impl):
-                e["language"] = lname(list(impl)[0])
+                langs["ST"] = TC_READ["ST"]
+            elif bodies:
+                lang = lname(bodies[0])
+                e["language"] = lang
                 e["content_digest"] = content_digest(impl)
-                e["graph_gaps"] = [gm.twincat_gap(e["language"])]
-                project["warnings"].append("%s: %s" % (rid, gm.twincat_gap(e["language"])))
+                if lang in TC_READ:
+                    gap = gm.twincat_gap(lang)
+                    langs[lang] = TC_READ[lang]
+                else:
+                    gap = ("implementation element <%s> is not one Rungstone knows (ST, NWL, SFC, CFC, UML); nothing "
+                           "in it is read." % lang)
+                    langs[lang] = "not read"
+                e["graph_gaps"] = [gap]
+                tc_not_read(project, rid, gap)
+            used = st if st is not None else (bodies[0] if bodies else None)
+            for extra in bodies:
+                if extra is not used:
+                    tc_not_read(project, rid, "further implementation element <%s>, not read" % lname(extra))
             project["routines"].append(compact(e))
 
         m = re.search(r"^\s*(FUNCTION_BLOCK|FUNCTION|PROGRAM)", decl, re.I | re.M)
         add(obj, name, m.group(1).lower() if m else "pou")
         for sub in list(obj):
-            if lname(sub) in ("Method", "Action", "Transition"):
-                add(sub, "%s.%s" % (name, sub.attrib.get("Name")), lname(sub).lower())
-            if lname(sub) == "Property":
-                for acc in kids(sub, "Get") + kids(sub, "Set"):
+            sk = lname(sub)
+            if sk in ("Method", "Action", "Transition"):
+                add(sub, "%s.%s" % (name, sub.attrib.get("Name")), sk.lower())
+            elif sk == "Property":
+                pdecl = text_of(kid(sub, "Declaration")) or ""
+                pm = re.search(r"^\s*PROPERTY\b[^:\n]*:\s*([^;\n/]+)", pdecl, re.I | re.M)
+                accessors = kids(sub, "Get") + kids(sub, "Set")
+                for acc in accessors:
                     acc.attrib.setdefault("Name", "%s.%s" % (sub.attrib.get("Name"), lname(acc)))
-                    add(acc, "%s.%s.%s" % (name, sub.attrib.get("Name"), lname(acc)), "property")
+                    add(acc, "%s.%s.%s" % (name, sub.attrib.get("Name"), lname(acc)), "property",
+                        pm.group(1).strip() if pm else None)
+                for other in list(sub):
+                    if lname(other) not in ("Get", "Set") and lname(other) not in TC_POU_NOISE:
+                        tc_not_read(project, "%s.%s" % (name, sub.attrib.get("Name")),
+                                    "property part <%s>, not read" % lname(other))
+            elif sk == "Folder" and not len(sub):
+                continue   # an editor folder: groups methods in the tree, holds no code
+            elif sk not in TC_POU_NOISE:
+                tc_not_read(project, name, "POU part <%s>, not read" % sk)
+    if langs:
+        project["language_support"] = dict(sorted(langs.items()))
     return project
 
 
@@ -1997,9 +2206,326 @@ def parse_twincat_system(path_, root, ctx):
                 direction = "input" if "input" in image.lower() else "output" if "output" in image.lower() else None
                 project["io_links"].append(compact({"plc": var, "image": image or None, "device": device,
                                                     "direction": direction, "owner": plc_owner}))
-    if not project["tasks"] and not project["io_links"]:
+    # a TwinSAFE project the system project references (its folder sits beside the PLC project): named as excluded
+    # here too, so it is reported even when its folder is not part of the input
+    for pr_el in descendants(root, "Project"):
+        ref = pr_el.attrib.get("PrjFilePath") or ""
+        if ref.lower().endswith(".splcproj"):
+            exclude(project, "project", ref, "TwinSAFE project referenced by the system project; not read",
+                    "vendor-flagged")
+    if not project["tasks"] and not project["io_links"] and not project["excluded_safety"]:
         project["warnings"].append("%s: no tasks or I/O mapping links found." % os.path.basename(path_))
     return project
+
+
+# --------------------------------------------------------------------------
+# TwinCAT PLC project file (.plcproj): which object files are part of the project, and its libraries
+# --------------------------------------------------------------------------
+
+# TwinCAT PLC object files Rungstone reads, and ones it recognises but does not read (reported, never dropped).
+# The not-read list is the PLC object types Beckhoff's source control page names ("Project Files", TE1000);
+# any other type a .plcproj lists for compilation is reported as a type not known to Rungstone.
+TC_READ_EXT = (".tcpou", ".tcgvl", ".tcdut", ".tcio", ".tctto")
+TC_NOT_READ_EXT = {".tcvis": "visualization", ".tcvmo": "visualization manager", ".tcgtlo": "global text list",
+                   # seen in real projects (an independent run over 16 public TwinCAT 3 projects), not in that page:
+                   # named by their type only, never read
+                   ".tctlo": "text list", ".tcipo": "image pool", ".tctleo": "TwinCAT object (.TcTLEO)",
+                   ".tccd": "TwinCAT object (.TcCD)"}
+TC_OBJECT_EXT = TC_READ_EXT + tuple(TC_NOT_READ_EXT)
+# Files read in folder mode, and folders never searched: Rungstone's own state and translations, TwinCAT build
+# output and library caches, tool folders
+PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tsproj", ".xti", ".fbt", ".rll", ".lad",
+           ".awl", ".l5k", ".il", ".plcproj", ".splcproj") + TC_OBJECT_EXT
+# A TwinSAFE project (.splcproj) sits in its own folder, usually next to the PLC project, with its safety logic
+# (.sal) and target configuration (TargetSystemConfig.xml and the like). The whole folder is safety logic: the
+# .splcproj stands for it and is reported as excluded; nothing else in that folder is read.
+TWINSAFE_EXT = (".splcproj", ".sal", ".tsc")
+SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
+PLCPROJ_LIB_ITEMS = {"PlaceholderReference": "placeholder", "LibraryReference": "library"}
+
+
+def msbuild_path(include):
+    """An MSBuild item path (backslashes, %XX escapes) as a relative path with forward slashes."""
+    p = re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), include or "")
+    return p.replace("\\", "/").strip()
+
+
+def file_fingerprint(path_):
+    """sha256 of a file's bytes, first 16 hex digits: tells whether excluded content changed, nothing more."""
+    h = hashlib.sha256()
+    with open(path_, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def walk_files(folder):
+    """Every file under folder, sorted, outside SKIP_DIRS."""
+    out = []
+    for dp, dns, fns in os.walk(folder):
+        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+        out += [os.path.join(dp, f) for f in sorted(fns)]
+    return out
+
+
+def plcproj_listing(path_, root):
+    """(files listed, libraries) from a .plcproj. files: [(relative path, item kind)]."""
+    files, libs, pinned = [], [], {}
+    for group in kids(root, "ItemGroup"):
+        for item in list(group):
+            k = lname(item)
+            inc = item.attrib.get("Include")
+            if k == "PlaceholderResolution":
+                pinned[inc] = text_of(kid(item, "Resolution"))
+            elif k in PLCPROJ_LIB_ITEMS:
+                libs.append(compact({"name": inc, "kind": PLCPROJ_LIB_ITEMS[k],
+                                     "resolution": text_of(kid(item, "DefaultResolution")),
+                                     "namespace": text_of(kid(item, "Namespace")),
+                                     "parameters": plcproj_lib_parameters(item) or None}))
+            elif inc is not None:
+                # an Include may hold several paths separated by ";" (escaped ones are %3B) and wildcards
+                for part in inc.split(";"):
+                    if part.strip():
+                        files.append((msbuild_path(part), k))
+    for lib in libs:
+        if pinned.get(lib["name"]):
+            lib["resolution_set"] = pinned.pop(lib["name"])
+    for name, res in sorted(pinned.items()):   # a resolution for a placeholder the file does not list
+        libs.append(compact({"name": name, "kind": "placeholder resolution", "resolution_set": res}))
+    return files, libs
+
+
+def plcproj_lib_parameters(item):
+    """Library parameters set in the project ({"List.Key": value}): they change what the library compiles to
+    (array sizes, limits), so a change to one is a change to the program."""
+    out = {}
+    for params in kids(item, "Parameters"):
+        for prm in kids(params, "Parameter"):
+            key = text_of(kid(prm, "Key"))
+            if not key:
+                continue
+            ln = prm.attrib.get("ListName")
+            out["%s.%s" % (ln, key) if ln else key] = text_of(kid(prm, "Value")) or ""
+    return out
+
+
+def plcproj_settings(root):
+    """(compiler defines, {setting: value}) from a .plcproj. Compiler defines switch {IF defined(...)} code in
+    and out. The other settings are the PropertyGroup values and the ProjectExtensions block (project options;
+    compared by a fingerprint of its content, so a change is named but not shown)."""
+    defines, settings = [], {}
+    for pg in kids(root, "PropertyGroup"):
+        cond = pg.attrib.get("Condition")
+        for el in list(pg):
+            k = lname(el)
+            if k == "CompilerDefines":
+                defines += [d.strip() for d in re.split(r"[,;]", text_of(el) or "") if d.strip()]
+                continue
+            key = "%s [%s]" % (k, cond.strip()) if cond else k
+            settings[key] = (text_of(el) or "").strip()
+    ext = kid(root, "ProjectExtensions")
+    if ext is not None:
+        raw = re.sub(r"\s+", " ", ET.tostring(ext, encoding="unicode"))
+        settings["ProjectExtensions (project options)"] = "fingerprint " + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return sorted(set(defines)), settings
+
+
+def plcproj_listed(text):
+    """Lowercased relative paths (forward slashes) a .plcproj's text lists, or None when it is not a project
+    file. Used where the project folder is not on disk (git revisions)."""
+    try:
+        root = safe_xml.fromstring(text)
+    except Exception:
+        return None
+    if lname(root) != "Project":
+        return None
+    return {os.path.normpath(rel).replace(os.sep, "/").lower() for rel, _ in plcproj_listing("", root)[0]}
+
+
+def plcproj_scope(path_):
+    """{lowercased real path: path} of the files a .plcproj lists that exist inside its folder (matched without
+    case: TwinCAT runs on Windows, where names are not case-sensitive). None when it is not a project file."""
+    try:
+        root = safe_xml.fromstring(read_text(path_))
+    except Exception:
+        return None
+    if lname(root) != "Project":
+        return None
+    base = os.path.dirname(os.path.abspath(path_))
+    on_disk = {os.path.relpath(f, base).replace(os.sep, "/").lower(): f for f in walk_files(base)}
+    files, _ = plcproj_listing(path_, root)
+    rels = [os.path.normpath(rel).replace(os.sep, "/").lower() for rel, k in files if k == "Compile"]
+    real_base = os.path.realpath(base)
+    # a listed file that is a link leading outside the project folder is not part of it (reported by parse_plcproj)
+    return {os.path.realpath(on_disk[r]).lower(): on_disk[r] for r in rels
+            if r in on_disk and os.path.realpath(on_disk[r]).startswith(real_base + os.sep)}
+
+
+def parse_plcproj(path_, root, ctx):
+    """A TwinCAT PLC project file (MSBuild XML): the object files that make up the project, which of them
+    Rungstone reads, listed files that are missing, object files in the folder that the project does not list
+    (TwinCAT does not compile them), and library references. Nothing in another file is read here."""
+    project = new_project(path_, "beckhoff-twincat-plcproj")
+    base = os.path.dirname(os.path.abspath(path_))
+    listing_only = getattr(ctx, "listing_only", False)
+    on_disk = {} if listing_only else {
+        os.path.relpath(f, base).replace(os.sep, "/").lower(): f for f in walk_files(base)}
+    files, libs = plcproj_listing(path_, root)
+    real_base = os.path.realpath(base)
+    for el in [g for g in kids(root, "ItemGroup")] + [i for g in kids(root, "ItemGroup") for i in list(g)]:
+        for attr in ("Condition", "Exclude", "Remove"):
+            if el.attrib.get(attr):
+                project["warnings"].append(
+                    "%s: %s %s=\"%s\" is not evaluated: the items are listed as if it were absent, so a file "
+                    "TwinCAT leaves out under that %s may be read here." % (
+                        os.path.basename(path_), lname(el) + (" " + el.attrib["Include"] if el.attrib.get("Include") else ""),
+                        attr, el.attrib[attr], attr))
+    listed, rows = set(), []
+    for rel, item in files:
+        ext = os.path.splitext(rel)[1].lower()
+        norm = os.path.normpath(rel).replace(os.sep, "/")
+        row = {"path": rel, "item": item}
+        if re.search(r"[*?]|\$\(|@\(", rel):
+            row["status"] = "not read: wildcard or property in the path, not expanded"
+            project["warnings"].append("%s lists %s, a wildcard or MSBuild property that Rungstone does not expand: "
+                                       "the files it stands for are not read." % (os.path.basename(path_), rel))
+        elif os.path.isabs(rel) or re.match(r"^[A-Za-z]:", rel) or norm.startswith("../") or norm == "..":
+            row["status"] = "not read: outside the project folder"
+            project["warnings"].append("%s lists %s, which is outside the project folder: not read." % (
+                os.path.basename(path_), rel))
+        elif item == "Folder":
+            continue
+        elif item == "SubObject":
+            row["status"] = "not read: SubObject item, not a file"
+        elif item != "Compile" and ext not in TWINSAFE_EXT:
+            row["status"] = "not read: %s item, not PLC code" % item
+            if norm.lower() in on_disk:
+                listed.add(norm.lower())
+        elif not listing_only and norm.lower() not in on_disk:
+            row["status"] = "missing"
+            if item == "Compile":
+                project["warnings"].append("%s lists %s, but the file is not in the folder given: not read." % (
+                    os.path.basename(path_), rel))
+        elif not listing_only and not os.path.realpath(on_disk[norm.lower()]).startswith(real_base + os.sep):
+            listed.add(norm.lower())
+            row["status"] = "not read: a link that leads outside the project folder"
+            project["warnings"].append("%s is a link to %s, outside the project folder: not read." % (
+                rel, os.path.realpath(on_disk[norm.lower()])))
+        else:
+            listed.add(norm.lower())
+            if ext in TWINSAFE_EXT:
+                row["status"] = "not read: TwinSAFE safety project, excluded"
+                exclude(project, "file", rel, "TwinSAFE safety project file", "vendor-flagged")
+            elif ext in TC_READ_EXT:
+                row["status"] = "read"
+            elif ext in TC_NOT_READ_EXT:
+                row["status"] = "not read: %s" % TC_NOT_READ_EXT[ext]
+                project["warnings"].append("%s: %s object, not read." % (rel, TC_NOT_READ_EXT[ext]))
+            else:
+                row["status"] = "not read: object type not known to Rungstone"
+                project["warnings"].append("%s: listed for compilation but its type (%s) is not one Rungstone "
+                                           "reads; not read." % (rel, ext or "no extension"))
+        rows.append(row)
+    unlisted = sorted(on_disk[k] for k in on_disk if k not in listed and k.endswith(TC_OBJECT_EXT))
+    if listing_only:
+        project["warnings"].append("%s was read on its own (not in its project folder): listed files were not "
+                                   "checked against the folder." % os.path.basename(path_))
+    for f in unlisted:
+        rel = os.path.relpath(f, base).replace(os.sep, "/")
+        project["warnings"].append("%s is in the project folder but %s does not list it: TwinCAT does not compile "
+                                   "it, and Rungstone does not read it when given the folder." % (
+                                       rel, os.path.basename(path_)))
+    name = None
+    for pg in kids(root, "PropertyGroup"):
+        name = name or text_of(kid(pg, "Name"))
+    defines, settings = plcproj_settings(root)
+    project["project_listing"] = compact({
+        "name": name, "files": rows, "libraries": libs, "compiler_defines": defines, "settings": settings,
+        "not_listed": [os.path.relpath(f, base).replace(os.sep, "/") for f in unlisted]})
+    if not rows and not libs:
+        project["warnings"].append("%s: no files or libraries listed." % os.path.basename(path_))
+    return project
+
+
+def plcproj_above(folder, levels=8):
+    """The .plcproj files in the nearest folder above `folder` that holds one (a subfolder of a TwinCAT project
+    given on its own is still governed by the project's file list), or []."""
+    d = os.path.abspath(folder)
+    for _ in range(levels):
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            break
+        hits = [os.path.join(d, n) for n in names if n.lower().endswith(".plcproj") and os.path.isfile(os.path.join(d, n))]
+        if hits:
+            return hits
+        if os.path.isdir(os.path.join(d, ".git")):
+            break
+    return []
+
+
+# A folder that also holds one of these is a PLC or system project folder, not a TwinSAFE project's own folder:
+# there only the TwinSAFE files themselves are left out
+PROJECT_FOLDER_EXT = (".plcproj", ".tsproj", ".sln", ".tspproj")
+
+
+def twinsafe_folders(files):
+    """Real, lowercased folders that hold a TwinSAFE project file (.splcproj) and no PLC or system project."""
+    dirs = {}
+    for f in files:
+        d = os.path.realpath(os.path.dirname(os.path.abspath(f))).lower()
+        kinds = dirs.setdefault(d, set())
+        if f.lower().endswith(".splcproj"):
+            kinds.add("safety")
+        elif f.lower().endswith(PROJECT_FOLDER_EXT):
+            kinds.add("project")
+    return {d for d, k in dirs.items() if k == {"safety"}}
+
+
+def expand_inputs(paths):
+    """Files to read: files as given; folders searched for PLC project files outside SKIP_DIRS. Below a folder
+    that holds a TwinCAT .plcproj, only the object files that project lists are read (TwinCAT compiles only
+    those); the .plcproj itself is read too and reports every file it leaves out. A folder given inside a
+    TwinCAT project uses the .plcproj above it. A folder holding a TwinSAFE project (.splcproj) is safety logic:
+    only the .splcproj is passed on (it is reported as excluded), nothing else in that folder is read."""
+    out = []
+    for p in paths:
+        if p.lower().endswith(".plcproj") and os.path.isfile(p):
+            # a project file named on its own stands for its project: it and the object files it lists
+            sc = plcproj_scope(p)
+            out.append(p)
+            out += sorted((f for f in (sc or {}).values() if f.lower().endswith(PLC_EXT)), key=lambda f: f.lower())
+            continue
+        if not os.path.isdir(p):
+            out.append(p)
+            continue
+        everything = walk_files(p)
+        found = [f for f in everything if f.lower().endswith(PLC_EXT)]
+        safety = twinsafe_folders(everything)
+        projs = [f for f in found if f.lower().endswith(".plcproj")]
+        above = [] if projs else plcproj_above(p)
+        scopes = []
+        for f in projs + above:
+            sc = plcproj_scope(f)
+            if sc is not None:
+                scopes.append((os.path.realpath(os.path.dirname(os.path.abspath(f))).lower(), sc))
+        out += above
+        for f in found:
+            # the file's own name is not resolved: a link is judged where it sits, then by what it leads to
+            here = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(f))), os.path.basename(f)).lower()
+            if any(here.startswith(d + os.sep) for d in safety) and not f.lower().endswith(".splcproj"):
+                continue
+            if f.lower().endswith(TC_OBJECT_EXT):
+                real = os.path.realpath(f).lower()
+                gov = [sc for d, sc in scopes if here.startswith(d + os.sep)]
+                if gov and not any(real in sc for sc in gov):
+                    continue
+            out.append(f)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -2152,30 +2678,24 @@ def parse_csv_map(path_, text, ctx, rows=None):
 # --------------------------------------------------------------------------
 
 def read_text(p):
-    with open(p, "rb") as f:
-        data = f.read()
-    # UTF-16 only with a byte-order mark or the NUL bytes every ASCII character carries in it: any even-length
-    # byte string decodes as UTF-16, so trying it blindly turns a Windows-1252 or Latin-1 file into noise
-    head = data[:400]
-    encs = ["utf-8-sig"]
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or (head and head.count(b"\x00") * 4 >= len(head)):
-        encs.append("utf-16")
-    for enc in encs + ["cp1252"]:
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("latin-1")
+    """File text; see _shared/textdecode.py for the encoding order (UTF-16 only with a BOM or its byte pattern)."""
+    return lone_cr(textdecode.read_text(p))
 
 
-STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader yet, so nothing in this file was "
-                "read or analysed (it is not read as SCL). STL blocks exported from TIA Portal as SimaticML XML are read.")
-L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader yet, so nothing in this file was read "
-                "or analysed (it is not read as Structured Text). In Studio 5000, File > Save As with the .L5X type "
-                "writes the same project as XML, which is read.")
+def read_text_enc(p):
+    """(text, encoding used)."""
+    text, enc = textdecode.read_text_enc(p)
+    return lone_cr(text), enc
+
+
+def lone_cr(text):
+    """A file with CR-only line ends (classic Mac) reads like one with LF ends: the readers split lines at LF."""
+    return text.replace("\r", "\n") if "\r" in text and "\r\n" not in text else text
+
+
 S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
                   "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
-                  "it, so nothing in this file was read or analysed (it is not read as SCL).")
+                  "it, so nothing in this file was read or analysed (it is not read as SCL or as S7-300/400 STL).")
 LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
                         "checked against a document): it lists the library's POU names only, with no code or "
                         "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
@@ -2186,6 +2706,8 @@ MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnem
 
 
 def parse_file(p, ctx):
+    """_parse_file, then: every routine body that no reader read is marked not read, and a warning is added when
+    the file's encoding had to be guessed (see _shared/textdecode.py)."""
     pr = _parse_file(p, ctx)
     marked = set(n.get("item") for n in pr.get("not_read") or [])
     for r in pr.get("routines", []):
@@ -2199,13 +2721,38 @@ def parse_file(p, ctx):
         else:
             mark_not_read(pr, rid, "%s body: Rungstone has no reader for it, so its logic was not read (a content "
                                    "fingerprint shows when it changes)." % (r.get("language") or "This"))
+    w = textdecode.not_utf8_warning(p)
+    if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
+        pr["warnings"].append(w)
     return pr
 
 
 def _parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
     name = os.path.basename(p)
-    if ext in (".sal", ".splcproj", ".tsc"):
+    if ext == ".splcproj":
+        # stands for its whole folder (see expand_inputs); none of it is read
+        pr = new_project(p, "twinsafe")
+        folder = os.path.dirname(os.path.abspath(p))
+        pname = "%s/%s" % (os.path.basename(folder), os.path.basename(p))
+        if getattr(ctx, "listing_only", False):
+            # git mode: the file was copied on its own; git lists the folder's other changed files itself
+            files = {os.path.basename(p): file_fingerprint(p)}
+            exclude(pr, "project", pname, "TwinSAFE safety project (its folder is not read)", "vendor-flagged",
+                    content=files)
+            pr["excluded_safety"][-1]["files"] = files
+            return pr
+        files = {os.path.basename(folder) + "/" + os.path.relpath(f, folder).replace(os.sep, "/"): file_fingerprint(f)
+                 for f in walk_files(folder)}
+        n = len(files)
+        exclude(pr, "project", pname,
+                "TwinSAFE safety project (its folder, %d file%s, is not read)" % (n, "" if n == 1 else "s"),
+                "vendor-flagged", content=files)
+        # fingerprints of the files' bytes only, so that diff and review can say which files changed (as the
+        # what-changed report does for excluded safety content); nothing in them is read or shown
+        pr["excluded_safety"][-1]["files"] = files
+        return pr
+    if ext in (".sal", ".tsc"):
         pr = new_project(p, "twinsafe")
         try:
             with open(p, "rb") as f:
@@ -2252,12 +2799,14 @@ def _parse_file(p, ctx):
             return parse_twincat(p, root, ctx)
         if rn in ("TcSmProject", "TcSmItem"):
             return parse_twincat_system(p, root, ctx)
+        if rn == "Project" and ext == ".plcproj":
+            return parse_plcproj(p, root, ctx)
         return not_read_project(p, "unknown-xml", "Unrecognised XML root <%s>, so nothing in %s was read. If this is "
                                 "an HMI/SCADA file, give it to dependency_map.py --hmi instead." % (rn, name))
     if ext == ".csv":
         return parse_csv_map(p, text, ctx)
     if ext == ".l5k" or textsniff.is_l5k(text):
-        return not_read_project(p, "rockwell-l5k", L5K_NOT_READ)
+        return parse_l5k(p, text, ctx)
     if textsniff.is_s7200_stl(text):
         return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
     # a POU source: a block header and its END_xxx, or (a declarations-only export) a header and a VAR section;
@@ -2267,7 +2816,7 @@ def _parse_file(p, ctx):
             or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M))) \
             or re.search(r"^\s*VAR_GLOBAL\b(?:.|\n)*?^\s*END_VAR\b", text, re.I | re.M):
         if textsniff.is_stl_source(text):
-            return not_read_project(p, "siemens-stl-source", STL_NOT_READ)
+            return parse_iec_text(p, text, ctx, "siemens-stl")
         fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
     if re.match(r"\s*LIBRARY\b", text) and re.search(r"^\s*NumOfPOUs\s*:", text, re.M) and \
@@ -2290,9 +2839,11 @@ def flag_safety_refs(pr):
     excluded and must be re-created by the safety team on the target.
     """
     names = set()
+    fmt = pr.get("format") or ""
+    name_rx = SAFETY_NAME_NO_F_RE if fmt.startswith(("beckhoff", "plcopen", "iec-")) else SAFETY_NAME_RE
     for t in pr["tags"]:
         n = (t.get("name") or "").split(".")[-1].strip('"')
-        if t.get("safety") or SAFETY_NAME_RE.search(n):
+        if t.get("safety") or name_rx.search(n):
             names.add(n)
     for e in pr["excluded_safety"]:
         names.add(e["name"].split("/")[-1].split(" ")[0])
@@ -2338,15 +2889,11 @@ def main(argv=None):
                     help="release a name-heuristic safety exclusion after an engineer confirmed it is NOT safety-rated "
                          "(exact program/routine/block name; repeatable). Vendor-flagged safety cannot be released.")
     args = ap.parse_args(argv)
+    textdecode.reset()  # encoding warnings are per run
     ctx = Ctx(args.allow_suspected)
     projects = []
-    for f in args.files:
-        if os.path.isdir(f):
-            for dp, _, fns in os.walk(f):
-                for fn in sorted(fns):
-                    projects.append(parse_file(os.path.join(dp, fn), ctx))
-        else:
-            projects.append(parse_file(f, ctx))
+    for f in expand_inputs(args.files):
+        projects.append(parse_file(f, ctx))
     for pr in projects:
         flag_safety_refs(pr)
         pr["stats"] = project_stats(pr)
