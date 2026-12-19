@@ -198,6 +198,75 @@ class OpenPlcRail(unittest.TestCase):
         self.assertEqual(svg.count('class="wire"'), 2)
 
 
+class PlcopenModifiers(unittest.TestCase):
+    """Every modifier an element carries is drawn, or the body falls back to text with a note naming it."""
+
+    def body(self, inner):
+        import xml.etree.ElementTree as ET
+        return gm.plcopen_graph(ET.fromstring(
+            '<LD xmlns="http://www.plcopen.org/xml/tc6_0200">'
+            '<leftPowerRail localId="1" width="10" height="40"><position x="10" y="10"/>'
+            '<connectionPointOut formalParameter=""/></leftPowerRail>%s</LD>' % inner), "LD")
+
+    def element(self, tag, attrs, inner):
+        return ('<%s localId="2" width="30" height="20" %s><position x="60" y="20"/><connectionPointIn>'
+                '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/>%s</%s>' % (tag, attrs, inner, tag))
+
+    def test_drawn_modifiers(self):
+        for tag, attrs, inner, mark in (
+                ("contact", 'negated="true"', "<variable>A</variable>", None),
+                ("contact", 'edge="rising"', "<variable>A</variable>", ">P<"),
+                ("coil", 'storage="set"', "<variable>A</variable>", ">S<"),
+                ("coil", 'storage="reset"', "<variable>A</variable>", ">R<"),
+                ("coil", 'negated="true"', "<variable>A</variable>", ">/<"),
+                ("coil", 'edge="falling"', "<variable>A</variable>", ">N<")):
+            net = self.body(self.element(tag, attrs, inner))
+            ok, why = rp.drawable(net, "plcopen-xml")
+            self.assertTrue(ok, (tag, attrs, why))
+            svg, _ = rp.po_ld_svg(net)
+            if mark:
+                self.assertIn(mark, svg, (tag, attrs))
+
+    def test_modifiers_not_drawn_fall_back_with_a_note(self):
+        cases = (
+            (self.element("coil", 'storage="set" negated="true"', "<variable>Z</variable>"), "coil Z"),
+            (self.element("coil", 'storage="reset" edge="rising"', "<variable>Z</variable>"), "coil Z"),
+            ('<inOutVariable localId="2" width="30" height="20" negatedIn="true"><position x="60" y="20"/>'
+             '<connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/>'
+             '<expression>X</expression></inOutVariable>', "X"),
+            ('<inOutVariable localId="2" width="30" height="20" negatedOut="true"><position x="60" y="20"/>'
+             '<connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/>'
+             '<expression>X</expression></inOutVariable>', "X"),
+            ('<outVariable localId="2" width="30" height="20" edge="rising"><position x="60" y="20"/>'
+             '<connectionPointIn><connection refLocalId="1"/></connectionPointIn><expression>Y</expression>'
+             '</outVariable>', "Y"),
+            ('<inVariable localId="3" width="30" height="20" edge="falling"><position x="60" y="60"/>'
+             '<connectionPointOut/><expression>W</expression></inVariable>', "W"),
+        )
+        for inner, name in cases:
+            net = self.body(inner)
+            ok, why = rp.drawable(net, "plcopen-xml")
+            self.assertFalse(ok, inner)
+            self.assertIn(name, why)
+        # an attribute or element kind the drawer does not know: text, never a plain element
+        net = self.body(self.element("contact", "", "<variable>A</variable>"))
+        net["nodes"][1]["something_new"] = "x"
+        self.assertFalse(rp.drawable(net, "plcopen-xml")[0])
+        net = self.body(self.element("contact", "", "<variable>A</variable>"))
+        net["nodes"][1]["kind"] = "new_kind"
+        self.assertFalse(rp.drawable(net, "plcopen-xml")[0])
+        net = self.body(self.element("contact", "", "<variable>A</variable>"))
+        net["nodes"][1]["pins"][0]["mystery"] = True
+        self.assertFalse(rp.drawable(net, "plcopen-xml")[0])
+
+    def test_long_comment_is_not_cut(self):
+        words = " ".join("w%03d" % i for i in range(300))
+        net = self.body('<comment localId="5" width="100" height="40"><position x="10" y="80"/><content>'
+                        '<xhtml xmlns="http://www.w3.org/1999/xhtml">%s</xhtml></content></comment>' % words)
+        svg, _ = rp.po_ld_svg(net)
+        self.assertIn("w299", svg)
+
+
 class Pages(Base):
     def test_l5x_rung_drawn_before_and_after_with_marks(self):
         page = self.page(MIXER1, MIXER2)

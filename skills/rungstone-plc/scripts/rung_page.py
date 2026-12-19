@@ -95,6 +95,9 @@ def drawable(net, fmt):
     if fmt == "plcopen-xml" and lang == "LD":
         if net.get("coords") is not True:
             return False, "the export does not store a position for every element of this ladder body"
+        why = po_not_drawn(net)
+        if why:
+            return False, why
         return True, None
     what = {"RLL": "ladder text from a format whose rung layout the page does not draw yet"}.get(lang)
     return False, "the page draws Rockwell L5X rungs and PLCopen ladder bodies only; this is %s" % (
@@ -310,6 +313,47 @@ def rll_svg(net, hl=None, ws=None):
 # PLCopen XML ladder bodies, at the export's positions
 # --------------------------------------------------------------------------
 
+# What po_node draws, per element kind: the element attributes it shows (beyond id, kind, position, size,
+# execution order and pins). Anything else on an element, an element kind not listed, or a pin attribute other
+# than these means the body is shown as text with a note, never drawn as a plain element.
+PO_COMMON = ("id", "kind", "pos", "size", "order", "pins")
+PO_DRAWN = {"left_rail": (), "right_rail": (), "contact": ("operand", "negated", "edge"),
+            "coil": ("operand", "negated", "edge", "storage"), "block": ("type", "instance"),
+            "in_var": ("expr", "literal", "negated"), "out_var": ("expr", "negated"), "inout_var": ("expr",),
+            "connector": ("name",), "continuation": ("name",), "label": ("name",), "jump": ("target",),
+            "return": (), "comment": ("text",)}
+PO_PIN_DRAWN = ("name", "dir", "rel", "negated", "edge")
+PO_KIND_TEXT = {"left_rail": "left rail", "right_rail": "right rail", "in_var": "input variable",
+                "out_var": "output variable", "inout_var": "in/out variable"}
+
+
+def po_label(n):
+    return ("%s %s" % (PO_KIND_TEXT.get(n["kind"], n["kind"].replace("_", " ")),
+                       n.get("operand") or n.get("expr") or n.get("instance") or n.get("type") or n.get("name")
+                       or n.get("target") or "")).strip()
+
+
+def po_not_drawn(net):
+    """Why this PLCopen LD body cannot be drawn faithfully, or None."""
+    for n in net.get("nodes", []):
+        k = n["kind"]
+        if k not in PO_DRAWN:
+            return "it holds a %s element, which the page does not draw" % k.replace("_", " ")
+        extra = sorted(a for a in n if a not in PO_COMMON and a not in PO_DRAWN[k])
+        if extra:
+            return "%s carries %s, which the page does not draw" % (po_label(n), ", ".join(extra))
+        if k == "coil" and len([a for a in ("negated", "edge", "storage") if n.get(a)]) > 1:
+            return "%s combines %s, which the page does not draw as one coil symbol" % (
+                po_label(n), " and ".join(a for a in ("negation", "edge", "storage") if n.get(
+                    {"negation": "negated"}.get(a, a))))
+        for p in n.get("pins", []):
+            extra = sorted(a for a in p if a not in PO_PIN_DRAWN)
+            if extra:
+                return "pin %s of %s carries %s, which the page does not draw" % (p.get("name"), po_label(n),
+                                                                                 ", ".join(extra))
+    return None
+
+
 PO_DEFAULT = {"contact": (30, 20), "coil": (30, 20), "left_rail": (10, 60), "right_rail": (10, 60), "block": (80, 60),
               "comment": (200, 40)}
 
@@ -339,12 +383,19 @@ def po_ld_svg(net, hl=None, ws=None):
         dw, dh = PO_DEFAULT.get(n["kind"], (60, 20))
         w, h = (n.get("size") or [dw, dh])[:2]
         boxes[n["id"]] = (X(n["pos"][0]), Y(n["pos"][1]), (w or dw) * s, (h or dh) * s)
+        if n["kind"] == "comment":   # the box grows to hold every line of the comment; nothing is cut
+            bx, by, bw, bh = boxes[n["id"]]
+            boxes[n["id"]] = (bx, by, bw, max(bh, 14 + 13 * len(chunks(n.get("text"), max(8, int(bw / CHAR) - 1)))))
     notes, approx_pins, approx_wires = [], [], 0
 
-    def pin(n, name, other=None):
+    def pin(n, name, other=None, source=False):
+        """Where a wire meets pin `name`; an in/out pin is met on the right edge when the wire leaves from it."""
         x, y, w, h = boxes[n["id"]]
         p = next((p for p in n.get("pins", []) if p["name"] == name), {})
+        right = p.get("dir") == "out" or (p.get("dir") == "inout" and source)
         if p.get("rel"):
+            if p.get("dir") == "inout" and source:
+                return x + w, y + p["rel"][1] * s
             return x + p["rel"][0] * s, y + p["rel"][1] * s
         if n["kind"] == "left_rail":
             return x + w, (other if other is not None else y + h / 2)
@@ -352,11 +403,10 @@ def po_ld_svg(net, hl=None, ws=None):
             return x, (other if other is not None else y + h / 2)
         if n["kind"] == "block":
             approx_pins.append(n["id"])
-            d = p.get("dir", "in")
-            side = [q["name"] for q in n.get("pins", []) if (q.get("dir") == "out") == (d == "out")]
-            i = side.index(name) if name in side else 0
-            return (x + w if d == "out" else x), y + 24 + 16 * i
-        return (x + w if p.get("dir") == "out" or name == "out" else x), y + h / 2
+            side = block_side(n, right)
+            i = [q["name"] for q in side].index(name) if name in [q["name"] for q in side] else 0
+            return (x + w if right else x), y + 24 + 16 * i
+        return (x + w if right or name == "out" else x), y + h / 2
     out = []
     for i, w in enumerate(net.get("wires", [])):
         a, b = by_id.get(w["from"][0]), by_id.get(w["to"][0])
@@ -370,9 +420,9 @@ def po_ld_svg(net, hl=None, ws=None):
             approx_wires += 1
             if a["kind"] == "left_rail":
                 tx, ty = pin(b, w["to"][1])
-                sx, sy = pin(a, w["from"][1], ty)
+                sx, sy = pin(a, w["from"][1], ty, source=True)
             else:
-                sx, sy = pin(a, w["from"][1])
+                sx, sy = pin(a, w["from"][1], source=True)
                 tx, ty = pin(b, w["to"][1], sy)
             mx = max(sx + 8, tx - 12) if tx > sx else sx + 8
             d = "M%.1f %.1fH%.1fV%.1fH%.1f" % (sx, sy, mx, ty, tx)
@@ -396,6 +446,11 @@ def po_ld_svg(net, hl=None, ws=None):
         for p in w.get("points") or []:
             width, height = max(width, X(p[0]) + 40), max(height, Y(p[1]) + 20)
     return svg_doc(width, height, out), notes
+
+
+def block_side(n, right):
+    """A block's pins on its left (inputs and in/outs) or right (outputs and in/outs) edge, in export order."""
+    return [p for p in n.get("pins", []) if (p.get("dir") in ("out", "inout") if right else p.get("dir") != "out")]
 
 
 def po_node(n, box, status, out, s):
@@ -440,9 +495,7 @@ def po_node(n, box, status, out, s):
         if n.get("instance"):
             T(x + w / 2, y - 5, n["instance"], "middle")
         T(x + w / 2, y + 13, n.get("type") or "", "middle", ' font-weight="bold"')
-        ins = [p for p in n.get("pins", []) if p.get("dir") != "out"]
-        outs = [p for p in n.get("pins", []) if p.get("dir") == "out"]
-        for side, pins in (("in", ins), ("out", outs)):
+        for side, pins in (("in", block_side(n, False)), ("out", block_side(n, True))):
             for i, p in enumerate(pins):
                 py = y + p["rel"][1] * s if p.get("rel") else y + 24 + 16 * i
                 label = ("NOT " if p.get("negated") else "") + (p.get("name") or "")
@@ -455,7 +508,7 @@ def po_node(n, box, status, out, s):
     elif k == "comment":
         out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#f6f8fa" stroke="%s" stroke-dasharray="4 3"/>'
                    % (x, y, w, h, stroke))
-        for i, line in enumerate(chunks(n.get("text"), max(8, int(w / CHAR) - 1))[:12]):
+        for i, line in enumerate(chunks(n.get("text"), max(8, int(w / CHAR) - 1))):
             T(x + 4, y + 14 + 13 * i, line)
     else:
         label = {"jump": "JMP %s" % (n.get("target") or ""), "return": "RETURN",
