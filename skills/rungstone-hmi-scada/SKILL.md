@@ -102,6 +102,8 @@ tab shows it, and record generated tag or alarm databases with `state.py output 
    references they touch - port them with the user, explaining each change; screens only as
    **draft layout descriptions** (Markdown + HTML wireframe). Say clearly that screens are not migrated.
 3. Flag inferred data types, priority remaps, driver address syntax, and WinCC's Word-bit trigger rule.
+   Values the source does not state are review items naming the value used; alarms without a stated limit,
+   state or condition are not written.
 
 ## Workflow 4 - Verify bindings
 

@@ -379,11 +379,25 @@ def _yes_no(res, rec, attr, allowed=("yes", "no", "true", "false", "on", "off"),
     return v.lower() in ("yes", "true", "on")
 
 
+class _Notes(list):
+    """The defaults_applied notes of one alarm, plus which alarm fields they filled (defaulted)."""
+
+    def __init__(self):
+        list.__init__(self)
+        self.defaulted = {}
+
+
+# alarm field filled by each defaulted attribute (label as used in the notes)
+DEFAULTED_FIELD = {"limit": "setpoint", "deviation percent": "setpoint", "rate": "setpoint", "priority": "priority",
+                   "target": "target"}
+
+
 def _value(rec, attr, notes, label):
     """A numeric attribute; an empty field takes AVEVA's documented default and says so."""
     v = rec.get(attr)
     if v in (None, "") and attr in IT_DEFAULTS:
         notes.append("%s: empty, AVEVA default %s applied" % (label, IT_DEFAULTS[attr]))
+        notes.defaulted[DEFAULTED_FIELD.get(label, label)] = IT_DEFAULTS[attr]
         return IT_DEFAULTS[attr]
     return _num(v)
 
@@ -428,14 +442,15 @@ def _it_tag(section, rec, path, res):
                  disabled=True if dis is True else None,
                  disabled_state="unknown: %s is %r" % (IT_LABELS.get(dis_attr, dis_attr), rec.get(dis_attr))
                  if dis == "unknown" else None,
-                 inhibitor=inhibitor, defaults_applied=notes or None, **extra)
+                 inhibitor=inhibitor, defaults_applied=list(notes) or None,
+                 defaulted=dict(notes.defaulted) or None, **extra)
         res["alarms"].append(compact(a))
 
     if section in IT_DISCRETE:
         state = (rec.get("alarmstate") or "").strip()
         if state.lower() in ("on", "off"):
             add("%s.Discrete" % name, "discrete: alarm when %s" % state, 1 if state.lower() == "on" else 0,
-                "alarmpri", "dscalarmdisable", rec.get("dscalarminhibitor"), [])
+                "alarmpri", "dscalarmdisable", rec.get("dscalarminhibitor"), _Notes())
         elif state and state.lower() != "none":
             _bad(res, rec, "AlarmState", state, "On, Off or None", "the discrete alarm was not read")
     if section in IT_ANALOG:
@@ -446,7 +461,7 @@ def _it_tag(section, rec, path, res):
                 _bad(res, rec, lim + "AlarmState", st, "Yes/On or No/Off", "the %s alarm was not read" % lim)
                 continue
             if st.lower() in ("yes", "on"):
-                notes = []
+                notes = _Notes()
                 add("%s.%s" % (name, lim), cond, _value(rec, lim.lower() + "alarmvalue", notes, "limit"),
                     lim.lower() + "alarmpri", dis.lower(), rec.get(lim.lower() + "alarminhibitor"), notes,
                     deadband=_num(rec.get("alarmvaluedeadband")))
@@ -456,7 +471,7 @@ def _it_tag(section, rec, path, res):
                 _bad(res, rec, lim + "DevAlarmState", st, "Yes/On or No/Off", "the %s deviation alarm was not read" % lim)
                 continue
             if st.lower() in ("yes", "on"):
-                notes = []
+                notes = _Notes()
                 add("%s.%sDev" % (name, lim), "%s deviation (percent) from target" % lim.lower(),
                     _value(rec, lim.lower() + "devalarmvalue", notes, "deviation percent"),
                     lim.lower() + "devalarmpri", short.lower() + "alarmdisable",
@@ -466,12 +481,13 @@ def _it_tag(section, rec, path, res):
         if st and st.lower() not in ON_OFF:
             _bad(res, rec, "ROCAlarmState", st, "Yes/On or No/Off", "the rate-of-change alarm was not read")
         elif st.lower() in ("yes", "on"):
-            notes = []
+            notes = _Notes()
             tb = rec.get("roctimebase") or ""
             if tb and tb.lower() not in ("sec", "min", "hr"):
                 _bad(res, rec, "ROCTimeBase", tb, "Sec, Min or Hr", "the time base is reported as written")
             if not tb:
                 notes.append("time base: empty, AVEVA default Min applied")
+                notes.defaulted["time base"] = "Min"
             add("%s.ROC" % name, "rate of change (percent per %s)" % (tb or "Min"),
                 _value(rec, "rocalarmvalue", notes, "rate"), "rocalarmpri", "rocalarmdisable",
                 rec.get("rocalarminhibitor"), notes)

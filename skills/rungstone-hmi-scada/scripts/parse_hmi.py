@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
 from _shared import safe_xml  # noqa: E402
 from _shared import aveva  # noqa: E402
+from _shared import textdecode  # noqa: E402
 
 FT_WRITERS = {
     "momentarypushbutton": "momentary (1 while pressed, 0 on release)",
@@ -703,6 +704,7 @@ def parse_paths(paths):
                     plc.extend({"device": d["device"], "path": d["path"], "norm": d["norm"]} for d in ref_dicts(x, key))
             s["plc_" + key] = plc
 
+    res["warnings"] += [w for w in textdecode.not_utf8_warnings(set(files)) if w not in res["warnings"]]
     res["refs"] = aggregate(res)
     res["summary"] = {"files": len(res["files"]), "screens": len(res["screens"]),
                       "objects": sum(len(s["objects"]) for s in res["screens"]), "tags": len(res["tags"]),

@@ -3,8 +3,19 @@
 Order: a byte order mark (UTF-8, UTF-16 LE or BE) decides; without one, UTF-16 is used only when the bytes show
 its pattern (many zero bytes on the even or odd positions), then strict UTF-8, then Windows-1252 (cp1252, the
 usual ANSI code page of Western European Windows), then Latin-1, which cannot fail.  UTF-16 is never tried
-blindly: an even-length cp1252 file would otherwise decode as UTF-16 and come out as nonsense.
+blindly: an even-length cp1252 file would otherwise decode as UTF-16 and come out as nonsense.  A BOM-less file
+whose text is mostly non-Latin (Chinese, Japanese, ...) has few zero bytes, so it is also taken as UTF-16 when its
+line breaks are UTF-16 line breaks (a zero byte beside every newline, which a single-byte file never has).
+
+A file in another single-byte code page (cp1250 Central European, for example) or in Shift-JIS still reads as
+cp1252 or Latin-1, and some letters then come out different. That is why every encoding that was guessed is
+recorded (GUESSED, read by not_utf8_warning) and the readers report it: they cannot tell the code page from the
+bytes alone.
 """
+
+GUESSED = {}
+SURE = ("utf-8", "utf-8 (byte order mark)", "utf-16 little-endian (byte order mark)",
+        "utf-16 big-endian (byte order mark)")
 
 
 def _utf16_pattern(data):
@@ -22,15 +33,35 @@ def _utf16_pattern(data):
     return None
 
 
+def _utf16_newlines(data):
+    """UTF-16 when every newline byte sits in a 2-byte unit with a zero byte, and the bytes decode."""
+    sample = data[:65536]
+    if len(data) % 2 or b"\x00" not in sample:
+        return None
+    for enc, unit in (("utf-16-le", b"\n\x00"), ("utf-16-be", b"\x00\n")):
+        pos = [i for i in range(0, len(sample) - 1, 2) if sample[i:i + 2] == unit]
+        if pos and len(pos) == sample.count(b"\n"):
+            return enc
+    return None
+
+
+def _with_bom(body, enc, name):
+    try:
+        return body.decode(enc), name
+    except UnicodeDecodeError:
+        text = body.decode(enc, "replace")
+        return text, "%s, %d characters that did not decode replaced by U+FFFD" % (name, text.count("\ufffd"))
+
+
 def decode(data):
     """(text, encoding name) for bytes read from a file."""
     if data.startswith(b"\xef\xbb\xbf"):
-        return data.decode("utf-8-sig", "replace"), "utf-8 (byte order mark)"
+        return _with_bom(data[3:], "utf-8", "utf-8 (byte order mark)")
     if data.startswith(b"\xff\xfe"):
-        return data[2:].decode("utf-16-le", "replace"), "utf-16 little-endian (byte order mark)"
+        return _with_bom(data[2:], "utf-16-le", "utf-16 little-endian (byte order mark)")
     if data.startswith(b"\xfe\xff"):
-        return data[2:].decode("utf-16-be", "replace"), "utf-16 big-endian (byte order mark)"
-    pat = _utf16_pattern(data)
+        return _with_bom(data[2:], "utf-16-be", "utf-16 big-endian (byte order mark)")
+    pat = _utf16_pattern(data) or _utf16_newlines(data)
     if pat:
         try:
             return data.decode(pat), pat.replace("utf-16-le", "utf-16 little-endian (no byte order mark)").replace(
@@ -48,10 +79,27 @@ def decode(data):
 
 
 def read_text(path):
-    with open(path, "rb") as f:
-        return decode(f.read())[0]
+    return read_text_enc(path)[0]
 
 
 def read_text_enc(path):
     with open(path, "rb") as f:
-        return decode(f.read())
+        text, enc = decode(f.read())
+    if enc not in SURE:
+        GUESSED[path] = enc
+    return text, enc
+
+
+def not_utf8_warning(path):
+    """The warning for a file whose encoding had to be guessed (or had bytes replaced), else None."""
+    enc = GUESSED.get(path)
+    if not enc:
+        return None
+    return ("%s: encoding %s. The file is not UTF-8 and has no byte order mark, so its code page was guessed; names "
+            "with letters outside that code page may be read wrongly, and then fail to match PLC tags" % (path, enc)
+            if "replaced" not in enc else "%s: encoding %s; names containing them cannot be matched" % (path, enc))
+
+
+def not_utf8_warnings(paths=None):
+    return [not_utf8_warning(p) for p in sorted(GUESSED) if paths is None or p in paths]
+

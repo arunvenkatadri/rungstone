@@ -144,7 +144,8 @@ checked against a real InTouch application or Galaxy, and no real export was fou
 | General columns (`Area`, `Container`, `ShortDesc`, `IODevice` ...) as header names | AVEVA [248987] says general columns such as these come first; the exact header spellings are not shown |
 | QuickScript: `;` ends a statement, `'` line comments, `{ }` comments, `=` assigns and `==` compares, `IF ... THEN ... ELSEIF ... ELSE ... ENDIF`, `Me` and relative references | AVEVA documentation [247043, 247154, 247147, 247148, 248888]; read by pattern, not a full parser (writes list is a lower bound); authored files |
 | Migration of alarms: direction, disabled alarms, deviation and rate of change, setpoint 0 | Ignition 8.1 Tag Alarm Properties (`mode`, `enabled`); the WinCC and FactoryTalk drafts are Rungstone's own simplified CSV layouts. Disabled or possibly disabled alarms are written disabled (Ignition) or not written (CSV drafts), each with a review item; deviation and rate of change are never written; priority ranges are AVEVA's example [319323] and every remap is a review item |
-| File encoding | Not documented by AVEVA: a byte order mark decides; UTF-16 without one only when the bytes show its pattern; then UTF-8, then cp1252. Anything but UTF-8 is reported as a gap |
+| Migration of values the file does not state | Rungstone's rule, not a vendor format: a limit taken from AVEVA's default [315618], or an alarm whose condition or state the file does not give, is not written (high review item); a priority that is empty, defaulted or not recognised, a missing alarm text, an unknown data type or access, and the WinCC acquisition cycle are written with a review item naming the value used and where it comes from; the access then is read-only |
+| File encoding | Not documented by AVEVA: a byte order mark decides; UTF-16 without one only when the bytes show its pattern (zero bytes, or UTF-16 line breaks); then UTF-8, then cp1252. Anything else than UTF-8 or a byte order mark is a guess, reported as a gap here and as a warning by every reader that uses the shared decoder |
 | `<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>` cells | Not documented: not read, listed as gaps |
 
 ## Scripts in Rungstone
@@ -158,4 +159,8 @@ deviation and rate-of-change alarms are not written (a review item each); a setp
 disabled alarm, or one whose enabled state the file does not settle, is written with `enabled` false in
 Ignition and left out of the CSV drafts (which have no enabled column), with a review item each; every numeric
 priority remap is a review item. An alarm never comes out more enabled, or with a different limit, than it
-went in.
+went in. A value the file does not state is never written as if it were stated: a limit the file leaves empty
+(AVEVA's default 0 would apply in InTouch) and a state alarm whose alarm state is not in the file are not
+written, with a high review item each; a priority that is empty (AVEVA's default 1), missing (Galaxy) or not
+recognised is written at the level shown in a high review item that names the assumed value and where it comes
+from; a missing alarm text, data type or access is handled the same way (access not stated: read-only).

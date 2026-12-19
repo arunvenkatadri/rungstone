@@ -100,6 +100,8 @@ workflows below say.
    user, explaining each change; screens only as **draft layout descriptions** (Markdown). Say clearly that
    screens are not migrated.
 3. Flag inferred data types, priority remaps, driver address syntax, and WinCC's Word-bit trigger rule.
+   Values the source does not state are review items naming the value used; alarms without a stated limit,
+   state or condition are not written.
 
 ## Workflow 4 - Verify bindings
 

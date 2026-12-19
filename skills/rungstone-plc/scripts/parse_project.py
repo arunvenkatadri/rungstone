@@ -1712,6 +1712,15 @@ def read_text_enc(p):
 
 
 def parse_file(p, ctx):
+    """parse_one, plus a warning when the file's encoding had to be guessed (see _shared/textdecode.py)."""
+    pr = parse_one(p, ctx)
+    w = textdecode.not_utf8_warning(p)
+    if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
+        pr["warnings"].append(w)
+    return pr
+
+
+def parse_one(p, ctx):
     ext = os.path.splitext(p)[1].lower()
     if ext in (".sal", ".splcproj", ".tsc"):
         pr = new_project(p, "twinsafe")

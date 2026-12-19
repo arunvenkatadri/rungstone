@@ -1256,6 +1256,9 @@ def main(argv=None):
     for pr in projects:
         for w in pr.get("warnings", []):
             res.setdefault("warnings", []).append(w)
+    for w in pp.textdecode.not_utf8_warnings():
+        if w not in res.get("warnings", []):
+            res.setdefault("warnings", []).append(w)
     s = json.dumps(res, indent=2, ensure_ascii=False)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

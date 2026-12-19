@@ -410,7 +410,7 @@ class ReviewFixes(unittest.TestCase):
         self.assertIs(alarms["Temp.Lo"]["enabled"], False)  # its group's Lo flag (experimental)
         self.assertIs(alarms["Temp.Hi"]["enabled"], False)  # HiAlarmDisable=2 is not a documented value
         self.assertNotIn("enabled", alarms["PumpRun.Discrete"])
-        issues = set((r["alarm"], r["issue"]) for r in rep["review"])
+        issues = set((r.get("alarm"), r["issue"]) for r in rep["review"])
         for n in ("DoorOpen.Discrete", "Press.Lo", "Temp.Lo", "Temp.Hi"):
             self.assertIn((n, "disabled or possibly disabled"), issues)
 
@@ -428,12 +428,12 @@ class ReviewFixes(unittest.TestCase):
         rows = dict((r[1], r) for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:])
         self.assertNotIn("Press.MinorDev", rows)
         self.assertIn("below the limit", rows["Press.LoLo"][7])
-        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r["alarm"], r["issue"]) for r in rep["review"]))
+        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r.get("alarm"), r["issue"]) for r in rep["review"]))
         out, rep = migrate(REVIEW_DOC, "factorytalk-csv", self.tmp)
         rows = dict((r[0], r) for r in read_csv_rows(os.path.join(out, "DRAFT_alarms_factorytalk.csv"), ",")[1:])
         self.assertNotIn("Press.MinorDev", rows)
         self.assertEqual(rows["Press.LoLo"][2], "LoLo (alarm when below 0)")
-        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r["alarm"], r["issue"]) for r in rep["review"]))
+        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r.get("alarm"), r["issue"]) for r in rep["review"]))
 
     # M3: a setpoint of 0 is written as 0
     def test_zero_setpoint_kept(self):
@@ -551,6 +551,122 @@ class ReviewFixes(unittest.TestCase):
     def test_trailing_semicolon_value(self):
         r = aveva.read("t.csv", ":MemoryDisc,Comment\nA,; note\n")
         self.assertTrue(any("starts with ';'" in g["what"] for g in r["gaps"]))
+
+
+DEFAULTS_DOC = (":IOAccess,Application,Topic\r\nP1,DASABCIP,T1\r\n"
+                ":IOReal,Group,AccessName,ItemName,HiAlarmState,HiAlarmValue,HiAlarmPri,LoAlarmState,LoAlarmValue,"
+                "LoAlarmPri,AlarmComment\r\n"
+                "Press,$System,P1,PT1,On,,,On,2,,Low pressure\r\n")
+GALAXY_DOC = (":TEMPLATE=$Tank\r\n:Tagname,Sw.InputSource,Sw.Alarmed,Sw.Category,Lvl.InputSource,Lvl.Hi.Alarmed,"
+              "Lvl.Hi.Limit\r\nO1,D.S.Sw,true,Process,D.S.Lvl,true,9\r\n")
+
+
+def issues_of(rep):
+    return dict(((r.get("alarm") or r.get("tag"), r["issue"]), r) for r in rep["review"])
+
+
+def written_alarms(out, to):
+    """Alarm names in a migration draft."""
+    if to == "ignition-json":
+        found = []
+
+        def walk(o):
+            for a in o.get("alarms", []):
+                found.append(a)
+            for c in o.get("tags", []):
+                walk(c)
+        walk(load(os.path.join(out, "DRAFT_tags_ignition.json")))
+        return dict((a["name"], a) for a in found)
+    if to == "wincc-csv":
+        return dict((r[1], r) for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:])
+    return dict((r[0], r) for r in read_csv_rows(os.path.join(out, "DRAFT_alarms_factorytalk.csv"), ",")[1:])
+
+
+TARGETS = ("ignition-json", "wincc-csv", "factorytalk-csv")
+
+
+class ReviewFixes2(unittest.TestCase):
+    """Second review of PR #32: a value the source does not state is never written as if it were stated.
+    Each test failed on 1d32228."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="rungstone-aveva-review2-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    # N1: a limit filled from AVEVA's default is not written; a defaulted priority is named in a high review item
+    def test_defaulted_limit_and_priority(self):
+        for to in TARGETS:
+            out, rep = migrate(DEFAULTS_DOC, to, self.tmp)
+            alarms = written_alarms(out, to)
+            self.assertNotIn("Press.Hi", alarms, to)
+            self.assertIn("Press.Lo", alarms, to)
+            iss = issues_of(rep)
+            self.assertEqual(iss[("Press.Hi", "setpoint missing")]["risk"], "high", to)
+            self.assertIn("AVEVA's documented default", iss[("Press.Hi", "setpoint missing")]["detail"])
+            pr = iss[("Press.Lo", "priority assumed")]
+            self.assertEqual(pr["risk"], "high", to)
+            self.assertIn("default", pr["detail"])
+            self.assertIn("is 1", pr["detail"])
+
+    # N2: a state alarm whose state is not in the file is not written, on any target
+    def test_galaxy_state_not_in_file_not_written(self):
+        for to in TARGETS:
+            out, rep = migrate(GALAXY_DOC, to, self.tmp, name="g.csv")
+            alarms = written_alarms(out, to)
+            self.assertNotIn("O1.Sw", alarms, to)
+            self.assertEqual(issues_of(rep)[("O1.Sw", "condition not stated")]["risk"], "high", to)
+
+    # N3: a missing priority is named in a high review item with the value written
+    def test_missing_priority_reviewed(self):
+        for to in TARGETS:
+            out, rep = migrate(GALAXY_DOC, to, self.tmp, name="g.csv")
+            self.assertIn("O1.Lvl.Hi", written_alarms(out, to), to)
+            pr = issues_of(rep)[("O1.Lvl.Hi", "priority assumed")]
+            self.assertEqual(pr["risk"], "high")
+            self.assertIn("no priority in the source", pr["detail"])
+
+    # same rule for the other assumed values: access, data type, alarm text
+    def test_other_assumed_values(self):
+        doc = "Name;PLC tag;Connection\nMystery;DB1.Thing;PLC_1\n"
+        out, rep = migrate(doc, "ignition-json", self.tmp, name="w.csv")
+        iss = issues_of(rep)
+        self.assertEqual(iss[("Mystery", "access assumed")]["risk"], "high")
+        self.assertEqual(iss[("Mystery", "data type assumed")]["risk"], "high")
+        tag = load(os.path.join(out, "DRAFT_tags_ignition.json"))["tags"][0]
+        self.assertTrue(tag.get("readOnly"))
+        out, rep = migrate(GALAXY_DOC, "wincc-csv", self.tmp, name="g.csv")
+        self.assertIn(("O1.Lvl.Hi", "alarm text assumed"), issues_of(rep))
+
+    # n1: UTF-16 without a byte order mark whose text is mostly not Latin
+    def test_utf16_cjk_without_bom(self):
+        sys.path.insert(0, os.path.join(ROOT, "shared", "py"))
+        import textdecode
+        for enc in ("utf-16-le", "utf-16-be"):
+            data = ("\u6e29\u5ea6\u30bb\u30f3\u30b5\u30fc,\u5727\u529b\u8a08\n" * 20).encode(enc)
+            text, used = textdecode.decode(data)
+            self.assertTrue(text.startswith("\u6e29\u5ea6"), enc)
+            self.assertIn("utf-16", used)
+        text, used = textdecode.decode(b"\xef\xbb\xbfab\xffc")
+        self.assertIn("replaced", used)
+
+    # n2: every reader that uses the shared decoder warns when a file's encoding was guessed
+    def test_not_utf8_warning_in_other_readers(self):
+        p = os.path.join(self.tmp, "wincc_tags.csv")
+        with open(p, "wb") as f:
+            f.write("Name;PLC tag;Connection;Comment\nF\u00fclltank;DB1.Level;PLC_1;x\n".encode("cp1252"))
+        inv = json.loads(run(os.path.join(HMI, "parse_hmi.py"), p))
+        self.assertTrue(any("cp1252" in w and "guessed" in w for w in inv["warnings"]), inv["warnings"])
+        st = os.path.join(self.tmp, "prog.st")
+        with open(st, "wb") as f:
+            f.write("PROGRAM Main\nVAR\n  F\u00fcll : BOOL;\nEND_VAR\nF\u00fcll := TRUE;\nEND_PROGRAM\n".encode("cp1252"))
+        pj = json.loads(run(os.path.join(PLC, "parse_project.py"), st))
+        self.assertTrue(any("guessed" in w for pr in pj["projects"] for w in pr.get("warnings", [])), pj)
+        dm = json.loads(run(os.path.join(PLC, "dependency_map.py"), "--plc", FILL_L5X, "--hmi", p))
+        self.assertTrue(any("guessed" in w for w in dm.get("warnings", [])))
 
 
 if __name__ == "__main__":

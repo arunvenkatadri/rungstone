@@ -69,16 +69,23 @@ def canon_type(dt, path):
 
 
 def prio_bucket(p):
+    return prio_basis(p)[0]
+
+
+def prio_basis(p):
+    """(bucket, None) when the source states a priority Rungstone can place; (medium, why) when it does not."""
     s = (str(p) if p is not None else "").lower()
+    if not s.strip():
+        return "medium", "no priority in the source"
     if re.fullmatch(r"\d+", s.strip()) and 1 <= int(s) <= 999:
         # AVEVA numeric priority, 1 most severe. Bucketed by the example ranges in AVEVA's InTouch documentation
         # (1-249, 250-499, 500-749, 750-999); every such remap is a review item (numeric_priority_review).
         n = int(s)
-        return "critical" if n < 250 else "high" if n < 500 else "medium" if n < 750 else "low"
+        return ("critical" if n < 250 else "high" if n < 500 else "medium" if n < 750 else "low"), None
     for k in ("critical", "urgent", "high", "error", "medium", "warning", "low", "diagnostic"):
         if k in s:
-            return {"urgent": "critical", "error": "high", "warning": "medium"}.get(k, k)
-    return "medium"
+            return {"urgent": "critical", "error": "high", "warning": "medium"}.get(k, k), None
+    return "medium", "priority %r not recognised" % p
 
 
 def numeric_priority_review(a, report, target_prio):
@@ -99,16 +106,25 @@ def num_text(v):
     return "" if v is None else v
 
 
+# where a defaulted value comes from (shared/py/aveva.py IT_DEFAULTS)
+DEFAULT_SOURCE = {"AVEVA InTouch": "AVEVA's documented default for an empty field (InTouch, Tag keyword attributes)"}
+KNOWN_MODES = {"abovevalue": "AboveValue", "belowvalue": "BelowValue", "equality": "Equality"}
+
+
 def alarm_plan(a, target, report):
     """Whether and how an alarm is written for the target; None when it is not written (a review item says why).
 
-    An alarm never comes out more enabled than it went in, and never with a different limit: a disabled alarm,
-    or one whose enabled state the source does not settle, is written disabled (Ignition, whose alarms have an
-    enabled property) or not written (the CSV drafts, which have no such column); a limit alarm without a
-    numeric setpoint is not written."""
+    A value the source does not state is never written as if it were stated. An alarm never comes out more enabled
+    than it went in, and never with a different limit or direction: a disabled alarm, or one whose enabled state the
+    source does not settle, is written disabled (Ignition, whose alarms have an enabled property) or not written
+    (the CSV drafts, which have no such column); an alarm without a stated numeric limit or state, or whose
+    condition the source does not name, is not written. A priority or alarm text the source does not state is
+    written with a review item naming the value used and where it comes from."""
     name = a.get("name")
     c = (a.get("condition") or "").strip().lower()
     sp = a.get("setpoint")
+    dflt = a.get("defaulted") or {}
+    src = DEFAULT_SOURCE.get(a.get("platform"), "a default applied by the reader")
 
     def review(risk, issue, detail):
         report["review"].append({"alarm": name, "risk": risk, "issue": issue, "detail": detail})
@@ -117,24 +133,28 @@ def alarm_plan(a, target, report):
         review("high", "no direct equivalent", "%s alarm not written: the draft %s output has no matching alarm "
                                                "type; configure it by hand" % (a.get("condition"), target))
         return None
+    if "setpoint" in dflt:
+        review("high", "setpoint missing", "%s alarm not written: the source leaves the limit empty; %s is %s, but "
+                                           "how the source system treated the empty field is not stated, so the "
+                                           "draft does not assume it" % (a.get("condition"), src, dflt["setpoint"]))
+        return None
     numeric = sp is not None and re.match(r"^-?\d+(\.\d+)?$", str(sp).strip()) is not None
-    if c in LIMIT_MODES:
-        mode = LIMIT_MODES[c]
+    if c in LIMIT_MODES or c in ("abovevalue", "belowvalue"):
+        mode = LIMIT_MODES.get(c) or KNOWN_MODES[c]
         if not numeric:
             review("high", "setpoint missing", "%s limit alarm not written: the source gives no numeric limit (%r)"
                    % (a.get("condition"), sp))
             return None
-    elif c.startswith(("discrete:", "state alarm when")):
+    elif c.startswith(("discrete:", "state alarm when")) or c == "equality":
         mode = "Equality"
         if not numeric:
             review("high", "setpoint missing", "%s alarm not written: the alarm state %r is not 0/1" % (a.get("condition"), sp))
             return None
     else:
-        mode = "Equality" if sp in (None, 1, 1.0, "1") else "AboveValue"
-        review("medium", "condition assumed", "the source does not name the alarm direction (%r); the draft uses %s "
-                                              "%s" % (a.get("condition"), DIRECTION[mode], "1" if sp is None else sp))
-        if sp is None:
-            sp = 1
+        review("high", "condition not stated", "alarm not written: the source does not name its condition or direction "
+                                               "(%r, value %r) in a form Rungstone reads, and guessing (for example "
+                                               "'equal to 1') could invert it; add it by hand" % (a.get("condition"), sp))
+        return None
     why = None
     if a.get("disabled") is True:
         why = "disabled in the source (%s)" % (a.get("disabled_basis") or "disable flag set")
@@ -152,7 +172,25 @@ def alarm_plan(a, target, report):
     if why:
         review("high", "disabled or possibly disabled", "written with enabled = false: %s; enable it only after "
                                                         "checking the source" % why)
-    return {"mode": mode, "direction": DIRECTION[mode], "setpoint": sp, "enabled": not why}
+    bucket, pwhy = prio_basis(a.get("priority"))
+    prio = PRIO[target][bucket]
+    if "priority" in dflt:
+        review("high", "priority assumed", "written as %s: the source leaves the priority empty; %s is %s, mapped "
+                                           "to %s" % (prio, src, dflt["priority"], prio))
+    elif pwhy:
+        review("high", "priority assumed", "written as %s: %s; %s is Rungstone's middle level, not a value from the "
+                                           "source" % (prio, pwhy, prio))
+    label = a.get("message")
+    if not label:
+        label = name
+        review("medium", "alarm text assumed", "no alarm message in the source; the draft uses the alarm name %r"
+               % name)
+    for k, what in (("deadband", "value deadband"), ("time_deadband_s", "time deadband (s)")):
+        if a.get(k) not in (None, ""):
+            review("medium", "not carried", "%s %s in the source is not written to the draft; set it by hand"
+                   % (what, a[k]))
+    return {"mode": mode, "direction": DIRECTION[mode], "setpoint": sp, "enabled": not why, "priority": prio,
+            "label": label}
 
 
 def ign_safe(name):
@@ -204,14 +242,37 @@ def main(argv=None):
         ct = canon_type(new_type or t.get("data_type"), ref["path"] if ref else None)
         alarms = [a for a in inv["alarms"] if (a.get("tag") or "").lower() == key or
                   (a.get("plc_ref") and ref and a["plc_ref"].get("norm") == ref.get("norm"))]
+        ro = t.get("access") != "read/write"
         tags.append({"name": t.get("name"), "plc": new, "type": ct, "description": t.get("description"),
-                     "read_only": t.get("access") == "read", "memory": ref is None, "alarms": alarms})
+                     "read_only": ro, "memory": ref is None, "alarms": alarms})
+        basis = "declared" if t.get("data_type") and ct != "unknown" else "inferred from member/address" \
+            if ct != "unknown" else "not known"
         report["tags"].append({"name": t.get("name"), "plc": new, "type": TARGET_TYPES[args.to][ct],
-                               "type_basis": "declared" if t.get("data_type") else "inferred from member/address"})
+                               "type_basis": basis, "read_only": ro})
+        if basis != "declared":
+            report["review"].append({"tag": t.get("name"), "risk": "high", "issue": "data type assumed",
+                                     "detail": "written as %s: %s" % (TARGET_TYPES[args.to][ct], (
+                                         "the source type %r is not one Rungstone maps and no member or address "
+                                         "gives it; %s is a placeholder" % (t.get("data_type"), TARGET_TYPES[args.to][ct]))
+                                         if basis == "not known" else "the source states no type; inferred from the "
+                                         "member name or address %r" % (ref["path"] if ref else None))})
+        if t.get("access") not in ("read", "read/write"):
+            report["review"].append({"tag": t.get("name"), "risk": "high", "issue": "access assumed",
+                                     "detail": "written read-only: the source does not say whether operators may "
+                                               "write this tag; make it writable only after checking"})
     orphan_alarms = [a for a in inv["alarms"] if not any(a in t["alarms"] for t in tags)]
     for a in inv["alarms"]:
         numeric_priority_review(a, report, PRIO[args.to][prio_bucket(a.get("priority"))])
 
+    if args.to == "ignition-json":
+        for a in orphan_alarms:
+            report["review"].append({"alarm": a.get("name"), "risk": "high", "issue": "not written",
+                                     "detail": "alarm not written: its trigger tag %r is not in the tag database, and "
+                                               "an Ignition tag alarm needs its tag; add it by hand" % a.get("tag")})
+    if args.to == "wincc-csv":
+        report["review"].append({"risk": "medium", "issue": "value assumed",
+                                 "detail": "Acquisition cycle 1 s is written for every tag: a Rungstone placeholder, "
+                                           "not a value from the source; set the cycle the site needs"})
     if args.to == "ignition-json":
         root = {"name": "", "tagType": "Provider", "tags": []}
         folders = {}
@@ -242,8 +303,8 @@ def main(argv=None):
                     if plan is None:
                         continue
                     al = {"name": a.get("name") or "Alarm", "mode": plan["mode"], "setpointA": float(plan["setpoint"]),
-                          "priority": PRIO[args.to][prio_bucket(a.get("priority"))],
-                          "label": a.get("message") or a.get("name"), "notes": a.get("notes") or ""}
+                          "priority": plan["priority"],
+                          "label": plan["label"], "notes": a.get("notes") or ""}
                     if not plan["enabled"]:
                         al["enabled"] = False
                     tag["alarms"].append(al)
@@ -282,7 +343,7 @@ def main(argv=None):
                 else:
                     note = ("analog alarm when the value is %s the limit (%s): set the limit mode to match"
                             % (plan["direction"], a.get("condition")))
-                w.writerow([n, a.get("name"), a.get("message"), PRIO[args.to][prio_bucket(a.get("priority"))], trig,
+                w.writerow([n, a.get("name"), plan["label"], plan["priority"], trig,
                             a.get("trigger_bit") if a.get("trigger_bit") not in (None, "") else num_text(plan["setpoint"]),
                             a.get("notes") or "", note + ("; " + extra if extra else "")])
                 report["alarms"].append({"alarm": a.get("name"), "tag": tname, "enabled": plan["enabled"]})
@@ -311,7 +372,7 @@ def main(argv=None):
                 cond = "%s (alarm when %s %s)" % (a.get("condition") or plan["mode"], plan["direction"],
                                                  num_text(plan["setpoint"]))
                 w.writerow([a.get("name"), tname, cond, num_text(plan["setpoint"]),
-                            PRIO[args.to][prio_bucket(a.get("priority"))], a.get("message") or "", notes])
+                            plan["priority"], plan["label"], notes])
                 report["alarms"].append({"alarm": a.get("name"), "tag": tname, "enabled": plan["enabled"]})
         report["files"].append(p)
 
@@ -375,7 +436,7 @@ def main(argv=None):
     readme = ["# DRAFT migration output (Rungstone)", "",
               "Target: %s. Generated from: %s." % (args.to, ", ".join(sorted(set(f["file"] for f in inv["files"])))), "",
               "These files are drafts. Before importing into the target project:", "",
-              "1. Review every rebind marked for review (%d) and every unmapped reference (%d) in the report." % (len(report["review"]), len(report["unmapped"])),
+              "1. Work through every review item (%d; high risk first: these include alarms not written and values the source did not state) and every unmapped reference (%d) in the report." % (len(report["review"]), len(report["unmapped"])),
               "2. Check data types inferred from members/addresses (column type_basis in the report).",
               "3. Check OPC item path / connection syntax against the target driver (e.g. Ignition Siemens driver addressing differs from TIA symbols).",
               "4. Alarm priorities were mapped by bucket; re-rate them against the site alarm philosophy.",
