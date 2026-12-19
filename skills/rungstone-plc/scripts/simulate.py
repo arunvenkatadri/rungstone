@@ -1157,6 +1157,14 @@ class Sim(object):
                 return a * b
             if op == "/":
                 return self.divide(a, b, None if isinstance(a, int) and isinstance(b, int) else "REAL")
+            if op == "DIV":
+                # integer division, truncated towards zero (SCL a DIV b)
+                if not (isinstance(a, int) and isinstance(b, int)) or isinstance(a, bool) or isinstance(b, bool):
+                    raise NotRun("DIV on operands that are not integers is not modelled", self.where)
+                if b == 0:
+                    raise NotRun("division by zero: platform fault behaviour is not modelled", self.where)
+                q = abs(a) // abs(b)
+                return q if (a >= 0) == (b >= 0) else -q
             if op == "MOD":
                 if b == 0:
                     raise NotRun("MOD by zero", self.where)

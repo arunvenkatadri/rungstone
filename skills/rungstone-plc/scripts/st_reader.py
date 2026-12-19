@@ -88,6 +88,10 @@ _TOK_RE_LOGIX = re.compile(r"""
 NAME_LIKE_STATEMENTS = ("RETURN", "EXIT", "CONTINUE")
 
 
+# Logix enumerated operands written as words in a motion instruction (MAM(..., Units per sec, ...))
+LOGIX_WORD_OPERANDS = {"units per sec", "units per sec2", "units per sec3"}
+
+
 class Tok(object):
     __slots__ = ("kind", "val", "line")
 
@@ -424,13 +428,15 @@ class Parser(object):
             k += 1
 
     def enum_words(self):
-        """True when the argument at the cursor is two or more plain words and nothing else (Units per sec), up to
-        the ',' or ')' that ends it."""
-        k = 0
+        """True when the argument at the cursor is a Logix enumerated operand written as words (Units per sec,
+        Units per sec2, Units per sec3) and nothing else, up to the ',' or ')' that ends it. Only those forms:
+        any other run of words (prose, a typo, a DIV b) is not an operand."""
+        k, words = 0, []
         while self.peek(k).kind == "ident" and not self.peek(k).val.startswith("#"):
+            words.append(self.peek(k).val.lower())
             k += 1
         nxt = self.peek(k)
-        return k >= 2 and nxt.kind == "op" and nxt.val in (",", ")")
+        return " ".join(words) in LOGIX_WORD_OPERANDS and nxt.kind == "op" and nxt.val in (",", ")")
 
     def args(self):
         self.expect("op", "(")
@@ -504,10 +510,16 @@ class Parser(object):
 
     def mul_(self):
         e = self.pow_()
-        while (self.peek().kind == "op" and self.peek().val in ("*", "/")) or self.at("kw", "MOD"):
-            op = self.next().val
+        while (self.peek().kind == "op" and self.peek().val in ("*", "/")) or self.at("kw", "MOD") or self.at_div():
+            op = self.next().val.upper()
             e = ("bin", op, e, self.pow_())
         return e
+
+    def at_div(self):
+        """SCL's integer division operator, a DIV b. After an operand, DIV can only be the operator (the IEC
+        function DIV(a, b) starts an operand, and is read as a call)."""
+        tk = self.peek()
+        return tk.kind == "ident" and tk.val.upper() == "DIV"
 
     def pow_(self):
         e = self.unary()
