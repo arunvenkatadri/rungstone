@@ -6,7 +6,8 @@ PLC inputs (--plc): anything parse_project.py reads (.L5X, SimaticML .xml,
   .scl, .st, PLCopen .xml, .TcPOU/.TcGVL, ladder text, I/O-map .csv) or a JSON
   file previously written by parse_project.py.
 HMI/SCADA inputs (--hmi): tag exports (.csv, e.g. FactoryTalk View, WinCC,
-  Ignition CSV), display/screen/project XML, Ignition .json (tags, views),
+  Ignition CSV, AVEVA InTouch DBDump and System Platform Galaxy dump),
+  display/screen/project XML, Ignition .json (tags, views),
   scripts (.vbs .vba .bas .js .py .cs .txt ...).
 
 Conflicts reported:
@@ -43,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
 from _shared import safe_xml  # noqa: E402
+from _shared import aveva  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Instruction knowledge (Logix 5000 and SLC/PLC-5)
@@ -794,7 +796,11 @@ def scan_hmi_files(files, known):
     for f in files:
         text = pp.read_text(f)
         ext = os.path.splitext(f)[1].lower()
-        if ext == ".csv":
+        av = aveva.read(f, text) if ext == ".csv" and aveva.detect(text) else None
+        if av:
+            got = aveva.plc_refs(av)
+            errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])
+        elif ext == ".csv":
             got = scan_csv(f, text)
         elif ext == ".json":
             got = scan_json(f, text, ign_map)

@@ -5,7 +5,8 @@ description: Understand, retarget, migrate, verify and clean up HMI and SCADA pr
 
 # Rungstone - HMI/SCADA
 
-Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC) and
+Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC,
+AVEVA InTouch and System Platform) and
 connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
 
 This skill has no scripts: you do every analysis yourself by reading the files the user gives you and
@@ -61,6 +62,7 @@ from HMI files only, or from a tag list the user gives.
 | FactoryTalk View / PanelView files | `references/factorytalk-view.md` |
 | Ignition tags, views, scripts, alarm journal | `references/ignition.md` |
 | WinCC (TIA panels, Unified, V7/V8) | `references/wincc.md` |
+| AVEVA InTouch DBDump, System Platform Galaxy dump (CSV) | `references/aveva.md` |
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
 | Writing any deliverable | `references/output-formats.md` (exact formats) |
 

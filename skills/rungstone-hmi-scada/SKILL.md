@@ -5,7 +5,8 @@ description: Understand, retarget, migrate, verify and clean up HMI and SCADA pr
 
 # Rungstone - HMI/SCADA
 
-Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC) and
+Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC,
+AVEVA InTouch and System Platform) and
 connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
 
 ## Non-negotiable rules
@@ -69,6 +70,7 @@ tab shows it, and record generated tag or alarm databases with `state.py output 
 | FactoryTalk View / PanelView files | `references/factorytalk-view.md` |
 | Ignition tags, views, scripts, alarm journal | `references/ignition.md` |
 | WinCC (TIA panels, Unified, V7/V8) | `references/wincc.md` |
+| AVEVA InTouch DBDump, System Platform Galaxy dump (CSV) | `references/aveva.md` |
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
 | Writing any deliverable | `references/output-formats.md` (exact formats) |
 
@@ -132,8 +134,8 @@ DINT tag). Put each finding in the conflicts table with evidence, then open ques
 
 ## Limits
 
-- Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`) cannot be
-  parsed - ask for an export or screenshots plus object lists.
+- Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`, InTouch
+  windows, `.aaPKG`) cannot be parsed - ask for an export or screenshots plus object lists.
 - Generic XML (Vision windows, WinCC Openness screens) is scanned for references; object roles are inferred.
 - Scripts are never executed; their behavior is described from reading them.
 - No live monitoring; this version analyses exported files only.

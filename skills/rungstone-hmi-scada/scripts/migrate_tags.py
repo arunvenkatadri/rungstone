@@ -70,10 +70,40 @@ def canon_type(dt, path):
 
 def prio_bucket(p):
     s = (str(p) if p is not None else "").lower()
+    if re.fullmatch(r"\d+", s.strip()) and 1 <= int(s) <= 999:
+        # AVEVA numeric priority, 1 most severe. Bucketed by the example ranges in AVEVA's InTouch documentation
+        # (1-249, 250-499, 500-749, 750-999); every such remap is a review item (numeric_priority_review).
+        n = int(s)
+        return "critical" if n < 250 else "high" if n < 500 else "medium" if n < 750 else "low"
     for k in ("critical", "urgent", "high", "error", "medium", "warning", "low", "diagnostic"):
         if k in s:
             return {"urgent": "critical", "error": "high", "warning": "medium"}.get(k, k)
     return "medium"
+
+
+def numeric_priority_review(a, report, target_prio):
+    s = str(a.get("priority") if a.get("priority") is not None else "").strip()
+    if a.get("priority_scale") and re.fullmatch(r"\d+", s):
+        report["review"].append({"alarm": a.get("name"), "risk": "medium", "issue": "priority remap",
+                                 "detail": "priority %s on a %s scale written as %s, using the example ranges in "
+                                           "AVEVA's documentation (1-249, 250-499, 500-749, 750-999); the site's alarm "
+                                           "philosophy decides" % (s, a["priority_scale"], target_prio)})
+
+
+LIMIT_MODES = {"lolo": "BelowValue", "lo": "BelowValue", "hi": "AboveValue", "hihi": "AboveValue"}
+
+
+def ign_mode(a):
+    """Ignition alarm mode for an alarm record, or None when Ignition has no direct equivalent."""
+    c = (a.get("condition") or "").strip().lower()
+    if c in LIMIT_MODES:
+        return LIMIT_MODES[c]
+    if c.startswith(("discrete:", "state alarm when")):
+        return "Equality"
+    if "deviation" in c or "rate of change" in c:
+        return None
+    sp = a.get("setpoint")
+    return "Equality" if sp in (None, 1, 1.0, "1") else "AboveValue"
 
 
 def ign_safe(name):
@@ -130,6 +160,8 @@ def main(argv=None):
         report["tags"].append({"name": t.get("name"), "plc": new, "type": TARGET_TYPES[args.to][ct],
                                "type_basis": "declared" if t.get("data_type") else "inferred from member/address"})
     orphan_alarms = [a for a in inv["alarms"] if not any(a in t["alarms"] for t in tags)]
+    for a in inv["alarms"]:
+        numeric_priority_review(a, report, PRIO[args.to][prio_bucket(a.get("priority"))])
 
     if args.to == "ignition-json":
         root = {"name": "", "tagType": "Provider", "tags": []}
@@ -158,7 +190,13 @@ def main(argv=None):
                 tag["alarms"] = []
                 for a in t["alarms"]:
                     sp = a.get("setpoint")
-                    tag["alarms"].append({"name": a.get("name") or "Alarm", "mode": "Equality" if sp in (None, 1, 1.0, "1") else "AboveValue",
+                    mode = ign_mode(a)
+                    if mode is None:
+                        report["review"].append({"alarm": a.get("name"), "risk": "high", "issue": "no direct equivalent",
+                                                 "detail": "%s alarm not written: Ignition has no matching alarm mode; "
+                                                           "configure it by hand" % a.get("condition")})
+                        continue
+                    tag["alarms"].append({"name": a.get("name") or "Alarm", "mode": mode,
                                           "setpointA": float(sp) if sp not in (None, "") and re.match(r"^-?[\d.]+$", str(sp)) else 1.0,
                                           "priority": PRIO[args.to][prio_bucket(a.get("priority"))],
                                           "label": a.get("message") or a.get("name"), "notes": a.get("notes") or ""})
