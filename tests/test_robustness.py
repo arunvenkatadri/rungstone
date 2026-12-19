@@ -114,6 +114,62 @@ class DeepBranches(unittest.TestCase):
         f.tmp.cleanup()
 
 
+class DeepBranchesListed(unittest.TestCase):
+    """A rung nested past the limit is listed as a gap where the user looks, never skipped silently."""
+
+    def test_gap_in_parse_check_and_graphics_and_other_rungs_drawn(self):
+        f = Files()
+        deep = "[" * 70 + "XIC(A)" + "]" * 70 + "OTE(B);"
+        p = f.write("deep.L5X", L5X % ("", program("Main", [deep, "XIC(C)OTE(D);"])))
+        self.assertTrue(any("rung 0: branches nested more than 64 deep" in w for w in parsed(p)["warnings"]))
+        na = json.loads(cli("check", "--json", "--fail-on", "none", p).stdout)["not_assessed"]
+        self.assertTrue(any("nested more than 64 deep" in x["reason"] for x in na))
+        g = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "skills", "rungstone-plc", "scripts", "graphics.py"),
+                            p, "-o", os.path.join(f.tmp.name, "g")], capture_output=True, text=True, timeout=120)
+        res = json.loads(g.stdout)
+        self.assertEqual((res["routines"], res["networks"], res["gaps"]), (1, 1, 1))
+        shallow = "[" * 3 + "XIC(A)" + "]" * 3 + "OTE(B);"
+        self.assertEqual(parsed(f.write("ok.L5X", L5X % ("", program("Main", [shallow])))).get("warnings", []), [])
+        f.tmp.cleanup()
+
+
+class DeepXmlAndEncodings(unittest.TestCase):
+    def test_deep_element_nesting_is_refused_not_a_crash(self):
+        doc = FBT % ("", "Deep")
+        doc = doc.replace('<InterfaceList>', '<InterfaceList>' + "<x>" * 3000 + "</x>" * 3000)
+        with self.assertRaises(safe_xml.UnsafeXMLError):
+            safe_xml.fromstring(doc)
+        f = Files()
+        p = f.write("Deep.fbt", doc)
+        with self.assertRaises(safe_xml.UnsafeXMLError):
+            safe_xml.parse_file(p)
+        self.assertEqual(parsed(p)["format"], "refused-xml")   # exit 0, no RecursionError
+        ok = doc.replace("<x>" * 3000 + "</x>" * 3000, "<x>" * 200 + "</x>" * 200)
+        self.assertEqual(safe_xml.fromstring(ok).tag, "FBType")
+        f.tmp.cleanup()
+
+    def test_utf16_without_bom_is_guarded(self):
+        doc = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE FBType [<!ENTITY i "XXXX">]><FBType Name="&i;"/>'
+        f = Files()
+        for enc in ("utf-16-le", "utf-16-be"):
+            data = doc.encode(enc)
+            with self.assertRaises(safe_xml.UnsafeXMLError, msg=enc):
+                safe_xml.fromstring(data)
+            p = f.write("u_%s.fbt" % enc, data, "wb")
+            with self.assertRaises(safe_xml.UnsafeXMLError, msg=enc):
+                safe_xml.parse_file(p)
+            self.assertNotIn("XXXX", cli("parse", "--json", p, rc=None).stdout)
+        f.tmp.cleanup()
+
+    def test_encodings_the_guard_cannot_read_are_refused(self):
+        with self.assertRaises(safe_xml.UnsafeXMLError):
+            safe_xml.fromstring('<?xml version="1.0"?><a/>'.encode("utf-32"))
+        with self.assertRaises(safe_xml.UnsafeXMLError):
+            safe_xml.fromstring(b'<?xml version="1.0" encoding="UTF-7"?><a/>')
+        self.assertEqual(safe_xml.fromstring(b'<?xml version="1.0" encoding="ISO-8859-1"?><a>\xe9</a>').text, "\xe9")
+        self.assertEqual(safe_xml.fromstring('<?xml version="1.0" encoding="UTF-16"?><a>x</a>'.encode("utf-16")).text, "x")
+
+
 class CsvNotAnIoList(unittest.TestCase):
     def test_field_over_the_csv_limit_is_a_warning(self):
         f = Files()

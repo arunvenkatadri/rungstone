@@ -380,7 +380,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   guessed: an element, child element or connection the reader does not recognise, at any depth, is listed as a gap on
   its network, and so is an operand it cannot render exactly.
   Coverage is tested against files written for Rungstone (including edited copies built to break the readers) and run
-  on 1,576 PLC files and 84 Ignition files from 138 public repositories (December 2026); per-format results are in the table after this one, and
+  on 1,576 PLC files and 84 Ignition files from public repositories (December 2026: 148 cloned, 138 contributed files); per-format results are in the table after this one, and
   `tools/corpus/` fetches the same projects again to repeat the run.
 
 | Format | Language | Read | Not read, or caveats |
@@ -397,26 +397,27 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 
 Public projects, December 2026. Every PLC command was run on every PLC file (Ignition files were read for `deps`);
 "by hand" is how many files were read side by side with the export. A public project is not a customer project: these are mostly samples, libraries and
-student or hobby work.
+student or hobby work. The table describes this version as it stands.
 
 | Format | Result on public files | Files (projects) / by hand |
 |---|---|---|
-| Rockwell L5X (RLL, ST, FBD, SFC, AOI) | Rung and ST text matched the export on every well-formed full export; ladder, FBD and SFC graphs matched on the files read by hand. AOI parameter attributes (`Usage`, `Required`, `Visible`, `ExternalAccess`) are compared. | 120 (23) / 8 |
-| Rockwell L5K | **Not supported.** | 22 (5) / 2 |
-| Siemens SimaticML LAD/FBD | Networks matched on the files read by hand (V14 SP1 to V21). InOut parameters count as read and written. | 171 (17) / 7 |
-| Siemens SimaticML SCL | **Experimental.** Calls are read with their parameters in every call form seen; any other form is a warning. Only 6 files hold calls. | in the 171 / 2 |
-| Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines show the block and parameter names (32 of 32); GRAPH interlock and supervision conditions are read. Few files: GRAPH element names for pre/post operations are still unchecked. | in the 171 / 3 |
-| Siemens SCL source | Statements, `STRUCT` members and enum values are read; REGION titles are not taken as code. | 271 (32) / 5 |
-| Siemens STL / AWL source | **Not supported.** | 51 (7) / 3 |
+| Rockwell L5X (RLL, ST, FBD, SFC, AOI) | Rung and ST text matched the export on every well-formed full export; ladder, FBD and SFC graphs matched on the files read by hand. AOI parameter attributes (`Usage`, `Required`, `Visible`, `ExternalAccess`) are not compared: a change to them alone shows as no change. | 120 (23) / 8 |
+| Rockwell L5K | **Not supported.** Not read. | 22 (5) / 2 |
+| Siemens SimaticML LAD/FBD | Networks matched on the files read by hand (V14 SP1 to V21). InOut call parameters count as read only, not written. | 171 (17) / 7 |
+| Siemens SimaticML SCL | **Experimental.** Calls in V17 and later exports lose their parameters. Only 6 files hold calls. | in the 171 / 2 |
+| Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines lose the block and parameter names; GRAPH interlock and supervision conditions are not read (a warning says so). | in the 171 / 3 |
+| Siemens SCL source | Statements are read; REGION titles are not taken as code. Data type `STRUCT` members are not read, so a member change is missed. `check` raises many false high alarms (see below). | 271 (32) / 5 |
+| Siemens STL / AWL source | **Not supported.** Currently read as SCL, which gives wrong results: do not use. | 51 (7) / 3 |
 | PLCopen XML (CODESYS, Beremiz) | Graphical element counts matched the export on all but 4 files; LD, FBD and SFC matched on the files read by hand. | 111 (20) / 3 |
 | OpenPLC / Beremiz `plc.xml` | Same as PLCopen XML. | 76 (16) / 3 |
-| TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | ST matched the export line for line; interface members are compared. Native graphical POUs are not read (above). | 303 and 39 folders (26) / 5 |
-| IEC ST source (`.st`, `.EXP`) | Programs, `AT` addresses, tasks, `TYPE` `STRUCT` members and enum values matched on the files read by hand. Files that are not IEC ST are refused, except Siemens STL saved as `.st` (not supported). | 266 (33) / 5 |
-| IEC 61499 `.fbt` (4diac) | Read, including files that name a DTD (the DTD is never loaded); 4diac's `F_` function types are read, not taken for safety logic. | 98 (9) / 5 |
-| Ignition exports | **Experimental.** | 84 (8) / 5 projects |
+| TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | ST matched the export line for line. Interface (`.TcIO`) properties and methods are not compared. Native graphical POUs are not read (above). | 303 and 39 folders (26) / 5 |
+| IEC ST source (`.st`, `.EXP`) | Programs, `AT` addresses and tasks matched on the files read by hand. `TYPE` `STRUCT` members and enum values are not read, and in a `TYPE` block holding several types only the first is listed. `check` raises many false high alarms (see below). Files that are not IEC ST are refused, except Siemens STL saved as `.st`, which is read wrongly. | 266 (33) / 5 |
+| IEC 61499 `.fbt` (4diac) | Read, including files that name a DTD (the DTD is never loaded); 4diac's `F_` function types are read, not taken for safety logic. Of 27 `check` findings on 4diac files read by hand, 5 were wrong and 19 arguable: `set_never_cleared` looks at one algorithm at a time. | 98 (9) / 5 |
+| Ignition exports | **Experimental.** | 84 (11 projects, 11 repositories) / 5 projects |
 
-`check` findings were read by hand only for `overwritten_assignment` (a sample of 50 before its fix, all 23 after);
-the other rules' findings on public code have not been sampled, so treat them as questions to check.
+`check` raises many false high alarms on public code: of 1,474 high `overwritten_assignment` findings on the
+corpus before this change (1,489 with it), at least 1,404 were false or caused by a misread format when read by hand. The other rules' findings have not been sampled, apart from
+4diac above, so treat every finding as a question to check.
 
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.

@@ -272,6 +272,18 @@ def rll_tokens(text):
 RLL_MAX_NESTING = 64
 
 
+def rll_depth(text):
+    """How deeply the branches of a rung's text are nested (0 for a rung with no branch)."""
+    depth = most = 0
+    for c in text or "":
+        if c == "[":
+            depth += 1
+            most = max(most, depth)
+        elif c == "]":
+            depth -= 1
+    return most
+
+
 def rll_graph(text, number, comment=None):
     """A Logix rung as a graph: a left rail, one node per instruction, a wire for each series step,
     branch start (fan-out) and branch end (fan-in). An empty branch leg is a wire straight across."""

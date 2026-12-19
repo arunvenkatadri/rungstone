@@ -258,6 +258,12 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             rungs.append(compact({"number": num, "text": txt, "comment": text_of(kid(r, "Comment")),
                                   "type": r.attrib.get("Type") if r.attrib.get("Type") not in (None, "N") else None}))
         out["rungs"] = rungs
+        deep = [x["number"] for x in rungs if not x.get("withheld") and gm.rll_depth(x["text"]) > gm.RLL_MAX_NESTING]
+        if deep:
+            gap = ("rung %s: branches nested more than %d deep are not read as a graph; the rung is compared and "
+                   "shown as text only" % (", ".join(str(d) for d in deep), gm.RLL_MAX_NESTING))
+            out["graph_gaps"] = [gap]
+            project["warnings"].append("%s %s" % (rid, gap))
     elif rtype == "ST":
         content = kid(rt, "STContent")
         lines = []
