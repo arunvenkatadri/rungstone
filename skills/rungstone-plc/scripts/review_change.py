@@ -274,6 +274,10 @@ def review_logic(rv, res, outputs):
                        de.graphical_label(c.get("language")), r,
                        "; ".join("%s %s: %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"),
                                                 gd.summary_line(d)) for d in c["graph"] if not d.get("layout_only"))))
+        elif "content_digest" in (c.get("meta") or {}) and (c.get("language") or "").upper() == "IL":
+            rv.ask("graphical", r, "The Instruction List (IL) body of `%s` changed. Rungstone does not read IL, so it "
+                   "cannot show the change or say which conditions or outputs moved. Has someone compared both versions "
+                   "line by line in the vendor tool?" % r)
         elif "content_digest" in (c.get("meta") or {}):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
@@ -525,6 +529,7 @@ def review(res):
     return {"tool": "rungstone/review", "old": res.get("old"), "new": res.get("new"), "files": res.get("files"),
             "diff_summary": res.get("summary"), "questions": items,
             "summary": {"questions": len(items), "by_category": dict((k, v) for k, v in counts.items() if v)},
+            "not_read": res.get("not_read"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
             "not_looked_at": (res.get("not_compared") or []) + [
@@ -559,6 +564,11 @@ def to_markdown(rv, res):
            "not findings: nothing here says the change is right or wrong. The engineer who owns the change answers "
            "them and decides.", "", "## The change", ""]
     out += change_lines(res) + [""]
+    nr = rv.get("not_read") or {}
+    if nr.get("old") or nr.get("new"):
+        items = [dict(x, file="%s (%s)" % (x["file"], side), item=None if x["item"] == x["file"] else x["item"])
+                 for side in ("old", "new") for x in nr.get(side) or []]
+        out += pp.not_read_md(items, "## Not read: changes in these are not shown")
     if not rv["questions"]:
         out += ["No questions came up from the rules Rungstone applies. That says nothing about whether the change "
                 "does what it should; read the diff.", ""]

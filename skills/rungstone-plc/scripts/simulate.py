@@ -706,6 +706,12 @@ class Program(object):
         except NotRun as e:
             self.entries, self.startup = [], []
             self.load_error = e
+        not_read = pp.not_read_items([pr])
+        if not_read and self.load_error is None:
+            # a scan that skipped logic which was never read would look like a result; refuse instead
+            self.entries, self.startup = [], []
+            self.load_error = NotRun("not simulated: part of this program was not read (%s)" % "; ".join(
+                "%s: %s" % (x["item"], x["reason"]) for x in not_read))
         self.read_initial_values()
         for k, t in list(self.types.items()):
             if "." not in k and t.lower() in self.user_fbs:

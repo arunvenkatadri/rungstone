@@ -201,6 +201,7 @@ def main(argv=None):
                      "usd_low": round(sum(j["usd_low"] for j in jobs), 2), "usd_mid": round(total_usd, 2),
                      "usd_high": round(sum(j["usd_high"] for j in jobs), 2)},
            "confirm_before_running": large,
+           "not_read": pp.not_read_items(projects),
            "assumptions": ["~%.1f chars/token for code, %.1f for declarations" % (CODE_CPT, DECL_CPT),
                            "+25%% input for tool-use turns; band is 0.7x-1.8x of the midpoint",
                            "projects over %d tokens of material are split into passes; references are re-read each pass" % CHUNK_INPUT,
@@ -223,6 +224,9 @@ def main(argv=None):
           % (s["routines"], s["items"], s["signals"], s["risky_instructions"], ", ".join(s["formats"]) or "-"))
     if s["excluded_safety_items"]:
         print("Safety-excluded items (not counted, never processed): %d" % s["excluded_safety_items"])
+    for x in res["not_read"]:
+        print("Not read (not counted): %s%s: %s" % (x["file"], "" if x["item"] in (None, x["file"]) else " " + x["item"],
+                                                    x["reason"]))
     print("Project material: ~%d code tokens + ~%d declaration tokens" % (s["code_tokens"], s["decl_tokens"]))
     print("")
     if args.tokens_only:

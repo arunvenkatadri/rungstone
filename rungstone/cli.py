@@ -107,7 +107,6 @@ def need_files(paths, dirs_ok=True):
 
 NOT_PLC_EXT = (".md", ".markdown", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".htm", ".html", ".png", ".jpg",
                ".jpeg", ".gif", ".svg", ".zip", ".7z", ".py", ".js", ".exe", ".dll")
-UNREADABLE = ("unknown", "unknown-xml", "binary-project", "refused-xml")
 
 
 def plc_files(paths, json_ok=False):
@@ -121,7 +120,7 @@ def plc_files(paths, json_ok=False):
         if p.lower().endswith(NOT_PLC_EXT):
             raise CliError(INPUT, "%s is not a supported PLC file" % p)
         pr = pp.parse_file(p, pp.Ctx([]))
-        if pr.get("format") in UNREADABLE:
+        if pr.get("format") in pp.NOT_READ_FORMATS:
             why = "; ".join(pr.get("warnings") or []) or "its format could not be identified"
             raise CliError(INPUT, "%s is not a supported PLC file: %s" % (p, why))
     files = _module("diff_exports").expand(paths)
@@ -205,6 +204,12 @@ def cmd_parse(a):
                   "| Item | Kind | Why | Confidence |", "|---|---|---|---|"]
         lines += ["| %s | %s | %s | %s |" % (md_cell(e.get("name")), e.get("kind"), md_cell(e.get("reason")),
                                              e.get("confidence")) for e in res["excluded_safety"]]
+        lines.append("")
+    if res.get("not_read"):
+        lines += ["## Not read", "", "These were not read or analysed.", "",
+                  "| File | Item | Why |", "|---|---|---|"]
+        lines += ["| %s | %s | %s |" % (md_cell(e.get("file")), md_cell(e.get("item")), md_cell(e.get("reason")))
+                  for e in res["not_read"]]
         lines.append("")
     if res.get("third_party"):
         lines += ["## Looks like library, vendor or OEM code", ""]

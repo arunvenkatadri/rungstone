@@ -165,6 +165,11 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
 
+Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), Rockwell `.L5K`,
+Instruction List (IL) bodies, and vendor mnemonic lists. Rungstone never analyses them as another
+language. Every command lists them, and any routine or block it could not read, under "Not read", so a
+gap in the input is a visible gap in the output.
+
 ## Install
 
 **Claude Code** comes in three editions.
@@ -422,6 +427,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
+| `fixtures/plc/not_read` | STEP 7 STL source, Rockwell L5K, IL bodies (IEC text and PLCopen) and a mnemonic list, all reported as not read | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |

@@ -52,9 +52,9 @@ import plc_text  # noqa: E402
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
 # folder searches (too common); name them directly to include them.
 PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tcpou", ".tcgvl", ".tcdut", ".tctto",
-           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad")
+           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad", ".awl", ".l5k", ".il")
 SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
-DROP_FORMATS = ("unknown", "unknown-xml")
+DROP_FORMATS = dm.pp.NOT_READ_FORMATS   # reported under "Not read", never compared
 
 
 def norm(text):
@@ -442,6 +442,11 @@ def to_markdown(res, old_name, new_name):
             for g in c.get("graph_gaps") or []:
                 out.append("- %s" % g)
             for k, v in c["meta"].items():
+                if k == "content_digest" and (c.get("language") or "").upper() == "IL":
+                    out.append("- IL body changed (digest %s -> %s). Rungstone does not read Instruction List, so the "
+                               "change is not shown line by line: compare both versions in the vendor tool."
+                               % (v["old"], v["new"]))
+                    continue
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
                                "both versions in the vendor tool." % (graphical_label(c.get("language")), v["old"], v["new"]))
@@ -540,9 +545,13 @@ def expand(paths):
     return out
 
 
-def load_side(files, allow):
-    """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
-    projects = [pr for pr in dm.load_projects(files, allow) if pr.get("format") not in DROP_FORMATS]
+def load_side(files, allow, not_read=None):
+    """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
+    comparison and, with everything else that was not read, appended to not_read."""
+    loaded = dm.load_projects(files, allow)
+    if not_read is not None:
+        not_read.extend(dm.pp.not_read_items(loaded))
+    projects = [pr for pr in loaded if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
@@ -800,15 +809,30 @@ def compact_entry(d):
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
-    po, oo = load_side(old_files, allow)
-    pn, on = load_side(new_files, allow)
+    nr_old, nr_new = [], []
+    po, oo = load_side(old_files, allow, nr_old)
+    pn, on = load_side(new_files, allow, nr_new)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
+    add_not_read(res, nr_old, nr_new)
     mark_safety_changes(res, oo, on)
     drawings = res.pop("_drawings", [])
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+def add_not_read(res, old, new):
+    """Files and objects that were not read on either side: listed, counted, and never reported as unchanged."""
+    if not (old or new):
+        return
+    res["not_read"] = {"old": old, "new": new}
+    res["summary"]["not_read"] = len(old) + len(new)
+    for side, items in (("old", old), ("new", new)):
+        for x in items:
+            where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
+            res["not_compared"].insert(0, "Not read (%s version) %s: %s Any change in it is not shown."
+                                       % (side, where, x["reason"]))
 
 
 def write_drawings(res, drawings, svg_dir, labels):

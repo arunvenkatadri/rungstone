@@ -163,6 +163,12 @@ def main(argv=None):
            "notes": ["Static read of the supplied project; the controller may run a different version. Confirm the "
                      "project matches what was running at the time of the event.",
                      "Safety logic is excluded and never traced."]}
+    not_read = dm.pp.not_read_items(projects)
+    if not_read:
+        out["not_read"] = not_read
+        out["notes"].append("Not read, so not traced: %s. A writer or reader in them is missing from every trace "
+                            "below." % "; ".join("%s%s" % (x["file"], "" if x["item"] in (None, x["file"]) else " " + x["item"])
+                                                 for x in not_read))
     for tag in a.tag:
         base, how = resolve_tag(tag, sym, refs)
         if base is None:
@@ -176,7 +182,8 @@ def main(argv=None):
         else:
             t["writers"] = trace(base, sym, refs, items, a.depth, {base})
             if not t["writers"]:
-                t["note"] = "nothing in the supplied PLC code writes this tag"
+                t["note"] = "nothing in the supplied PLC code writes this tag" + (
+                    " (some of the supplied files or blocks were not read; see not_read)" if not_read else "")
         t["read_in"] = sorted(set(r["where"] for r in refs if r["base"] == base and r["access"] == "read"))
         out["traces"].append(t)
     sys.stdout.write(json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")

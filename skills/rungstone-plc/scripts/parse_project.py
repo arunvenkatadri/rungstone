@@ -45,6 +45,7 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 
 # --------------------------------------------------------------------------
@@ -120,6 +121,54 @@ def new_project(path, fmt):
 # Translating it copies someone else's code to another platform, so every hit becomes a high-risk
 # review item and the engineer confirms the license allows porting (or uses the target's own library).
 LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDrvSafe|LAxis|LCon_|LPD_|SINA_|SIMATIC_)")
+
+
+# Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
+# command lists it so that nothing is silently left out or analysed as a different language.
+NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "siemens-stl-source", "rockwell-l5k",
+                    "instruction-list-text", "io-map-xlsx-unread")
+
+
+def mark_not_read(project, item, reason):
+    """Record that a file (item = its name) or one object in it was not read, and why. Never analysed."""
+    project.setdefault("not_read", []).append({"item": item, "reason": reason})
+    return project
+
+
+def not_read_project(path_, fmt, reason):
+    pr = new_project(path_, fmt)
+    pr["warnings"].append(reason)
+    return mark_not_read(pr, os.path.basename(path_), reason)
+
+
+def not_read_items(projects):
+    """Every file or object the readers left out, as [{file, item, reason}] (for each command's report)."""
+    out = []
+    for pr in projects:
+        for n in pr.get("not_read") or []:
+            out.append({"file": os.path.basename(pr.get("file") or ""), "item": n.get("item"), "reason": n.get("reason")})
+    return out
+
+
+def not_read_md(items, heading="## Not read"):
+    """Markdown lines for a report's "Not read" section ([] when everything was read)."""
+    if not items:
+        return []
+    out = [heading, "", "These were not read, so nothing below covers them:", ""]
+    for x in items:
+        where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
+        out.append("- **%s**: %s" % (where, x["reason"]))
+    return out + [""]
+
+
+def text_digest(text):
+    """sha256 (first 16 hex) of a text body with whitespace runs collapsed, so a change to a body that is not
+    read is still seen by a diff."""
+    return hashlib.sha256(re.sub(r"\s+", " ", text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
+               "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
 
 def flag_third_party(project, kind, name, evidence):
@@ -228,6 +277,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
 
     if kid(rt, "EncodedData") is not None or rt.find(".//EncodedData") is not None:
         project["warnings"].append("%s is source-protected (EncodedData); its logic cannot be read." % rid)
+        mark_not_read(project, rid, "source-protected (EncodedData); its logic cannot be read.")
         out["protected"] = True
         project["routines"].append(compact(out))
         return
@@ -277,6 +327,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
     else:
         project["warnings"].append("%s: routine type %s not decoded." % (rid, rtype))
+        mark_not_read(project, rid, "routine type %s is not decoded, so its logic was not read." % rtype)
     project["routines"].append(compact(out))
 
 
@@ -357,6 +408,7 @@ def l5x_aoi(project, aoi, ctx):
     name = aoi.attrib.get("Name")
     if kid(aoi, "EncodedData") is not None:
         project["warnings"].append("AOI %s is source-protected; its logic cannot be read." % name)
+        mark_not_read(project, "AOI " + name, "source-protected; its logic cannot be read.")
     params = []
     for p in descendants(aoi, "Parameter"):
         params.append(compact({"name": p.attrib.get("Name"), "data_type": p.attrib.get("DataType"),
@@ -854,6 +906,8 @@ def parse_simaticml(path_, root, ctx):
                     net["text"] = sml_stl(body)
                 else:
                     project["warnings"].append("%s: network source %s not decoded." % (where, bn))
+                    mark_not_read(project, "%s network %s" % (name, net.get("number")),
+                                  "network source %s is not decoded, so this network was not read." % bn)
             nets.append(net)
         # graph networks: exact text and references now that every network of the block is known. A GRAPH
         # chart is followed by its condition / operation networks, numbered <chart>.<k>
@@ -1113,6 +1167,19 @@ def parse_iec_text(path_, text, ctx, fmt):
         entry.update(decl_meta("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0]))
         if kind == "INTERFACE":
             entry.pop("lines", None)
+        elif fmt != "siemens-scl" and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
+            m = next(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body if textsniff.CODESYS23_BODY_RE.match(b["text"]))
+            entry["language"] = m.group(1).upper()
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, "%s body in a CODESYS V2.3 export (a line %s starts it): Rungstone does not "
+                                         "read this layout, so its logic was not read (not analysed as Structured "
+                                         "Text). Check it in the vendor tool." % (entry["language"], m.group(0).strip()))
+        elif fmt != "siemens-scl" and textsniff.is_il_body([b["text"] for b in body]):
+            entry["language"] = "IL"
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, IL_NOT_READ)
         project["routines"].append(compact(entry))
     return project
 
@@ -1183,10 +1250,13 @@ def po_body(body):
             inner = kids(cfc[0])
             holder = inner[0] if len(inner) == 1 and lname(inner[0]) == "CFC" else cfc[0]
             return "CFC", [gm.plcopen_graph(holder, "CFC")]
-        return None, None
-    if lang in ("ST", "IL"):
+        names = sorted(set(d.attrib.get("name") or "?" for d in kids(lang_el, "data")))
+        return "addData (%s)" % ", ".join(names) if names else "addData", None
+    if lang == "ST":
         txt = text_of(lang_el) or ""
         return lang, [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(txt.splitlines())]
+    if lang == "IL":
+        return lang, None
     if lang in ("FBD", "LD", "SFC"):
         extra = []   # macro step bodies: networks of their own, numbered 1.1, 1.2, ...
         main = gm.plcopen_graph(lang_el, lang, 1, extra)
@@ -1271,11 +1341,11 @@ def parse_plcopen(path_, root, ctx):
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
         entry.update(po_codesys_meta(pou, iface))
-        if lang in ("ST", "IL"):
+        if lang == "ST":
             entry["lines"] = content
         elif content:
             entry["networks"] = po_networks(project, content, name)
-        if lang not in (None, "ST", "IL"):
+        if lang not in (None, "ST"):
             entry["content_digest"] = content_digest(kid(pou, "body"))
         project["routines"].append(compact(entry))
         # CODESYS properties: Get/Set accessors
@@ -1288,7 +1358,7 @@ def parse_plcopen(path_, root, ctx):
                 sid = "%s.%s.%s" % (name, prop.attrib.get("name"), acc_name[:3])
                 se = {"id": sid, "program": name, "name": "%s.%s" % (prop.attrib.get("name"), acc_name[:3]),
                       "kind": "property", "language": slang}
-                if slang in ("ST", "IL"):
+                if slang == "ST":
                     se["lines"] = scontent
                 project["routines"].append(compact(se))
         # actions, transitions, CODESYS methods
@@ -1303,11 +1373,11 @@ def parse_plcopen(path_, root, ctx):
                 if sub_name in ("Method", "method"):
                     se.update(po_codesys_meta(sub, kid(sub, "interface")))
                     se.pop("header", None)
-                if slang in ("ST", "IL"):
+                if slang == "ST":
                     se["lines"] = scontent
                 elif scontent:
                     se["networks"] = po_networks(project, scontent, sub.attrib.get("name"), name)
-                if slang not in (None, "ST", "IL"):
+                if slang not in (None, "ST"):
                     se["content_digest"] = content_digest(b)
                 project["routines"].append(compact(se))
 
@@ -1675,8 +1745,9 @@ def parse_csv_map(path_, text, ctx, rows=None):
         rows = list(csv.reader(io.StringIO(text)))
     hi, header = find_header(rows)
     if hi is None:
-        project["warnings"].append("CSV has no recognisable header (need a description/comment column plus a name or address column).")
-        return project
+        why = "CSV has no recognisable header (need a description/comment column plus a name or address column)."
+        project["warnings"].append(why)
+        return mark_not_read(project, os.path.basename(path_), why + " Nothing in it was read.")
 
     def col(names):
         for n in names:
@@ -1712,25 +1783,50 @@ def read_text(p):
     return data.decode("latin-1")
 
 
+STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader yet, so nothing in this file was "
+                "read or analysed (it is not read as SCL). STL blocks exported from TIA Portal as SimaticML XML are read.")
+L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader yet, so nothing in this file was read "
+                "or analysed (it is not read as Structured Text). In Studio 5000, File > Save As with the .L5X type "
+                "writes the same project as XML, which is read.")
+MNEMONIC_NOT_READ = ("Instruction or mnemonic list (one instruction per line, with no SOR ... EOR rungs and no "
+                     "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
+                     "only, so nothing in this file was read or analysed.")
+
+
 def parse_file(p, ctx):
+    pr = _parse_file(p, ctx)
+    marked = set(n.get("item") for n in pr.get("not_read") or [])
+    for r in pr.get("routines", []):
+        rid = r.get("id")
+        if rid in marked or r.get("lines") or r.get("networks") or r.get("rungs") or not r.get("content_digest"):
+            continue
+        if r.get("language") == "IL":
+            mark_not_read(pr, rid, IL_NOT_READ)
+        elif r.get("graph_gaps"):
+            mark_not_read(pr, rid, " ".join(r["graph_gaps"]))
+        else:
+            mark_not_read(pr, rid, "%s body: Rungstone has no reader for it, so its logic was not read (a content "
+                                   "fingerprint shows when it changes)." % (r.get("language") or "This"))
+    return pr
+
+
+def _parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
+    name = os.path.basename(p)
     if ext in (".sal", ".splcproj", ".tsc"):
         pr = new_project(p, "twinsafe")
-        exclude(pr, "file", os.path.basename(p), "TwinSAFE safety project file", "vendor-flagged")
+        exclude(pr, "file", name, "TwinSAFE safety project file", "vendor-flagged")
         return pr
     if ext in (".acd", ".rss", ".ap17", ".ap18", ".ap19", ".ap20", ".zap17", ".zap18", ".project", ".s7p"):
-        pr = new_project(p, "binary-project")
-        pr["warnings"].append(
+        return not_read_project(p, "binary-project",
             "%s is a binary/native project archive and cannot be read directly. Export it from the vendor IDE "
             "(Studio 5000: Save As .L5X; TIA Portal: Openness XML export or 'Generate source' to .scl; "
-            "CODESYS/TwinCAT: Export PLCopenXML; RSLogix 500: Save As .SLC/ASCII or print to text)." % os.path.basename(p))
-        return pr
+            "CODESYS/TwinCAT: Export PLCopenXML; RSLogix 500: Save As .SLC/ASCII or print to text)." % name)
     if ext in (".xlsx", ".xlsm"):
         rows = xlsx_rows(p)
         if rows is None:
-            pr = new_project(p, "io-map-xlsx")
-            pr["warnings"].append("Reading .xlsx needs openpyxl (not installed); save the I/O list as CSV instead.")
-            return pr
+            return not_read_project(p, "io-map-xlsx-unread",
+                                    "Reading .xlsx needs openpyxl (not installed); save the I/O list as CSV instead.")
         return parse_csv_map(p, "", ctx, rows=rows)
     text = read_text(p)
     head = text.lstrip()[:4000]
@@ -1743,13 +1839,9 @@ def parse_file(p, ctx):
             else:
                 root = safe_xml.fromstring(text)
         except safe_xml.UnsafeXMLError as e:
-            pr = new_project(p, "refused-xml")
-            pr["warnings"].append(str(e))
-            return pr
+            return not_read_project(p, "refused-xml", str(e))
         except ET.ParseError as e:
-            pr = new_project(p, "unknown-xml")
-            pr["warnings"].append("XML parse error: %s" % e)
-            return pr
+            return not_read_project(p, "unknown-xml", "XML parse error: %s" % e)
         rn = lname(root)
         if rn == "RSLogix5000Content":
             return parse_l5x(p, root, ctx)
@@ -1763,19 +1855,24 @@ def parse_file(p, ctx):
             return parse_twincat(p, root, ctx)
         if rn in ("TcSmProject", "TcSmItem"):
             return parse_twincat_system(p, root, ctx)
-        pr = new_project(p, "unknown-xml")
-        pr["warnings"].append("Unrecognised XML root <%s>. If this is an HMI/SCADA file, give it to dependency_map.py instead." % rn)
-        return pr
+        return not_read_project(p, "unknown-xml", "Unrecognised XML root <%s>, so nothing in %s was read. If this is "
+                                "an HMI/SCADA file, give it to dependency_map.py --hmi instead." % (rn, name))
     if ext == ".csv":
         return parse_csv_map(p, text, ctx)
+    if ext == ".l5k" or textsniff.is_l5k(text):
+        return not_read_project(p, "rockwell-l5k", L5K_NOT_READ)
     if BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I):
-        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
+        if textsniff.is_stl_source(text):
+            return not_read_project(p, "siemens-stl-source", STL_NOT_READ)
+        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
     if LADDER_HINT_RE.search(text):
+        if not any(textsniff.ROCKWELL_LADDER_RE.search(l) for l in text.splitlines()):
+            return not_read_project(p, "instruction-list-text", MNEMONIC_NOT_READ)
         return parse_neutral_text(p, text, ctx)
-    pr = new_project(p, "unknown")
-    pr["warnings"].append("Could not identify the format of %s." % os.path.basename(p))
-    return pr
+    if textsniff.is_mnemonic_list(text):
+        return not_read_project(p, "instruction-list-text", MNEMONIC_NOT_READ)
+    return not_read_project(p, "unknown", "Could not identify the format of %s, so nothing in it was read." % name)
 
 
 def flag_safety_refs(pr):
@@ -1855,14 +1952,20 @@ def main(argv=None):
                    "Items under third_party look like vendor, OEM or library code: before translating one, add a high-risk review item asking the engineer to confirm its license allows porting."}
     if not out["third_party"]:
         del out["third_party"]
+    not_read = not_read_items(projects)
+    if not_read:
+        out["not_read"] = not_read
+        out["note"] += (" Items under not_read were not read (a format or language Rungstone has no reader for, "
+                        "or source-protected logic): nothing about them is known, and they must be reported as not read.")
     s = json.dumps(out, indent=2 if args.pretty else None, ensure_ascii=False)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(s)
         tot = [pr.get("stats", {}) for pr in projects]
-        sys.stderr.write("wrote %s: %d file(s), %d routines, %d tags, %d safety exclusions, %d possible library items\n" % (
+        sys.stderr.write("wrote %s: %d file(s), %d routines, %d tags, %d safety exclusions, %d possible library items, "
+                         "%d not read\n" % (
             args.output, len(projects), sum(t.get("routines", 0) for t in tot), sum(t.get("tags", 0) for t in tot),
-            len(out["excluded_safety"]), len(out.get("third_party", []))))
+            len(out["excluded_safety"]), len(out.get("third_party", [])), len(not_read)))
     else:
         sys.stdout.write(s + "\n")
 

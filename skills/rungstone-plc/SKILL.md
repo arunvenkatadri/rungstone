@@ -176,4 +176,5 @@ A few pasted rungs still get the full treatment, just shorter: parse them from a
 - Static analysis sees only the files supplied; indirect addressing, pointers, and comms can hide readers/writers.
 - The simulator approximates standard instructions only; vendor-specific ones (PID, motion, MSG, file/sequencer) show as "not run". It does not model asynchronous I/O or exact task timing.
 - Graphical logic is read as an exact graph (`references/graphical-logic.md` lists what each format holds); TwinCAT native graphical POUs are not read. Drawings are redrawings, not the vendor editor view.
+- Not read yet: STEP 7 Classic STL source (`.awl`), Rockwell `.L5K`, Instruction List (IL) bodies and vendor mnemonic lists. They are never analysed as another language. Every script returns them, and any routine or block it could not read, in `not_read`; put that list in every answer as "Not read", and never call a tag unused or unwritten without saying what was not read.
 - No live monitoring and no controller connection of any kind.
