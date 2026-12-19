@@ -116,6 +116,12 @@ Goal: the engineer (or their manager) sees what ties a CODESYS, TwinCAT or IEC S
 2. Every item is a question. Never say a change is fine, correct, acceptable or ready, and never rank it pass or fail. If nothing came up, say only that there was nothing to ask from these checks.
 3. Safety-related items go to the safety team, whatever the engineer answers.
 
+## Workflow 7c — Review what changed (one report)
+
+1. The engineer exported the project before and after a change (made by an AI assistant working in the vendor editor, by a colleague, or by themselves). Compare the two exports as in Workflow 7, ask the questions of Workflow 7b, and write one report in the "Review what changed" format from `references/output-formats.md`.
+2. Put first what needs the engineer's attention: changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items, inverted conditions, an AND that became an OR, a second write that overrides an earlier one, and files that changed but that you could not compare. Say that this list comes from names and rules and can miss a change. Then list, separately and in full, everything you could not read or compare: binary project archives, files in formats you do not read, graphical logic held in a form you cannot follow (such as TwinCAT's native graphical archives), and parts read only in part. Never leave a gap out.
+3. Title the report as traced by reading, not simulated or hardware-tested. It describes what changed: never say the change is fine, correct, safe or ready, and never rank it pass or fail. Rungstone's scripted report gives the exact element and wire comparison, before and after drawings and file fingerprints.
+
 ## Workflow 8 — Unit tests (CfUnit, TcUnit, plain IEC)
 
 1. Pick a function block (tests call their own instance; a PROGRAM must be moved into an FB first). Write scenarios as in Verify: set only its VAR_INPUTs, observe its VAR_OUTPUTs.

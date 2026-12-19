@@ -69,6 +69,7 @@ instead, and `-o FILE` writes either to a file.
 | `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
+| `what-changed BEFORE AFTER` | One review report of a change, for example one an AI assistant made in the vendor editor: what needs the engineer's attention first (interlocks, permissives, stops, guards, safety-related items), textual and graphical logic changes with before/after drawings, tags and data, what else the change can reach, the review questions, and a separate list of everything that could not be read or compared. Files, folders, or `--git REV [REV]`. See [review-ai-changes.md](review-ai-changes.md) | `change_report.py` |
 | `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files | `dependency_map.py` |
 | `simulate run` | Run scenarios against a program on the scan-cycle simulator (simulated, not hardware-tested) | `simulate.py` |
 | `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
@@ -95,6 +96,7 @@ python3 -m rungstone check plc/Line3.L5X --fail-on medium
 python3 -m rungstone motion plc/Line3.L5X -o out/motion.md
 python3 -m rungstone diff --git main HEAD --path plc --svg-dir out/svg -o out/diff.md
 python3 -m rungstone review --git main HEAD --path plc --json -o out/review.json
+python3 -m rungstone what-changed exports/before exports/after -o out/what-changed.md
 python3 -m rungstone deps --plc plc/Line3.L5X --hmi hmi/tags.csv
 python3 -m rungstone simulate run --program FB_Fill.st --scenarios scenarios.json
 python3 -m rungstone tests --program Project.xml --entry FB_Fill --scenarios scenarios.json --framework cfunit --out tests
@@ -122,6 +124,7 @@ When a command returns 1:
 | `check` | there is a finding at or above `--fail-on` (`high` by default; `medium`, `low`, or `none` for never) |
 | `diff` | there are changes, as `diff` itself does |
 | `review` | there are questions |
+| `what-changed` | anything changed, anything needs the engineer's attention, or anything could not be read or compared |
 | `experimental-l5x-rungs` | never (0 when written, 3 when refused) |
 | `simulate run` | a scenario did not run |
 | `simulate compare` | a scenario differs or did not run |
