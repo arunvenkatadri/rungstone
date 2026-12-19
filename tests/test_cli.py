@@ -322,6 +322,7 @@ class UsageTests(CliBase):
     def test_help_everywhere(self):
         for argv in ([], ["parse"], ["check"], ["diff"], ["review"], ["deps"], ["simulate"], ["simulate", "run"],
                      ["simulate", "compare"], ["tests"], ["lockin"], ["migrate"], ["git-setup"], ["workbench"],
+                     ["experimental-plcopen"], ["experimental-plcopen", "roundtrip"],
                      ["doctor"]):
             out, _ = self.ok(*(argv + ["--help"]))
             self.assertIn("usage: rungstone", out)
@@ -357,7 +358,7 @@ class DoctorTests(CliBase):
         self.assertEqual(res["network_attempts"], [])
         names = [c["check"] for c in res["checks"]]
         for want in ("parse", "check", "diff", "review", "deps", "simulate run", "simulate compare", "tests",
-                     "lockin", "migrate"):
+                     "lockin", "migrate", "experimental-plcopen"):
             self.assertIn("Self-test: %s" % want, names)
         self.assertIn("Workbench binds to 127.0.0.1 only", names)
 
@@ -517,6 +518,90 @@ os._exit(0)
                 self.assertIn("diff --git A", res["codes"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ExperimentalWriterTests(CliBase):
+    """The experimental PLCopen draft writer: no option may overwrite a file; names are escaped; the draft's sha256
+    is reported."""
+
+    def copy(self, src, name):
+        dst = os.path.join(self.tmp, name)
+        shutil.copyfile(src, dst)
+        return dst
+
+    def sha(self, path):
+        import hashlib
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def cases(self):
+        xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
+        return [(["experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor"], xml, ".xml")]
+
+    def test_report_carries_the_sha256_the_marker_and_escapes_names(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "sha" + ext)
+            c, md, err = rs(*(argv + ["--out", out]))
+            self.assertEqual(c, 0, err)
+            self.assertIn("sha256 `%s`" % self.sha(out), md)
+            self.assertIn("draft marker", md)
+        xml = self.cases()[0][1]
+        c, _, err = rs("experimental-plcopen", "roundtrip", xml, "--pou", "Evil\u202e\x1b[31m",
+                       "--out", os.path.join(self.tmp, "e.xml"))
+        self.assertEqual(c, 3)
+        self.assertNotIn("\x1b", err)
+        self.assertNotIn("\u202e", err)
+
+    def test_report_option_never_overwrites_the_source_export(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            out = os.path.join(self.tmp, "draft_a" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", src]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_option_never_overwrites_an_existing_file(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "report.md")
+            with open(report, "w") as f:
+                f.write("keep")
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_b" + ext), "-o", report]))
+            self.assertEqual(c, 3, err)
+            with open(report) as f:
+                self.assertEqual(f.read(), "keep")
+            os.remove(report)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks here")
+    def test_report_option_never_follows_a_link(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            link = os.path.join(self.tmp, "link_%s.md" % ext[1:])
+            os.symlink(src, link)
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_c" + ext), "-o", link]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+
+    def test_report_cannot_be_the_draft(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "same" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", out]))
+            self.assertEqual(c, 3, err)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_to_a_new_file_still_works(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "fresh_%s.md" % ext[1:])
+            self.ok(*(argv + ["--out", os.path.join(self.tmp, "draft_d" + ext), "-o", report]))
+            with open(report) as f:
+                self.assertIn("untested draft", f.read())
+
+    def test_only_the_round_trip_is_offered(self):
+        self.ok("experimental-plcopen", "roundtrip", "--help")
+        c, _, _ = rs("experimental-plcopen", "new", "--help")
+        self.assertEqual(c, 2)
+        c, _, _ = rs("experimental-l5x-rungs", "--help")
+        self.assertEqual(c, 2)
 
 
 if __name__ == "__main__":

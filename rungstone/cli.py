@@ -82,7 +82,28 @@ def _module(name, folder=SCRIPTS):
 
 def call(name, argv, folder=SCRIPTS):
     """Run script NAME's main(argv) in this process. Returns (return value, stdout text, stderr text)."""
-    mod = _module(name, folder)
+    return run_main(_module(name, folder), name, argv)
+
+
+def experimental(name):
+    """An experimental draft writer from rungstone/experimental/, or None when this copy does not have it."""
+    full = "rungstone.experimental." + name
+    try:
+        if importlib.util.find_spec(full) is None:
+            return None
+    except ImportError:
+        return None
+    return importlib.import_module(full)
+
+
+def call_experimental(name, argv):
+    mod = experimental(name)
+    if mod is None:
+        raise CliError(INTERNAL, "rungstone/experimental/%s.py is not in this copy of Rungstone" % name)
+    return run_main(mod, name, argv)
+
+
+def run_main(mod, name, argv):
     out, err = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -136,7 +157,7 @@ def emit(args, md, data):
     if args.output:
         d = os.path.dirname(os.path.abspath(args.output))
         os.makedirs(d, exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as f:
+        with open(args.output, "x" if getattr(args, "_no_overwrite", False) else "w", encoding="utf-8") as f:
             f.write(text)
         sys.stderr.write("wrote %s\n" % args.output)
     else:
@@ -482,6 +503,49 @@ def cmd_workbench(a):
 FIX = os.path.join(ROOT, "fixtures", "plc")
 
 
+def _printable(text):
+    """Names in a report come from the export: control and format characters are written as escapes."""
+    import unicodedata
+    return "".join(ch if ch in "\n\t" or not unicodedata.category(ch).startswith("C")
+                   else ch.encode("unicode_escape").decode("ascii") for ch in text)
+
+
+PLCOPEN_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into any PLC editor (CODESYS, "
+                   "OpenPLC Editor, Beremiz or another) and no editor or compiler has checked it. For an engineer to "
+                   "review; the engineer owns every decision about it.")
+
+
+def cmd_plcopen(a):
+    guard_report(a, a.export, a.out, a.schema)
+    need_files([a.export], dirs_ok=False)
+    name, argv = "plcopen", [a.export, "--pou", a.pou, "--out", a.out]
+    if a.schema:
+        need_files([a.schema], dirs_ok=False)
+        argv += ["--schema", a.schema]
+    _, out, _ = call_experimental(name, argv)
+    res = json.loads(out)
+    lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
+             "**%s**" % PLCOPEN_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
+             "- POU: `%s`, %d elements, %d wires" % (res["pou"], res["elements"], res["wires"]),
+             "- Re-read from the written file, the body gives the same graph: %s"
+             % ("yes" if res.get("graph_identical") else "no"),
+             "- Schema check: %s" % res["schema_check"]]
+    copied = res.get("copied") or {}
+    if any(copied.values()):
+        lines.append("- Copied unchanged from the source export: %s" % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in copied.items() if v))
+    lines += ["", res["notice"]]
+    if res.get("draft_marker"):
+        lines.append("The POU's documentation opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the logic is unchanged. Copied data types and POUs carry no marker. Delete the "
+                     "line once the POU has been reviewed." % res["draft_marker"])
+    emit(a, _printable("\n".join(lines)), dict(res, warning=PLCOPEN_WARNING))
+    return OK
+
+
 def self_tests():
     """(name, argv) pairs: one run of every command on the repository's fixtures."""
     f = lambda *p: os.path.join(FIX, *p)  # noqa: E731
@@ -506,6 +570,8 @@ def self_tests():
                    "--out", "{tmp}/tests"]),
         ("lockin", ["lockin", pal]),
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
+        ("experimental-plcopen", ["experimental-plcopen", "roundtrip", f("graphical", "plcopen", "Batch_v1.xml"),
+                                  "--pou", "LD_Motor", "--out", "{tmp}/draft_pou.xml"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
 
@@ -576,6 +642,22 @@ def _out_flags(p):
     g = p.add_argument_group("output")
     g.add_argument("--json", action="store_true", help="print JSON instead of Markdown")
     g.add_argument("-o", "--output", metavar="FILE", help="write the result to FILE instead of standard output")
+
+
+def _draft_out_flags(p):
+    """-o/--json for the experimental writers. Their -o report, like their draft, only ever goes to a new file."""
+    _out_flags(p)
+    p.set_defaults(_no_overwrite=True)
+
+
+def guard_report(a, *others):
+    """Refuse an -o report path that exists (a link counts) or is an input or the draft itself."""
+    if not getattr(a, "output", None):
+        return
+    from rungstone.experimental._files import refuse_existing
+    why = refuse_existing(a.output, [x for x in others if x], what="-o report")
+    if why:
+        raise CliError(INPUT, why)
 
 
 def _suspected_flag(p):
@@ -724,6 +806,30 @@ def build_parser():
     _exit_zero(p, "a harness differs or the OpenPLC check finds errors")
     _out_flags(p)
 
+    p = add("experimental-plcopen", "EXPERIMENTAL: write a ladder or function block POU as a PLCopen TC6 2.01 XML "
+                                    "draft (untested in any editor)", cmd_plcopen,
+            desc="EXPERIMENTAL. Write one LD or FBD POU into a new PLCopen TC6 2.01 XML file, as an untested draft for "
+                 "an engineer to review: it has not been imported into any PLC editor. 'roundtrip' reads a POU from a "
+                 "PLCopen export and writes it back. The written POU is re-read and compared with what it was written from, or nothing is "
+                 "written. --schema checks the draft against a TC6 schema file you supply, with xmllint. "
+                 "Safety-related logic is refused. Input files are only read; no file is ever overwritten, "
+                 "including the -o report. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read one LD/FBD POU from a PLCopen export and write it back", epilog=EPILOG,
+                      description="Read one LD or FBD POU from a PLCopen XML export as a graph and write it back as an "
+                                  "untested TC6 2.01 draft, with its interface and the data types and POUs it uses.")
+    r.add_argument("export", help="PLCopen XML export (only read)")
+    r.add_argument("--pou", required=True, metavar="NAME")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
+    r.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
+    _draft_out_flags(r)
+    r.set_defaults(_error=r.error)
+    _more_commands(add)
+    return ap
+
+
+def _more_commands(add):
     p = add("git-setup", "make plain `git diff` show TwinCAT and CODESYS files as readable text", cmd_git_setup,
             aliases=("git-diff",),
             desc="Plan (default), make (--write), check (--check) or undo (--remove [--write]) a git textconv filter "
@@ -749,7 +855,6 @@ def build_parser():
             desc="Check this copy: Python version, scripts present, the workbench binds to 127.0.0.1 only, and every "
                  "command runs on the repository's fixtures with all network calls refused. Exit 0 when all pass.")
     _out_flags(p)
-    return ap
 
 
 def run(argv):

@@ -74,9 +74,12 @@ instead, and `-o FILE` writes either to a file.
 | `tests` | Generate unit tests for a function block: CfUnit, TcUnit `.TcPOU` or plain IEC ST, with expected values from the simulator | `make_tests.py` |
 | `lockin FILES` | Lock-in report: what ties a project to its platform and what moving costs, per target | `portability.py` |
 | `migrate FILES --out DIR` | Draft a CODESYS PLCopen XML project as plain IEC 61131-3 in a new folder, with a report, TODO markers and simulator harnesses | `migrate_codesys.py` |
+| `experimental-plcopen roundtrip EXPORT --pou NAME --out FILE` | EXPERIMENTAL. Write one ladder (LD) or function block (FBD) POU into a new PLCopen TC6 2.01 XML file: read back from a PLCopen export (with its interface and the data types and POUs it uses, copied unchanged). The written POU must carry every element and attribute of the export's POU and re-read as the same graph, or nothing is written: content it does not write (set/reset storage, edges on in-out variables, actions, a second body, element documentation) is refused by name. `--schema XSD` also checks the file with `xmllint` against a TC6 schema you supply (Rungstone does not ship it). The file is an untested draft for an engineer to review: it has not been imported into any PLC editor. Safety-related logic is refused, including any copied data type or POU. The result and report give the draft's sha256, and names from the export are printed with control characters escaped. The written POU's documentation opens with the draft marker line "UNTESTED DRAFT produced by Rungstone. It has not been imported or tested. For an engineer to review." (copied data types and POUs carry none), which editors show as the POU's description; the logic is unchanged, and the identity check removes exactly that line before comparing. No file is ever overwritten, including the `-o` report | `rungstone/experimental/plcopen.py` |
 | `git-setup` | Plan, make (`--write`), check (`--check`) or undo (`--remove`) a git textconv filter so plain `git diff` shows TwinCAT and CODESYS files as readable text | `git_setup.py` |
 | `workbench [FOLDER]` | Serve the review workbench for a project folder on 127.0.0.1 and print its URL (`--init` creates `.rungstone/`; `--static FILE` writes a single page instead) | `server.py` |
 | `doctor` | Self-check, as above | |
+
+The `experimental-plcopen` command is reached only through this command line. No skill, command or reference text in any edition mentions it (`tests/test_packages.py` checks every edition), and the `.skill`, Codex, Grok and directory editions do not contain it. The Claude Code plugin installs from the repository root, so its installed copy holds `rungstone/experimental/`, although nothing in the plugin's skills or commands points there.
 
 The scripts are in `skills/rungstone-plc/scripts/` (the workbench in its `_shared/workbench/` folder). The
 command line calls each script's own entry point with the arguments you give it; it adds no analysis of its own.
@@ -118,7 +121,7 @@ When a command returns 1:
 | `simulate compare` | a scenario differs or did not run |
 | `migrate` | a harness comparison differs, or the OpenPLC check finds errors in the output |
 | `git-setup --check` | the repository is not set up |
-| `parse`, `deps`, `lockin`, `tests`, `workbench` | never |
+| `parse`, `deps`, `lockin`, `tests`, `workbench`, `experimental-plcopen` | never |
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.
