@@ -84,6 +84,25 @@ class ListingTests(unittest.TestCase):
         self.assertNotIn("FB_Spare.TcPOU", names)
         self.assertEqual(set(files), set(pp.expand_inputs([V1])))
 
+    def test_include_lists_and_wildcards(self):
+        d = tempfile.mkdtemp()
+        try:
+            cell = copy_cell(os.path.join(d, "PickCell"))
+            p = os.path.join(cell, "PickCell.plcproj")
+            with open(p) as f:
+                s = f.read()
+            with open(p, "w") as f:
+                f.write(s.replace('<Compile Include="PlcTask.TcTTO">',
+                                  '<Compile Include="POUs\\FB_Spare.TcPOU;POUs\\*.TcPOU" />\n'
+                                  '    <Compile Include="PlcTask.TcTTO">'))
+            pr = by_file(load(cell), "PickCell.plcproj")
+            status = {f["path"]: f["status"] for f in pr["project_listing"]["files"]}
+            self.assertEqual(status["POUs/FB_Spare.TcPOU"], "read")
+            self.assertIn("wildcard", status["POUs/*.TcPOU"])
+            self.assertTrue(any("does not expand" in w for w in pr["warnings"]))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_named_file_is_always_read(self):
         f = os.path.join(CELL1, "POUs", "FB_Spare.TcPOU")
         self.assertEqual(pp.expand_inputs([f]), [f])
@@ -410,6 +429,60 @@ class TextViewTests(unittest.TestCase):
             self.assertEqual([x["path"] for x in pl["files_added"]], ["POUs/FB_JamCheck.TcPOU"])
             self.assertNotIn("missing", json.dumps(pl))           # only changed files were copied out of git
             self.assertIn("FB_AxisMove/M_Start", {c["routine"] for c in res["routines"]["changed"]})
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    @unittest.skipUnless(HAVE_GIT, "git not installed")
+    def test_git_mode_applies_the_project_file_list(self):
+        repo = tempfile.mkdtemp()
+        try:
+            def git(*args):
+                return subprocess.run(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                                       "-c", "commit.gpgsign=false"] + list(args), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, check=True).stdout.decode()
+
+            def diff(*revs):
+                out = os.path.join(tempfile.gettempdir(), os.path.basename(repo) + "-diff.json")
+                r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "diff_exports.py"), "--git"] + list(revs) +
+                                   ["--repo", repo, "-o", out], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                with open(out) as f:
+                    res = json.load(f)
+                os.remove(out)
+                return res
+            cell = os.path.join(repo, "PickCell")
+            git("init", "-q")
+            shutil.copytree(CELL1, cell)
+            git("add", "-A")
+            git("commit", "-qm", "v1")
+            spare = os.path.join(cell, "POUs", "FB_Spare.TcPOU")
+            with open(spare) as f:
+                s = f.read()
+            with open(spare, "w") as f:
+                f.write(s.replace("bOut := TRUE;", "bOut := FALSE;"))
+            # working tree: an unlisted file that changed is skipped, and named as skipped
+            res = diff("HEAD")
+            self.assertIn({"status": "skipped (not listed in PickCell/PickCell.plcproj: TwinCAT does not compile it, "
+                                     "not read)", "path": "PickCell/POUs/FB_Spare.TcPOU"}, res["files"])
+            self.assertNotIn("FB_Spare", json.dumps(res["routines"]))
+            git("commit", "-qam", "spare edited")
+            # the project starts listing it, unchanged: it enters the build and is compared as added
+            p = os.path.join(cell, "PickCell.plcproj")
+            with open(p) as f:
+                s = f.read()
+            with open(p, "w") as f:
+                f.write(s.replace('<Compile Include="PlcTask.TcTTO">',
+                                  '<Compile Include="POUs\\FB_Spare.TcPOU" />\n    <Compile Include="PlcTask.TcTTO">'))
+            git("commit", "-qam", "spare listed")
+            res = diff("HEAD~1", "HEAD")
+            st = {f["path"]: f["status"] for f in res["files"]}
+            self.assertEqual(st["PickCell/POUs/FB_Spare.TcPOU"],
+                             "added to the build (now listed in PickCell/PickCell.plcproj)")
+            self.assertEqual([r["routine"] for r in res["routines"]["added"]], ["FB_Spare"])
+            self.assertEqual([x["path"] for x in res["project_listing"]["files_added"]], ["POUs/FB_Spare.TcPOU"])
+            # and leaves it again
+            res = diff("HEAD", "HEAD~1")
+            self.assertEqual([r["routine"] for r in res["routines"]["removed"]], ["FB_Spare"])
         finally:
             shutil.rmtree(repo, ignore_errors=True)
 

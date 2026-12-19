@@ -1648,10 +1648,11 @@ def parse_twincat_system(path_, root, ctx):
 # TwinCAT PLC project file (.plcproj): which object files are part of the project, and its libraries
 # --------------------------------------------------------------------------
 
-# TwinCAT PLC object files Rungstone reads, and ones it recognises but does not read (reported, never dropped)
+# TwinCAT PLC object files Rungstone reads, and ones it recognises but does not read (reported, never dropped).
+# The not-read list is the PLC object types Beckhoff's source control page names ("Project Files", TE1000);
+# any other type a .plcproj lists for compilation is reported as a type not known to Rungstone.
 TC_READ_EXT = (".tcpou", ".tcgvl", ".tcdut", ".tcio", ".tctto")
-TC_NOT_READ_EXT = {".tcvis": "visualization", ".tcvmo": "visualization manager", ".tctlo": "text list",
-                   ".tcgtlo": "global text list", ".tcipo": "image pool", ".tcrmo": "recipe manager"}
+TC_NOT_READ_EXT = {".tcvis": "visualization", ".tcvmo": "visualization manager", ".tcgtlo": "global text list"}
 TC_OBJECT_EXT = TC_READ_EXT + tuple(TC_NOT_READ_EXT)
 # Files read in folder mode, and folders never searched: Rungstone's own state and translations, TwinCAT build
 # output and library caches, tool folders
@@ -1690,13 +1691,28 @@ def plcproj_listing(path_, root):
                                      "resolution": text_of(kid(item, "DefaultResolution")),
                                      "namespace": text_of(kid(item, "Namespace"))}))
             elif inc is not None:
-                files.append((msbuild_path(inc), k))
+                # an Include may hold several paths separated by ";" (escaped ones are %3B) and wildcards
+                for part in inc.split(";"):
+                    if part.strip():
+                        files.append((msbuild_path(part), k))
     for lib in libs:
         if pinned.get(lib["name"]):
             lib["resolution_set"] = pinned.pop(lib["name"])
     for name, res in sorted(pinned.items()):   # a resolution for a placeholder the file does not list
         libs.append(compact({"name": name, "kind": "placeholder resolution", "resolution_set": res}))
     return files, libs
+
+
+def plcproj_listed(text):
+    """Lowercased relative paths (forward slashes) a .plcproj's text lists, or None when it is not a project
+    file. Used where the project folder is not on disk (git revisions)."""
+    try:
+        root = safe_xml.fromstring(text)
+    except Exception:
+        return None
+    if lname(root) != "Project":
+        return None
+    return {os.path.normpath(rel).replace(os.sep, "/").lower() for rel, _ in plcproj_listing("", root)[0]}
 
 
 def plcproj_scope(path_):
@@ -1730,7 +1746,11 @@ def parse_plcproj(path_, root, ctx):
         ext = os.path.splitext(rel)[1].lower()
         norm = os.path.normpath(rel).replace(os.sep, "/")
         row = {"path": rel, "item": item}
-        if os.path.isabs(rel) or re.match(r"^[A-Za-z]:", rel) or norm.startswith("../") or norm == "..":
+        if re.search(r"[*?]|\$\(|@\(", rel):
+            row["status"] = "not read: wildcard or property in the path, not expanded"
+            project["warnings"].append("%s lists %s, a wildcard or MSBuild property that Rungstone does not expand: "
+                                       "the files it stands for are not read." % (os.path.basename(path_), rel))
+        elif os.path.isabs(rel) or re.match(r"^[A-Za-z]:", rel) or norm.startswith("../") or norm == "..":
             row["status"] = "not read: outside the project folder"
             project["warnings"].append("%s lists %s, which is outside the project folder: not read." % (
                 os.path.basename(path_), rel))

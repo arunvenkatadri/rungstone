@@ -385,8 +385,9 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   understand, check, diff, review or the dependency map, as you would an export. ST is read in full, in POU bodies,
   methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
   `.plcproj` lists are read; listed files that are missing, files in the folder it does not list, and objects of a
-  kind not read (visualizations, text lists) are reported. This was tested on project files written for Rungstone
-  from the documented file layout, not on real customer projects.
+  kind not read (visualizations, text lists) are reported. This was tested on project files written for Rungstone,
+  not on real projects; [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were
+  checked against Beckhoff's and Microsoft's documentation and which against authored files only.
 
 | Format | Language | Read | Not read, or caveats |
 |---|---|---|---|

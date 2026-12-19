@@ -36,6 +36,7 @@ import argparse
 import difflib
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -428,8 +429,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "LD/FBD/IL, CFC, UML and SFC chart implementations (only a content fingerprint is compared; "
                            "export the POUs as PLCopen XML for a graph diff) and anything listed under a network's gaps.",
                            "TwinCAT objects other than POUs, GVLs, DUTs, interfaces and tasks (visualizations, text "
-                           "lists and the like), and object files a .plcproj does not list (folder mode reads only the "
-                           "listed ones; in git mode every changed object file is read).",
+                           "lists and the like), and object files a .plcproj does not list (folder and git mode read "
+                           "only the listed ones; skipped files are named in the file list).",
                            "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
                            "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
@@ -819,6 +820,42 @@ def git_write(repo, rev, name, dest_root):
     return dest
 
 
+def git_scope(repo, rev):
+    """The TwinCAT projects at a revision (None = working tree): [(project folder, repository-relative and
+    lowercased, "" for the top; the files its .plcproj lists, same form; the .plcproj path)]. As in folder
+    mode, a TwinCAT object file below a .plcproj that does not list it is not part of the build."""
+    out = []
+    for n in git_files(repo, rev, []):
+        if not n.lower().endswith(".plcproj"):
+            continue
+        if rev:
+            if blob_too_big(repo, rev, n):
+                continue
+            data = git(repo, "cat-file", "blob", "%s:%s" % (rev, n))
+        else:
+            if readable(repo, n):
+                continue
+            data = read_worktree(repo, n)
+        listed = dm.pp.plcproj_listed(data.decode("utf-8-sig", "replace"))
+        if listed is None:
+            continue
+        d = posixpath.dirname(n).lower()
+        out.append((d, {posixpath.normpath(posixpath.join(d, x)).lower() for x in listed}, n))
+    return out
+
+
+def in_build(scope, name):
+    """(True, None) when a file is part of the build at that revision, (False, the .plcproj) when a TwinCAT
+    object file sits below .plcproj files none of which lists it."""
+    low = name.lower()
+    if not low.endswith(dm.pp.TC_OBJECT_EXT):
+        return True, None
+    gov = [(listed, proj) for d, listed, proj in scope if not d or low.startswith(d + "/")]
+    if not gov or any(low in listed for listed, _ in gov):
+        return True, None
+    return False, gov[0][1]
+
+
 def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     """Copies the changed files of each side into tmp (never into the repository) and returns
     (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first."""
@@ -827,9 +864,27 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     rev_old = resolve_rev(top, rev_old)
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     changes = git_changes(top, rev_old, rev_new, paths)
+    scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
+    # files whose content did not change but which entered or left a project's file list
+    seen = {x for _, a, b in changes for x in (a, b) if x}
+    old_names, new_names = set(git_files(top, rev_old, paths)), set(git_files(top, rev_new, paths))
+    for n in sorted(old_names & new_names - seen):
+        was, is_ = in_build(scope_old, n)[0], in_build(scope_new, n)[0]
+        if was != is_:
+            changes.append(("changed", n, n))
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
     old_files, new_files, listing = [], [], []
     for st, a, b in changes:
+        ia, pa = in_build(scope_old, a) if a else (True, None)
+        ib, pb = in_build(scope_new, b) if b else (True, None)
+        if not ia and not ib or (not ia and not b) or (not ib and not a):
+            listing.append({"status": "skipped (not listed in %s: TwinCAT does not compile it, not read)" % (pb or pa),
+                            "path": b or a})
+            continue
+        if not ia:
+            st, a = "added to the build (now listed in %s)" % pa, None
+        elif not ib:
+            st, b = "removed from the build (no longer listed in %s)" % pb, None
         fa = git_write(top, rev_old, a, old_root) if a else None
         fb = git_write(top, rev_new, b, new_root) if b else None
         if (a and not fa) or (b and not fb):
@@ -844,7 +899,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
         listing.append({"status": st, "path": b or a, "old_path": a if a and a != b else None})
     ctx_files = []
     if changes:
-        for n in git_files(top, rev_new, paths)[:max_context]:
+        for n in [n for n in git_files(top, rev_new, paths) if in_build(scope_new, n)[0]][:max_context]:
             f = git_write(top, rev_new, n, ctx_root)
             if f:
                 ctx_files.append(f)
