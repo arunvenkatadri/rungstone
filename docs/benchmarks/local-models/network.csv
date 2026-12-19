@@ -1,0 +1,7 @@
+round,run_set,runs,proxy_tripwire_entries,non_loopback_sockets,positive_controls,notes
+1,Claude Code to Ollama (qwen3:32b): 1 smoke test and 6 task runs,7,0,0,both caught,
+1,"Codex --oss with Rungstone installed as a Codex plugin: 1 smoke test, 1 task run, 2 probes",4,"3 at every start (github.com:443, api.github.com:443, chatgpt.com:443), all blocked",0,both caught,Codex debug log names the source as its curated plugin sync at startup. Disabling the plugins feature was the only setting that stopped it.
+1,"Codex --oss with --disable plugins, Rungstone as plain skills in .agents/skills: 2 probes and 6 task runs",8,0,0,both caught,
+1,Ollama server during all of the above,,0,0,both caught,
+2,"Claude Code and Codex to Ollama (qwen3-coder:30b), plugins disabled for Codex: batch A and batch B",51,0,0,both caught,
+3,"Nobili benchmark, plain model (80 calls), plugin variant (5 calls), 2 isolation probes, all STruC++ and clang builds and test benches",87,0,0,both caught,"Outbound traffic outside the monitored processes during round 3: cloning the benchmark, two GitHub API reads of the STruC++ release metadata, the STruC++ download, and a git fetch of the Rungstone repository."
