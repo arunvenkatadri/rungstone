@@ -272,7 +272,7 @@ RLL_MAX_DEPTH = 100   # deeper branch nesting is read as a gap, not by unbounded
 def rll_graph(text, number, comment=None):
     """A Logix rung as a graph: a left rail, one node per instruction, a wire for each series step,
     branch start (fan-out) and branch end (fan-in). An empty branch leg is a wire straight across."""
-    net = Net(number, "rung", "RLL", comment=comment)
+    net = Net(number, "rung", "RLL", comment=comment, text=(text or "").strip())
     rail = net.node("rail", "left_rail")
     net.pin(rail, "out", "out")
     try:
@@ -925,6 +925,12 @@ PO_SCHEMA.update({
 EXECUTABLE = ("block", "out_var", "inout_var", "coil", "jump", "return")
 
 
+def po_rel(cp):
+    """A connection point's relPosition (offset from its element's position), or None."""
+    r = kid(cp, "relPosition") if cp is not None else None
+    return pos_of(r.attrib.get("x"), r.attrib.get("y")) if r is not None else None
+
+
 def po_points(conn):
     pts = [pos_of(p.attrib.get("x"), p.attrib.get("y")) for p in kids(conn, "position")]
     return [p for p in pts if p]
@@ -991,7 +997,8 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
                 for v in kids(kid(el, sec), "variable"):
                     fp = v.attrib.get("formalParameter")
                     edge = v.attrib.get("edge") if v.attrib.get("edge") not in (None, "none") else None
-                    net.pin(x, fp, direction, negated=v.attrib.get("negated") == "true", edge=edge)
+                    cp = kid(v, "connectionPointOut" if direction == "out" else "connectionPointIn")
+                    net.pin(x, fp, direction, negated=v.attrib.get("negated") == "true", edge=edge, rel=po_rel(cp))
                     if direction in ("in", "inout"):
                         ins.append((lid, fp, kid(v, "connectionPointIn")))
             outs_named[lid] = [pp["name"] for pp in x.get("pins", []) if pp["dir"] in ("out", "inout")]
@@ -999,14 +1006,15 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
             x = net.node(lid, n, operand=text_of(kid(el, "variable")), negated=a.get("negated") == "true",
                          edge=a.get("edge") if a.get("edge") not in (None, "none") else None,
                          storage=a.get("storage") if a.get("storage") not in (None, "none") else None, **common)
-            net.pin(x, "in", "in")
-            net.pin(x, "out", "out")
+            net.pin(x, "in", "in", rel=po_rel(kid(el, "connectionPointIn")))
+            net.pin(x, "out", "out", rel=po_rel(kid(el, "connectionPointOut")))
             ins.append((lid, "in", kid(el, "connectionPointIn")))
         elif n == "leftPowerRail":
             x = net.node(lid, "left_rail", **common)
-            names = [c.attrib.get("formalParameter") or "out" for c in kids(el, "connectionPointOut")] or ["out"]
-            for nm in names:
-                net.pin(x, nm, "out")
+            cps = kids(el, "connectionPointOut")
+            names = [c.attrib.get("formalParameter") or "out" for c in cps] or ["out"]
+            for i, nm in enumerate(names):
+                net.pin(x, nm, "out", rel=po_rel(cps[i]) if i < len(cps) else None)
             outs_named[lid] = names
         elif n == "rightPowerRail":
             x = net.node(lid, "right_rail", **common)
@@ -1133,7 +1141,9 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
                     spin = "action"
                 elif src["kind"] in ("block", "left_rail") or (src["kind"] == "branch" and src.get("flow") == "diverge"):
                     named = outs_named.get(ref, [])
-                    if len(named) == 1:
+                    # a left rail whose connection points all carry the same name (OpenPLC and Beremiz write
+                    # formalParameter="" on each) has one output pin: any connection to it is that pin
+                    if len(named) == 1 or (src["kind"] == "left_rail" and named and len(set(named)) == 1):
                         spin = named[0]
                     else:
                         net.gap("a connection into %s.%s names no output pin of %s (%s has %d); it is left out"

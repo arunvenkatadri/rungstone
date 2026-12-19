@@ -1,0 +1,857 @@
+"""
+rung_page.py - the what-changed report as one HTML page: changed ladder rungs drawn before and after, side by side.
+
+change_report.py calls page() when --html is given. The page holds, in this order: what needs the engineer's
+attention, everything that could not be read or compared (as prominent as the changes, never left out), the
+changed ladder rungs drawn before and after with the changed elements marked, rung comments, added and removed
+rungs, changed graphical networks that are not drawn (as text, with a note saying why), changed Structured Text
+and other textual logic as a line diff, and the full Markdown report for everything else (tags, data types,
+tasks, I/O, what else the change reaches, review questions, inputs).
+
+What is drawn, and how (only where Rungstone reads the rung structure exactly):
+- Rockwell L5X ladder (RLL): from the rung text, in the editor's order: series instructions left to right,
+  branches as stacked legs between two vertical lines, contacts, coils, and instruction boxes with their
+  operands. Spacing is Rungstone's own, not the editor's.
+- PLCopen XML ladder (CODESYS, OpenPLC, Beremiz LD bodies): at the export's own element positions and sizes,
+  wires along the routes the export stores. Where the export stores no route for a wire (or no pin position
+  on a block), the drawing says so on the page and draws that connection as right-angle lines.
+Everything else (FBD, SFC, CFC, Siemens LAD and GRAPH, ladder text from other formats, any network with
+something Rungstone did not read) is shown as the text description with a visible note, never as an
+approximate drawing.
+
+The page is one self-contained file: no scripts, no network references, no external fonts or images, inline SVG
+only, and a Content-Security-Policy that blocks scripts and every network load. Every piece of text taken from a
+PLC file is escaped, so a hostile export cannot add markup or script to the page.
+"""
+
+import html
+import re
+
+import graph_model as gm
+
+CHAR = 6.8          # width of one character of the 11px monospace font (a little over, so text fits)
+FONT = 'font-family="monospace" font-size="11"'
+COLORS = {"added": ("#1a7f37", "#dafbe1"), "removed": ("#cf222e", "#ffebe9"), "changed": ("#9a6700", "#fff8c5"),
+          "rewired": ("#8250df", "#fbefff"), None: ("#24292f", "#ffffff")}
+STATUS_TEXT = {"added": "added", "removed": "removed", "changed": "changed", "rewired": "connection changed"}
+
+# Logix instructions drawn as contacts and coils; every other instruction is a box with its operands
+RLL_CONTACT = {"XIC": "", "XIO": "/"}
+RLL_COIL = {"OTE": "", "OTL": "L", "OTU": "U"}
+# operand names as the Logix editor labels them in the instruction box, by position in the rung text
+RLL_OPERANDS = {
+    "TON": ("Timer", "Preset", "Accum"), "TOF": ("Timer", "Preset", "Accum"), "RTO": ("Timer", "Preset", "Accum"),
+    "CTU": ("Counter", "Preset", "Accum"), "CTD": ("Counter", "Preset", "Accum"),
+    "MOV": ("Source", "Dest"), "ADD": ("Source A", "Source B", "Dest"), "SUB": ("Source A", "Source B", "Dest"),
+    "MUL": ("Source A", "Source B", "Dest"), "DIV": ("Source A", "Source B", "Dest"),
+    "MOD": ("Source A", "Source B", "Dest"),
+    "EQU": ("Source A", "Source B"), "NEQ": ("Source A", "Source B"), "GRT": ("Source A", "Source B"),
+    "GEQ": ("Source A", "Source B"), "LES": ("Source A", "Source B"), "LEQ": ("Source A", "Source B"),
+    "LIM": ("Low Limit", "Test", "High Limit"), "MEQ": ("Source", "Mask", "Compare"),
+    "COP": ("Source", "Dest", "Length"), "CPS": ("Source", "Dest", "Length"), "FLL": ("Source", "Dest", "Length"),
+    "CPT": ("Dest", "Expression"), "CMP": ("Expression",), "JSR": ("Routine Name",),
+    "OSR": ("Storage Bit", "Output Bit"), "OSF": ("Storage Bit", "Output Bit"),
+}
+PAD = 14
+LINE = 34           # height of the rung line above the top of a series element
+GAP = 14            # wire between two series elements
+BR = 12             # branch line inset
+VGAP = 10           # between two branch legs
+
+
+def e(s):
+    """Escaped text for HTML and SVG content and attribute values (& < > " ' all escaped)."""
+    return html.escape(str(s if s is not None else ""), quote=True)
+
+
+def text_w(s):
+    return int(CHAR * len(str(s or "")))
+
+
+def chunks(s, n=48):
+    """A long operand or expression split into lines of at most n characters (nothing is cut off)."""
+    s = " ".join(str(s or "").split())
+    return [s[i:i + n] for i in range(0, len(s), n)] or [""]
+
+
+# --------------------------------------------------------------------------
+# What can be drawn
+# --------------------------------------------------------------------------
+
+def drawable(net, fmt):
+    """(True, None) when the network is drawn on the page, else (False, why it is shown as text)."""
+    if net is None:
+        return True, None
+    lang, kind = net.get("language"), net.get("kind")
+    if net.get("gaps"):
+        return False, "the export holds parts of this network that Rungstone did not read (listed below), so a " \
+                      "drawing would be incomplete"
+    if fmt == "rockwell-l5x" and lang == "RLL" and kind == "rung":
+        try:
+            rll_tree(net.get("text") or "")
+        except ValueError as ex:
+            return False, "the rung text could not be read as a rung structure (%s)" % ex
+        return True, None
+    if fmt == "plcopen-xml" and lang == "LD":
+        if net.get("coords") is not True:
+            return False, "the export does not store a position for every element of this ladder body"
+        return True, None
+    what = {"RLL": "ladder text from a format whose rung layout the page does not draw yet"}.get(lang)
+    return False, "the page draws Rockwell L5X rungs and PLCopen ladder bodies only; this is %s" % (
+        what or "%s %s (%s)" % ((fmt or "an unknown format"), lang or "?", kind or "network"))
+
+
+# --------------------------------------------------------------------------
+# Rockwell L5X rungs, from the rung text
+# --------------------------------------------------------------------------
+
+def rll_tree(text):
+    """The rung as nested series and branches: [("ins", node id, mnemonic, args) | ("par", [legs])]. Node ids
+    follow graph_model.rll_graph (i1, i2, ... in text order), so graph_diff's marks apply to them."""
+    toks = gm.rll_tokens(text or "")
+    pos, count = [0], [0]
+
+    def seq(stop, depth=0):
+        items = []
+        while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
+            t = toks[pos[0]]
+            if t[0] == "[":
+                if depth >= gm.RLL_MAX_DEPTH:
+                    raise ValueError("branches nested too deep")
+                pos[0] += 1
+                legs = []
+                while True:
+                    legs.append(seq((",", "]"), depth + 1))
+                    if pos[0] >= len(toks):
+                        raise ValueError("branch not closed")
+                    sep = toks[pos[0]][0]
+                    pos[0] += 1
+                    if sep == "]":
+                        break
+                items.append(("par", legs))
+            elif t[0] in (",", "]"):
+                raise ValueError("unexpected %s" % t[0])
+            else:
+                pos[0] += 1
+                count[0] += 1
+                items.append(("ins", "i%d" % count[0], t[1], t[2]))
+        return items
+    out = seq(())
+    if pos[0] < len(toks):
+        raise ValueError("unexpected %s" % toks[pos[0]][0])
+    return out
+
+
+def box_rows(mn, args):
+    names = RLL_OPERANDS.get(mn, ())
+    rows = []
+    for i, a in enumerate(args):
+        label = names[i] if i < len(names) else ""
+        for j, part in enumerate(chunks(a, 40)):
+            rows.append((label if j == 0 else "", part))
+    return rows
+
+
+def measure(item):
+    """(width, height, line y) of one element, branch or series."""
+    if item[0] == "ins":
+        _, _, mn, args = item
+        if mn in RLL_CONTACT or mn in RLL_COIL:
+            label = args[0] if args else ""
+            return max(70, text_w(label) + 16), LINE + 22, LINE
+        rows = box_rows(mn, args)
+        lw = max([text_w(l) for l, _ in rows] + [0])
+        vw = max([text_w(v) for _, v in rows] + [0])
+        # box drawn from x+8 to x+w-8; text starts at x+13 (+ label width + 8), and keeps 8 clear of the edge
+        w = max(110, text_w(mn) + 30, 13 + (lw + 8 if lw else 0) + vw + 16)
+        return w, LINE - 14 + 22 + 16 * len(rows) + 8, LINE
+    if item[0] == "par":
+        legs = [measure_seq(l) for l in item[1]]
+        w = max(l[0] for l in legs) + 2 * BR
+        h = sum(l[1] for l in legs) + VGAP * (len(legs) - 1)
+        return w, h, legs[0][2]
+    return measure_seq(item)
+
+
+def measure_seq(items):
+    if not items:
+        return 40, LINE + 8, LINE
+    ms = [measure(i) for i in items]
+    line = max(m[2] for m in ms)
+    below = max(m[1] - m[2] for m in ms)
+    return sum(m[0] for m in ms) + GAP * (len(ms) + 1), line + below, line
+
+
+def status_attrs(status):
+    stroke, fill = COLORS.get(status, COLORS[None])
+    return stroke, fill, ("2.5" if status else "1.3")
+
+
+def hline(x1, x2, y, out, stroke="#24292f"):
+    if x2 > x1:
+        out.append('<path d="M%.1f %.1fH%.1f" stroke="%s" stroke-width="1.3" fill="none"/>' % (x1, y, x2, stroke))
+
+
+def draw_ins(item, x, y, w, hl, out):
+    _, nid, mn, args = item
+    status = hl.get(nid)
+    stroke, fill, sw = status_attrs(status)
+    ly = y + LINE
+    a = 'stroke="%s" stroke-width="%s" fill="none"' % (stroke, sw)
+    out.append('<g class="el%s" data-mnemonic="%s">' % ((" " + status) if status else "", e(mn)))
+    if status:
+        out.append("<title>%s</title>" % e("%s %s: %s" % (mn, " ".join(args), STATUS_TEXT[status])))
+    if mn in RLL_CONTACT or mn in RLL_COIL:
+        label = args[0] if args else ""
+        h = LINE + 22
+        if status:
+            out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" stroke="%s" stroke-dasharray="3 2"/>'
+                       % (x + 1, y + 2, w - 2, h - 4, fill, stroke))
+        mid = x + w / 2
+        out.append('<text x="%.1f" y="%.1f" %s text-anchor="middle" fill="%s">%s</text>' % (mid, ly - 14, FONT, stroke, e(label)))
+        if mn in RLL_CONTACT:
+            out.append('<path d="M%.1f %.1fH%.1fM%.1f %.1fV%.1fM%.1f %.1fV%.1fM%.1f %.1fH%.1f" %s/>' % (
+                x, ly, mid - 7, mid - 7, ly - 10, ly + 10, mid + 7, ly - 10, ly + 10, mid + 7, ly, x + w, a))
+            if RLL_CONTACT[mn]:
+                out.append('<path d="M%.1f %.1fL%.1f %.1f" %s/>' % (mid - 10, ly + 10, mid + 10, ly - 10, a))
+        else:
+            out.append('<path d="M%.1f %.1fH%.1fM%.1f %.1fH%.1f" %s/>' % (x, ly, mid - 10, mid + 10, ly, x + w, a))
+            out.append('<path d="M%.1f %.1fQ%.1f %.1f %.1f %.1fM%.1f %.1fQ%.1f %.1f %.1f %.1f" %s/>' % (
+                mid - 6, ly - 10, mid - 13, ly, mid - 6, ly + 10, mid + 6, ly - 10, mid + 13, ly, mid + 6, ly + 10, a))
+            if RLL_COIL[mn]:
+                out.append('<text x="%.1f" y="%.1f" %s text-anchor="middle" fill="%s">%s</text>'
+                           % (mid, ly + 4, FONT, stroke, RLL_COIL[mn]))
+        out.append("</g>")
+        return
+    rows = box_rows(mn, args)
+    top = ly - 14
+    h = 22 + 16 * len(rows) + 8
+    hline(x, x + 8, ly, out, stroke)
+    hline(x + w - 8, x + w, ly, out, stroke)
+    out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" stroke="%s" stroke-width="%s"/>'
+               % (x + 8, top, w - 16, h, fill, stroke, sw))
+    out.append('<text x="%.1f" y="%.1f" %s text-anchor="middle" font-weight="bold" fill="%s">%s</text>'
+               % (x + w / 2, top + 15, FONT, stroke, e(mn)))
+    lw = max([text_w(l) for l, _ in rows] + [0])
+    for i, (label, value) in enumerate(rows):
+        ry = top + 22 + 16 * i + 11
+        if label:
+            out.append('<text x="%.1f" y="%.1f" %s fill="%s">%s</text>' % (x + 13, ry, FONT, stroke, e(label)))
+        out.append('<text x="%.1f" y="%.1f" %s fill="%s">%s</text>' % (x + 13 + (lw + 8 if lw else 0), ry, FONT, stroke, e(value)))
+    out.append("</g>")
+
+
+def draw(item, x, y, hl, out, line=None):
+    """Draw item with its top-left corner at x, y; returns its width."""
+    if item[0] == "ins":
+        w, h, L = measure(item)
+        draw_ins(item, x, y, w, hl, out)
+        return w
+    if item[0] == "par":
+        w, h, L = measure(item)
+        legs = item[1]
+        ys, cy = [], y
+        for leg in legs:
+            lw, lh, ll = measure_seq(leg)
+            ys.append(cy + ll)
+            draw_seq(leg, x + BR, cy, hl, out, width=w - 2 * BR)
+            cy += lh + VGAP
+        hline(x, x + BR, ys[0], out)
+        hline(x + w - BR, x + w, ys[0], out)
+        out.append('<path d="M%.1f %.1fV%.1fM%.1f %.1fV%.1f" stroke="#24292f" stroke-width="1.3" fill="none"/>'
+                   % (x + BR, ys[0], ys[-1], x + w - BR, ys[0], ys[-1]))
+        return w
+    return draw_seq(item, x, y, hl, out)
+
+
+def draw_seq(items, x, y, hl, out, width=None):
+    w, h, L = measure_seq(items)
+    width = width or w
+    ly = y + L
+    cx = x
+    for it in items:
+        iw, ih, il = measure(it)
+        hline(cx, cx + GAP, ly, out)
+        cx += GAP
+        draw(it, cx, ly - il, hl, out)
+        cx += iw
+    hline(cx, x + width, ly, out)
+    return width
+
+
+def rll_marks(net, hl, ws):
+    """graph_diff's element marks, plus "rewired" for elements at either end of an added or removed wire."""
+    marks = dict(hl or {})
+    wires = net.get("wires", [])
+    for i in (ws or {}):
+        if i < len(wires):
+            for end in (wires[i]["from"][0], wires[i]["to"][0]):
+                if end != "rail" and end not in marks:
+                    marks[end] = "rewired"
+    return marks
+
+
+def rll_svg(net, hl=None, ws=None):
+    """(svg, notes) of one Logix rung."""
+    tree = rll_tree(net.get("text") or "")
+    marks = rll_marks(net, hl, ws)
+    w, h, L = measure_seq(tree)
+    left, right = PAD + 6, PAD + 6 + w + 20
+    out = []
+    out.append('<rect x="%d" y="%d" width="4" height="%.1f" fill="#24292f"/>' % (PAD, PAD - 6, h + 12))
+    draw_seq(tree, left, PAD, marks, out, width=w + 20)
+    out.append('<rect x="%.1f" y="%d" width="4" height="%.1f" fill="#24292f"/>' % (right, PAD - 6, h + 12))
+    width, height = right + PAD + 4, h + 2 * PAD
+    return svg_doc(width, height, out), ["Drawn from the rung text in the editor's order (series left to right, "
+                                         "branches as stacked legs); spacing is Rungstone's own."]
+
+
+# --------------------------------------------------------------------------
+# PLCopen XML ladder bodies, at the export's positions
+# --------------------------------------------------------------------------
+
+PO_DEFAULT = {"contact": (30, 20), "coil": (30, 20), "left_rail": (10, 60), "right_rail": (10, 60), "block": (80, 60),
+              "comment": (200, 40)}
+
+
+def po_ld_svg(net, hl=None, ws=None):
+    """(svg, notes) of one PLCopen LD body."""
+    hl, ws = hl or {}, ws or {}
+    nodes = [n for n in net.get("nodes", []) if n.get("pos")]
+    by_id = dict((n["id"], n) for n in nodes)
+    cw = sorted((n.get("size") or PO_DEFAULT[n["kind"]])[0] or PO_DEFAULT[n["kind"]][0]
+                for n in nodes if n["kind"] in ("contact", "coil"))
+    s = 1.0
+    if cw and cw[len(cw) // 2] < 40:
+        s = min(4.0, 40.0 / cw[len(cw) // 2])
+    xs = [n["pos"][0] for n in nodes] + [p[0] for w in net.get("wires", []) for p in w.get("points") or []]
+    ys = [n["pos"][1] for n in nodes] + [p[1] for w in net.get("wires", []) for p in w.get("points") or []]
+    minx, miny = (min(xs) if xs else 0), (min(ys) if ys else 0)
+    ox, oy = PAD + 10, PAD + 22
+
+    def X(v):
+        return ox + (v - minx) * s
+
+    def Y(v):
+        return oy + (v - miny) * s
+    boxes = {}
+    for n in nodes:
+        dw, dh = PO_DEFAULT.get(n["kind"], (60, 20))
+        w, h = (n.get("size") or [dw, dh])[:2]
+        boxes[n["id"]] = (X(n["pos"][0]), Y(n["pos"][1]), (w or dw) * s, (h or dh) * s)
+    notes, approx_pins, approx_wires = [], [], 0
+
+    def pin(n, name, other=None):
+        x, y, w, h = boxes[n["id"]]
+        p = next((p for p in n.get("pins", []) if p["name"] == name), {})
+        if p.get("rel"):
+            return x + p["rel"][0] * s, y + p["rel"][1] * s
+        if n["kind"] == "left_rail":
+            return x + w, (other if other is not None else y + h / 2)
+        if n["kind"] == "right_rail":
+            return x, (other if other is not None else y + h / 2)
+        if n["kind"] == "block":
+            approx_pins.append(n["id"])
+            d = p.get("dir", "in")
+            side = [q["name"] for q in n.get("pins", []) if (q.get("dir") == "out") == (d == "out")]
+            i = side.index(name) if name in side else 0
+            return (x + w if d == "out" else x), y + 24 + 16 * i
+        return (x + w if p.get("dir") == "out" or name == "out" else x), y + h / 2
+    out = []
+    for i, w in enumerate(net.get("wires", [])):
+        a, b = by_id.get(w["from"][0]), by_id.get(w["to"][0])
+        if a is None or b is None:
+            continue
+        stroke, _, sw = status_attrs(ws.get(i))
+        pts = w.get("points") or []
+        if len(pts) >= 2:
+            d = "M" + "L".join("%.1f %.1f" % (X(p[0]), Y(p[1])) for p in pts)
+        else:
+            approx_wires += 1
+            if a["kind"] == "left_rail":
+                tx, ty = pin(b, w["to"][1])
+                sx, sy = pin(a, w["from"][1], ty)
+            else:
+                sx, sy = pin(a, w["from"][1])
+                tx, ty = pin(b, w["to"][1], sy)
+            mx = max(sx + 8, tx - 12) if tx > sx else sx + 8
+            d = "M%.1f %.1fH%.1fV%.1fH%.1f" % (sx, sy, mx, ty, tx)
+        cls = ' class="wire %s"' % ws[i] if ws.get(i) else ' class="wire"'
+        title = "<title>%s</title>" % e("wire %s" % STATUS_TEXT[ws[i]]) if ws.get(i) else ""
+        out.append('<path%s d="%s" stroke="%s" stroke-width="%s" fill="none">%s</path>' % (cls, d, stroke, sw, title))
+    for n in nodes:
+        po_node(n, boxes[n["id"]], hl.get(n["id"]), out, s)
+    if approx_wires:
+        notes.append("This export stores no route for %d connection(s); Rungstone drew them as right-angle lines "
+                     "between the pins. Which element connects to which is exact; the line routes are not the "
+                     "editor's." % approx_wires)
+    if approx_pins:
+        notes.append("This export stores no pin positions for block(s) %s; their pins are placed by Rungstone in "
+                     "the order the export lists them." % ", ".join(sorted(set(approx_pins))))
+    notes.insert(0, "Drawn at the element positions and sizes stored in the export%s." % (
+        " (scaled by %.2g)" % s if s != 1.0 else ""))
+    width = max([b[0] + b[2] for b in boxes.values()] + [200]) + 140
+    height = max([b[1] + b[3] for b in boxes.values()] + [60]) + PAD + 10
+    for w in net.get("wires", []):
+        for p in w.get("points") or []:
+            width, height = max(width, X(p[0]) + 40), max(height, Y(p[1]) + 20)
+    return svg_doc(width, height, out), notes
+
+
+def po_node(n, box, status, out, s):
+    x, y, w, h = box
+    k = n["kind"]
+    stroke, fill, sw = status_attrs(status)
+    a = 'stroke="%s" stroke-width="%s"' % (stroke, sw)
+    out.append('<g class="el %s%s">' % (k, (" " + status) if status else ""))
+    if status:
+        out.append("<title>%s</title>" % e("%s %s: %s" % (k, n.get("operand") or n.get("expr") or n.get("type") or "",
+                                                         STATUS_TEXT[status])))
+
+    def T(tx, ty, t, anchor="start", extra=""):
+        out.append('<text x="%.1f" y="%.1f" %s text-anchor="%s" fill="%s"%s>%s</text>' % (tx, ty, FONT, anchor, stroke,
+                                                                                        extra, e(t)))
+    if k in ("left_rail", "right_rail"):
+        # the bar sits on the side its connection points are on (the export's pins are on that edge)
+        out.append('<rect x="%.1f" y="%.1f" width="4" height="%.1f" fill="%s"/>' % (x + w - 4 if k == "left_rail" else x, y, h, stroke))
+    elif k in ("contact", "coil"):
+        cy, mid = y + h / 2, x + w / 2
+        if status:
+            out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" stroke="%s" stroke-dasharray="3 2"/>'
+                       % (x - 3, y - 18, w + 6, h + 22, fill, stroke))
+        r = min(10, h / 2)
+        if k == "contact":
+            out.append('<path d="M%.1f %.1fH%.1fM%.1f %.1fV%.1fM%.1f %.1fV%.1fM%.1f %.1fH%.1f" fill="none" %s/>' % (
+                x, cy, mid - 6, mid - 6, cy - r, cy + r, mid + 6, cy - r, cy + r, mid + 6, cy, x + w, a))
+            if n.get("negated"):
+                out.append('<path d="M%.1f %.1fL%.1f %.1f" %s/>' % (mid - 9, cy + r, mid + 9, cy - r, a))
+            mark = {"rising": "P", "falling": "N"}.get(n.get("edge"), "")
+        else:
+            out.append('<path d="M%.1f %.1fH%.1fM%.1f %.1fH%.1f" %s/>' % (x, cy, mid - 9, mid + 9, cy, x + w, a))
+            out.append('<path d="M%.1f %.1fQ%.1f %.1f %.1f %.1fM%.1f %.1fQ%.1f %.1f %.1f %.1f" fill="none" %s/>' % (
+                mid - 5, cy - r, mid - 12, cy, mid - 5, cy + r, mid + 5, cy - r, mid + 12, cy, mid + 5, cy + r, a))
+            mark = {"set": "S", "reset": "R"}.get(n.get("storage")) or ("/" if n.get("negated") else "") or \
+                {"rising": "P", "falling": "N"}.get(n.get("edge"), "")
+        if mark:
+            T(mid, cy + 4, mark, "middle")
+        T(mid, y - 5, n.get("operand") or "", "middle")
+    elif k == "block":
+        out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" %s/>' % (x, y, w, h, fill, a))
+        if n.get("instance"):
+            T(x + w / 2, y - 5, n["instance"], "middle")
+        T(x + w / 2, y + 13, n.get("type") or "", "middle", ' font-weight="bold"')
+        ins = [p for p in n.get("pins", []) if p.get("dir") != "out"]
+        outs = [p for p in n.get("pins", []) if p.get("dir") == "out"]
+        for side, pins in (("in", ins), ("out", outs)):
+            for i, p in enumerate(pins):
+                py = y + p["rel"][1] * s if p.get("rel") else y + 24 + 16 * i
+                label = ("NOT " if p.get("negated") else "") + (p.get("name") or "")
+                if p.get("edge"):
+                    label += " (%s)" % p["edge"]
+                if side == "in":
+                    T(x + 4, py + 4, label)
+                else:
+                    T(x + w - 4, py + 4, label, "end")
+    elif k == "comment":
+        out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#f6f8fa" stroke="%s" stroke-dasharray="4 3"/>'
+                   % (x, y, w, h, stroke))
+        for i, line in enumerate(chunks(n.get("text"), max(8, int(w / CHAR) - 1))[:12]):
+            T(x + 4, y + 14 + 13 * i, line)
+    else:
+        label = {"jump": "JMP %s" % (n.get("target") or ""), "return": "RETURN",
+                 "label": "%s:" % (n.get("name") or "")}.get(k) or n.get("expr") or n.get("name") or k
+        if n.get("negated"):
+            label = "NOT " + label
+        rx = 8 if k in ("in_var", "out_var", "inout_var") else 2
+        out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%d" fill="%s" %s/>' % (x, y, w, h, rx, fill, a))
+        T(x + w / 2, y + h / 2 + 4, label, "middle")
+    out.append("</g>")
+
+
+def svg_doc(width, height, parts):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img">'
+            '<rect x="0" y="0" width="%d" height="%d" fill="#ffffff"/>%s</svg>'
+            % (width, height, width, height, width, height, "".join(parts)))
+
+
+def draw_net(net, fmt, hl=None, ws=None):
+    """(svg, notes) for a drawable network."""
+    if net.get("language") == "RLL":
+        return rll_svg(net, hl, ws)
+    return po_ld_svg(net, hl, ws)
+
+
+# --------------------------------------------------------------------------
+# The page
+# --------------------------------------------------------------------------
+
+CSS = """
+body{font:14px/1.45 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#1f2328;margin:0;background:#f6f8fa}
+main{max-width:1500px;margin:0 auto;padding:16px 24px 48px}
+h1{font-size:22px;margin:8px 0}h2{font-size:18px;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid #d0d7de}
+h3{font-size:15px;margin:18px 0 6px}code,pre,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.note{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:8px 12px;margin:8px 0}
+.tiles{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+.tile{flex:1 1 180px;background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:10px 12px}
+.tile b{display:block;font-size:24px}.tile.gap{border:2px solid #cf222e}.tile.att{border:2px solid #9a6700}
+.panel{background:#fff;border:1px solid #d0d7de;border-radius:6px;margin:10px 0;overflow:hidden}
+.panel.gaps{border:2px solid #cf222e}.panel.att{border:2px solid #9a6700}
+.phead{padding:8px 12px;background:#f6f8fa;border-bottom:1px solid #d0d7de;font-weight:600}
+.pbody{padding:8px 12px}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #d0d7de;padding:4px 8px;vertical-align:top;text-align:left}
+th{background:#f6f8fa}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:0}.sides.stack{grid-template-columns:1fr}
+.sides.stack .side{border-right:0;border-bottom:1px solid #d0d7de}
+.side{border-right:1px solid #d0d7de;min-width:0}.side:last-child{border-right:0}
+.side .lab{padding:4px 12px;font-weight:600;background:#f6f8fa;border-bottom:1px solid #d0d7de}
+.side .draw{overflow-x:auto;padding:6px}.side .none{padding:18px 12px;color:#57606a;font-style:italic}
+.comment{white-space:pre-wrap;background:#f6f8fa;border-left:3px solid #8c959f;padding:4px 8px;margin:6px 12px;font-size:13px}
+.comment.diff{border-left-color:#9a6700;background:#fff8c5}
+.badge{display:inline-block;border-radius:10px;padding:0 8px;font-size:12px;font-weight:600;margin-left:6px}
+.b-added{background:#dafbe1;color:#1a7f37}.b-removed{background:#ffebe9;color:#cf222e}
+.b-changed{background:#fff8c5;color:#9a6700}.b-text{background:#ddf4ff;color:#0969da}
+.legend span{display:inline-block;margin-right:14px}.sw{display:inline-block;width:12px;height:12px;border:2px solid;vertical-align:-2px;margin-right:4px}
+ul.changes{margin:6px 0;padding-left:20px}
+pre{white-space:pre-wrap;word-break:break-all;margin:0}
+.diff td{border:0;padding:0 8px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all}
+.diff td.n{color:#57606a;text-align:right;width:1%;white-space:nowrap;user-select:none}
+.diff tr.del td{background:#ffebe9}.diff tr.add td{background:#dafbe1}.diff tr.ctx td{color:#57606a}
+.fallback{background:#ddf4ff;border:1px solid #54aeff;border-radius:6px;padding:6px 10px;margin:8px 12px}
+.writes{margin:2px 0 8px}
+.full{background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:12px}
+"""
+
+CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; form-action 'none'; base-uri 'none'"
+
+
+class Page(object):
+    def __init__(self, report, keep, labels):
+        self.r = report
+        self.keep = keep or {}
+        self.labels = labels
+        self.stats = {"drawn": 0, "text": 0, "drawn_rungs": [], "text_rungs": []}
+        self.fmt = {}
+        for side in ("old", "new"):
+            for k, (_, fmt) in (self.keep.get("routines") or {}).get(side, {}).items():
+                self.fmt.setdefault(k, {})[side] = fmt
+
+    # ---- pieces
+    def tile(self, n, what, cls=""):
+        return '<div class="tile%s"><b>%d</b>%s</div>' % (" " + cls if cls else "", n, e(what))
+
+    def gaps_section(self):
+        gaps = self.r.get("gaps") or []
+        titles = {"not_read": "Not read", "partly_read": "Read in part", "safety_excluded": "Safety-related (excluded on purpose)",
+                  "never_compared": "Never compared by Rungstone"}
+        out = ['<h2 id="not-read">Could not read or compare (%d)</h2>' % len(gaps),
+               '<div class="panel gaps"><div class="phead">Nothing in these was compared. A change in them does not '
+               'appear anywhere else on this page: review each one in its own tool.</div><div class="pbody">']
+        if gaps:
+            out.append("<table><tr><th>Kind</th><th>Side</th><th>What</th><th>Why</th><th>Bytes before/after</th></tr>")
+            for g in gaps:
+                out.append("<tr><td>%s</td><td>%s</td><td class=\"mono\">%s</td><td>%s</td><td>%s</td></tr>" % (
+                    e(titles.get(g.get("kind"), g.get("kind"))), e(g.get("side")), e(g.get("what") or "(all projects)"),
+                    e(g.get("why")), e(g.get("bytes") or "")))
+            out.append("</table>")
+        else:
+            out.append("<p>Every file in both inputs was read.</p>")
+        out.append("</div></div>")
+        return out
+
+    def attention_section(self):
+        att = self.r.get("attention") or []
+        out = ['<h2 id="attention">Needs the engineer\'s attention (%d)</h2>' % len(att),
+               '<div class="panel att"><div class="pbody">']
+        if att:
+            out.append("<p>Found by names and rules, so this list can miss a change: read every change below.</p><ol>")
+            for a in att:
+                out.append("<li><b>%s</b>: %s%s</li>" % (e(a.get("where")), e(a.get("why")),
+                                                         " (%s)" % e(a["ref"]) if a.get("ref") else ""))
+            out.append("</ol>")
+        else:
+            out.append("<p>The rules found nothing to list here. That does not mean nothing important changed: read "
+                       "every change below.</p>")
+        out.append("</div></div>")
+        return out
+
+    def legend(self):
+        return ('<p class="legend">%s</p>' % "".join(
+            '<span><i class="sw" style="border-color:%s;background:%s"></i>%s</span>' % (COLORS[k][0], COLORS[k][1], e(t))
+            for k, t in (("removed", "removed (before)"), ("added", "added (after)"), ("changed", "changed"),
+                         ("rewired", "same element, connections changed"))))
+
+    def comment_html(self, net, other):
+        c = (net or {}).get("comment")
+        if not c:
+            return ""
+        differs = other is not None and " ".join((other.get("comment") or "").split()) != " ".join(c.split())
+        return '<div class="comment%s">%s%s</div>' % (" diff" if differs else "", "Comment changed: " if differs else "",
+                                                     e(c))
+
+    def network_card(self, routine, d, fmt_old, fmt_new):
+        o, n = d["_nets"]
+        dr = d.get("_draw") or {}
+        num = d["new"] if d["new"] is not None else d["old"]
+        kind = d.get("kind") or "network"
+        word = "Rung" if kind == "rung" else kind.capitalize()
+        ok_o, why_o = drawable(o, fmt_old)
+        ok_n, why_n = drawable(n, fmt_new)
+        status = d["status"]
+        head = "%s %s" % (word, e(num))
+        if status == "changed" and d.get("old") != d.get("new"):
+            head = "%s %s (was %s)" % (word, e(d["new"]), e(d["old"]))
+        out = ['<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
+               % (head, e(status), e(status), e(summary(d)))]
+        where = "%s %s %s" % (routine, word.lower(), num)
+        if ok_o and ok_n:
+            self.stats["drawn"] += 1
+            self.stats["drawn_rungs"].append(where)
+            cells, notes, widest = [], [], 0
+            for side, net, fmt, hl, ws, other in (("Before", o, fmt_old, dr.get("old_hl"), dr.get("old_ws"), n),
+                                                  ("After", n, fmt_new, dr.get("new_hl"), dr.get("new_ws"), o)):
+                lab = "%s: %s" % (side, self.labels[0 if side == "Before" else 1])
+                cell = ['<div class="side"><div class="lab">%s</div>' % e(lab)]
+                if net is None:
+                    cell.append('<div class="none">Not in this version (%s).</div>' % ("added" if side == "Before" else "removed"))
+                    notes.append(None)
+                else:
+                    cell.append(self.comment_html(net, other))
+                    svg, ns = draw_net(net, fmt, hl, ws)
+                    widest = max(widest, int(re.match(r'<svg[^>]* width="(\d+)"', svg).group(1)))
+                    notes.append(" ".join(ns))
+                    cell.append('<div class="draw">%s</div>' % svg)
+                cell.append("</div>")
+                cells += cell
+            # wide drawings go one above the other, like a unified diff, so neither needs scrolling sideways
+            out.append('<div class="sides%s">' % (" stack" if widest > 680 else ""))
+            out += cells
+            out.append("</div>")
+            given = [x for x in notes if x]
+            if len(set(given)) == 1:
+                layout = given[0]
+            else:
+                layout = " ".join("%s: %s" % (sd, x) for sd, x in zip(("Before", "After"), notes) if x)
+            out.append('<div class="pbody"><div class="mono">Layout: %s</div>' % e(layout))
+        else:
+            self.stats["text"] += 1
+            self.stats["text_rungs"].append(where)
+            why = why_n if not ok_n else why_o
+            out.append('<div class="fallback"><b>Not drawn, shown as text:</b> %s.</div>' % e(why))
+            out.append('<div class="sides">')
+            for side, net in (("Before", o), ("After", n)):
+                out.append('<div class="side"><div class="lab">%s: %s</div>' % (side, e(self.labels[0 if side == "Before" else 1])))
+                if net is None:
+                    out.append('<div class="none">Not in this version.</div>')
+                else:
+                    out.append(self.comment_html(net, None))
+                    out.append('<div class="draw"><pre>%s</pre></div>' % e(net_text(net)))
+                out.append("</div>")
+            out.append("</div><div class=\"pbody\">")
+        lines = change_lines(d)
+        if lines:
+            out.append('<ul class="changes">%s</ul>' % "".join("<li>%s</li>" % e(x) for x in lines))
+        texts = [(lbl, net.get("text")) for lbl, net in (("before", o), ("after", n)) if net and net.get("text") is not None]
+        if texts:
+            out.append('<div class="mono">%s</div>' % "".join("<div>Rung text %s: <code>%s</code></div>" % (lbl, e(t))
+                                                              for lbl, t in texts))
+        out.append("</div></div>")
+        return out
+
+    def graphical_section(self):
+        out = ['<h2 id="ladder">Ladder and graphical logic (%d routine(s) changed)</h2>' % len(self.r["logic"]["graphical"]),
+               self.legend(),
+               '<p>Drawings are Rungstone\'s redrawing of what the exports hold, not a screenshot of the vendor editor. '
+               'Check anything important in the vendor software.</p>']
+        drawings = dict((k, diffs) for k, diffs in self.keep.get("drawings") or [])
+        if not self.r["logic"]["graphical"]:
+            out.append("<p>No graphical logic changed in what was compared.</p>")
+        for c in self.r["logic"]["graphical"]:
+            k = c["routine"]
+            fm = self.fmt.get(k, {})
+            out.append("<h3>%s <span class=\"mono\">(%s, %s)</span></h3>" % (
+                e(k), e(c.get("language")), e(" / ".join(sorted(set(x for x in fm.values() if x))) or "?")))
+            for g in c.get("graph_gaps") or []:
+                out.append('<div class="fallback"><b>Not read from the export:</b> %s</div>' % e(g))
+            if "content_digest" in (c.get("meta") or {}):
+                dg = c["meta"]["content_digest"]
+                out.append('<div class="fallback"><b>Compared by fingerprint only:</b> the graphical content changed '
+                           '(%s -> %s) but is not read; see <a href="#not-read">Could not read or compare</a>.</div>'
+                           % (e(dg.get("old")), e(dg.get("new"))))
+            diffs = drawings.get(k) or []
+            covered = set()
+            for d in diffs:
+                out += self.network_card(k, d, fm.get("old"), fm.get("new"))
+                covered.add(("old", str(d.get("old"))))
+                covered.add(("new", str(d.get("new"))))
+            rest = []
+            for h in c.get("hunks") or []:
+                # a network's text lines are numbered <network>.<statement>
+                key = (lambda x: str(x.get("number")).split(".")[0]) if h.get("kind") == "network" else \
+                    (lambda x: str(x.get("number")))
+                if h.get("op") == "comment" or not diffs or any(
+                        (side, key(x)) not in covered for side in ("old", "new") for x in h.get(side) or []):
+                    rest.append(h)
+            if rest:
+                if diffs:
+                    out.append('<div class="fallback">Also changed in this routine, shown as text: rung comments, and '
+                               'any rung text change without an element or wire change.</div>')
+                elif not c.get("graph_gaps") and "content_digest" not in (c.get("meta") or {}):
+                    out.append('<div class="fallback"><b>Not drawn, shown as text:</b> the rungs of this routine could '
+                               'not all be read as rung structures, so the change is shown as rung text.</div>')
+                    self.stats["text"] += len([h for h in rest if h.get("op") != "comment"])
+                    self.stats["text_rungs"] += ["%s text hunk" % k for h in rest if h.get("op") != "comment"]
+                out += hunks_table(rest)
+            out += iface_list(c)
+        return out
+
+    def routines_section(self):
+        lg = self.r["logic"]
+        out = ['<h2 id="routines">Routines added and removed (%d added, %d removed)</h2>' % (len(lg["added"]), len(lg["removed"]))]
+        if not (lg["added"] or lg["removed"]):
+            out.append("<p>None.</p>")
+            return out
+        out.append("<p>Whole routines and POUs that exist on one side only. Their content is not drawn here; the "
+                   "full report below lists what each one writes.</p><ul>")
+        for st, items in (("added", lg["added"]), ("removed", lg["removed"])):
+            for x in items:
+                out.append('<li><span class="badge b-%s">%s</span> <b>%s</b> (%s, %s item(s)), writes: %s</li>' % (
+                    st, st, e(x.get("routine")), e(x.get("kind")), e(x.get("items")), e(", ".join(x.get("writes") or []) or "nothing found")))
+        out.append("</ul>")
+        return out
+
+    def textual_section(self):
+        tx = self.r["logic"]["textual"]
+        out = ['<h2 id="text">Structured Text and other textual logic (%d routine(s) changed)</h2>' % len(tx)]
+        if not tx:
+            out.append("<p>No textual logic changed in what was compared.</p>")
+        for c in tx:
+            out.append('<div class="panel"><div class="phead">%s <span class="mono">(%s)</span></div><div class="pbody">'
+                       % (e(c["routine"]), e(c.get("language"))))
+            out += hunks_table(c.get("hunks") or [])
+            out += iface_list(c)
+            out.append("</div></div>")
+        return out
+
+    def render(self, markdown):
+        r = self.r
+        sm = r["summary"]
+        body = []
+        body.append("<h1>What changed: %s &rarr; %s</h1>" % (e(r.get("before")), e(r.get("after"))))
+        body.append('<div class="note">%s</div>' % e(r.get("note")))
+        graph = self.graphical_section()
+        textual = self.textual_section()
+        g = sm.get("gaps") or {}
+        tiles = [self.tile(sm.get("attention", 0), "need the engineer's attention", "att"),
+                 self.tile(len(r.get("gaps") or []), "could not be read or compared: %d not read, %d read in part, %d "
+                           "safety-related excluded, %d never compared" % (
+                               g.get("not_read", 0), g.get("partly_read", 0), g.get("safety_excluded", 0),
+                               g.get("never_compared", 0)), "gap"),
+                 self.tile(self.stats["drawn"], "rungs and ladder networks drawn before and after"),
+                 self.tile(self.stats["text"], "changed networks shown as text (not drawn)"),
+                 self.tile(len(r["logic"]["textual"]), "textual routines changed")]
+        body.append('<div class="tiles">%s</div>' % "".join(tiles))
+        body.append('<p>Sections: <a href="#attention">attention</a> | <a href="#not-read">could not read or compare</a>'
+                    ' | <a href="#ladder">ladder and graphical</a> | <a href="#routines">routines added and removed</a>'
+                    ' | <a href="#text">textual logic</a> | <a href="#full">full report</a></p>')
+        body += self.attention_section()
+        body += self.gaps_section()
+        body += graph
+        body += self.routines_section()
+        body += textual
+        body.append('<h2 id="full">Full report</h2><p>The same text as the Markdown report: tags, data types, '
+                    'declarations, tasks, I/O mapping, what else the change can reach, review questions and inputs.</p>')
+        body.append('<div class="full"><pre>%s</pre></div>' % e(markdown))
+        return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\">"
+                "<meta name=\"referrer\" content=\"no-referrer\">"
+                "<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>\n"
+                % (CSP, e("What changed: %s -> %s" % (r.get("before"), r.get("after"))), CSS, "\n".join(body)))
+
+
+def net_text(net):
+    try:
+        return gm.describe([net], net)[0]
+    except Exception as ex:  # the text description is a convenience; the change list above it is the record
+        return "(no text description: %s)" % ex
+
+
+def summary(d):
+    c = d.get("counts") or {}
+    if d.get("layout_only"):
+        return "layout only (elements moved, nothing else changed)"
+    return ", ".join("%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())) or "no element or wire changes"
+
+
+def fmt_v(v):
+    if v is None:
+        return "(none)"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    return str(v)
+
+
+def change_lines(d):
+    out = []
+    for x in d["elements"]["added"]:
+        out.append("added %s" % x["element"])
+    for x in d["elements"]["removed"]:
+        out.append("removed %s" % x["element"])
+    for x in d["elements"]["changed"]:
+        out.append("changed %s: %s" % (x["element"], "; ".join("%s %s -> %s" % (f, fmt_v(v["old"]), fmt_v(v["new"]))
+                                                               for f, v in (x.get("changes") or {}).items())))
+    for w in d["wires"]["added"]:
+        out.append("wire added: %s" % w)
+    for w in d["wires"]["removed"]:
+        out.append("wire removed: %s" % w)
+    for x in d.get("drives") or []:
+        out.append("input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected",
+                                                                 x["old"] or "not connected"))
+    if d.get("moved") and not d.get("layout_only"):
+        out.append("moved only: %s" % ", ".join(d["moved"]))
+    for g in d.get("gaps") or []:
+        out.append("not read from the export (not compared): %s" % g)
+    return out
+
+
+def hunks_table(hunks):
+    out = []
+    for h in hunks:
+        out.append('<table class="diff">')
+        if h.get("op") == "comment":
+            for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
+                for x in h.get(side) or []:
+                    out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s comment</td><td>%s</td></tr>'
+                               % (cls, e(x.get("number")), sign, e(x.get("comment") or "(no comment)")))
+            out.append("</table>")
+            continue
+        for x in h.get("context_before") or []:
+            out.append('<tr class="ctx"><td class="n">%s</td><td class="n"> </td><td>%s</td></tr>' % (e(x.get("number")), e(x.get("text"))))
+        for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
+            for x in h.get(side) or []:
+                out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s</td><td>%s</td></tr>'
+                           % (cls, e(x.get("number")), sign, e(x.get("text"))))
+        out.append("</table>")
+        extra = []
+        if h.get("writes"):
+            extra.append("writes: %s" % ", ".join(h["writes"]))
+        if h.get("writes_removed"):
+            extra.append("no longer writes: %s" % ", ".join(h["writes_removed"]))
+        if extra:
+            out.append('<div class="mono writes">%s</div>' % e("; ".join(extra)))
+    return out
+
+
+def iface_list(c):
+    items = ["%s: %s -> %s" % (x.get("name"), fmt_v(x.get("old")), fmt_v(x.get("new"))) for x in c.get("interface") or []]
+    items += ["%s: %s -> %s" % (k, fmt_v(v.get("old")), fmt_v(v.get("new"))) for k, v in (c.get("meta") or {}).items()
+              if k != "content_digest"]
+    if not items:
+        return []
+    return ['<div>Interface and properties changed:</div><ul class="changes">%s</ul>' % "".join("<li class=\"mono\">%s</li>" % e(x) for x in items)]
+
+
+def page(report, keep, markdown, labels=None):
+    """(html text, stats) of the visual page for a change_report report."""
+    labels = labels or (str(report.get("before")), str(report.get("after")))
+    p = Page(report, keep, labels)
+    return p.render(markdown), p.stats

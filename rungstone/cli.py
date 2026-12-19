@@ -368,6 +368,12 @@ def cmd_what_changed(a):
         raise CliError(INPUT, str(e.code))
     if svg:
         argv += ["--svg-dir", svg]
+    if a.html:
+        try:
+            cr.outside_inputs(a.html, inputs, "--html")
+        except SystemExit as e:
+            raise CliError(INPUT, str(e.code))
+        argv += ["--html", a.html]
     link_base = os.path.dirname(os.path.abspath(a.output)) if a.output else os.getcwd()
     with Scratch() as s:
         call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json"),
@@ -843,6 +849,10 @@ def build_parser():
     _diff_inputs(p)
     p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side before/after SVG of each changed graphical "
                                                     "network here (default with -o: <output name>-drawings)")
+    p.add_argument("--html", metavar="FILE", help="also write the visual page: one self-contained HTML file with each "
+                                                 "changed ladder rung drawn before and after (L5X rungs and PLCopen "
+                                                 "ladder; other networks as text), what could not be read or compared, "
+                                                 "and text diffs of changed Structured Text")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
     _exit_zero(p, "something changed, needs attention or could not be read")

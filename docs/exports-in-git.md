@@ -1,0 +1,52 @@
+# Keeping PLC exports in git, and reviewing each change
+
+Software teams keep code in git and review every change as a diff. A controls team can do the same with the
+text exports of its PLC projects, and Rungstone can show each change as a report and as a page with the changed
+rungs drawn before and after. Rungstone only reads the repository: it never checks anything out, never changes
+the working tree or the index, never runs hooks, and writes nothing into the repository.
+
+## Set up
+
+1. **Export in a text format Rungstone reads**: Studio 5000 `.L5X` (whole controller or per program),
+   CODESYS/OpenPLC PLCopen XML, TIA Portal SimaticML or `.scl`, TwinCAT `.TcPOU`/`.TcGVL`/`.TcDUT` (see the
+   README's supported formats). Binary projects (`.ACD`, `.ap*`, `.project`) can be committed too, but they are
+   only listed as not read.
+2. **Keep one folder of exports**, for example `plc/`, always exported the same way and with the same scope, so
+   two commits compare like with like. Do not hand-edit the exports.
+3. **One change, one commit.** Export after each change you want reviewed on its own, commit with a message
+   that says what changed and why, and keep the changelog entry in the same commit. A commit that holds three
+   unrelated edits gives a report that mixes them.
+4. Optional: `python3 -m rungstone git-setup --write` makes plain `git diff` show TwinCAT and PLCopen files as
+   readable text (see [git-diff-review.md](git-diff-review.md)).
+
+## Review a commit
+
+```
+# the last commit
+python3 -m rungstone what-changed --git HEAD~1 HEAD --path plc --html review/HEAD.html -o review/HEAD.md
+
+# any two commits, tags or branches
+python3 -m rungstone what-changed --git v1.4 v1.5 --path plc --html review/v1.5.html -o review/v1.5.md
+
+# a commit against what is in the folder now (exported, not committed yet)
+python3 -m rungstone what-changed --git HEAD --path plc --html review/uncommitted.html
+```
+
+Open the `.html` file in a browser. Keep `review/` outside the repository, or add it to `.gitignore`.
+`--repo <folder>` points at a repository other than the current folder. Outside a git repository the command
+stops and says so. A repository that is a partial clone, or whose config pulls in other files, is refused (see
+[git-diff-review.md](git-diff-review.md)).
+
+To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`,
+for example from `git log --format=%h main..feature`.
+
+## How the files are read
+
+The two revisions are read with git's plumbing commands only (`ls-tree`, `cat-file`, `diff --name-status`
+between two commits) into a temporary folder outside the repository, which is removed afterwards. Every git
+call runs with the repository's own commands switched off (hooks, filters, fsmonitor, external diff, pager) and
+every network transport refused. With one revision, the working-tree files are read as plain files.
+
+The report and page describe what changed in what Rungstone reads, and list everything it could not read or
+compare. They do not say whether a change is right: the engineer who owns the change decides, under the site's
+change procedure.

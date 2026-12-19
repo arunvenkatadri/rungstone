@@ -383,6 +383,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                 entry["graph_gaps"] = sorted(set((rn[k].get("graph_gaps") or []) + (ro[k].get("graph_gaps") or [])))
             res["routines"]["changed"].append(entry)
     res["_drawings"] = drawings
+    # for the visual page (rung_page.py): each side's routines with the format of the file that holds them
+    fmt = dict((id(r), pr.get("format")) for pr in list(old_projects) + list(new_projects) for r in pr.get("routines", []))
+    res["_routines"] = {"old": dict((k, (r, fmt.get(id(r)))) for k, r in ro.items()),
+                        "new": dict((k, (r, fmt.get(id(r)))) for k, r in rn.items())}
 
     def tag_view(t):
         return {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant")
@@ -933,10 +937,12 @@ def compact_entry(d):
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
-        roots=None):
+        roots=None, keep=None):
     """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
     each side, including the ones left out of the comparison (for a report of what was not read). roots (the
-    two input folders) name files by their path inside the input when a name is defined in two files."""
+    two input folders) name files by their path inside the input when a name is defined in two files. keep,
+    when given, is a dict that receives the graph diffs with their networks ("drawings") and each side's
+    routines ("routines"), for drawing."""
     nr_old, nr_new, covs = [], [], []
     po, oo = load_side(old_files, allow, nr_old, covs, seen[0] if seen else None)
     pn, on = load_side(new_files, allow, nr_new, covs, seen[1] if seen else None)
@@ -957,6 +963,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
                                                      "items_not_read": 0}
     mark_safety_changes(res, oo, on)
     drawings = res.pop("_drawings", [])
+    routines = res.pop("_routines", {})
+    if keep is not None:
+        keep["drawings"], keep["routines"] = drawings, routines
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res

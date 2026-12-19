@@ -51,6 +51,7 @@ import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
+import rung_page  # noqa: E402
 
 TOOL = "rungstone/change_report"
 LABEL = "traced by reading, not simulated or hardware-tested"
@@ -896,7 +897,7 @@ def run_files(a):
     seen = ([], [])
     res = de.run(b["plc"], af["plc"], a.allow_suspected, a.context, None, a.svg_dir,
                  (base(a.before) or "before", base(a.after) or "after"), seen=seen,
-                 roots=(a.before, a.after))
+                 roots=(a.before, a.after), keep=a.keep)
     changed = [f for sd in sides for f in sd["plc"] + sd["other"]
                if sd["hashes"].get(f) and try_sha256(f)[0] != sd["hashes"][f]]
     labels = dict(b["labels"])
@@ -933,6 +934,11 @@ def run_git(a):
         raise SystemExit("--git takes one or two revisions and no BEFORE/AFTER paths")
     rev_b, rev_a = a.git[0], (a.git[1] if len(a.git) > 1 else None)
     tmp = tempfile.mkdtemp(prefix="rungstone-change-")
+    top_dir = git_safe._git_dir(a.repo)[1]
+    if os.path.realpath(tmp).startswith(os.path.join(os.path.realpath(top_dir), "")):
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SystemExit("refused: the temporary folder (%s) is inside the repository; set TMPDIR to a folder outside "
+                         "it, so nothing is written into the repository" % tmp)
     try:
         of, nf, cf, listing = de.git_sides(a.repo, rev_b, rev_a, a.path, tmp)
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
@@ -943,7 +949,7 @@ def run_git(a):
         hashes = dict((f, sha256(f)) for f in of + nf)
         seen = ([], [])
         res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen,
-                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")))
+                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")), keep=a.keep)
         if not rev_a:
             res.setdefault("not_compared", []).append(
                 "Working-tree files that git ignores (.gitignore and the repository's exclude list): they are not "
@@ -978,6 +984,8 @@ def main(argv=None):
     ap.add_argument("--path", action="append", default=[], help="with --git: only these folders or files")
     ap.add_argument("--svg-dir", help="write a side-by-side before/after SVG of each changed graphical network here")
     ap.add_argument("--md", help="write the Markdown report here")
+    ap.add_argument("--html", help="write the visual page here: one self-contained HTML file with changed ladder rungs "
+                                   "drawn before and after (rung_page.py)")
     ap.add_argument("-o", "--out", help="write the JSON report here")
     ap.add_argument("--link-base", help="folder the Markdown's drawing links are relative to (default: the --md folder)")
     ap.add_argument("--context", type=int, default=1)
@@ -989,10 +997,16 @@ def main(argv=None):
         inputs = [a.before, a.after]
     else:
         ap.error("give BEFORE and AFTER (files or folders), or --git REV [REV]")
-    for what, p in (("--md", a.md), ("-o", a.out), ("--svg-dir", a.svg_dir)):
+    for what, p in (("--md", a.md), ("-o", a.out), ("--svg-dir", a.svg_dir), ("--html", a.html)):
         if p:
             outside_inputs(p, inputs, what)
+    a.keep = {} if a.html else None
     if a.git:
+        if not os.path.isdir(a.repo):
+            raise SystemExit("--repo %s is not a folder" % a.repo)
+        if git_safe._git_dir(a.repo) is None:
+            raise SystemExit("refused: %s is not inside a git repository, so --git has no revisions to read. Give the "
+                             "repository with --repo, or compare two folders of exports instead." % a.repo)
         git_safe.check_repo(a.repo)
         report = run_git(a)
     else:
@@ -1002,14 +1016,21 @@ def main(argv=None):
         os.makedirs(os.path.dirname(os.path.abspath(a.md)), exist_ok=True)
         with open(a.md, "w", encoding="utf-8") as f:
             f.write(to_markdown(report, link_base))
+    if a.html:
+        page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
+        report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"]}
+        os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
+        with open(a.html, "w", encoding="utf-8") as f:
+            f.write(page)
     text = json.dumps(report, indent=1, ensure_ascii=False)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
-    for p in (a.md, a.out, a.svg_dir):
-        if p:
-            mark_state_dir(p, inputs)
-        print(json.dumps({"written": a.out, "md": a.md, "summary": report["summary"]}))
+    written = [p for p in (a.md, a.out, a.svg_dir, a.html) if p]
+    for p in written:
+        mark_state_dir(p, inputs)
+    if written:
+        print(json.dumps({"written": a.out, "md": a.md, "html": a.html, "summary": report["summary"]}))
     else:
         print(text)
 

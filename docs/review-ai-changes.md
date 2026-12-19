@@ -109,6 +109,42 @@ Graphical coverage is tested against files written for Rungstone, including edit
 readers, not against a corpus of real vendor exports. Anything a reader does not recognise, at any depth, is
 listed as a gap on its network rather than guessed.
 
+## The visual page (`--html`)
+
+`python3 -m rungstone what-changed <before> <after> --html what-changed.html` (or with `--git`) also writes one
+HTML file to open in any browser. It shows the change the way a code-review site shows a software diff:
+
+- each changed ladder rung drawn twice, before and after, side by side (one above the other when the rung is
+  wide): contacts, coils, instruction boxes with their operands, branches, and the rung comment. Removed
+  elements are marked red on the before side, added ones green on the after side, changed ones amber, and an
+  element that stayed but is connected differently (moved into or out of a branch) purple. The list of changes
+  and the rung text are under each drawing. Added and removed rungs are drawn on their one side only;
+- what needs the engineer's attention and everything that could not be read or compared, before the changes
+  and in full;
+- changed Structured Text (and other textual logic) as a line diff;
+- the full Markdown report at the end, for tags, data types, tasks, I/O, reach, questions and inputs.
+
+What is drawn, and how faithfully:
+
+| Source | Drawn | How |
+|---|---|---|
+| Rockwell L5X ladder rungs | yes | From the rung text, in the editor's order: series left to right, branches as stacked legs. Spacing is Rungstone's own. Operand names in boxes (Timer, Preset, Accum...) for common instructions; other instructions show their operands in order |
+| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact |
+| FBD, SFC, CFC, Siemens LAD/FBD/GRAPH, other ladder text, TwinCAT native graphics | no | Shown as the text description (and the change list) with a note saying it is not drawn |
+| Any network with a part Rungstone did not read | no | Shown as text, with what was not read |
+
+The page is one self-contained file: no scripts, no fonts, images or anything else loaded from the network, and a
+Content-Security-Policy that blocks scripts. Every name, comment and operand taken from the exports is escaped,
+so an export cannot put markup or script into the page. It is written only where `--html` says, never inside an
+input folder (except its top-level `.rungstone/`).
+
+The page needs Rungstone's scripts, so it comes with the command line and the full plugin (`/rungstone:what-changed`
+writes it next to the Markdown report). The plugin directory's skills-only edition does not include it: that
+edition ships no scripts and does the work by reading, and a rung drawn by reading instead of by the script's
+exact reader would be an approximation, which this page never draws.
+
+To review changes commit by commit when the exports are kept in git, see [exports-in-git.md](exports-in-git.md).
+
 ## What it is not
 
 - Not a sign-off. The report records what changed and what could not be checked; it does not record that
