@@ -339,8 +339,13 @@ def strip_code(lines):
                 continue
             res.append(s[i])
             i += 1
-        out.append("".join(res))
+        line = "".join(res)
+        m = REGION_TITLE_RE.match(line)   # SCL REGION title: free text, not code
+        out.append(line[:m.end(1)] + " " * (len(line) - m.end(1)) if m else line)
     return out
+
+
+REGION_TITLE_RE = re.compile(r"(?i)^([ \t]*(?:END_)?REGION\b)(?!\s*(?::=|[:.(,;])|\[)(.*)$")
 
 
 def source_platform(projects):
