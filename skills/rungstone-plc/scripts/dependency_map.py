@@ -567,6 +567,8 @@ def code_refs(projects):
                                "instr": ref.get("instr"), "prefixes": prefixes, "siemens": siemens, "system": "plc",
                                "file": pr["file"]}
                     continue
+                if kind == "network" and x.get("language") == "STL" and pr.get("format") == "siemens-simaticml":
+                    continue  # SimaticML STL: the parser gives refs per instruction; none means no operands
                 txt = x.get("text") or ""
                 if kind == "network" and (r.get("language") in ("SCL", "STL") or x.get("language") in ("SCL", "STL")):
                     found = refs_from_st(txt, True, known_types)
@@ -1141,19 +1143,27 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     sev_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
     conflicts.sort(key=lambda c: (sev_rank.get(c["severity"], 9), c["type"], c["tag"]))
     excluded = [dict(e, file=os.path.basename(pr["file"])) for pr in projects for e in pr.get("excluded_safety", [])]
+    not_read = pp.not_read_items(projects)
+    notes = ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
+             "communications instructions can hide additional readers/writers.",
+             "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."]
+    if not_read:
+        notes.append("%d file(s) or object(s) were not read (listed under not_read); their readers and writers are "
+                     "missing from this map, so a tag they use can look unused, never written or never read." % len(not_read))
     return {
         "tool": "rungstone/dependency_map",
         "target": target,
         "summary": {"tags": len(table), "references": len(refs), "conflicts": len(conflicts),
                     "by_type": dict((t, sum(1 for c in conflicts if c["type"] == t)) for t in sorted(set(c["type"] for c in conflicts))),
-                    "open_questions": len(questions), "excluded_safety_items": len(excluded)},
+                    "open_questions": len(questions), "excluded_safety_items": len(excluded),
+                    "not_read": len(not_read)},
         "tags": table,
         "conflicts": conflicts,
         "open_questions": questions,
         "excluded_safety": excluded,
-        "notes": ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
-                  "communications instructions can hide additional readers/writers.",
-                  "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."],
+        "not_read": not_read,
+        "coverage": pp.coverage(projects),
+        "notes": notes,
     }
 
 
@@ -1166,11 +1176,13 @@ def md_cell(s):
 
 
 def to_markdown(res):
-    L = ["# Dependency map", ""]
+    L = ["# Dependency map", ""] + pp.coverage_md(res.get("coverage"))
     s = res["summary"]
     L.append("%d tags, %d references, %d conflicts (%s), %d open questions. Target: %s." % (
         s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % kv for kv in s["by_type"].items()) or "none",
         s["open_questions"], res.get("target") or "not specified"))
+    if res.get("not_read"):
+        L += [""] + pp.not_read_md(res["not_read"])[:-1]
     if res["excluded_safety"]:
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
@@ -1260,8 +1272,8 @@ def main(argv=None):
         with open(args.md, "w", encoding="utf-8") as f:
             f.write(to_markdown(res))
     sm = res["summary"]
-    sys.stderr.write("dependency map: %d tags, %d conflicts, %d open questions, %d safety exclusions\n" % (
-        sm["tags"], sm["conflicts"], sm["open_questions"], sm["excluded_safety_items"]))
+    sys.stderr.write("dependency map: %d tags, %d conflicts, %d open questions, %d safety exclusions, %d not read\n" % (
+        sm["tags"], sm["conflicts"], sm["open_questions"], sm["excluded_safety_items"], sm["not_read"]))
 
 
 if __name__ == "__main__":

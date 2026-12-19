@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V19" />
+  <SW.Blocks.FB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Input">
+    <Member Name="RawLevel" Datatype="Int" />
+    <Member Name="HighLimit" Datatype="Real" />
+  </Section>
+  <Section Name="Output">
+    <Member Name="Level" Datatype="Real" />
+    <Member Name="HighAlarm" Datatype="Bool" />
+  </Section>
+  <Section Name="Static">
+    <Member Name="HighDelay" Datatype="TON_TIME" Version="1.0" />
+  </Section>
+</Sections></Interface>
+      <Name>FB_Level</Name>
+      <Number>40</Number>
+      <ProgrammingLanguage>SCL</ProgrammingLanguage>
+    </AttributeList>
+    <ObjectList>
+      <SW.Blocks.CompileUnit ID="3" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><StructuredText xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/StructuredText/v4">
+  <Access Scope="LocalVariable" UId="21"><Symbol><Component Name="Level" UId="22" /></Symbol></Access>
+  <Blank UId="23" /><Token Text=":=" UId="24" /><Blank UId="25" />
+  <Access Scope="Call" UId="26">
+    <Instruction Name="SCALE_X" UId="27">
+      <Token Text="(" UId="28" />
+      <Parameter Name="MIN" UId="29"><Blank UId="30" /><Token Text=":=" UId="31" /><Blank UId="32" />
+        <Access Scope="LiteralConstant" UId="33"><Constant UId="34"><ConstantType UId="35">Real</ConstantType><ConstantValue UId="36">0.0</ConstantValue></Constant></Access>
+      </Parameter>
+      <Token Text="," UId="37" /><Blank UId="38" />
+      <Parameter Name="VALUE" UId="39"><Blank UId="40" /><Token Text=":=" UId="41" /><Blank UId="42" />
+        <Access Scope="Call" UId="43">
+          <Instruction Name="NORM_X" UId="44">
+            <Token Text="(" UId="45" />
+            <Parameter Name="MIN" UId="46"><Blank UId="47" /><Token Text=":=" UId="48" /><Blank UId="49" />
+              <Access Scope="LiteralConstant" UId="50"><Constant UId="51"><ConstantType UId="52">Int</ConstantType><ConstantValue UId="53">0</ConstantValue></Constant></Access>
+            </Parameter>
+            <Token Text="," UId="54" /><Blank UId="55" />
+            <Parameter Name="VALUE" UId="56"><Blank UId="57" /><Token Text=":=" UId="58" /><Blank UId="59" />
+              <Access Scope="LocalVariable" UId="60"><Symbol UId="61"><Component Name="RawLevel" UId="62" /></Symbol></Access>
+            </Parameter>
+            <Token Text="," UId="63" /><Blank UId="64" />
+            <Parameter Name="MAX" UId="65"><Blank UId="66" /><Token Text=":=" UId="67" /><Blank UId="68" />
+              <Access Scope="LiteralConstant" UId="69"><Constant UId="70"><ConstantType UId="71">Int</ConstantType><ConstantValue UId="72">27648</ConstantValue></Constant></Access>
+            </Parameter>
+            <Token Text=")" UId="73" />
+          </Instruction>
+        </Access>
+      </Parameter>
+      <Token Text="," UId="74" /><Blank UId="75" />
+      <Parameter Name="MAX" UId="76"><Blank UId="77" /><Token Text=":=" UId="78" /><Blank UId="79" />
+        <Access Scope="LiteralConstant" UId="80"><Constant UId="81"><ConstantType UId="82">Real</ConstantType><ConstantValue UId="83">100.0</ConstantValue></Constant></Access>
+      </Parameter>
+      <Token Text=")" UId="84" />
+    </Instruction>
+  </Access>
+  <Token Text=";" UId="85" />
+  <NewLine UId="86" />
+  <Access Scope="LocalVariable" UId="87"><Symbol UId="88"><Component Name="HighDelay" UId="89" /></Symbol></Access>
+  <Access Scope="Call" UId="90">
+    <Instruction UId="91">
+      <Token Text="(" UId="92" />
+      <Parameter Name="IN" UId="93"><Blank UId="94" /><Token Text=":=" UId="95" /><Blank UId="96" />
+        <Access Scope="LocalVariable" UId="97"><Symbol UId="98"><Component Name="Level" UId="99" /></Symbol></Access>
+        <Blank UId="100" /><Token Text="&gt;" UId="101" /><Blank UId="102" />
+        <Access Scope="LocalVariable" UId="103"><Symbol UId="104"><Component Name="HighLimit" UId="105" /></Symbol></Access>
+      </Parameter>
+      <Token Text="," UId="106" />
+      <NewLine UId="107" />
+      <Blank Num="10" UId="108" />
+      <Parameter Name="PT" UId="109"><Blank UId="110" /><Token Text=":=" UId="111" /><Blank UId="112" />
+        <Access Scope="TypedConstant" UId="113"><Constant UId="114"><ConstantValue UId="115">T#5S</ConstantValue></Constant></Access>
+      </Parameter>
+      <Token Text=")" UId="116" />
+    </Instruction>
+  </Access>
+  <Token Text=";" UId="117" />
+  <NewLine UId="118" />
+  <Access Scope="Call" UId="119">
+    <CallInfo Name="FC_Report" BlockType="FC" UId="120">
+      <Token Text="(" UId="121" />
+      <Parameter Name="Alarm" UId="122"><Blank UId="123" /><Token Text=":=" UId="124" /><Blank UId="125" />
+        <Access Scope="LocalVariable" UId="126"><Symbol UId="127"><Component Name="HighDelay" UId="128" /><Token Text="." UId="129" /><Component Name="Q" UId="130" /></Symbol></Access>
+      </Parameter>
+      <Token Text="," UId="131" /><Blank UId="132" />
+      <Parameter Name="Latched" UId="133"><Blank UId="134" /><Token Text="=&gt;" UId="135" /><Blank UId="136" />
+        <Access Scope="LocalVariable" UId="137"><Symbol UId="138"><Component Name="HighAlarm" UId="139" /></Symbol></Access>
+      </Parameter>
+      <Token Text=")" UId="140" />
+    </CallInfo>
+  </Access>
+  <Token Text=";" UId="141" />
+</StructuredText></NetworkSource>
+          <ProgrammingLanguage>SCL</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+    </ObjectList>
+  </SW.Blocks.FB>
+</Document>

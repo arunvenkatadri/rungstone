@@ -1,0 +1,7 @@
+LD    X0
+OR    Y0
+ANI   X1
+OUT   Y0
+LD    Y0
+MOV   K10 D0
+END

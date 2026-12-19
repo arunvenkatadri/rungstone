@@ -600,8 +600,6 @@ class ExperimentalWriterTests(CliBase):
         self.ok("experimental-plcopen", "roundtrip", "--help")
         c, _, _ = rs("experimental-plcopen", "new", "--help")
         self.assertEqual(c, 2)
-        c, _, _ = rs("experimental-l5x-rungs", "--help")
-        self.assertEqual(c, 2)
 
 
 if __name__ == "__main__":

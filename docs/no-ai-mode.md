@@ -65,6 +65,7 @@ instead, and `-o FILE` writes either to a file.
 |---|---|---|
 | `parse FILES` | What an export contains: format, controller, counts of routines, rungs, ST lines, networks, tags and data types, and what was excluded as safety-related. `--json` is the full parse, without tag data values | `parse_project.py` |
 | `check FILES` | Static analysis: likely bugs and risky patterns (timers called conditionally, double writers, unguarded division, latches never cleared...) with where, why and a fix | `lint.py` |
+| `motion FILES` | Motion review of standard control code that commands servo axes: unread motion block errors and hard-coded motion values (Rockwell findings are experimental). Each is a thing to look at with its reasoning, traced by reading, not simulated or hardware-tested; safety motion functions are excluded, and no findings does not mean the code is free of motion problems. `--fail-on` defaults to medium here (the review raises no high findings), so an unread motion error fails a CI step and a hard-coded value alone does not | `motion_check.py` |
 | `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
@@ -73,6 +74,7 @@ instead, and `-o FILE` writes either to a file.
 | `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
 | `tests` | Generate unit tests for a function block: CfUnit, TcUnit `.TcPOU` or plain IEC ST, with expected values from the simulator | `make_tests.py` |
 | `lockin FILES` | Lock-in report: what ties a project to its platform and what moving costs, per target | `portability.py` |
+| `experimental-l5x-rungs roundtrip EXPORT --routine P/R --out FILE` | EXPERIMENTAL. Write Logix ladder rungs into a new rung-level `.L5X` file: read back from an export. Each rung is re-read from the written text and must give the same graph, or nothing is written. The file is an untested draft for an engineer to review: it has not been imported into Studio 5000 Logix Designer. A round trip copies the tag, data type and add-on instruction definitions the rungs use from the export, unchanged, and lists every name it found no definition for (instruction keywords, expression operators and routine names left out). Rungstone does not write drafts from projects that contain safety content: before any tracing, an export that shows safety content anywhere is refused whole (a safety controller type or safety partner, a `Class="Safety"` task, program, routine or tag, `SafetyEnabled="true"`, a safety controller's `SafetyInfo` settings, a non-zero safety signature, a `SafetyTagMap`, a safety module catalog number, a safety module tag data type, a safety instruction, or anything the reader flags as safety-related; attribute values and instruction names in any letter case). Source-protected content (`EncodedData`) marked safety-class is refused by the gate; real Rockwell library exports carry protected add-on instructions with no `Class` at all, so a rung that uses protected content not marked `Class="Standard"` (an instance, a call, a `JSR` into a protected routine, or a visible add-on instruction whose logic calls protected content, at any depth) is listed as not established instead. For an export that passes, a rung is written with no note only when every name it uses resolves, in the export, to a tag of standard class or to the I/O of a module whose catalog number Rungstone positively recognises as a standard part. That list is incomplete by design: it holds the Rockwell families seen in the real exports Rungstone was checked against (1756, 1734, 1769, 1794, 5069, 5094, 5032, 1732E, 1738, 1719, 1783, 1768), and within them leaves out every catalog with an S after its first digit (Rockwell's safety suffix: 1734-IB8S, 1756-L73SXT, 1768-L43S, 5069-L330ERMS2) and every controller with an S anywhere (the GuardLogix partners 1756-LSP, L7SP, L8SP). Drives, third-party modules, 1715 redundant I/O and every other family are not on it. Every other name is listed in the output as not established: a name the export does not define, a module the Modules section does not hold or holds with no catalog (`Use="Reference"`) or an unknown catalog, a program parameter with no connection in the export, consumed and produced tags, `SBR`/`RET` subroutine parameters, a message path that is empty or names a hop the export does not describe, and an axis whose drive is not established. The tracing behind this follows module I/O tags, aliases, program parameters and their `ParameterConnections` (under the Controller or a program), other programs' tags (`\Program.Tag`), modules named by `IOT` or `GSV`/`SSV`, message paths hop by hop, and axis-to-drive links, and still refuses a rung that reaches a safety module. The report ends with one paragraph saying what the check does and does not establish: it is a reading of the export, and data that reaches a tag through other logic (a `COP` in another routine), another controller, or anything the export does not describe is not followed, so a routine with nothing listed has not been shown to be free of safety data. Add-on instruction logic is refused; only program routines are written. Rungs written in RSLogix 500 branch keywords (`BST`, `NXB`, `BND`) and routines with rung comments in several languages are refused. The result and report give the draft's sha256. Every rung comment opens with the draft marker line "UNTESTED DRAFT produced by Rungstone. It has not been imported or tested. For an engineer to review.", which travels with the rungs into the project; the rung logic is unchanged, and the identity check removes exactly that line before comparing. A source rung comment that already holds the marker is refused. No file is ever overwritten, including the `-o` report. A rung of more than about 150 instructions in one series can exceed the writer's search budget; it is refused, not written | `rungstone/experimental/l5x_rungs.py` |
 | `migrate FILES --out DIR` | Draft a CODESYS PLCopen XML project as plain IEC 61131-3 in a new folder, with a report, TODO markers and simulator harnesses | `migrate_codesys.py` |
 | `experimental-plcopen roundtrip EXPORT --pou NAME --out FILE` | EXPERIMENTAL. Write one ladder (LD) or function block (FBD) POU into a new PLCopen TC6 2.01 XML file: read back from a PLCopen export (with its interface and the data types and POUs it uses, copied unchanged). The written POU must carry every element and attribute of the export's POU and re-read as the same graph, or nothing is written: content it does not write (set/reset storage, edges on in-out variables, actions, a second body, element documentation) is refused by name. `--schema XSD` also checks the file with `xmllint` against a TC6 schema you supply (Rungstone does not ship it). The file is an untested draft for an engineer to review: it has not been imported into any PLC editor. Safety-related logic is refused, including any copied data type or POU. The result and report give the draft's sha256, and names from the export are printed with control characters escaped. The written POU's documentation opens with the draft marker line "UNTESTED DRAFT produced by Rungstone. It has not been imported or tested. For an engineer to review." (copied data types and POUs carry none), which editors show as the POU's description; the logic is unchanged, and the identity check removes exactly that line before comparing. No file is ever overwritten, including the `-o` report | `rungstone/experimental/plcopen.py` |
 | `git-setup` | Plan, make (`--write`), check (`--check`) or undo (`--remove`) a git textconv filter so plain `git diff` shows TwinCAT and CODESYS files as readable text | `git_setup.py` |
@@ -84,10 +86,13 @@ The `experimental-plcopen` command is reached only through this command line. No
 The scripts are in `skills/rungstone-plc/scripts/` (the workbench in its `_shared/workbench/` folder). The
 command line calls each script's own entry point with the arguments you give it; it adds no analysis of its own.
 
+The `experimental-l5x-rungs` command is reached only through this command line; how it was checked is in [reports/l5x-roundtrip.md](../reports/l5x-roundtrip.md). No skill, command or reference text in any edition mentions it (`tests/test_packages.py` checks every edition), and the `.skill`, Codex, Grok and directory editions do not contain it. The Claude Code plugin installs from the repository root, so its installed copy holds `rungstone/experimental/`, although nothing in the plugin's skills or commands points there.
+
 Examples:
 
 ```
 python3 -m rungstone check plc/Line3.L5X --fail-on medium
+python3 -m rungstone motion plc/Line3.L5X -o out/motion.md
 python3 -m rungstone diff --git main HEAD --path plc --svg-dir out/svg -o out/diff.md
 python3 -m rungstone review --git main HEAD --path plc --json -o out/review.json
 python3 -m rungstone deps --plc plc/Line3.L5X --hmi hmi/tags.csv
@@ -103,10 +108,10 @@ The same for every command, so scripts and CI jobs can rely on them:
 
 | Code | Meaning |
 |---|---|
-| 0 | Ran; nothing to flag |
-| 1 | Ran; the result needs attention (table below). `--exit-zero` turns this into 0 where offered |
+| 0 | Ran; everything given was analysed and there is nothing to flag |
+| 1 | Ran; the result needs attention (table below), or some of the input was not read. `--exit-zero` turns the first into 0 where offered; it never hides input that was not read |
 | 2 | Usage error: unknown command or option, missing argument |
-| 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty) |
+| 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty). Also: nothing given could be read, so nothing was analysed |
 | 4 | A network call was attempted and refused. This should never happen; please report it |
 | 5 | Internal error (a bug). `--debug` shows the traceback |
 
@@ -117,11 +122,28 @@ When a command returns 1:
 | `check` | there is a finding at or above `--fail-on` (`high` by default; `medium`, `low`, or `none` for never) |
 | `diff` | there are changes, as `diff` itself does |
 | `review` | there are questions |
+| `experimental-l5x-rungs` | never (0 when written, 3 when refused) |
 | `simulate run` | a scenario did not run |
 | `simulate compare` | a scenario differs or did not run |
 | `migrate` | a harness comparison differs, or the OpenPLC check finds errors in the output |
 | `git-setup --check` | the repository is not set up |
-| `parse`, `deps`, `lockin`, `tests`, `workbench`, `experimental-plcopen` | never |
+| `parse`, `deps`, `lockin`, `tests`, `workbench` | only when some input was not read (as every command) |
+| `experimental-plcopen` | never (0 when written, 3 when refused) |
+
+A file Rungstone recognises but has no reader for (STEP 7 STL source `.awl`, S7-200 statement list, Rockwell
+`.L5K`, a vendor mnemonic list, an alarm or event log saved as CSV) and a routine or block it cannot read (an
+IL body, textual SFC, a body Rungstone's Structured Text reader cannot read) are never analysed as something else. Every
+command, named file or folder alike, lists them under "Not read" (`not_read` in `--json`, with `coverage` saying
+`complete`, `partial` or `none`) and says so at the top of its report:
+
+- nothing given could be read, so nothing was analysed: the report starts with **Nothing was analysed** and the
+  exit code is 3, whatever the command found or did not find;
+- some of it was not read: the report starts with **Not everything was analysed** and the exit code is at least
+  1, also with `--exit-zero` or `--fail-on none`. A CI gate never passes green on input it did not analyse.
+
+Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind it (`parse_project.py`,
+`lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they
+return 0 whenever they ran, so a gate built on a script's exit code passes on input that was not analysed.
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.

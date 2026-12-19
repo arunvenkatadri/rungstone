@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml  # noqa: E402
+from _shared import textsniff  # noqa: E402
 import pid_forms as pf  # noqa: E402
 
 ST_TYPES = {"pid": "codesys_pid", "pid_fixcycle": "codesys_pid", "fb_ctrl_pid": "twincat_fb_ctrl_pid",
@@ -196,7 +197,14 @@ def read_blocks(path):
         raise SystemExit("%s: no PID block reader for this XML (L5X, SimaticML and TwinCAT .TcPOU are read); "
                          "describe the block in JSON instead" % source)
     with open(path, encoding="utf-8", errors="replace") as f:
-        return read_st(f.read(), source)
+        text = f.read()
+    if low.endswith(".l5k") or textsniff.is_l5k(text):
+        raise SystemExit("%s: Rockwell .L5K is not read (no L5K reader yet), so no PID block was read from it. "
+                         "Save the project as .L5X in Studio 5000, or describe the block in JSON." % source)
+    if textsniff.is_stl_source(text):
+        raise SystemExit("%s: STEP 7 STL source is not read (no STL reader yet), so no PID block was read from it. "
+                         "Export the block from TIA Portal as SimaticML XML, or describe it in JSON." % source)
+    return read_st(text, source)
 
 
 def pick(blocks, name=None):

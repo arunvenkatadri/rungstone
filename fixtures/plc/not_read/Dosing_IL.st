@@ -1,0 +1,23 @@
+FUNCTION_BLOCK FB_DoseST
+VAR_INPUT
+    Request : BOOL;
+    Full : BOOL;
+END_VAR
+VAR_OUTPUT
+    Valve : BOOL;
+END_VAR
+Valve := Request AND NOT Full;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_DoseIL
+VAR_INPUT
+    Request : BOOL;
+    Full : BOOL;
+END_VAR
+VAR_OUTPUT
+    Valve : BOOL;
+END_VAR
+    LD   Request
+    ANDN Full
+    ST   Valve
+END_FUNCTION_BLOCK
