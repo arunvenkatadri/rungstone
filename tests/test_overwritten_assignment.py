@@ -319,8 +319,8 @@ class ReachFromBodies(unittest.TestCase):
         self.assertEqual(self.both(fb + prg.replace("fbO(x := n);", "fbO(x := n, b := StopOut);")), [])   # passed
 
     def test_callee_excluded_as_safety_is_open(self):
-        fn = "FUNCTION F_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nF_Check := x > 0;\nEND_FUNCTION\n"
-        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := F_Check(1);\n"
+        fn = "FUNCTION Safety_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nSafety_Check := x > 0;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := Safety_Check(1);\n"
                "gStop := b;\nEND_PROGRAM\n")
         self.assertEqual(self.both(fn + prg), [("high", True)])
 
@@ -468,10 +468,10 @@ class NotesSayWhatWasAssumed(unittest.TestCase):
         self.assertNotIn("assumes", overwritten(tmp)[0])
 
     def test_excluded_callee_says_why(self):
-        fn = "FUNCTION F_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nF_Check := x > 0;\nEND_FUNCTION\n"
-        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := F_Check(1);\n"
+        fn = "FUNCTION Safety_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nSafety_Check := x > 0;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := Safety_Check(1);\n"
                "gStop := b;\nEND_PROGRAM\n")
-        self.assertIn("F_Check is excluded as suspected safety logic: name suggests a safety function", overwritten(fn + prg)[0])
+        self.assertIn("Safety_Check is excluded as suspected safety logic: name suggests a safety function", overwritten(fn + prg)[0])
 
     def test_add_on_instruction_sees_only_its_operands(self):
         aoi = ('<AddOnInstructionDefinitions><AddOnInstructionDefinition Name="MotorCtl" Revision="1.0"><Parameters>'

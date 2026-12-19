@@ -1188,13 +1188,17 @@ def path_attr(el, child, attr):
 # TwinCAT native graphical implementations
 # --------------------------------------------------------------------------
 
-TWINCAT_NAMES = {"NWL": "LD/FBD", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
+TWINCAT_NAMES = {"NWL": "LD/FBD/IL network", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
 
 
 def twincat_gap(language):
+    what = {"SFC": "no steps, transitions between steps, branches or action qualifiers are read from the chart "
+                   "(step actions and transitions kept as their own objects are read separately when written in ST)",
+            "CFC": "no boxes, inputs, outputs or connections are read from it",
+            "UML": "nothing in the diagram is read"}.get(language, "no contacts, coils, boxes or wires are read from it")
     return ("TwinCAT stores this %s implementation as a serialized object archive (XmlArchive) whose element "
-            "meaning is not published; no blocks, wires, steps or transitions are read from it. Export the POU "
-            "as PLCopen XML from TwinCAT to get its graph." % TWINCAT_NAMES.get(language, language))
+            "meaning is not published; %s, so reads and writes in it are missing from this analysis. Export the "
+            "POU as PLCopen XML from TwinCAT to get its graph." % (TWINCAT_NAMES.get(language, language), what))
 
 
 # --------------------------------------------------------------------------

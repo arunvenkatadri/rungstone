@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_StackLamp" Id="{23456789-abcd-4aea-b3ab-cdef01234567}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_StackLamp
+VAR_INPUT
+	bRunning : BOOL;
+	bFault : BOOL;
+END_VAR
+VAR_OUTPUT
+	bGreen : BOOL;
+	bRed : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <NWL>
+        <XmlArchive>
+          <Data>
+            <o xml:space="preserve" t="NWLImplementationObject">
+              <v n="NetworkListComment">""</v>
+              <l2 n="NetworkList" cet="Network">
+                <o>
+                  <v n="Comment">"Green while running without a fault"</v>
+                </o>
+                <o>
+                  <v n="Comment">"Red on a fault"</v>
+                </o>
+              </l2>
+            </o>
+          </Data>
+          <TypeList>
+            <Type n="NWLImplementationObject">{00000000-0000-0000-0000-000000000001}</Type>
+          </TypeList>
+        </XmlArchive>
+      </NWL>
+    </Implementation>
+    <Method Name="M_LampTest" Id="{3456789a-bcde-4bfb-84bc-def012345678}">
+      <Declaration><![CDATA[METHOD M_LampTest : BOOL
+VAR_INPUT
+	bTest : BOOL;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[bGreen := bTest;
+bRed := bTest;
+M_LampTest := bTest;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

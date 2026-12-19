@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <POU Name="F_Scale" Id="{00000000-0000-4000-8000-000000000040}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_Scale : REAL
+VAR_INPUT
+	rIn : REAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_Scale := rIn * 0.1;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

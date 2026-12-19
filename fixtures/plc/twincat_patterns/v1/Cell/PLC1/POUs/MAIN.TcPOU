@@ -1,0 +1,20 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <POU Name="MAIN" Id="{00000000-0000-4000-8000-000000000050}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+	fbComm : FB_Comm;
+	rScaled : REAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[fbComm(bExecute := GVL_IO.bStart);
+GVL_IO.wStatus.0 := fbComm.bBusy;
+GVL_IO.wStatus.1 := GVL_IO.bStart;
+rScaled := F_Scale(GVL_IO.rRaw);
+IF GVL_IO.wStatus.1 THEN
+	fbComm.M_Open(nPort := 851);
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

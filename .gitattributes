@@ -1,3 +1,5 @@
 # hash-chained logs: never convert line endings
 **/decisions.log -text
 **/verify_history.jsonl -text
+# authored fixtures that keep real TwinCAT file habits (UTF-8 BOM, CRLF): never convert
+fixtures/plc/twincat_patterns/** -text

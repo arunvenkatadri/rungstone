@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <GVL Name="GVL_IO" Id="{3d4e5f60-7182-4a3b-a4b5-c6d7e8f90123}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL
+	bStartPB AT %I* : BOOL; // Cycle start push button
+	bStopPB AT %I* : BOOL; // Cycle stop push button
+	bPartPresent AT %I* : BOOL; // Part sensor at the pick position
+	bGripClosed AT %I* : BOOL; // Gripper closed switch
+	bJamEye AT %I* : BOOL; // Jam photo eye at the outfeed
+	bGripValve AT %Q* : BOOL; // Gripper close valve
+	bLampGreen AT %Q* : BOOL; // Stack lamp green
+	bLampRed AT %Q* : BOOL; // Stack lamp red
+	nPicks : DINT; // Picks this shift
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

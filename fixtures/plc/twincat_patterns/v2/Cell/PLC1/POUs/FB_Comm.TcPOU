@@ -1,0 +1,75 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <POU Name="FB_Comm" Id="{00000000-0000-4000-8000-000000000010}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Comm
+VAR_INPUT
+	bExecute : BOOL;
+END_VAR
+VAR_OUTPUT
+	bBusy : BOOL;
+END_VAR
+VAR
+	nHandle : UDINT;
+	bOpen : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bBusy := bExecute AND bOpen;]]></ST>
+    </Implementation>
+    <Method Name="M_Open" Id="{00000000-0000-4000-8000-000000000011}">
+      <Declaration><![CDATA[METHOD M_Open : HRESULT
+VAR_INPUT
+	nPort : UINT;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[M_Open := -1;
+IF nPort = 0 THEN
+	RETURN;
+END_IF
+IF bOpen THEN
+	M_Open := 0;
+	RETURN;
+END_IF
+nHandle := nPort;
+bOpen := TRUE;
+M_Open := 0;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="M_Send" Id="{00000000-0000-4000-8000-000000000012}">
+      <Declaration><![CDATA[METHOD M_Send : HRESULT
+VAR_INPUT
+	nLen : UDINT;
+END_VAR
+VAR
+	i : INT;
+	bLatch : BOOL;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[M_Send := -1;
+IF NOT bOpen THEN
+	RETURN;
+END_IF
+bLatch := TRUE;
+M_Send := SEL(bLatch, -1, 0);]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="M_Close" Id="{00000000-0000-4000-8000-000000000013}">
+      <Declaration><![CDATA[METHOD M_Close : HRESULT
+VAR
+	i : INT;
+	bLatch : BOOL;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[FOR i := 1 TO 3 DO
+	bLatch := FALSE;
+END_FOR
+bOpen := FALSE;
+M_Close := 0;
+M_Close := 1;]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>
