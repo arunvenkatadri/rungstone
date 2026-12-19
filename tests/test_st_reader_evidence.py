@@ -469,6 +469,25 @@ def run(script, *args):
     return p.returncode, p.stdout, p.stderr
 
 
+# Siemens SCL's integer division operator, infix (the IEC function DIV(a, b) is read already)
+SCL_DIV = """FUNCTION "FC_Div" : Int
+VERSION : 0.1
+   VAR_INPUT
+      a : Int;
+      b : Int;
+   END_VAR
+   VAR_TEMP
+      y : Int;
+   END_VAR
+
+BEGIN
+	y := ABS(a DIV b);
+	#y := #a DIV #b;
+	#FC_Div := #y MOD 3;
+END_FUNCTION
+"""
+
+
 def cli(*argv):
     from rungstone import cli as c
     o, e = io.StringIO(), io.StringIO()
@@ -569,6 +588,47 @@ class ReadByTheReader(Base):
             with self.subTest(text):
                 self.assertEqual(st_reader.read_statements(text)[1], 1)
 
+    def test_words_are_one_operand_only_in_the_logix_form(self):
+        # Review of PR #44: the word rule took any run of words as one Logix operand, in every dialect. Prose,
+        # typos and the SCL operator DIV (ABS(a DIV b)) were read as literals. Only the Logix unit operands are.
+        import st_reader
+        for text in ("start(pump number one); open(the main inlet valve);", "f(a b c, d);", "f(a DIV b c);",
+                     "f(Units per hour);", "f(Units per sec MOD);"):
+            with self.subTest(text):
+                known, unknown, _ = st_reader.read_statements(text)
+                self.assertEqual(unknown, known + unknown, text)
+        for words in ("Units per sec", "Units per sec2", "Units per sec3", "units PER SEC"):
+            with self.subTest(words):
+                body = st_reader.parse_st("MAM(Ax, MAM_1, 0, 10.0, 5.0, %s, 1.0);" % words)
+                self.assertIn(("pos", ("enumlit", words)), body[0][3])
+
+    def test_div_is_the_integer_division_operator(self):
+        import st_reader
+        for text in ("y := ABS(a DIV b);", "y := a DIV b;", "#y := #a DIV #b + 1;", "y := a div (b MOD 3);",
+                     "y := DIV(a, b);"):
+            with self.subTest(text):
+                self.assertEqual(st_reader.read_statements(text)[1], 0, text)
+        body = st_reader.parse_st("y := ABS(a DIV b);")
+        self.assertEqual(body[0][3][2][0][1], ("bin", "DIV", ("var", [("n", "a")], 0), ("var", [("n", "b")], 0)))
+        self.assertEqual(st_reader.parse_st("y := a DIV b * c;")[0][3][0:2], ("bin", "*"))
+
+    def test_the_simulator_runs_div_as_integer_division(self):
+        import simulate as sim
+        s = sim.Sim.__new__(sim.Sim)
+        s.where, s.scope, s.store = None, None, {}
+        for text, want in (("7 DIV 2", 3), ("-7 DIV 2", -3), ("7 MOD 2", 1)):
+            with self.subTest(text):
+                self.assertEqual(s.evaluate(sim.parse_expr(text, logix=False)), want)
+        with self.assertRaises(sim.NotRun):
+            s.evaluate(sim.parse_expr("7 DIV 0", logix=False))
+
+    def test_scl_with_div_is_read_and_div_is_not_a_tag(self):
+        p = self.write("fc_div.scl", SCL_DIV)
+        pr = self.parse(p)
+        self.assertNotIn("not_read", pr)
+        code, out, err = cli("deps", "--plc", p, "--json")
+        self.assertNotIn('"DIV"', out)
+
     def test_an_output_bound_to_nothing_writes_nothing(self):
         import st_reader
         body = st_reader.parse_st("pw(Axis := ax, Error =>, ErrorID => nErr);")
@@ -590,11 +650,16 @@ class ReadByTheReader(Base):
 
 class StillRefused(Base):
     REFUSED = [
-        ("fc_copy.st", STL_IN_ST, "FC_Copy"),
         ("u_tools.st", UNIT_DIALECT, "U_Tools"),
         ("fb_class.st", CLASS_DIALECT, "FB_Class"),
         ("logger.st", C_BLOCK, "LOGGER"),
     ]
+
+    def test_stl_in_an_st_file_is_read_as_stl_never_as_st(self):
+        pr = self.parse(self.write("fc_copy.st", STL_IN_ST))
+        self.assertEqual(pr["format"], "siemens-stl")
+        self.assertEqual([(r["name"], r["language"]) for r in pr["routines"]], [("FC_Copy", "STL")])
+        self.assertFalse(any(r.get("lines") for r in pr["routines"]), "STL must never be analysed as ST lines")
 
     def test_other_languages_in_st_files_are_not_read(self):
         for name, text, pou in self.REFUSED:
@@ -607,7 +672,24 @@ class StillRefused(Base):
                                  "no body of another language may be analysed")
 
 
+STL_TWO_BOMS = "\ufeff\ufeffFUNCTION \"Called\" : VOID\nBEGIN\nNETWORK\nTITLE =\n      A     \"In\";\n" \
+               "      =     \"Out\";\nEND_FUNCTION\n\nFUNCTION_BLOCK \"Caller\"\nBEGIN\nNETWORK\nTITLE =\n" \
+               "      CALL  \"Called\";\nEND_FUNCTION_BLOCK\n"
+STL_TEXT_BEFORE = STL_TWO_BOMS.replace("\ufeff\ufeff", "x ")
+
+
 class DroppedBlocks(Base):
+    def test_stl_blocks_are_not_dropped_silently(self):
+        p = os.path.join(self.tmp, "main.awl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(STL_TWO_BOMS)
+        pr = self.parse(p)
+        self.assertEqual(sorted(r["name"] for r in pr["routines"]), ["Called", "Caller"])
+        self.assertNotIn("not_read", pr)
+        pr = self.parse(self.write("text.awl", STL_TEXT_BEFORE))
+        self.assertEqual([r["name"] for r in pr["routines"]], ["Caller"])
+        self.assertIn("no header", pr["not_read"][0]["reason"])
+
     def test_byte_order_marks_do_not_hide_a_block(self):
         for name in ("main.scl", "main.st"):
             with self.subTest(name):
