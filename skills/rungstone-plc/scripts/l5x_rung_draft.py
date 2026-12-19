@@ -1,9 +1,10 @@
 """
 l5x_rung_draft.py - EXPERIMENTAL: write Logix ladder rungs as a rung-level .L5X draft for an engineer to review.
 
-Every file this writes is an untested draft. It has not been imported into Studio 5000 Logix Designer, the rung
-text has not been checked by Logix Designer, and the tags the rungs use are not in the file: they must already
-exist in the project the engineer imports into. The engineer owns every decision about it.
+Every file this writes is an untested draft. It has not been imported into Studio 5000 Logix Designer and the rung
+text has not been checked by Logix Designer. A round trip carries the tag, data type and add-on instruction
+definitions the rungs use, copied unchanged from the export, as real rung exports do; new rungs carry none, so their
+tags must already exist in the project the engineer imports into. The engineer owns every decision about it.
 
 Two modes, both writing one new file the user names (an existing file is never overwritten, and the input is
 only read):

@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into any PLC editor (CODESYS, OpenPLC Editor, Beremiz or another) and no editor or compiler has checked the logic in it. The layout is generated; global variables, configurations and any user data types or POUs the POU uses are not in this file and must already exist in the project. For an engineer to review; the engineer owns every decision about it. -->
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <fileHeader companyName="Rungstone" productName="Rungstone (experimental draft)" productVersion="draft" creationDateTime="2026-12-18T20:22:35" contentDescription="UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into any PLC editor (CODESYS, OpenPLC Editor, Beremiz or another) and no editor or compiler has checked the logic in it. The layout is generated; global variables, configurations and any user data types or POUs the POU uses are not in this file and must already exist in the project. For an engineer to review; the engineer owns every decision about it." />
+  <contentHeader name="Rungstone draft" modificationDateTime="2026-12-18T20:22:35">
+    <Comment>UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into any PLC editor (CODESYS, OpenPLC Editor, Beremiz or another) and no editor or compiler has checked the logic in it. The layout is generated; global variables, configurations and any user data types or POUs the POU uses are not in this file and must already exist in the project. For an engineer to review; the engineer owns every decision about it.</Comment>
+    <coordinateInfo>
+      <fbd>
+        <scaling x="0" y="0" />
+      </fbd>
+      <ld>
+        <scaling x="0" y="0" />
+      </ld>
+      <sfc>
+        <scaling x="0" y="0" />
+      </sfc>
+    </coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="Heater_FBD" pouType="functionBlock">
+        <interface>
+          <inputVars>
+            <variable name="Enable">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+            <variable name="Temp">
+              <type>
+                <REAL />
+              </type>
+            </variable>
+            <variable name="Setpoint">
+              <type>
+                <REAL />
+              </type>
+              <initialValue>
+                <simpleValue value="60.0" />
+              </initialValue>
+            </variable>
+          </inputVars>
+          <outputVars>
+            <variable name="Heater_On">
+              <type>
+                <BOOL />
+              </type>
+            </variable>
+          </outputVars>
+          <localVars>
+            <variable name="Settle">
+              <type>
+                <derived name="TON" />
+              </type>
+            </variable>
+          </localVars>
+        </interface>
+        <body>
+          <FBD>
+            <inVariable localId="1" height="30" width="60">
+              <position x="40" y="40" />
+              <connectionPointOut>
+                <relPosition x="60" y="15" />
+              </connectionPointOut>
+              <expression>Enable</expression>
+            </inVariable>
+            <inVariable localId="2" height="30" width="44">
+              <position x="40" y="100" />
+              <connectionPointOut>
+                <relPosition x="44" y="15" />
+              </connectionPointOut>
+              <expression>Temp</expression>
+            </inVariable>
+            <inVariable localId="3" height="30" width="76">
+              <position x="40" y="160" />
+              <connectionPointOut>
+                <relPosition x="76" y="15" />
+              </connectionPointOut>
+              <expression>Setpoint</expression>
+            </inVariable>
+            <block localId="4" height="80" width="70" executionOrderId="1" typeName="LT">
+              <position x="210" y="40" />
+              <inputVariables>
+                <variable formalParameter="IN1">
+                  <connectionPointIn>
+                    <relPosition x="0" y="35" />
+                    <connection refLocalId="2">
+                      <position x="210" y="75" />
+                      <position x="84" y="115" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+                <variable formalParameter="IN2">
+                  <connectionPointIn>
+                    <relPosition x="0" y="65" />
+                    <connection refLocalId="3">
+                      <position x="210" y="105" />
+                      <position x="116" y="175" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables>
+                <variable formalParameter="OUT">
+                  <connectionPointOut>
+                    <relPosition x="70" y="35" />
+                  </connectionPointOut>
+                </variable>
+              </outputVariables>
+            </block>
+            <block localId="5" height="80" width="70" executionOrderId="2" typeName="AND">
+              <position x="380" y="40" />
+              <inputVariables>
+                <variable formalParameter="IN1">
+                  <connectionPointIn>
+                    <relPosition x="0" y="35" />
+                    <connection refLocalId="6" formalParameter="Q">
+                      <position x="380" y="75" />
+                      <position x="280" y="185" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+                <variable formalParameter="IN2">
+                  <connectionPointIn>
+                    <relPosition x="0" y="65" />
+                    <connection refLocalId="4" formalParameter="OUT">
+                      <position x="380" y="105" />
+                      <position x="280" y="75" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables>
+                <variable formalParameter="OUT">
+                  <connectionPointOut>
+                    <relPosition x="70" y="35" />
+                  </connectionPointOut>
+                </variable>
+              </outputVariables>
+            </block>
+            <block localId="6" height="80" width="70" executionOrderId="3" typeName="TON" instanceName="Settle">
+              <position x="210" y="150" />
+              <inputVariables>
+                <variable formalParameter="IN">
+                  <connectionPointIn>
+                    <relPosition x="0" y="35" />
+                    <connection refLocalId="1">
+                      <position x="210" y="185" />
+                      <position x="100" y="55" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+                <variable formalParameter="PT">
+                  <connectionPointIn>
+                    <relPosition x="0" y="65" />
+                    <connection refLocalId="7">
+                      <position x="210" y="215" />
+                      <position x="84" y="235" />
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+              </inputVariables>
+              <inOutVariables />
+              <outputVariables>
+                <variable formalParameter="Q">
+                  <connectionPointOut>
+                    <relPosition x="70" y="35" />
+                  </connectionPointOut>
+                </variable>
+                <variable formalParameter="ET">
+                  <connectionPointOut>
+                    <relPosition x="70" y="65" />
+                  </connectionPointOut>
+                </variable>
+              </outputVariables>
+            </block>
+            <inVariable localId="7" height="30" width="44">
+              <position x="40" y="220" />
+              <connectionPointOut>
+                <relPosition x="44" y="15" />
+              </connectionPointOut>
+              <expression>T#2s</expression>
+            </inVariable>
+            <outVariable localId="8" height="30" width="84" executionOrderId="4">
+              <position x="550" y="40" />
+              <connectionPointIn>
+                <relPosition x="0" y="15" />
+                <connection refLocalId="5" formalParameter="OUT">
+                  <position x="550" y="55" />
+                  <position x="450" y="75" />
+                </connection>
+              </connectionPointIn>
+              <expression>Heater_On</expression>
+            </outVariable>
+            <comment localId="9" height="40" width="385">
+              <position x="40" y="280" />
+              <content>
+                <xhtml:p>Heat while below setpoint, after the enable has settled</xhtml:p>
+              </content>
+            </comment>
+          </FBD>
+        </body>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations />
+  </instances>
+</project>

@@ -525,6 +525,40 @@ def cmd_l5x_rungs(a):
     return OK
 
 
+PLCOPEN_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into any PLC editor (CODESYS, "
+                   "OpenPLC Editor, Beremiz or another) and no editor or compiler has checked it. For an engineer to "
+                   "review; the engineer owns every decision about it.")
+
+
+def cmd_plcopen(a):
+    if a.mode == "roundtrip":
+        need_files([a.export], dirs_ok=False)
+        argv = ["roundtrip", a.export, "--pou", a.pou, "-o", a.out]
+    else:
+        need_files([a.model], dirs_ok=False)
+        argv = ["new", a.model, "-o", a.out]
+    if a.schema:
+        need_files([a.schema], dirs_ok=False)
+        argv += ["--schema", a.schema]
+    _, out, _ = call("plcopen_draft", argv)
+    res = json.loads(out)
+    lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
+             "**%s**" % PLCOPEN_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- POU: `%s`, %d elements, %d wires" % (res["pou"], res["elements"], res["wires"]),
+             "- Re-read from the written file, the body gives the same %s: %s"
+             % ("graph" if res["mode"] == "roundtrip" else "elements and wires as the model",
+                "yes" if res.get("graph_identical") else "no"),
+             "- Schema check: %s" % res["schema_check"]]
+    copied = res.get("copied") or {}
+    if any(copied.values()):
+        lines.append("- Copied unchanged from the source export: %s" % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in copied.items() if v))
+    lines += ["", res["notice"]]
+    emit(a, "\n".join(lines), dict(res, warning=PLCOPEN_WARNING))
+    return OK
+
+
 def self_tests():
     """(name, argv) pairs: one run of every command on the repository's fixtures."""
     f = lambda *p: os.path.join(FIX, *p)  # noqa: E731
@@ -551,6 +585,8 @@ def self_tests():
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
         ("experimental-l5x-rungs", ["experimental-l5x-rungs", "roundtrip", f("timers_hmi", "Fill_Station.L5X"),
                                     "--routine", "MainProgram/MainRoutine", "--out", "{tmp}/draft_rungs.L5X"]),
+        ("experimental-plcopen", ["experimental-plcopen", "roundtrip", f("graphical", "plcopen", "Batch_v1.xml"),
+                                  "--pou", "LD_Motor", "--out", "{tmp}/draft_pou.xml"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
 
@@ -795,6 +831,34 @@ def build_parser():
     n.add_argument("--software-revision", required=True, help="Logix Designer version of the target project, e.g. 33.01")
     n.add_argument("--controller", help="controller name for the context element")
     n.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _out_flags(n)
+    n.set_defaults(_error=n.error)
+
+    p = add("experimental-plcopen", "EXPERIMENTAL: write a ladder or function block POU as a PLCopen TC6 2.01 XML "
+                                    "draft (untested in any editor)", cmd_plcopen,
+            desc="EXPERIMENTAL. Write one LD or FBD POU into a new PLCopen TC6 2.01 XML file, as an untested draft for "
+                 "an engineer to review: it has not been imported into any PLC editor. 'roundtrip' reads a POU from a "
+                 "PLCopen export and writes it back; 'new' writes a POU from a model (JSON). The written body is "
+                 "re-read and must give the same graph, or nothing is written. --schema checks the draft against a "
+                 "TC6 schema file you supply, with xmllint. Safety-related logic is refused. Input files are only "
+                 "read; an existing file is never overwritten. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read one LD/FBD POU from a PLCopen export and write it back", epilog=EPILOG,
+                      description="Read one LD or FBD POU from a PLCopen XML export as a graph and write it back as an "
+                                  "untested TC6 2.01 draft, with its interface and the data types and POUs it uses.")
+    r.add_argument("export", help="PLCopen XML export (only read)")
+    r.add_argument("--pou", required=True, metavar="NAME")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
+    r.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
+    _out_flags(r)
+    r.set_defaults(_error=r.error)
+    n = ls.add_parser("new", help="write one LD/FBD POU from a model (JSON)", epilog=EPILOG,
+                      description="Write one LD or FBD POU from a model (name, pouType, language, interface, nodes, "
+                                  "wires) as an untested TC6 2.01 draft with a generated layout.")
+    n.add_argument("model", help="JSON model of one POU")
+    n.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
+    n.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
     _out_flags(n)
     n.set_defaults(_error=n.error)
 
