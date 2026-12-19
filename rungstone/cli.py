@@ -82,7 +82,28 @@ def _module(name, folder=SCRIPTS):
 
 def call(name, argv, folder=SCRIPTS):
     """Run script NAME's main(argv) in this process. Returns (return value, stdout text, stderr text)."""
-    mod = _module(name, folder)
+    return run_main(_module(name, folder), name, argv)
+
+
+def experimental(name):
+    """An experimental draft writer from rungstone/experimental/, or None when this copy does not have it."""
+    full = "rungstone.experimental." + name
+    try:
+        if importlib.util.find_spec(full) is None:
+            return None
+    except ImportError:
+        return None
+    return importlib.import_module(full)
+
+
+def call_experimental(name, argv):
+    mod = experimental(name)
+    if mod is None:
+        raise CliError(INTERNAL, "rungstone/experimental/%s.py is not in this copy of Rungstone" % name)
+    return run_main(mod, name, argv)
+
+
+def run_main(mod, name, argv):
     out, err = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -136,7 +157,7 @@ def emit(args, md, data):
     if args.output:
         d = os.path.dirname(os.path.abspath(args.output))
         os.makedirs(d, exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as f:
+        with open(args.output, "x" if getattr(args, "_no_overwrite", False) else "w", encoding="utf-8") as f:
             f.write(text)
         sys.stderr.write("wrote %s\n" % args.output)
     else:
@@ -477,6 +498,51 @@ def cmd_workbench(a):
     return OK
 
 
+DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into Studio 5000 Logix Designer and "
+                 "Logix Designer has not checked it. For an engineer to review; the engineer owns every decision "
+                 "about it.")
+
+
+def cmd_l5x_rungs(a):
+    from rungstone.experimental import printable
+    guard_report(a, a.export, a.out)
+    need_files([a.export], dirs_ok=False)
+    _, out, _ = call_experimental("l5x_rungs", [a.export, "--routine", a.routine, "--out", a.out])
+    res = json.loads(out)
+    lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
+             "- Routine: `%s`, %d rungs" % (res["routine"], res["rungs"]),
+             "- Each rung's graph, re-read from the written file, is identical to the graph written: %s"
+             % ("yes" if res.get("graphs_identical") else "no"),
+             "- Rung text identical to the export's, ignoring spaces: %d of %d"
+             % (res["text_identical_ignoring_spaces"], res["rungs"])]
+    if res.get("rungs_with_placeholder_operands"):
+        lines.append("- Rungs with a ? operand (an unset value; real Studio 5000 exports carry these, the "
+                     "import/export manual does not describe them), written as the export had them: %s"
+                     % ", ".join(map(str, res["rungs_with_placeholder_operands"])))
+    lines += ["", res["notice"]]
+    ctx = res.get("context") or {}
+    if any(ctx.values()):
+        lines.append("Copied from the source export: %s." % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
+    if res.get("tags_not_in_source"):
+        lines.append("Names the rungs use that the source export does not define as tags, data types, add-on "
+                     "instructions, routines or programs, so nothing was copied for them (they must already exist in "
+                     "the project): %s." % ", ".join(res["tags_not_in_source"]))
+    for x in res.get("not_established") or []:
+        lines.append("Not established: `%s`: %s." % (x["reference"], x["why"]))
+    if res.get("safety_check"):
+        lines += ["", res["safety_check"]]
+    if res.get("draft_marker"):
+        lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."
+                     % res["draft_marker"])
+    emit(a, printable("\n".join(lines)), dict(res, warning=DRAFT_WARNING))
+    return OK
+
+
 # ---------------------------------------------------------------- doctor
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
@@ -505,6 +571,8 @@ def self_tests():
                    f("codesys_palletizer", "tests", "scenarios_layercounter.json"), "--framework", "plain",
                    "--out", "{tmp}/tests"]),
         ("lockin", ["lockin", pal]),
+        ("experimental-l5x-rungs", ["experimental-l5x-rungs", "roundtrip", f("timers_hmi", "Fill_Station.L5X"),
+                                    "--routine", "MainProgram/MainRoutine", "--out", "{tmp}/draft_rungs.L5X"]),
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
@@ -576,6 +644,22 @@ def _out_flags(p):
     g = p.add_argument_group("output")
     g.add_argument("--json", action="store_true", help="print JSON instead of Markdown")
     g.add_argument("-o", "--output", metavar="FILE", help="write the result to FILE instead of standard output")
+
+
+def _draft_out_flags(p):
+    """-o/--json for the experimental writers. Their -o report, like their draft, only ever goes to a new file."""
+    _out_flags(p)
+    p.set_defaults(_no_overwrite=True)
+
+
+def guard_report(a, *others):
+    """Refuse an -o report path that exists (a link counts) or is an input or the draft itself."""
+    if not getattr(a, "output", None):
+        return
+    from rungstone.experimental._files import refuse_existing
+    why = refuse_existing(a.output, [x for x in others if x], what="-o report")
+    if why:
+        raise CliError(INPUT, why)
 
 
 def _suspected_flag(p):
@@ -709,6 +793,25 @@ def build_parser():
     p.add_argument("--title")
     _suspected_flag(p)
     _out_flags(p)
+
+    p = add("experimental-l5x-rungs", "EXPERIMENTAL: write ladder rungs as a rung-level .L5X draft (untested in "
+                                      "Studio 5000)", cmd_l5x_rungs,
+            desc="EXPERIMENTAL. Write Logix ladder rungs into a new rung-level .L5X file, as an untested draft for an "
+                 "engineer to review: it has not been imported into Studio 5000 Logix Designer. 'roundtrip' reads a "
+                 "routine's rungs from an export and writes them back. Every rung is re-read from the written text "
+                 "and must give the same graph, or nothing is written. An export that shows safety content anywhere "
+                 "is refused whole, and safety-related logic is refused. Input files are only read; no file is ever "
+                 "overwritten, including the -o report. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read a routine's rungs from an .L5X export and write them back", epilog=EPILOG,
+                      description="Read PROGRAM/ROUTINE's rungs from an .L5X export as graphs and write them back as "
+                                  "an untested rung-level .L5X draft.")
+    r.add_argument("export", help=".L5X export (only read)")
+    r.add_argument("--routine", required=True, metavar="PROGRAM/ROUTINE")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _draft_out_flags(r)
+    r.set_defaults(_error=r.error)
 
     p = add("migrate", "draft a CODESYS project as plain IEC 61131-3 for open runtimes", cmd_migrate,
             desc="Migrate CODESYS PLCopen XML exports to plain IEC 61131-3 in a new folder, with a report, TODO "

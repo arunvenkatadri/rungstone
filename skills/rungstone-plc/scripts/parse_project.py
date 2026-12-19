@@ -80,7 +80,13 @@ PLCOPEN_SAFETY_RE = re.compile(r"\bSF_[A-Za-z0-9_]+\b")
 SAFE_TYPE_RE = re.compile(r"\bSAFE(BOOL|INT|DINT|WORD|BYTE|DWORD|TIME|UINT|SINT|USINT|UDINT)\b", re.I)
 SAFETY_MODULE_RE = re.compile(
     r"(?i)(1734-[IO]B\d+S|1734-OBV\d+S|1732ES|1791DS|1791ES|1756-[IO]B\d+S|5069-[IO]B\d+S|"
-    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI)"
+    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI|"
+    # Guard I/O of every family (1734-IE4S, 1756-OBV8S, 5094-IB16S ...), safety partners (1756-L7SP, L8SP) and
+    # Kinetix integrated-safety drives (2198-...-ERS, ERS2, ERS3, ERS4)
+    r"(?:1734|1756|5069|5094|1732E?)-[A-Z]{2,4}\d+S(?:XT|K)?\b|1756-L\d+SP\w*|2198-[\w-]*?-?ERS\d?\b|"
+    # GuardLogix controllers with a suffix after the S (1756-L73SXT, 1756-L84ESK), the first GuardLogix partner
+    # (1756-LSP) and Compact GuardLogix 1768 (1768-L43S, L45S)
+    r"1756-L\d+[A-Z]*S[A-Z]*\b|1756-LSP\b|1768-L\d+[A-Z]*S\w*)"
 )
 
 
