@@ -25,3 +25,9 @@ Second set, from the review of the first:
 - `Mixer_Data.scl`: a data block whose declaration initial value changes from 3 to 4.
 - `Mixer_Ctl_AOI.L5X`: `ExecutePrescan` false to true, inputs `Cmd_Open` and `Fbk_Open` swapped, `Speeds`
   Dimensions 8 to 4, Constant false to true and a new description, `Mode_Word` Radix Decimal to Hex.
+
+Third set, from the second review:
+
+- `Filler_Codes.scl`: SCL quoted names that hold `//`, `(*` and `;` (`"//- error codes"`, `"(* not a comment"`,
+  `"Step (1); main"`), and an initial value over two lines with a comment holding a double quote. UDT member
+  `a` Int to DInt; constant `ERR_A` value 16#8001 to 16#8011; constant `ERR_C` Word to DWord.

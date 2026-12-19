@@ -201,5 +201,56 @@ class Review(unittest.TestCase):
         self.assertNotIn("no differences in what Rungstone compares", out)
 
 
+class QuotedNamesAndComments(unittest.TestCase):
+    """// , (* and ; inside an SCL "quoted name" are part of the name, not a comment or an end: the declarations
+    after such a name must still be read (round 2 review). One scanner reads comments, strings and names."""
+
+    def setUp(self):
+        self.pr = pp.parse_file(os.path.join(FIX, "v1", "Filler_Codes.scl"), pp.Ctx([]))
+
+    def test_udt_members_after_a_quoted_name_with_comment_marks(self):
+        udt = next(d for d in self.pr["data_types"] if d["name"] == "UDT_FillStep")
+        self.assertEqual([(m["name"], m["data_type"]) for m in udt["members"]],
+                         [('"//- section: targets"', "Bool"), ("a", "Int"), ("b", "Int"), ('"Step (1); main"', "Int"),
+                          ("limits", "Array[1..2] of Int")])
+        self.assertEqual(udt["members"][-1].get("description"), "high")
+
+    def test_constants_after_a_quoted_name_with_comment_marks(self):
+        fb = next(r for r in self.pr["routines"] if r["name"] == "FB_Filler")
+        const = next(s["members"] for s in fb["interface"] if s["section"] == "VAR_CONSTANT")
+        self.assertEqual([m["name"] for m in const], ['"//- error codes"', "ERR_A", "ERR_B", '"(* not a comment"', "ERR_C"])
+        self.assertEqual(const[-1].get("description"), "after a name that looks like a comment")
+        self.assertEqual(self.pr.get("warnings", []), [])
+
+    def test_changes_after_quoted_names_are_reported(self):
+        rc, d = diff_json("Filler_Codes.scl")
+        self.assertEqual(rc, 1)
+        ch = {x["name"]: x for x in d["data_types"]["changed"]}
+        self.assertEqual([(m["name"], m["old"], m["new"]) for m in ch["UDT_FillStep"]["members"]], [("a", "Int", "DInt")])
+        self.assertEqual(d["routines"]["changed"][0]["interface"],
+                         [{"name": "ERR_C", "old": "VAR_CONSTANT Word", "new": "VAR_CONSTANT DWord"}])
+        decl = json.dumps(d.get("declarations"))
+        self.assertIn("16#8011", decl)
+
+    def test_scanner(self):
+        self.assertEqual(pp.mask_code('"//a" : W; // c'), '"//a" : W;     ')
+        self.assertEqual(pp.mask_code("x := 'a//b'; (* \"q *) y"), "x := '    ';          y")
+        self.assertFalse(pp.decl_open('"a;(" : Int := [1,\n 2];'))
+        self.assertTrue(pp.decl_open('"a;" : Array[1..2] of Int := [1, // ]; "\n'))
+
+
+class UnclosedInitialValue(unittest.TestCase):
+    def test_member_kept_and_warned(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "Hostile.st")
+            with open(p, "w") as f:
+                f.write("TYPE ST_H :\nSTRUCT\n    Motor : BOOL := [[[[(096[[[[LSE;\n    Lamp : BOOL;\nEND_STRUCT\nEND_TYPE\n")
+            pr = pp.parse_file(p, pp.Ctx([]))
+        t = pr["data_types"][0]
+        self.assertEqual([(m["name"], m["data_type"]) for m in t["members"]], [("Motor", "BOOL"), ("Lamp", "BOOL")])
+        self.assertTrue(any("Motor" in w and "not closed" in w for w in pr["warnings"]), pr["warnings"])
+
+
 if __name__ == "__main__":
     unittest.main()

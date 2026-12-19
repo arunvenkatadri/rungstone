@@ -941,7 +941,7 @@ def decl_meta(text):
 
 def type_kind(text):
     """struct / union / enum / alias for a TYPE ... END_TYPE declaration."""
-    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
+    body = mask_code(text, names=True)
     if re.search(r"\bUNION\b", body, re.I):
         return "union"
     if re.search(r"\bSTRUCT\b", body, re.I):
@@ -954,7 +954,7 @@ def type_kind(text):
 def enum_values(text):
     """[name, value or None] for each value of an enum TYPE (TYPE E : (a := 0, b := SHL(1, 2)) INT; END_TYPE),
     in order. Values may hold parentheses; only commas outside them separate values."""
-    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
+    body = strip_comments(text)
     m = re.search(r":\s*\(", body)
     if not m:
         return []
@@ -980,10 +980,38 @@ def enum_values(text):
     return out
 
 
-def mask_code(text):
-    """The text with comments, pragmas and 'strings' overwritten by spaces (same length, so offsets stay)."""
-    return re.sub(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$]|\$.)*'",
-                  lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+# One scanner for IEC / SCL declaration text. At each point the earliest of a (* comment *), a // comment, a
+# {pragma}, a 'string' or a "quoted name" (SCL names, IEC WSTRING) wins, so // or (* inside a quoted name or a
+# string is not a comment, and a quote inside a comment opens nothing.
+CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
+                           r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
+
+
+def _blank(s):
+    return re.sub(r"[^\n]", " ", s)
+
+
+def mask_code(text, names=False):
+    """The text with comments, pragmas and 'strings' overwritten by spaces (same length, so offsets stay).
+    "Quoted names" stay as they are, or with names=True keep only their quotes."""
+    def one(m):
+        if m.lastgroup == "name":
+            return '"' + _blank(m.group(0)[1:-1]) + '"' if names else m.group(0)
+        if m.lastgroup == "string":
+            return "'" + _blank(m.group(0)[1:-1]) + "'"
+        return _blank(m.group(0))
+    return CODE_TOKEN_RE.sub(one, text)
+
+
+def strip_comments(text, end=None, pragmas=True):
+    """The text without its comments (and pragmas), each replaced by one space; strings and quoted names stay.
+    With end, only comments that start before that offset go (a comment after a declaration's ; is its description)."""
+    def one(m):
+        if m.lastgroup in ("string", "name") or (m.lastgroup == "pragma" and not pragmas) \
+                or (end is not None and m.start() >= end):
+            return m.group(0)
+        return " "
+    return CODE_TOKEN_RE.sub(one, text)
 
 
 TYPE_DECL_START_RE = re.compile(r'\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:EXTENDS\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?:', re.I)
@@ -1074,22 +1102,35 @@ def parse_decls(text):
     section = None
     struct_stack = []
     pending = []
-    for raw in text.splitlines():
-        line = raw.strip()
+    queue = [(raw.strip(), True) for raw in text.splitlines()]
+    queue.reverse()
+    while queue:
+        line, may_open = queue.pop()
         if not line:
             continue
         if pending:   # a declaration whose initial value runs over several lines: join until its ;
             if re.match(r"^END_(VAR|STRUCT)\b", line, re.I) or len(pending) > 200:
+                # never closed: keep the declaration from its first line, say so, and read the rest again
+                hm = DECL_HEAD_RE.match(pending[0])
+                rest = mask_code(pending[0], names=True)[hm.end():]
+                cut = min([i for i in (rest.find(":="), rest.find(";")) if i >= 0] or [len(rest)])
+                where = line.split()[0].rstrip(";").upper() if len(pending) <= 200 else "200 lines"
+                out.append((section, compact({"name": ".".join(struct_stack + [hm.group(1)]),
+                                              "data_type": pending[0][hm.end():hm.end() + cut].strip(),
+                                              "gap": "initial value not closed before %s; only the name and type "
+                                                     "are read" % where})))
+                queue.append((line, True))
+                queue.extend((x, False) for x in reversed(pending[1:]))
                 pending = []
-            else:
-                pending.append(line)
-                if not decl_open("\n".join(pending)):
-                    # comments inside the value go; a comment after the ; stays as the description
-                    joined = " ".join([re.sub(r"//.*$", "", mask_strings_keep(x)) for x in pending[:-1]] + [pending[-1]])
-                    line, pending = re.sub(r"\(\*.*?\*\)(?=.*;)", " ", joined), []
-                else:
-                    continue
-        elif section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
+                continue
+            pending.append(line)
+            joined = "\n".join(pending)
+            end = decl_end(joined)
+            if end < 0:
+                continue
+            # comments inside the value go; a comment after the ; stays as the description
+            line, pending = " ".join(strip_comments(joined, end, pragmas=False).split("\n")), []
+        elif may_open and section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
                 and not re.search(r":\s*(ARRAY\s*\[[^\]]*\]\s*OF\s*)?(STRUCT|UNION)\b", mask_code(line), re.I):
             pending = [line]
             continue
@@ -1131,22 +1172,22 @@ def parse_decls(text):
 DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
 
 
-def mask_strings_keep(line):
-    """The line as it is when it holds no 'string' with // in it; otherwise those strings lose their //."""
-    return re.sub(r"'(?:[^'$]|\$.)*'", lambda q: q.group(0).replace("//", "__"), line)
-
-
-def decl_open(text):
-    """True while a declaration has not reached its ; (outside comments, strings and brackets)."""
+def decl_end(text):
+    """Offset of the ; that ends a declaration (outside comments, strings, quoted names and brackets), or -1."""
     depth = 0
-    for c in mask_code(text):
+    for i, c in enumerate(mask_code(text, names=True)):
         if c in "([":
             depth += 1
         elif c in ")]":
             depth -= 1
         elif c == ";" and depth <= 0:
-            return False
-    return True
+            return i
+    return -1
+
+
+def decl_open(text):
+    """True while a declaration has not reached its ;."""
+    return decl_end(text) < 0
 
 
 def nonzero_literal_init(line):
@@ -1591,7 +1632,7 @@ def parse_61499(path_, root, ctx):
 
 def member_signature(decl):
     """One line for a METHOD or PROPERTY declaration: its header and its parameters, comments left out."""
-    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", decl or "", flags=re.S)
+    body = strip_comments(decl or "")
     head = next((" ".join(l.split()) for l in body.splitlines() if l.strip()), "")
     params = ["%s %s : %s" % (sec, d.get("name"), d.get("data_type")) for sec, d in parse_decls(body)]
     return head + (" (%s)" % "; ".join(params) if params else "")
@@ -1903,6 +1944,19 @@ def read_text(p):
 
 
 def parse_file(p, ctx):
+    pr = _parse_file(p, ctx)
+    # a declaration read only in part (parse_decls "gap") is said where the user looks
+    for where, decls in [("tag", pr.get("tags") or [])] + \
+            [("type " + str(t.get("name")), t.get("members") or []) for t in pr.get("data_types") or []] + \
+            [(str(r.get("name")), [m for s in r.get("interface") or [] for m in s.get("members") or []])
+             for r in pr.get("routines") or []]:
+        for d in decls:
+            if isinstance(d, dict) and d.get("gap"):
+                pr.setdefault("warnings", []).append("%s %s: %s" % (where, d.get("name"), d["gap"]))
+    return pr
+
+
+def _parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
     if ext in (".sal", ".splcproj", ".tsc"):
         pr = new_project(p, "twinsafe")
