@@ -469,22 +469,23 @@ student or hobby work. The table describes this version as it stands.
 | Format | Result on public files | Files (projects) / by hand |
 |---|---|---|
 | Rockwell L5X (RLL, ST, FBD, SFC, AOI) | Rung and ST text matched the export on every well-formed full export; ladder, FBD and SFC graphs matched on the files read by hand. AOI parameter attributes (`Usage`, `Required`, `Visible`, `ExternalAccess`) are not compared: a change to them alone shows as no change. | 120 (23) / 8 |
-| Rockwell L5K | **Not read.** All 22 public files are reported as not read, with no `check` findings. Reading L5K is open pull request #35. | 22 (5) / 2 |
+| Rockwell L5K | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). All 22 files are read: 10 in full, 12 with parts listed as not read (add-on instruction definitions in 10, FBD routines in 8, one tag statement in a form the reader does not know). `check` gives 10 high findings on these files, not sampled by hand. | 22 (5) / none since #35 |
 | Siemens SimaticML LAD/FBD | Networks matched on the files read by hand (V14 SP1 to V21). An InOut call parameter counts as read and written. | 171 (17) / 7 |
 | Siemens SimaticML SCL | **Experimental.** Calls are read with their parameters, in the V17 and later form too. Only 6 files hold calls. | in the 171 / 2 |
 | Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines are read with the block and parameter names; GRAPH interlocks and supervisions are read; GRAPH alarm settings are not read (a warning says so). | in the 171 / 3 |
 | Siemens SCL source | Statements are read; REGION titles are not taken as code. Data type `STRUCT` members are not read, so a member change is missed. `check` gives 41 high findings on these files, not sampled by hand (see below). | 271 (32) / 5 |
-| Siemens STL / AWL source | **Not read.** All 51 files are reported as not read, with no `check` findings (39 STEP 7 STL sources, 7 S7-200 statement lists, 5 of a format Rungstone could not identify). Reading STL is open pull request #35. | 51 (7) / 3 |
+| Siemens STL / AWL source | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). 32 of the 51 files are read; 19 are listed as not read (7 S7-200 statement lists, 6 know-how-protected, 4 of a format Rungstone could not identify, 2 others). Indirect addressing is listed as a warning, not followed (632 warnings). `check` does not run on STL. | 51 (7) / none since #35 |
 | PLCopen XML (CODESYS, Beremiz) | Graphical element counts matched the export on all but 4 files; LD, FBD and SFC matched on the files read by hand. Instruction List bodies are reported as not read (2 files). | 111 (20) / 3 |
 | OpenPLC / Beremiz `plc.xml` | Same as PLCopen XML; Instruction List bodies are reported as not read (6 files). | 76 (16) / 3 |
 | TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | ST matched the export line for line. Interface (`.TcIO`) properties and methods are not compared. Native graphical POUs are not read (above). | 303 and 39 folders (26) / 5 |
-| IEC ST source (`.st`, `.EXP`) | Programs, `AT` addresses and tasks matched on the files read by hand. `TYPE` `STRUCT` members and enum values are not read, and in a `TYPE` block holding several types only the first is listed. `check` gives 11 high findings on these files, not sampled by hand (see below). Files that are not IEC ST are refused; STEP 7 STL saved as `.st` (9 files) is reported as not read, and so are bodies the ST reader cannot read (39 files), textual SFC (17) and `UNIT` files (5). | 266 (33) / 5 |
+| IEC ST source (`.st`, `.EXP`) | Programs, `AT` addresses and tasks matched on the files read by hand. `TYPE` `STRUCT` members and enum values are not read, and in a `TYPE` block holding several types only the first is listed. `check` gives 11 high findings on these files, not sampled by hand (see below). Files that are not IEC ST are refused; STEP 7 STL saved as `.st` (9 files) is read as STL; bodies the ST reader cannot read (39 files), textual SFC (17) and `UNIT` files (5) are reported as not read. | 266 (33) / 5 |
 | IEC 61499 `.fbt` (4diac) | Read, including files that name a DTD (the DTD is never loaded); 4diac's `F_` function types are read, not taken for safety logic. Of 27 `check` findings on 4diac files read by hand, 5 were wrong and 19 arguable: `set_never_cleared` looks at one algorithm at a time. | 98 (9) / 5 |
 | Ignition exports | **Experimental.** | 84 (11 projects, 11 repositories) / 5 projects |
 
-`overwritten_assignment` gave 1,489 findings on the corpus before STL and L5K were reported as not read (#33)
-and its false alarms on public code were fixed (#38); read by hand, at least 1,404 of them were false or caused by a
-misread format. It now gives 50. The other rules' findings have not been sampled, apart from
+`overwritten_assignment` gave 1,489 findings on the corpus while STL and L5K were misread (fixed by #33 and #35) and
+before its false alarms on public code were fixed (#38); read by hand, at least 1,404 of them were false or caused by
+a misread format. It now gives 60, 10 of them on L5K files, which have been read only since #35 and are not sampled
+by hand. The other rules' findings have not been sampled, apart from
 4diac above, so treat every finding as a question to check.
 
 - Motion review has two checks (unread motion errors, hard-coded motion values). An independent review ran them on
