@@ -1,6 +1,6 @@
 # Importable ladder and function block output: findings and verification
 
-Date: 2026-12-18 (third revision). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
+Date: 2026-12-18 (fourth revision, after an independent review of `cd5cf3b`). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
 files a vendor editor can import, as drafts for an engineer to review? What can we check without the vendor
 editors, and what can ship?
 
@@ -23,19 +23,46 @@ or Beremiz. Every file the writers produce says so.
 | | Rockwell L5X rungs | PLCopen TC6 2.01 LD/FBD | Siemens SimaticML |
 |---|---|---|---|
 | Built | Yes: `experimental-l5x-rungs` | Yes: `experimental-plcopen` | No |
-| Checked against the format's own reference | Manual, plus 5 real Studio 5000 rung exports and 3 real routine exports | PLCopen's TC6 2.01 schema, plus 36 LD/FBD POUs from 12 public PLCopen files, most written by OpenPLC Editor or Beremiz | — |
-| Result | Round-trip output matches the real rung exports field by field: same root, same rung text, the same referenced definitions byte for byte | Every output passes the schema check. 30 of 30 editor-written POUs that read completely come back field by field identical | — |
+| Checked against the format's own reference | Manual, plus 5 real Studio 5000 rung exports and 3 real routine exports | PLCopen's TC6 2.01 schema, plus 38 LD/FBD POUs from 14 public PLCopen files, most written by OpenPLC Editor or Beremiz | — |
+| Result | Round-trip output matches the real rung exports field by field: same root, same rung text, the same referenced definitions byte for byte | Every output passes the schema check. All 32 editor-written POUs that read completely (34 written in all) come back field by field identical; the writer now refuses any POU whose content it would not carry | — |
 | Still unproven | That Logix Designer imports the file; how it treats tags that already exist or are missing | That any editor imports it; whether CODESYS takes TC6 2.01 (it exports 2.00) | Everything |
-| **Recommendation** | **Ship `roundtrip` as experimental. Keep `new` draft-only** until an import trial | **Ship `roundtrip` and `new` as experimental** | Not started; needs a partner with TIA Portal |
+| **Recommendation** | **`roundtrip`: ship as experimental** (review findings M1 to M3 fixed). **`new`: draft-only** until a Studio 5000 import trial | **`roundtrip`: ship as experimental** (B1 and M4 fixed). **`new`: draft-only** until an editor has opened its generated layout | Not started; needs a partner with TIA Portal |
 
 "Ship as experimental" means: a command whose every output says it is an untested draft for an engineer to
-review, not wired into the skill's automatic flow, and only after the owner agrees. The pull request stays a draft
-until then.
+review, reached only through `python3 -m rungstone experimental-...`, and only after the owner agrees. The writers
+live in `rungstone/experimental/`, outside `skills/`, so no packaged skill edition carries them
+(`tests/test_packages.py` fails if one does). The draft-only `new` modes are separate files
+(`l5x_rungs_new.py`, `plcopen_new.py`): a release leaves them out and the command line then has no `new` mode. The
+pull request stays a draft until the owner says otherwise.
 
 Why L5X `new` stays draft-only: every real rung export carries full definitions of the tags, data types and add-on
 instructions its rungs use, and a model has no definitions to copy. A `new` file is therefore shaped like no real
-export we have seen, and only an import shows what Logix Designer does with it. The PLCopen `new` file has no such
-gap: it is a complete project document, and the official schema checks all of it.
+export we have seen, and only an import shows what Logix Designer does with it. PLCopen `new` now refuses every
+model key it does not write (the review found pin storage dropped), but its generated layout has never been opened
+in an editor, so it stays draft-only too.
+
+## Independent review of `cd5cf3b`, and what changed
+
+An independent reviewer rebuilt the verification from scratch. It held: L5X rung text exact on every real Studio
+5000 rung, including a v36 project not used here, and 33 of 33 PLCopen round trips schema-valid and field-identical.
+The findings, and what was done, each with a test that failed before the fix:
+
+| Finding | Fix |
+|---|---|
+| **B1** PLCopen copied a dependency POU the reader excludes as safety-related (a `SAFEBOOL` variable) | Every copied POU and data type is refused if the reader excludes it, if it holds a safety block or type (the reader's own test, now `parse_project.text_safety_match`), or if its name suggests a safety function. Both writers also re-read the finished draft and refuse it if the reader would exclude anything in it. L5X audit: copied add-on instructions, data types and tags are refused when the reader excludes or flags them, when their name suggests safety, when they hold a safety instruction or `Class="Safety"`, or when they belong to safety I/O modules |
+| **M4** PLCopen dropped schema-valid content (set/reset storage on variables and block pins, `edgeIn`, `storageOut`, actions, a second body) and still said "graph identical" | Round trip now compares the whole written POU with the export's, element by element and attribute by attribute (schema defaults aside), and refuses naming the first thing it would not carry. Element documentation in a body is refused the same way. Real files are unaffected: all 34 that were written before are still written |
+| **M4b** PLCopen `new` dropped a model pin's storage | Every model key the writer does not write is refused by name |
+| **M1** L5X did not refuse an instruction or AOI call whose name suggests a safety function | Refused, in both modes |
+| **M2** The CLI's `-o` report overwrote any file, including the source export, and followed links | For these commands `-o` refuses an existing path (a link counts), any input and the draft itself, and opens only new files |
+| **M3** The writers shipped inside the `.skill`, Codex and Grok packages | Moved to `rungstone/experimental/`; test added |
+| m1 Tag lookup was case-sensitive and a not-found name was silent | Lookup ignores case, as Logix does; every name without a definition in the export is listed |
+| m2 A very long series rung exceeds the search budget | Refused as before; now stated in `docs/no-ai-mode.md` |
+| m4 A dangling symlink as `--out` gave a misleading message | Refused as an existing name |
+| m5 A safety type in a PLCopen `new` interface was refused with a read-back message | Refused as safety |
+| m6 Without `--schema` the result said only "not run" | It now says the file may not match the TC6 2.01 schema |
+| m7 The result printed the absolute output path | It prints the path as given |
+| m3 The draft notice does not survive import | **Not changed.** Putting a marker into rung comments or POU documentation would change the content being round-tripped and break the identity checks; the trial sheets ask the engineer to keep the file name. To decide with the owner |
+| m8 Namespace-less "PLCopen" files are refused | No change needed |
 
 ## Rockwell L5X rungs: verification table
 
@@ -116,7 +143,7 @@ on its download page is 2.01.
 |---|---|---|---|
 | [beremiz first_steps](https://github.com/beremiz/beremiz/blob/master/exemples/first_steps/plc.xml) (GPL-3.0) | 3 | 3 | FBD and LD; dependent POUs copied |
 | [sarincr OpenPLC 01.Start, 02.AND](https://github.com/sarincr/PLC-Programming-using-OpenPLC) (MIT) | 2 | 2 | |
-| [SDC-UIUC FactoryIO-PLC](https://github.com/SDC-UIUC/FactoryIO-PLC/tree/master/examples) Scene1, FT_con02, FT_con03 (MIT) | 3 | 3 | 44-element LD |
+| [SDC-UIUC FactoryIO-PLC](https://github.com/SDC-UIUC/FactoryIO-PLC/tree/master/examples) Scene1, FT_con01 to FT_con04 (MIT) | 5 | 5 | 44-element LD; FT_con01 and FT_con04 added after the review |
 | [roniksa Filling_Station](https://github.com/roniksa/ladder-plc/blob/main/Filling_Station.xml) (MIT) | 1 | 1 | |
 | [GRFICSv2 simplified_te](https://github.com/Fortiphyd/GRFICSv2/blob/master/workstation_vm/simplified_te.xml), [attack](https://github.com/Fortiphyd/GRFICSv2/blob/master/workstation_vm/attack.xml), [GRFICSv3 simplified_te](https://github.com/Fortiphyd/GRFICSv3/blob/main/workstation/simplified_te.xml) (GPL-3.0) | 24 | 21 | 3 refused: `flow_control` refers to localIds 13 and 14, which are not in the body (a defect in the source files) |
 | [OpenPLC_Simulink-Interface Hello_World](https://github.com/thiagoralves/OpenPLC_Simulink-Interface/blob/master/Example/Hello_World.xml) (GPL-3.0) | 1 | — | A pre-2.01 file. Converted: comment text written in the 2.01 form (`xhtml:p`) |
@@ -128,9 +155,9 @@ the real bodies' element documentation and addData that the writer would drop: t
 
 | Point | Status |
 |---|---|
-| Every written file passes the TC6 2.01 schema check | **TC6 schema**: 32 of 32 round-trip outputs from real projects, both fixture POUs, both new-POU models |
-| Body comes back field by field identical to an editor-written original | **Real export**: 30 of 30 OpenPLC Editor and Beremiz POUs that read completely |
-| Interface comes back identical | **Real export**: 32 of 32 |
+| Every written file passes the TC6 2.01 schema check | **TC6 schema**: 34 of 34 round-trip outputs from real projects, both fixture POUs, both new-POU models |
+| Body comes back field by field identical to an editor-written original | **Real export**: 32 of 32 OpenPLC Editor and Beremiz POUs that read completely, with the whole-POU comparison the writer itself now runs |
+| Interface comes back identical | **Real export**: 34 of 34 |
 | Re-read by our reader gives the same graph | Every output; checked before anything is written |
 | User POUs and data types the POU uses are copied with it | Real export (e.g. GRFICS `main` copies its 8 called POUs) |
 | New POUs: generated layout, straight two-point wires | TC6 schema and our reader only. How an editor draws it: **unproven** |

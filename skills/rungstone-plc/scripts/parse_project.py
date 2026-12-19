@@ -1008,9 +1008,15 @@ def nonzero_literal_init(line):
         return False
 
 
+def text_safety_match(body):
+    """The first PLCopen safety block, safety data type or Siemens safety instruction in a text, or None. The
+    experimental writers apply the same test to everything they copy."""
+    return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+
+
 def text_block_safety(project, ctx, kind, name, body):
     """Return True if this textual block must be excluded."""
-    m = PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+    m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged")
         return True

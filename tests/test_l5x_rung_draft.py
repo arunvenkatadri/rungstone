@@ -1,4 +1,4 @@
-"""Tests for the experimental rung-level .L5X writer (skills/rungstone-plc/scripts/l5x_rung_draft.py).
+"""Tests for the experimental rung-level .L5X writer (rungstone/experimental/l5x_rungs.py and l5x_rungs_new.py).
 
 What these tests show: the written file is read back by Rungstone's own reader and every rung gives the same graph
 as the one written. What they cannot show: that Studio 5000 Logix Designer imports the file. Nobody has tried that;
@@ -19,7 +19,9 @@ SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, SCRIPTS)
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
-import l5x_rung_draft as dr  # noqa: E402
+sys.path.insert(0, ROOT)
+from rungstone.experimental import l5x_rungs as dr  # noqa: E402
+from rungstone.experimental import l5x_rungs_new as dn  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
@@ -178,13 +180,13 @@ class RoundTripTests(Base):
         with open(src, "w", encoding="utf-8") as f:
             f.write(text)
         res = dr.roundtrip(src, "P/R", self.out())
-        self.assertEqual(res["io_tags_not_in_source"], ["Rack:5:I"])
+        self.assertEqual(res["tags_not_in_source"], ["Rack:5:I"])
         src2 = os.path.join(self.tmp, "io_present.L5X")
         with open(src2, "w", encoding="utf-8") as f:
             f.write(text.replace('<Tag Name="Cfg"', io_tag + '<Tag Name="Cfg"', 1))
         out2 = os.path.join(self.tmp, "io_out.L5X")
         res2 = dr.roundtrip(src2, "P/R", out2)
-        self.assertEqual(res2["io_tags_not_in_source"], [])
+        self.assertEqual(res2["tags_not_in_source"], [])
         self.assertIn("Rack:5:I", res2["context"]["controller_tags"])
 
     def test_safety_class_definition_is_refused(self):
@@ -257,14 +259,14 @@ class RungTextTests(unittest.TestCase):
 class NewRungTests(Base):
     def test_new_rungs_from_model(self):
         before = sha(MODEL)
-        res = dr.new(MODEL, "MainProgram", "Conveyor", "33.01", self.out())
+        res = dn.new(MODEL, "MainProgram", "Conveyor", "33.01", self.out())
         self.assertEqual(sha(MODEL), before)
         self.assertEqual(res["rung_text"], ["[XIC(Start_PB) ,XIC(Conveyor_Run) ]XIC(Stop_PB)OTE(Conveyor_Run);",
                                             "XIC(Conveyor_Run)TON(Run_Timer,5000,0);"])
         with open(MODEL, encoding="utf-8") as f:
             model = json.load(f)["networks"]
         got = graphs(self.out(), "MainProgram/Conveyor")
-        self.assertEqual(got, [dr.canonical(n, n["number"]) for n in model])
+        self.assertEqual(got, [dn.canonical(n, n["number"]) for n in model])
         self.assertEqual(got[0]["comment"], model[0]["comment"])
         with open(self.out(), encoding="utf-8") as f:
             self.assertIn("UNTESTED DRAFT", f.read())
@@ -277,7 +279,7 @@ class NewRungTests(Base):
                                   {"id": "t", "kind": "block", "type": "TON", "params": {"arg1": "T1", "arg2": "?", "arg3": "?"}}],
                         "wires": [{"from": ["rail", "out"], "to": ["a", "in"]},
                                   {"from": ["a", "out"], "to": ["t", "in"]}]}], f)
-        res = dr.new(m, "MainProgram", "Cell", "33.01", self.out())
+        res = dn.new(m, "MainProgram", "Cell", "33.01", self.out())
         self.assertEqual(res["rungs_with_placeholder_operands"], [0])
         self.assertEqual(res["rung_text"], ["XIC(Ready)TON(T1,?,?);"])
 
@@ -287,7 +289,7 @@ class NewRungTests(Base):
             json.dump([{"nodes": [{"id": "rail", "kind": "left_rail"}, {"id": "x", "kind": "in_var", "expr": "a"}],
                         "wires": [{"from": ["rail", "out"], "to": ["x", "in"]}]}], f)
         with self.assertRaises(dr.DraftError):
-            dr.new(bad, "P", "R", "33.01", self.out())
+            dn.new(bad, "P", "R", "33.01", self.out())
         self.assertFalse(os.path.exists(self.out()))
 
 
@@ -322,13 +324,13 @@ class RefusalTests(Base):
                         "wires": [{"from": ["rail", "out"], "to": ["a", "in"]},
                                   {"from": ["a", "out"], "to": ["b", "in"]}]}], f)
         with self.assertRaises(dr.DraftError) as cm:
-            dr.new(m, "MainProgram", "Cell", "33.01", self.out())
+            dn.new(m, "MainProgram", "Cell", "33.01", self.out())
         self.assertIn("safety", str(cm.exception))
         self.assertFalse(os.path.exists(self.out()))
 
     def test_safety_routine_name_in_new_is_refused(self):
         with self.assertRaises(dr.DraftError):
-            dr.new(MODEL, "MainProgram", "Guard_Door_Logic", "33.01", self.out())
+            dn.new(MODEL, "MainProgram", "Guard_Door_Logic", "33.01", self.out())
         self.assertFalse(os.path.exists(self.out()))
 
     def test_rung_with_an_online_edit_in_progress_is_refused(self):
@@ -345,6 +347,89 @@ class RefusalTests(Base):
     def test_non_ladder_routine_is_refused(self):
         with self.assertRaises(dr.DraftError):
             dr.roundtrip(MIXER, "Mixer/Dosing", self.out())
+
+
+class ReviewFindingTests(Base):
+    """Findings of the independent review of PR #29 (cd5cf3b). Each test failed before its fix."""
+
+    def src(self, text, name="src.L5X"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def refused(self, fn, *args):
+        with self.assertRaises(dr.DraftError) as cm:
+            fn(*args)
+        self.assertFalse(os.path.exists(args[-1] if isinstance(args[-1], str) and args[-1].endswith(".L5X")
+                                        else self.out()))
+        return str(cm.exception)
+
+    # M1: an instruction whose name suggests a safety function
+    def test_m1_safety_named_instruction_in_a_model_is_refused(self):
+        model = {"networks": [{"nodes": [
+            {"id": "rail", "kind": "left_rail"},
+            {"id": "a", "kind": "contact", "operand": "Start"},
+            {"id": "b", "kind": "block", "type": "EStop_Latch", "params": {"arg1": "Inst", "arg2": "X"}}],
+            "wires": [{"from": ["rail", "out"], "to": ["a", "in"]}, {"from": ["a", "out"], "to": ["b", "in"]}]}]}
+        path = os.path.join(self.tmp, "m.json")
+        with open(path, "w") as f:
+            json.dump(model, f)
+        msg = self.refused(dn.new, path, "P", "R", "33.01", self.out())
+        self.assertIn("safety", msg)
+
+    def test_m1_safety_named_instruction_in_an_export_is_refused(self):
+        src = self.src(DEPS_EXPORT.replace("XIC(Cfg.In.V.0)Ramp(Ramp1);", "Guard_Door_Monitor(g1,a)OTE(b);"))
+        msg = self.refused(dr.roundtrip, src, "P/R", self.out())
+        self.assertIn("safety", msg)
+
+    # B1 audit: nothing safety-related may be copied as a dependency
+    def test_b1_aoi_whose_logic_holds_a_safety_instruction_is_not_copied(self):
+        src = self.src(DEPS_EXPORT.replace("<![CDATA[NOP();]]>", "<![CDATA[DCS(Gate1,x);]]>"))
+        pr = pp.parse_file(src, pp.Ctx())
+        self.assertTrue(pr["excluded_safety"])   # the reader excludes it ...
+        msg = self.refused(dr.roundtrip, src, "P/R", self.out())   # ... so the writer may not copy it
+        self.assertIn("safety", msg)
+
+    def test_b1_data_type_with_a_safety_name_is_not_copied(self):
+        src = self.src(DEPS_EXPORT.replace('"Inner"', '"SafetyGate_T"'))
+        msg = self.refused(dr.roundtrip, src, "P/R", self.out())
+        self.assertIn("safety", msg)
+
+    def test_b1_safety_module_io_tag_is_not_copied(self):
+        io_tag = ('<Tag Name="Rack:3:I" TagType="Base" DataType="AB:1734_IB8S:I:0" ExternalAccess="Read/Write" '
+                  'IO="true"></Tag>\n')
+        text = DEPS_EXPORT.replace("XIC(Cfg.In.V.0)", "XIC(Rack:3:I.Pt00Data)XIC(Cfg.In.V.0)")
+        src = self.src(text.replace('<Tag Name="Cfg"', io_tag + '<Tag Name="Cfg"', 1))
+        msg = self.refused(dr.roundtrip, src, "P/R", self.out())
+        self.assertIn("safety", msg)
+
+    # m1: Logix names are case-insensitive; every name not found is listed
+    def test_m1_minor_tag_lookup_ignores_case_and_missing_names_are_listed(self):
+        src = self.src(DEPS_EXPORT.replace("XIC(Cfg.In.V.0)", "XIC(CFG.In.V.0)XIC(Not_There)"))
+        res = dr.roundtrip(src, "P/R", self.out())
+        self.assertIn("Cfg", res["context"]["controller_tags"])
+        self.assertEqual(res["tags_not_in_source"], ["Not_There"])
+
+    # m4: a dangling symlink as the output is refused as an existing name, with a clear message
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks here")
+    def test_m4_dangling_symlink_output_is_refused_clearly(self):
+        link = self.out("link.L5X")
+        os.symlink(os.path.join(self.tmp, "nowhere.L5X"), link)
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(FILL, "MainProgram/MainRoutine", link)
+        self.assertIn("already exists", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "nowhere.L5X")))
+
+    # m7: the result names the output as the user gave it, not as an absolute path under their home folder
+    def test_m7_written_path_is_reported_as_given(self):
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            res = dr.roundtrip(FILL, "MainProgram/MainRoutine", "rel.L5X")
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(res["written"], "rel.L5X")
 
 
 if __name__ == "__main__":

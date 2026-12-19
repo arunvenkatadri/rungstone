@@ -1,5 +1,5 @@
 """
-l5x_rung_draft.py - EXPERIMENTAL: write Logix ladder rungs as a rung-level .L5X draft for an engineer to review.
+l5x_rungs.py - EXPERIMENTAL: write Logix ladder rungs as a rung-level .L5X draft for an engineer to review.
 
 Every file this writes is an untested draft. It has not been imported into Studio 5000 Logix Designer and the rung
 text has not been checked by Logix Designer. A round trip carries the tag, data type and add-on instruction
@@ -20,8 +20,9 @@ model whose names or instructions suggest a safety function is refused, as every
 connects to a controller.
 
 Usage:
-  python3 l5x_rung_draft.py roundtrip EXPORT.L5X --routine PROGRAM/ROUTINE -o OUT.L5X
-  python3 l5x_rung_draft.py new MODEL.json --program NAME --routine NAME --software-revision 33.01 -o OUT.L5X
+  python3 -m rungstone experimental-l5x-rungs roundtrip EXPORT.L5X --routine PROGRAM/ROUTINE --out OUT.L5X
+  python3 -m rungstone experimental-l5x-rungs new MODEL.json --program NAME --routine NAME --software-revision 33.01 \
+      --out OUT.L5X   (draft-only: l5x_rungs_new.py)
 """
 
 import argparse
@@ -32,7 +33,8 @@ import sys
 import time
 from xml.sax.saxutils import escape, quoteattr
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
+from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
@@ -221,6 +223,9 @@ def refuse_safety(program, routine, nets):
             if t in pp.ROCKWELL_SAFETY_INSTR:
                 raise DraftError("refused: rung %s uses safety instruction %s. Rungstone does not write "
                                  "safety-related logic." % (net.get("number"), t))
+            if n.get("kind") == "block" and ctx.name_is_suspected(n.get("type") or ""):
+                raise DraftError("refused: rung %s calls %s, whose name suggests a safety function. Rungstone does "
+                                 "not write safety-related logic." % (net.get("number"), n.get("type")))
             for v in [n.get("operand")] + list((n.get("params") or {}).values()):
                 if v and ctx.name_is_suspected(str(v)):
                     raise DraftError("refused: rung %s names %s, which suggests a safety function. Rungstone does "
@@ -317,25 +322,37 @@ def referenced_context(src_text, program, nets):
         prog = prog if ri < 0 else prog[:ri]
     ctrl_tags, prog_tags = raw_elements(head, "Tag"), raw_elements(prog, "Tag")
     types, aois = raw_elements(head, "DataType"), raw_elements(head, "AddOnInstructionDefinition")
-    names = set()
+    # Logix names are not case-sensitive: XIC(MOTOR_RUN) uses the tag Motor_Run. Program scope comes first.
+    prog_l = dict((k.lower(), k) for k in prog_tags)
+    ctrl_l = dict((k.lower(), k) for k in ctrl_tags)
+    aoi_l = dict((k.lower(), k) for k in aois)
+    names, aoi_calls = set(), set()
     for net in nets:
         for n in net.get("nodes", []):
-            if n.get("kind") == "block" and n.get("type") in aois:
-                names.add(n["type"])
+            if n.get("kind") == "block" and (n.get("type") or "").lower() in aoi_l:
+                aoi_calls.add(aoi_l[n["type"].lower()])
             for v in [n.get("operand")] + list((n.get("params") or {}).values()):
                 names.update(IDENT_RE.findall(str(v or "")))
-    used_p, used_c, todo = [], [], [x for x in sorted(names) if x in prog_tags or x in ctrl_tags]
+
+    def find(x):
+        """("program"|"controller", tag name as defined) or None."""
+        if x.lower() in prog_l:
+            return "program", prog_l[x.lower()]
+        if x.lower() in ctrl_l:
+            return "controller", ctrl_l[x.lower()]
+        return None
+    used_p, used_c, todo = [], [], [find(x) for x in sorted(names) if find(x)]
     seen = set()
     while todo:
-        t = todo.pop(0)
-        if t in seen:
+        scope, t = todo.pop(0)
+        if (scope, t) in seen:
             continue
-        seen.add(t)
-        raw = prog_tags.get(t) or ctrl_tags.get(t)
-        (used_p if t in prog_tags else used_c).append(t)
+        seen.add((scope, t))
+        raw = prog_tags[t] if scope == "program" else ctrl_tags[t]
+        (used_p if scope == "program" else used_c).append(t)
         alias = re.search(r'\bAliasFor="([^"]+)"', raw.split(">", 1)[0])
         if alias:
-            todo += [x for x in IDENT_RE.findall(alias.group(1))[:1] if x in prog_tags or x in ctrl_tags]
+            todo += [find(x) for x in IDENT_RE.findall(alias.group(1))[:1] if find(x)]
     out_types, out_aois, state = [], [], {}
 
     def need(name):
@@ -349,13 +366,12 @@ def referenced_context(src_text, program, nets):
             if d != name:
                 need(d)
         (out_types if name in types else out_aois).append(name)
-    for t in used_p + used_c:
-        dt = re.search(r'\bDataType="([^"]+)"', (prog_tags.get(t) or ctrl_tags.get(t)).split(">", 1)[0])
+    for raw in [prog_tags[t] for t in used_p] + [ctrl_tags[t] for t in used_c]:
+        dt = re.search(r'\bDataType="([^"]+)"', raw.split(">", 1)[0])
         if dt:
             need(dt.group(1))
-    for n in sorted(names):
-        if n in aois:
-            need(n)
+    for n in sorted(aoi_calls):
+        need(n)
     ctx = {"datatypes": [types[x] for x in out_types], "aois": [aois[x] for x in out_aois],
            "controller_tags": [ctrl_tags[x] for x in used_c], "program_tags": [prog_tags[x] for x in used_p]}
     for raw in ctx["controller_tags"] + ctx["program_tags"] + ctx["aois"] + ctx["datatypes"]:
@@ -363,8 +379,42 @@ def referenced_context(src_text, program, nets):
             raise DraftError("refused: a referenced definition is safety-class (%s). Rungstone does not write "
                              "safety-related logic." % raw.split(">", 1)[0][:80])
     names_out = {"datatypes": out_types, "aois": out_aois, "controller_tags": used_c, "program_tags": used_p}
-    io_missing = sorted(x for x in names if ":" in x and x not in seen)
-    return ctx, names_out, io_missing
+    missing = sorted(x for x in names if not find(x) and x.lower() not in aoi_l and x.lower() not in
+                     set(k.lower() for k in types))
+    return ctx, names_out, missing
+
+
+def refuse_copied_safety(pr, ctx, names):
+    """Nothing Rungstone's reader excludes as safety-related, and nothing that looks safety-related, is copied into
+    a draft: not an add-on instruction, a data type, a tag, nor anything inside one of them."""
+    c = pp.Ctx()
+    excluded = set()
+    for e in pr.get("excluded_safety", []):
+        n = str(e.get("name") or "")
+        excluded.add(n.lower())
+        m = re.match(r"^AOI:([^/]+)/", n)   # a safety instruction in an AOI's own logic excludes that routine
+        if m:
+            excluded.add(m.group(1).lower())
+    flagged = set(str(t.get("name") or "").split(":")[-1].lower() for t in pr.get("tags", []) if t.get("safety"))
+    for kind, label in (("aois", "add-on instruction"), ("datatypes", "data type"),
+                        ("controller_tags", "controller tag"), ("program_tags", "program tag")):
+        for name, raw in zip(names[kind], ctx[kind]):
+            why = None
+            if name.lower() in excluded:
+                why = "Rungstone's reader excludes it as safety-related"
+            elif kind.endswith("tags") and name.lower() in flagged:
+                why = "Rungstone's reader marks it as safety-related"
+            elif c.name_is_suspected(name):
+                why = "its name suggests a safety function"
+            elif re.search(r'\bClass="Safety"', raw):
+                why = "it is safety-class (Class=\"Safety\")"
+            elif pp.ROCKWELL_SAFETY_RE.search(raw):
+                why = "it holds safety instruction %s" % pp.ROCKWELL_SAFETY_RE.search(raw).group(1)
+            elif pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")):
+                why = "it belongs to safety I/O (%s)" % pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")).group(0)
+            if why:
+                raise DraftError("refused: the rungs use %s %s, and %s. Rungstone does not write or copy "
+                                 "safety-related logic." % (label, name, why))
 
 
 def aoi_cased(src_text, nets):
@@ -383,11 +433,10 @@ def aoi_cased(src_text, nets):
 
 
 def new_output(path, inputs):
+    why = refuse_existing(path, inputs)
+    if why:
+        raise DraftError(why)
     out = os.path.abspath(path)
-    if os.path.exists(out):
-        raise DraftError("%s already exists; give a new file name (nothing is overwritten)" % path)
-    if any(os.path.abspath(i) == out for i in inputs):
-        raise DraftError("the output must be a new file, not an input")
     if not out.lower().endswith(".l5x"):
         raise DraftError("the output file name must end in .L5X")
     return out
@@ -403,6 +452,13 @@ def write_new(path, text):
 def reread(path, program, routine):
     """The rung graphs and rung entries of PROGRAM/ROUTINE in a written file, read the way any export is read."""
     pr = pp.parse_file(path, pp.Ctx())
+    # Last line of defence, whatever path a definition took into the draft: the written file, read the way any
+    # export is read, may hold nothing the reader excludes or marks as safety-related.
+    flagged = [str(e.get("name")) for e in pr.get("excluded_safety", [])] + \
+        [str(t.get("name")) for t in pr.get("tags", []) if t.get("safety")]
+    if flagged:
+        raise DraftError("refused, nothing written: the draft would hold content Rungstone's reader treats as "
+                         "safety-related (%s). Rungstone does not write safety-related logic." % ", ".join(flagged[:5]))
     rid = "%s/%s" % (program, routine)
     r = next((x for x in pr.get("routines", []) if x.get("id") == rid), None)
     if r is None:
@@ -426,7 +482,7 @@ def compare(want, got):
 # --------------------------------------------------------------------------
 
 def roundtrip(src, routine_id, out):
-    out = new_output(out, [src])
+    given, out = out, new_output(out, [src])
     if "/" not in routine_id:
         raise DraftError("--routine takes PROGRAM/ROUTINE")
     program, routine = routine_id.split("/", 1)
@@ -463,11 +519,8 @@ def roundtrip(src, routine_id, out):
     for x, net in zip(r["rungs"], cased):
         rungs.append({"number": x["number"], "text": rung_text(net), "comment": x.get("comment")})
     sw = re.search(r'SoftwareRevision="([^"]+)"', src_text[:4000])
-    ctx, ctx_names, io_missing = referenced_context(src_text, program, cased)
-    for e in pr.get("excluded_safety", []):
-        if e.get("kind") == "aoi" and e.get("name") in ctx_names["aois"]:
-            raise DraftError("refused: add-on instruction %s is excluded as safety-related (%s). Rungstone does not "
-                             "write safety-related logic." % (e.get("name"), e.get("reason")))
+    ctx, ctx_names, missing = referenced_context(src_text, program, cased)
+    refuse_copied_safety(pr, ctx, ctx_names)
     doc = l5x_document((pr.get("controller") or {}).get("name") or "Controller", program, routine, rungs,
                        sw.group(1) if sw else "", ctx, NOTICE_BASE % NOTICE_COPIED)
     if crlf:  # keep the source export's line endings, so copied definitions stay byte for byte the same
@@ -483,10 +536,10 @@ def roundtrip(src, routine_id, out):
         raise DraftError("round trip failed, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
     same_text = sum(1 for x, y in zip(r["rungs"], rungs) if re.sub(r"\s+", "", x.get("text") or "") == re.sub(r"\s+", "", y["text"]))
-    return {"mode": "roundtrip", "written": out, "routine": routine_id, "rungs": len(rungs),
+    return {"mode": "roundtrip", "written": given, "routine": routine_id, "rungs": len(rungs),
             "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
             "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": ctx_names,
-            "io_tags_not_in_source": io_missing, "notice": NOTICE_BASE % NOTICE_COPIED}
+            "tags_not_in_source": missing, "notice": NOTICE_BASE % NOTICE_COPIED}
 
 
 def context_names(out, doc):
@@ -505,7 +558,7 @@ def context_names(out, doc):
 def reread_text(doc, out, program, routine):
     """Read a document back through parse_project before anything is written, via a temporary file beside OUT."""
     tmp = out + ".rungstone-check.tmp"
-    if os.path.exists(tmp):
+    if os.path.lexists(tmp):
         raise DraftError("%s exists; remove it first" % tmp)
     try:
         write_new(tmp, doc)
@@ -515,101 +568,18 @@ def reread_text(doc, out, program, routine):
             os.remove(tmp)
 
 
-def canonical(net, number):
-    """A model network in the form rll_graph produces: number, optional comment, rail first, pins in/out,
-    wires grouped by target in node order (the order of sources within a target kept)."""
-    nodes, order = [], {}
-    for n in net.get("nodes", []):
-        if n.get("kind") == "left_rail":
-            continue
-        order[n["id"]] = len(order)
-    rename = dict((old, "i%d" % (k + 1)) for old, k in order.items())
-    rename["rail"] = "rail"
-    rails = [n for n in net.get("nodes", []) if n.get("kind") == "left_rail"]
-    if len(rails) != 1:
-        raise DraftError("rung %s: a model rung needs exactly one left_rail node" % number)
-    rename[rails[0]["id"]] = "rail"
-    nodes.append({"id": "rail", "kind": "left_rail", "pins": [{"name": "out", "dir": "out"}]})
-    for n in net.get("nodes", []):
-        if n.get("kind") == "left_rail":
-            continue
-        kind = n.get("kind")
-        if kind == "contact":
-            m = {"id": rename[n["id"]], "kind": "contact", "operand": n.get("operand"),
-                 "negated": bool(n.get("negated")) or n.get("type") == "XIO",
-                 "type": n.get("type") or ("XIO" if n.get("negated") else "XIC")}
-        elif kind == "coil":
-            st = n.get("storage") or {"OTL": "set", "OTU": "reset"}.get(n.get("type"))
-            m = {"id": rename[n["id"]], "kind": "coil", "operand": n.get("operand"), "storage": st,
-                 "type": n.get("type") or {None: "OTE", "set": "OTL", "reset": "OTU"}.get(st)}
-        elif kind == "block":
-            m = {"id": rename[n["id"]], "kind": "block", "type": (n.get("type") or "").upper(), "params": n.get("params") or {}}
-        else:
-            raise DraftError("rung %s: element kind %s cannot be written as Logix ladder" % (number, kind))
-        m = dict((k, v) for k, v in m.items() if gm.keep(v))
-        m["pins"] = [{"name": "in", "dir": "in"}, {"name": "out", "dir": "out"}]
-        nodes.append(m)
-    wires = []
-    for w in net.get("wires", []):
-        a, b = w.get("from") or [], w.get("to") or []
-        if len(a) != 2 or len(b) != 2 or a[0] not in rename or b[0] not in rename:
-            raise DraftError("rung %s: wire %s refers to an element that is not in the model" % (number, w))
-        wires.append({"from": [rename[a[0]], "out"], "to": [rename[b[0]], "in"]})
-    wires.sort(key=lambda w: int(w["to"][0][1:]))
-    d = {"number": number, "kind": "rung", "language": "RLL"}
-    if net.get("comment"):
-        d["comment"] = net["comment"]
-    d.update({"nodes": nodes, "wires": wires, "order": "export"})
-    return d
-
-
-def new(model_path, program, routine, software_revision, out, controller=None):
-    out = new_output(out, [model_path])
-    with open(model_path, encoding="utf-8") as f:
-        model = json.load(f)
-    raw = model.get("networks") if isinstance(model, dict) else model
-    if not isinstance(raw, list) or not raw:
-        raise DraftError("the model must be a list of rung networks, or {\"networks\": [...]}")
-    for n in raw:
-        if n.get("language", "RLL") != "RLL" or n.get("kind", "rung") != "rung":
-            raise DraftError("only Logix ladder rungs (language RLL, kind rung) can be written")
-    nets = [canonical(n, n.get("number", k)) for k, n in enumerate(raw)]
-    refuse_safety(program, routine, nets)
-    rungs = [{"number": net["number"], "text": rung_text(net), "comment": net.get("comment")} for net in nets]
-    doc = l5x_document(controller or "Controller", program, routine, rungs, software_revision)
-    back = reread_text(doc, out, program, routine)
-    diffs = compare(nets, gd.routine_graphs(back))
-    if diffs:
-        raise DraftError("the written rungs do not read back as the model, nothing written: " + "; ".join(diffs))
-    write_new(out, doc)
-    return {"mode": "new", "written": out, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
-            "graphs_identical": True, "rung_text": [r["text"] for r in rungs],
-            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "notice": NOTICE}
-
-
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    sub = ap.add_subparsers(dest="mode")
-    sub.required = True
-    a = sub.add_parser("roundtrip", help="read a routine's rungs and write them back as a rung-level draft")
-    a.add_argument("export")
-    a.add_argument("--routine", required=True, help="PROGRAM/ROUTINE")
-    a.add_argument("-o", "--out", required=True, help="new .L5X file (never overwritten)")
-    b = sub.add_parser("new", help="write rungs from a graph model as a rung-level draft")
-    b.add_argument("model")
-    b.add_argument("--program", required=True)
-    b.add_argument("--routine", required=True)
-    b.add_argument("--software-revision", required=True, help="the Logix Designer version of the target project, e.g. 33.01")
-    b.add_argument("--controller", help="controller name for the context element (default: Controller)")
-    b.add_argument("-o", "--out", required=True, help="new .L5X file (never overwritten)")
+    ap = argparse.ArgumentParser(prog="rungstone experimental-l5x-rungs roundtrip",
+                                 description="Read a routine's rungs from an .L5X export and write them back as a "
+                                             "rung-level draft.")
+    ap.add_argument("export")
+    ap.add_argument("--routine", required=True, help="PROGRAM/ROUTINE")
+    ap.add_argument("--out", required=True, help="new .L5X file (never overwritten)")
     args = ap.parse_args(argv)
     try:
-        if args.mode == "roundtrip":
-            res = roundtrip(args.export, args.routine, args.out)
-        else:
-            res = new(args.model, args.program, args.routine, args.software_revision, args.out, args.controller)
+        res = roundtrip(args.export, args.routine, args.out)
     except DraftError as e:
-        sys.stderr.write("l5x_rung_draft: %s\n" % e)
+        sys.stderr.write("experimental-l5x-rungs: %s\n" % e)
         sys.exit(3)
     print(json.dumps(res))
     return res

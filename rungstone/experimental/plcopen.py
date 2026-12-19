@@ -1,5 +1,5 @@
 """
-plcopen_draft.py - EXPERIMENTAL: write one ladder (LD) or function block diagram (FBD) POU as a PLCopen TC6 XML
+plcopen.py - EXPERIMENTAL: write one ladder (LD) or function block diagram (FBD) POU as a PLCopen TC6 XML
 (version 2.01) draft for an engineer to review.
 
 Every file this writes is an untested draft. It has not been imported into any PLC editor (CODESYS, OpenPLC
@@ -25,8 +25,8 @@ Safety: a POU the parser excludes as safety-related, a PLCopen safety block (SF_
 safety function is refused, as everywhere in Rungstone. Nothing here connects to a controller.
 
 Usage:
-  python3 plcopen_draft.py roundtrip EXPORT.xml --pou NAME -o OUT.xml [--schema tc6_xml_v201.xsd]
-  python3 plcopen_draft.py new MODEL.json -o OUT.xml [--schema tc6_xml_v201.xsd]
+  python3 -m rungstone experimental-plcopen roundtrip EXPORT.xml --pou NAME --out OUT.xml [--schema XSD]
+  python3 -m rungstone experimental-plcopen new MODEL.json --out OUT.xml [--schema XSD]   (draft-only: plcopen_new.py)
 """
 
 import argparse
@@ -40,7 +40,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET  # building and writing only; reading goes through safe_xml
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
+from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
@@ -464,11 +465,10 @@ def document(name, pous, datatypes, notice, coordinate_info=None):
 
 
 def new_output(path, inputs):
+    why = refuse_existing(path, inputs)
+    if why:
+        raise DraftError(why)
     out = os.path.abspath(path)
-    if os.path.exists(out):
-        raise DraftError("%s already exists; give a new file name (nothing is overwritten)" % path)
-    if any(os.path.abspath(i) == out for i in inputs):
-        raise DraftError("the output must be a new file, not an input")
     if not out.lower().endswith(".xml"):
         raise DraftError("the output file name must end in .xml")
     return out
@@ -483,11 +483,17 @@ def check(doc, out, pou, schema=None):
     """Write doc to a temporary file beside out, read it back with parse_project, and (when schema is given) run
     xmllint against it. Returns (routine entry, schema result)."""
     tmp = out + ".rungstone-check.tmp"
-    if os.path.exists(tmp):
+    if os.path.lexists(tmp):
         raise DraftError("%s exists; remove it first" % tmp)
     try:
         write_new(tmp, doc)
         pr = pp.parse_file(tmp, pp.Ctx())
+        # Last line of defence, whatever path content took into the draft: the written file, read the way any
+        # export is read, may hold nothing the reader excludes as safety-related.
+        if pr.get("excluded_safety"):
+            raise DraftError("refused, nothing written: the draft would hold content Rungstone's reader excludes as "
+                             "safety-related (%s). Rungstone does not write safety-related logic."
+                             % ", ".join("%s: %s" % (e.get("name"), e.get("reason")) for e in pr["excluded_safety"][:3]))
         r = next((x for x in pr.get("routines", []) if x.get("id") == pou), None)
         if r is None:
             raise DraftError("the written file does not read back POU %s" % pou)
@@ -551,8 +557,85 @@ def dependencies(root, pou_el):
     return [types[x] for x in out_t], [pous[x] for x in out_p], out_t, out_p
 
 
+# Attributes whose absence means the schema default; every other attribute must come back as the export had it.
+SCHEMA_DEFAULTS = {"negated": "false", "negatedIn": "false", "negatedOut": "false", "edge": "none",
+                   "edgeIn": "none", "edgeOut": "none", "storage": "none", "storageIn": "none", "storageOut": "none",
+                   "hidden": "false"}
+NUMERIC = ("x", "y", "width", "height", "localId", "refLocalId", "executionOrderId")
+FORMATTED_TEXT = ("documentation", "content")   # xhtml or plain text; compared as text
+
+
+def canon_attrs(el):
+    out = {}
+    for k, v in el.attrib.items():
+        if SCHEMA_DEFAULTS.get(k) == v:
+            continue
+        if k in NUMERIC and gm.num(v) is not None:
+            v = gm.num(v)
+        out[k] = v
+    return out
+
+
+def first_difference(a, b, path=""):
+    """None when element b carries everything element a does (tags, attributes other than schema defaults,
+    text, children in order), else a sentence naming the first thing b lacks or changes."""
+    here = "%s/%s" % (path, gm.lname(a)) if path else gm.lname(a)
+    if a.attrib.get("localId"):
+        here += "[localId %s]" % a.attrib["localId"]
+    if gm.lname(a) != gm.lname(b):
+        return "%s: <%s> where the export has <%s>" % (here, gm.lname(b), gm.lname(a))
+    if gm.lname(a) in FORMATTED_TEXT:
+        ta, tb = (" ".join("".join(x.itertext()).split()) for x in (a, b))
+        return None if ta == tb else "%s: the text differs" % here
+    ca, cb = canon_attrs(a), canon_attrs(b)
+    for k in sorted(set(ca) | set(cb)):
+        if ca.get(k) != cb.get(k):
+            if k not in cb:
+                return "%s: attribute %s=\"%s\" is not carried" % (here, k, a.attrib.get(k))
+            return "%s: attribute %s is %r, the export has %r" % (here, k, cb.get(k), ca.get(k))
+    ka, kb = gm.kids(a), gm.kids(b)
+    if not any(gm.lname(x) == "relPosition" for x in ka):
+        # a connection point position the writer computes where the export gave none: layout only
+        kb = [x for x in kb if gm.lname(x) != "relPosition"]
+    if not ka and (a.text or "").strip() != (b.text or "").strip():
+        return "%s: the text differs" % here
+    for x, y in zip(ka, kb):
+        d = first_difference(x, y, here)
+        if d:
+            return d
+    if len(ka) > len(kb):
+        return "%s: <%s> is not carried" % (here, gm.lname(ka[len(kb)]))
+    if len(kb) > len(ka):
+        return "%s: <%s> was added" % (here, gm.lname(kb[len(ka)]))
+    return None
+
+
+def refuse_copied_safety(pr, items):
+    """items: [(kind, name, element)] for everything copied from the export. Nothing the reader excludes as
+    safety-related, nothing holding a safety block or type, and no safety-sounding name is copied."""
+    excluded = dict((str(e.get("name") or "").lower(), e.get("reason")) for e in pr.get("excluded_safety", []))
+    c = pp.Ctx()
+    for kind, name, el in items:
+        why = None
+        if (name or "").lower() in excluded:
+            why = "Rungstone's reader excludes it as safety-related (%s)" % excluded[name.lower()]
+        elif c.name_is_suspected(name or ""):
+            why = "its name suggests a safety function"
+        else:
+            m = pp.text_safety_match(ET.tostring(el, encoding="unicode"))
+            if m:
+                why = "it uses safety function or type %s" % m.group(0)
+        if why:
+            raise DraftError("refused: the POU needs %s %s, and %s. Rungstone does not write or copy "
+                             "safety-related logic." % (kind, name, why))
+
+
+SCHEMA_NOT_RUN = ("not run (no --schema given): the file may not match the TC6 2.01 schema, for example where "
+                  "content copied from a 2.00 export uses types 2.01 lacks")
+
+
 def roundtrip(src, pou_name, out, schema=None):
-    out = new_output(out, [src])
+    given, out = out, new_output(out, [src])
     pr = pp.parse_file(src, pp.Ctx())
     if pr.get("format") != "plcopen-xml":
         raise DraftError("%s is not a PLCopen XML export (read as %s)" % (src, pr.get("format")))
@@ -579,11 +662,8 @@ def roundtrip(src, pou_name, out, schema=None):
     lang_el = gm.kid(body, r["language"])
     dts, dep_pous, dt_names, pou_names = dependencies(root, pou_el)
     refuse_safety([pou_name] + dt_names + pou_names, nets)
-    for el in [pou_el] + dts + dep_pous:
-        raw = ET.tostring(el, encoding="unicode")
-        if pp.PLCOPEN_SAFETY_RE.search(raw):
-            raise DraftError("refused: %s or something it uses calls a PLCopen safety block. Rungstone does not "
-                             "write safety-related logic." % pou_name)
+    refuse_copied_safety(pr, [("POU", pou_name, pou_el)] + [("data type", n, e) for n, e in zip(dt_names, dts)]
+                         + [("POU", n, e) for n, e in zip(pou_names, dep_pous)])
     new_pou = ET.Element(q("pou"), dict((k, v) for k, v in pou_el.attrib.items() if k in ("name", "pouType")))
     iface = gm.kid(pou_el, "interface")
     if iface is not None:
@@ -599,6 +679,14 @@ def roundtrip(src, pou_name, out, schema=None):
     doc = document((ch.attrib.get("name") if ch is not None else None) or "Rungstone draft",
                    [renamespace(p) for p in dep_pous] + [new_pou], [renamespace(d) for d in dts], notice,
                    renamespace(ci) if ci is not None else None)
+    # Everything that affects behaviour, not only what the graph model holds: the written POU must carry every
+    # element and attribute of the export's POU, or the POU is refused naming what would be lost.
+    written = next(p for p in pp.safe_xml.fromstring(doc.encode("utf-8")).iter()
+                   if gm.lname(p) == "pou" and p.attrib.get("name") == pou_name)
+    lost = first_difference(pou_el, written)
+    if lost:
+        raise DraftError("refused, nothing written: this experiment does not write everything POU %s holds (%s)"
+                         % (pou_name, lost))
     back, schema_result = check(doc, out, pou_name, schema)
     diffs = []
     if gd.routine_graphs(back) != nets:
@@ -608,203 +696,24 @@ def roundtrip(src, pou_name, out, schema=None):
     if diffs:
         raise DraftError("round trip failed, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
-    return {"mode": "roundtrip", "written": out, "pou": pou_name, "language": r["language"],
+    return {"mode": "roundtrip", "written": given, "pou": pou_name, "language": r["language"],
             "elements": len(nets[0]["nodes"]), "wires": len(nets[0]["wires"]), "graph_identical": True,
             "copied": {"data_types": dt_names, "pous": pou_names},
-            "schema_check": schema_result or "not run (no --schema given)", "notice": notice}
-
-
-def load_model(path):
-    with open(path, encoding="utf-8") as f:
-        m = json.load(f)
-    if not isinstance(m, dict):
-        raise DraftError("the model must be a JSON object")
-    for k in ("name", "pouType", "language", "nodes", "wires"):
-        if k not in m:
-            raise DraftError("the model has no %r" % k)
-    if not NAME_RE.match(str(m["name"])):
-        raise DraftError("POU name %r is not an IEC identifier" % m["name"])
-    if m["pouType"] not in POU_TYPES:
-        raise DraftError("pouType must be one of %s" % ", ".join(POU_TYPES))
-    if m["language"] not in ("LD", "FBD"):
-        raise DraftError("language must be LD or FBD")
-    return m
-
-
-def interface_element(m):
-    iface = ET.Element(q("interface"))
-    if m["pouType"] == "function":
-        if not m.get("returnType"):
-            raise DraftError("a function needs a returnType")
-        type_element(sub(iface, "returnType"), m["returnType"])
-    spec = m.get("interface") or {}
-    for sec in spec:
-        if sec not in VAR_SECTIONS:
-            raise DraftError("interface section %r is not one of %s" % (sec, ", ".join(VAR_SECTIONS)))
-    for sec in VAR_SECTIONS:
-        vs = spec.get(sec) or []
-        if not vs:
-            continue
-        s = sub(iface, sec)
-        for v in vs:
-            if not NAME_RE.match(str(v.get("name") or "")):
-                raise DraftError("variable name %r is not an IEC identifier" % v.get("name"))
-            ve = sub(s, "variable", {"name": v["name"]})
-            type_element(sub(ve, "type"), v.get("type") or "")
-            if v.get("initial") is not None:
-                sub(sub(ve, "initialValue"), "simpleValue", {"value": str(v["initial"])})
-            if v.get("comment"):
-                p = ET.SubElement(sub(ve, "documentation"), "{%s}p" % XHTML)
-                p.text = str(v["comment"])
-    return iface
-
-
-def type_element(parent, t):
-    t = str(t)
-    if t.upper() == "STRING":
-        sub(parent, "string")
-    elif t.upper() == "WSTRING":
-        sub(parent, "wstring")
-    elif t.upper() in ELEMENTARY:
-        sub(parent, t.upper())
-    elif NAME_RE.match(t):
-        sub(parent, "derived", {"name": t})
-    else:
-        raise DraftError("type %r is not written (elementary types and named types only)" % t)
-
-
-def layout(net):
-    """Positions for a model network: columns by longest path from the sources, stacked top to bottom."""
-    nodes = net["nodes"]
-    preds = dict((n["id"], []) for n in nodes)
-    for w in net["wires"]:
-        preds[w["to"][0]].append(w["from"][0])
-    depth = {}
-
-    def d(i, seen=()):
-        if i in depth:
-            return depth[i]
-        if i in seen:
-            raise DraftError("the network has a feedback loop through %s; this experiment lays out loop-free "
-                             "networks only" % i)
-        depth[i] = 1 + max([d(p, seen + (i,)) for p in preds[i]] or [-1])
-        return depth[i]
-    for n in nodes:
-        d(n["id"])
-    y = {}
-    for n in nodes:
-        col = depth[n["id"]]
-        pins = n.get("pins", [])
-        size = default_size(n, [p["name"] for p in pins if p.get("dir") in ("in", "inout")],
-                            [p["name"] for p in pins if p.get("dir") in ("out", "inout")])
-        top = y.get(col, 40)
-        n["pos"] = [40 + 170 * col, top]
-        n["size"] = size
-        y[col] = top + size[1] + 30
-
-
-def model_network(m):
-    """The model's nodes and wires in reader form: localIds 1..N in list order, pins implied for every kind but
-    blocks and rails (whose pins the model lists, or a single 'out'/'in' for rails)."""
-    ids, nodes = {}, []
-    for k, n in enumerate(m["nodes"]):
-        if not isinstance(n, dict) or "id" not in n or "kind" not in n:
-            raise DraftError("node %d needs an id and a kind" % k)
-        if n["id"] in ids:
-            raise DraftError("two nodes share the id %s" % n["id"])
-        ids[n["id"]] = str(k + 1)
-    for n in m["nodes"]:
-        kind = n["kind"]
-        if kind not in WRITTEN_KINDS:
-            raise DraftError("node %s: kind %s is not written (LD and FBD elements only)" % (n["id"], kind))
-        x = dict((k, v) for k, v in n.items() if k not in ("id", "pins", "pos", "size") and gm.keep(v))
-        x["id"] = ids[n["id"]]
-        if kind == "block":
-            pins = n.get("pins") or []
-            if not pins:
-                raise DraftError("block %s lists no pins" % n["id"])
-            x["pins"] = [dict((k, v) for k, v in p.items() if gm.keep(v)) for p in pins]
-        elif kind == "left_rail":
-            x["pins"] = [{"name": "out", "dir": "out"}]
-        elif kind in ("right_rail", "out_var", "connector", "jump", "return"):
-            x["pins"] = [{"name": "in", "dir": "in"}]
-        elif kind in ("in_var", "continuation"):
-            x["pins"] = [{"name": "out", "dir": "out"}]
-        elif kind in ("inout_var", "contact", "coil"):
-            x["pins"] = [{"name": "in", "dir": "in"}, {"name": "out", "dir": "out"}]
-        nodes.append(x)
-    wires = []
-    for w in m["wires"]:
-        try:
-            (a, ap), (b, bp) = w["from"], w["to"]
-        except (KeyError, TypeError, ValueError):
-            raise DraftError("a wire needs from: [node, pin] and to: [node, pin]")
-        if a not in ids or b not in ids:
-            raise DraftError("a wire refers to a node that is not in the model (%s -> %s)" % (a, b))
-        wires.append({"from": [ids[a], ap], "to": [ids[b], bp]})
-    by_id = dict((n["id"], n) for n in nodes)
-    for w in wires:
-        for (i, p), d in ((w["from"], ("out", "inout")), (w["to"], ("in", "inout"))):
-            if not any(x["name"] == p and x.get("dir") in d for x in by_id[i].get("pins", [])):
-                raise DraftError("a wire uses pin %s of node %s, which has no such %s pin" % (p, i, d[0]))
-    return {"nodes": nodes, "wires": wires}
-
-
-def semantic(net):
-    """What a network means, without layout: kinds and fields per localId, block pins, wires as a sorted list."""
-    keys = ("kind", "operand", "expr", "type", "instance", "negated", "negated_in", "negated_out", "edge", "storage",
-            "name", "target", "text")
-    nodes = dict((n["id"], dict((k, n.get(k)) for k in keys if n.get(k) is not None and n.get(k) is not False))
-                 for n in net["nodes"])
-    for n in net["nodes"]:
-        if n["kind"] == "block":
-            nodes[n["id"]]["pins"] = [(p["name"], p.get("dir"), bool(p.get("negated")), p.get("edge")) for p in n.get("pins", [])]
-    return nodes, sorted((tuple(w["from"]), tuple(w["to"])) for w in net["wires"])
-
-
-def new(model_path, out, schema=None):
-    out = new_output(out, [model_path])
-    m = load_model(model_path)
-    net = model_network(m)
-    names = [m["name"]] + [v.get("name") for s in (m.get("interface") or {}).values() for v in s or []]
-    refuse_safety(names, [net])
-    layout(net)
-    pou = ET.Element(q("pou"), {"name": m["name"], "pouType": m["pouType"]})
-    pou.append(interface_element(m))
-    sub(pou, "body").append(body_element(copy.deepcopy(net), m["language"], Hints(), wire_points=True))
-    notice = NOTICE_BASE % NOTICE_NEW
-    doc = document(m.get("project") or "Rungstone draft", [pou], [], notice)
-    back, schema_result = check(doc, out, m["name"], schema)
-    got = gd.routine_graphs(back)
-    if len(got) != 1 or got[0].get("gaps") or semantic(got[0]) != semantic(net):
-        raise DraftError("the written POU reads back differently from the model, nothing written")
-    write_new(out, doc)
-    return {"mode": "new", "written": out, "pou": m["name"], "language": m["language"],
-            "elements": len(net["nodes"]), "wires": len(net["wires"]), "graph_identical": True,
-            "schema_check": schema_result or "not run (no --schema given)", "notice": notice}
+            "schema_check": schema_result or SCHEMA_NOT_RUN, "notice": notice}
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    s = ap.add_subparsers(dest="mode")
-    s.required = True
-    a = s.add_parser("roundtrip", help="read one LD/FBD POU and write it back as a TC6 2.01 draft")
-    a.add_argument("export")
-    a.add_argument("--pou", required=True)
-    a.add_argument("-o", "--out", required=True, help="new .xml file (never overwritten)")
-    a.add_argument("--schema", help="a TC6 XSD you supply; xmllint checks the draft against it")
-    b = s.add_parser("new", help="write one LD/FBD POU from a model as a TC6 2.01 draft")
-    b.add_argument("model")
-    b.add_argument("-o", "--out", required=True, help="new .xml file (never overwritten)")
-    b.add_argument("--schema", help="a TC6 XSD you supply; xmllint checks the draft against it")
+    ap = argparse.ArgumentParser(prog="rungstone experimental-plcopen roundtrip",
+                                 description="Read one LD/FBD POU and write it back as a TC6 2.01 draft.")
+    ap.add_argument("export")
+    ap.add_argument("--pou", required=True)
+    ap.add_argument("--out", required=True, help="new .xml file (never overwritten)")
+    ap.add_argument("--schema", help="a TC6 XSD you supply; xmllint checks the draft against it")
     args = ap.parse_args(argv)
     try:
-        if args.mode == "roundtrip":
-            res = roundtrip(args.export, args.pou, args.out, args.schema)
-        else:
-            res = new(args.model, args.out, args.schema)
+        res = roundtrip(args.export, args.pou, args.out, args.schema)
     except DraftError as e:
-        sys.stderr.write("plcopen_draft: %s\n" % e)
+        sys.stderr.write("experimental-plcopen: %s\n" % e)
         sys.exit(3)
     print(json.dumps(res))
     return res

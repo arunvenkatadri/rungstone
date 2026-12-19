@@ -1,4 +1,4 @@
-"""Tests for the experimental PLCopen TC6 2.01 writer (skills/rungstone-plc/scripts/plcopen_draft.py).
+"""Tests for the experimental PLCopen TC6 2.01 writer (rungstone/experimental/plcopen.py and plcopen_new.py).
 
 What these tests show: every written file is read back by Rungstone's own reader and gives the same graph (round
 trip) or the same meaning (new POUs) as the one written; and, when the official PLCopen TC6 2.01 schema is
@@ -26,7 +26,9 @@ sys.path.insert(0, SCRIPTS)
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
-import plcopen_draft as pd  # noqa: E402
+sys.path.insert(0, ROOT)
+from rungstone.experimental import plcopen as pd  # noqa: E402
+from rungstone.experimental import plcopen_new as pn  # noqa: E402
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
 BATCH = os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml")
@@ -156,7 +158,7 @@ class NewPouTests(Base):
     def test_ld_and_fbd_models_are_written_and_read_back(self):
         for path, pou, lang in ((LD_MODEL, "Conveyor_LD", "LD"), (FBD_MODEL, "Heater_FBD", "FBD")):
             out = self.out(pou + ".xml")
-            res = pd.new(path, out)
+            res = pn.new(path, out)
             self.assertEqual((res["pou"], res["language"]), (pou, lang))
             back = self.read_pou(out, pou)
             self.assertEqual(back["language"], lang)
@@ -165,12 +167,12 @@ class NewPouTests(Base):
             self.assertFalse(nets[0].get("gaps"))
             with open(path, encoding="utf-8") as f:
                 m = json.load(f)
-            self.assertEqual(pd.semantic(nets[0]), pd.semantic(pd.model_network(m)))
+            self.assertEqual(pn.semantic(nets[0]), pn.semantic(pn.model_network(m)))
             self.assertIn("layout is generated", res["notice"])
 
     def test_interface_is_written(self):
         out = self.out()
-        pd.new(FBD_MODEL, out)
+        pn.new(FBD_MODEL, out)
         iface = self.read_pou(out, "Heater_FBD")["interface"]
         self.assertEqual([s["section"] for s in iface], ["inputVars", "outputVars", "localVars"])
         self.assertEqual([(v["name"], v["data_type"]) for v in iface[0]["members"]],
@@ -186,14 +188,14 @@ class NewPouTests(Base):
         for k, change in enumerate(cases):
             out = self.out("s%d.xml" % k)
             with self.assertRaises(pd.DraftError):
-                pd.new(self.model(FBD_MODEL, **change), out)
+                pn.new(self.model(FBD_MODEL, **change), out)
             self.assertFalse(os.path.exists(out))
 
     def test_ld_elements_in_an_fbd_body_are_refused(self):
         with open(LD_MODEL, encoding="utf-8") as f:
             m = json.load(f)
         with self.assertRaises(pd.DraftError):
-            pd.new(self.model(LD_MODEL, language="FBD", nodes=m["nodes"]), self.out())
+            pn.new(self.model(LD_MODEL, language="FBD", nodes=m["nodes"]), self.out())
 
     def test_unknown_kind_and_bad_pin_are_refused(self):
         with open(FBD_MODEL, encoding="utf-8") as f:
@@ -203,14 +205,14 @@ class NewPouTests(Base):
         for k, change in enumerate(({"nodes": bad_kind}, {"wires": bad_wire}, {"pouType": "class"},
                                     {"name": "not a name"})):
             with self.assertRaises(pd.DraftError):
-                pd.new(self.model(FBD_MODEL, **change), self.out("b%d.xml" % k))
+                pn.new(self.model(FBD_MODEL, **change), self.out("b%d.xml" % k))
 
     def test_feedback_loop_is_refused_by_the_layout(self):
         with open(FBD_MODEL, encoding="utf-8") as f:
             m = json.load(f)
         wires = [w for w in m["wires"] if w["to"] != ["settle", "IN"]] + [{"from": ["and", "OUT"], "to": ["settle", "IN"]}]
         with self.assertRaises(pd.DraftError):
-            pd.new(self.model(FBD_MODEL, wires=wires), self.out())
+            pn.new(self.model(FBD_MODEL, wires=wires), self.out())
 
 
 class ReaderTests(unittest.TestCase):
@@ -242,13 +244,199 @@ class SchemaTests(Base):
 
     def test_new_outputs_match_the_schema(self):
         for path in (LD_MODEL, FBD_MODEL):
-            res = pd.new(path, self.out(os.path.basename(path) + ".xml"), XSD)
+            res = pn.new(path, self.out(os.path.basename(path) + ".xml"), XSD)
             self.assertEqual(res["schema_check"], "xmllint found no errors against tc6_xml_v201.xsd")
 
     def test_a_document_outside_the_schema_is_reported(self):
         # Batch_v1.xml is in the TC6 2.00 namespace, which the 2.01 schema does not declare
         with self.assertRaises(pd.DraftError):
             pd.schema_check(BATCH, XSD)
+
+
+# An original two-POU project for the review-finding tests: Main (FBD) calls the user block Helper (ST).
+REVIEW_BASE = """<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <fileHeader companyName="Test" productName="Test" productVersion="1" creationDateTime="2026-12-18T10:00:00"/>
+  <contentHeader name="Review">
+    <coordinateInfo><fbd><scaling x="0" y="0"/></fbd><ld><scaling x="0" y="0"/></ld><sfc><scaling x="0" y="0"/></sfc></coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes>
+      <dataType name="Pair"><baseType><struct><variable name="A"><type><BOOL/></type></variable></struct></baseType></dataType>
+    </dataTypes>
+    <pous>
+      <pou name="Helper" pouType="functionBlock">
+        <interface>
+          <inputVars><variable name="IN"><type><BOOL/></type></variable></inputVars>
+          <outputVars><variable name="OUT"><type><BOOL/></type></variable></outputVars>
+          <!--HELPER_VARS-->
+        </interface>
+        <body><ST><xhtml:p>OUT := IN;</xhtml:p></ST></body>
+      </pou>
+      <pou name="Main" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="A"><type><BOOL/></type></variable>
+            <variable name="B"><type><BOOL/></type></variable>
+            <variable name="C"><type><BOOL/></type></variable>
+            <variable name="P"><type><derived name="Pair"/></type></variable>
+            <variable name="H1"><type><derived name="Helper"/></type></variable>
+          </localVars>
+        </interface>
+        <!--MAIN_ACTIONS-->
+        <body>
+          <FBD>
+            <inVariable localId="1" height="30" width="30"><position x="10" y="10"/><connectionPointOut><relPosition x="30" y="15"/></connectionPointOut><expression>A</expression></inVariable>
+            <block localId="2" height="60" width="70" typeName="Helper" instanceName="H1"><position x="100" y="10"/>
+              <inputVariables><variable formalParameter="IN"><connectionPointIn><relPosition x="0" y="30"/><connection refLocalId="1"/></connectionPointIn></variable></inputVariables>
+              <inOutVariables/>
+              <outputVariables><variable formalParameter="OUT"><connectionPointOut><relPosition x="70" y="30"/></connectionPointOut></variable></outputVariables>
+            </block>
+            <outVariable localId="3" height="30" width="30"><position x="250" y="10"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="2" formalParameter="OUT"/></connectionPointIn><expression>B</expression></outVariable>
+            <inOutVariable localId="4" height="30" width="30"><position x="250" y="80"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="1"/></connectionPointIn><connectionPointOut><relPosition x="30" y="15"/></connectionPointOut><expression>C</expression></inOutVariable>
+          </FBD>
+        </body>
+        <!--MAIN_BODY2-->
+      </pou>
+    </pous>
+  </types>
+  <instances><configurations/></instances>
+</project>
+"""
+
+
+class ReviewFindingTests(Base):
+    """Findings of the independent review of PR #29 (cd5cf3b). Each test failed before its fix."""
+
+    def src(self, **edits):
+        text = REVIEW_BASE
+        for old, new in edits.items():
+            old = {"helper_vars": "<!--HELPER_VARS-->", "actions": "<!--MAIN_ACTIONS-->",
+                   "body2": "<!--MAIN_BODY2-->"}.get(old, old)
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        path = os.path.join(self.tmp, "src_%d.xml" % len(os.listdir(self.tmp)))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def refused(self, path, *needles):
+        out = self.out("o_%d.xml" % len(os.listdir(self.tmp)))
+        with self.assertRaises(pd.DraftError) as cm:
+            pd.roundtrip(path, "Main", out)
+        self.assertFalse(os.path.exists(out))
+        for n in needles:
+            self.assertIn(n, str(cm.exception))
+        return str(cm.exception)
+
+    def test_base_round_trips(self):
+        res = pd.roundtrip(self.src(), "Main", self.out())
+        self.assertEqual(res["copied"], {"data_types": ["Pair"], "pous": ["Helper"]})
+
+    # B1: a dependency the reader excludes as safety-related is never copied
+    def test_b1_dependency_pou_with_a_safety_type_is_not_copied(self):
+        path = self.src(helper_vars='<localVars><variable name="GuardOk"><type><derived name="SAFEBOOL"/></type>'
+                                    '</variable></localVars>')
+        self.assertIn("Helper", [e["name"] for e in pp.parse_file(path, pp.Ctx())["excluded_safety"]])
+        self.refused(path, "Helper", "safety")
+
+    def test_b1_dependency_data_type_with_a_safety_type_is_not_copied(self):
+        self.refused(self.src(**{'<variable name="A"><type><BOOL/></type></variable></struct>':
+                                 '<variable name="A"><type><SAFEBOOL/></type></variable></struct>'}), "Pair", "safety")
+
+    def test_b1_dependency_with_a_safety_name_is_not_copied(self):
+        text_edits = {'pou name="Helper"': 'pou name="EStop_Helper"', 'typeName="Helper"': 'typeName="EStop_Helper"',
+                      '<derived name="Helper"/>': '<derived name="EStop_Helper"/>'}
+        self.refused(self.src(**text_edits), "safety")
+
+    # M4: schema-valid content the writer does not carry is refused by name, never dropped
+    def test_m4_set_storage_on_an_output_variable_is_refused(self):
+        self.refused(self.src(**{'<outVariable localId="3"': '<outVariable localId="3" storage="set"'}),
+                     "outVariable", "storage")
+
+    def test_m4_reset_storage_on_a_block_output_is_refused(self):
+        self.refused(self.src(**{'<variable formalParameter="OUT">': '<variable formalParameter="OUT" storage="reset">'}),
+                     "storage")
+
+    def test_m4_edge_in_on_an_inout_variable_is_refused(self):
+        self.refused(self.src(**{'<inOutVariable localId="4"': '<inOutVariable localId="4" edgeIn="rising"'}),
+                     "inOutVariable", "edgeIn")
+
+    def test_m4_storage_out_on_an_inout_variable_is_refused(self):
+        self.refused(self.src(**{'<inOutVariable localId="4"': '<inOutVariable localId="4" storageOut="set"'}),
+                     "storageOut")
+
+    def test_m4_pou_actions_are_refused(self):
+        self.refused(self.src(actions='<actions><action name="Reset"><body><ST><xhtml:p>B := FALSE;</xhtml:p></ST>'
+                                      '</body></action></actions>'), "actions")
+
+    def test_m4_a_second_body_is_refused(self):
+        self.refused(self.src(body2='<body><ST><xhtml:p>B := TRUE;</xhtml:p></ST></body>'), "body")
+
+    def test_m4_element_documentation_in_a_body_is_refused(self):
+        self.refused(self.src(**{'<expression>B</expression></outVariable>':
+                                 '<expression>B</expression><documentation><xhtml:p>note</xhtml:p></documentation>'
+                                 '</outVariable>'}), "documentation")
+
+    @unittest.skipUnless(SCHEMA, SKIP_WHY)
+    def test_m4_sources_are_schema_valid(self):
+        """The crafted sources above are valid TC6 2.01, so they are content a real file can hold."""
+        for edits in ({}, {'<outVariable localId="3"': '<outVariable localId="3" storage="set"'},
+                      {'<inOutVariable localId="4"': '<inOutVariable localId="4" edgeIn="rising" storageOut="set"'},
+                      {"actions": '<actions><action name="R"><body><ST><xhtml:p>B := FALSE;</xhtml:p></ST></body>'
+                                  '</action></actions>'},
+                      {"body2": '<body><ST><xhtml:p>B := TRUE;</xhtml:p></ST></body>'}):
+            pd.schema_check(self.src(**edits), XSD)
+
+    # M4b: a model key the writer does not write is refused
+    def test_m4b_model_pin_storage_is_refused(self):
+        with open(FBD_MODEL, encoding="utf-8") as f:
+            m = json.load(f)
+        nodes = [dict(n) for n in m["nodes"]]
+        nodes[5] = dict(nodes[5], pins=[dict(p, storage="set") if p["name"] == "Q" else p for p in nodes[5]["pins"]])
+        with self.assertRaises(pd.DraftError) as cm:
+            pn.new(self.model(FBD_MODEL, nodes=nodes), self.out())
+        self.assertIn("storage", str(cm.exception))
+
+    def test_m4b_model_storage_on_an_output_variable_is_refused(self):
+        with open(FBD_MODEL, encoding="utf-8") as f:
+            m = json.load(f)
+        nodes = [dict(n, storage="set") if n["id"] == "out" else n for n in m["nodes"]]
+        with self.assertRaises(pd.DraftError) as cm:
+            pn.new(self.model(FBD_MODEL, nodes=nodes), self.out())
+        self.assertIn("storage", str(cm.exception))
+
+    # m5: a safety type in a new POU's interface is refused as safety, not as a read-back failure
+    def test_m5_safety_type_in_a_model_interface_is_refused_as_safety(self):
+        iface = {"inputVars": [{"name": "Gate", "type": "SAFEBOOL"}]}
+        with self.assertRaises(pd.DraftError) as cm:
+            pn.new(self.model(FBD_MODEL, interface=iface), self.out())
+        self.assertIn("safety", str(cm.exception))
+        self.assertNotIn("does not read back", str(cm.exception))
+
+    # m6: without a schema check the result says the file may not match the schema
+    def test_m6_unchecked_schema_is_stated(self):
+        res = pd.roundtrip(self.src(), "Main", self.out())
+        self.assertIn("may not match", res["schema_check"])
+
+    # m7: the result names the output as the user gave it
+    def test_m7_written_path_is_reported_as_given(self):
+        src = self.src()
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            res = pd.roundtrip(src, "Main", "rel.xml")
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(res["written"], "rel.xml")
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks here")
+    def test_m4_minor_dangling_symlink_output_is_refused_clearly(self):
+        link = self.out("link.xml")
+        os.symlink(os.path.join(self.tmp, "nowhere.xml"), link)
+        with self.assertRaises(pd.DraftError) as cm:
+            pd.roundtrip(self.src(), "Main", link)
+        self.assertIn("already exists", str(cm.exception))
 
 
 if __name__ == "__main__":

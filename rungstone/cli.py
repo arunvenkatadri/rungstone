@@ -82,7 +82,29 @@ def _module(name, folder=SCRIPTS):
 
 def call(name, argv, folder=SCRIPTS):
     """Run script NAME's main(argv) in this process. Returns (return value, stdout text, stderr text)."""
-    mod = _module(name, folder)
+    return run_main(_module(name, folder), name, argv)
+
+
+def experimental(name):
+    """An experimental draft writer from rungstone/experimental/, or None when this copy leaves it out (the
+    draft-only modules are not part of a release)."""
+    full = "rungstone.experimental." + name
+    try:
+        if importlib.util.find_spec(full) is None:
+            return None
+    except ImportError:
+        return None
+    return importlib.import_module(full)
+
+
+def call_experimental(name, argv):
+    mod = experimental(name)
+    if mod is None:
+        raise CliError(INTERNAL, "rungstone/experimental/%s.py is not in this copy of Rungstone" % name)
+    return run_main(mod, name, argv)
+
+
+def run_main(mod, name, argv):
     out, err = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -136,7 +158,7 @@ def emit(args, md, data):
     if args.output:
         d = os.path.dirname(os.path.abspath(args.output))
         os.makedirs(d, exist_ok=True)
-        with open(args.output, "w", encoding="utf-8") as f:
+        with open(args.output, "x" if getattr(args, "_no_overwrite", False) else "w", encoding="utf-8") as f:
             f.write(text)
         sys.stderr.write("wrote %s\n" % args.output)
     else:
@@ -488,16 +510,17 @@ DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been impor
 
 
 def cmd_l5x_rungs(a):
+    guard_report(a, getattr(a, "export", None), getattr(a, "model", None), a.out)
     if a.mode == "roundtrip":
         need_files([a.export], dirs_ok=False)
-        argv = ["roundtrip", a.export, "--routine", a.routine, "-o", a.out]
+        _, out, _ = call_experimental("l5x_rungs", [a.export, "--routine", a.routine, "--out", a.out])
     else:
         need_files([a.model], dirs_ok=False)
-        argv = ["new", a.model, "--program", a.program, "--routine", a.routine,
-                "--software-revision", a.software_revision, "-o", a.out]
+        argv = [a.model, "--program", a.program, "--routine", a.routine,
+                "--software-revision", a.software_revision, "--out", a.out]
         if a.controller:
             argv += ["--controller", a.controller]
-    _, out, _ = call("l5x_rung_draft", argv)
+        _, out, _ = call_experimental("l5x_rungs_new", argv)
     res = json.loads(out)
     lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
              "- Written: `%s` (a new file; the input was only read)" % res["written"],
@@ -518,9 +541,10 @@ def cmd_l5x_rungs(a):
     if any(ctx.values()):
         lines.append("Copied from the source export: %s." % "; ".join(
             "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
-    if res.get("io_tags_not_in_source"):
-        lines.append("Module I/O tags the rungs use that the source export does not hold as tags (they must already "
-                     "exist in the project): %s." % ", ".join(res["io_tags_not_in_source"]))
+    if res.get("tags_not_in_source"):
+        lines.append("Names the rungs use that the source export does not define as tags, data types or add-on "
+                     "instructions, so nothing was copied for them (they must already exist in the project): %s."
+                     % ", ".join(res["tags_not_in_source"]))
     emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))
     return OK
 
@@ -531,16 +555,17 @@ PLCOPEN_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imp
 
 
 def cmd_plcopen(a):
+    guard_report(a, getattr(a, "export", None), getattr(a, "model", None), a.out, a.schema)
     if a.mode == "roundtrip":
         need_files([a.export], dirs_ok=False)
-        argv = ["roundtrip", a.export, "--pou", a.pou, "-o", a.out]
+        name, argv = "plcopen", [a.export, "--pou", a.pou, "--out", a.out]
     else:
         need_files([a.model], dirs_ok=False)
-        argv = ["new", a.model, "-o", a.out]
+        name, argv = "plcopen_new", [a.model, "--out", a.out]
     if a.schema:
         need_files([a.schema], dirs_ok=False)
         argv += ["--schema", a.schema]
-    _, out, _ = call("plcopen_draft", argv)
+    _, out, _ = call_experimental(name, argv)
     res = json.loads(out)
     lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
              "**%s**" % PLCOPEN_WARNING, "",
@@ -657,6 +682,22 @@ def _out_flags(p):
     g = p.add_argument_group("output")
     g.add_argument("--json", action="store_true", help="print JSON instead of Markdown")
     g.add_argument("-o", "--output", metavar="FILE", help="write the result to FILE instead of standard output")
+
+
+def _draft_out_flags(p):
+    """-o/--json for the experimental writers. Their -o report, like their draft, only ever goes to a new file."""
+    _out_flags(p)
+    p.set_defaults(_no_overwrite=True)
+
+
+def guard_report(a, *others):
+    """Refuse an -o report path that exists (a link counts) or is an input or the draft itself."""
+    if not getattr(a, "output", None):
+        return
+    from rungstone.experimental._files import refuse_existing
+    why = refuse_existing(a.output, [x for x in others if x], what="-o report")
+    if why:
+        raise CliError(INPUT, why)
 
 
 def _suspected_flag(p):
@@ -809,10 +850,10 @@ def build_parser():
                                       "Studio 5000)", cmd_l5x_rungs,
             desc="EXPERIMENTAL. Write Logix ladder rungs into a new rung-level .L5X file, as an untested draft for an "
                  "engineer to review: it has not been imported into Studio 5000 Logix Designer. 'roundtrip' reads a "
-                 "routine's rungs from an export and writes them back; 'new' writes rungs from a rungstone/graph@1 "
-                 "model. Every rung is re-read from the written text and must give the same graph, or nothing is "
-                 "written. Safety-related logic is refused. Input files are only read; an existing file is never "
-                 "overwritten. Exit 0, or 3 when refused.")
+                 "routine's rungs from an export and writes them back; 'new' (draft-only, where present) writes rungs "
+                 "from a rungstone/graph@1 model. Every rung is re-read from the written text and must give the same "
+                 "graph, or nothing is written. Safety-related logic is refused. Input files are only read; no file "
+                 "is ever overwritten, including the -o report. Exit 0, or 3 when refused.")
     ls = p.add_subparsers(dest="mode", metavar="MODE")
     ls.required = True
     r = ls.add_parser("roundtrip", help="read a routine's rungs from an .L5X export and write them back", epilog=EPILOG,
@@ -821,27 +862,20 @@ def build_parser():
     r.add_argument("export", help=".L5X export (only read)")
     r.add_argument("--routine", required=True, metavar="PROGRAM/ROUTINE")
     r.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
-    _out_flags(r)
+    _draft_out_flags(r)
     r.set_defaults(_error=r.error)
-    n = ls.add_parser("new", help="write rungs from a graph model (JSON)", epilog=EPILOG,
-                      description="Write rungs from a rungstone/graph@1 RLL model as an untested rung-level .L5X draft.")
-    n.add_argument("model", help="JSON: a list of rung networks, or {\"networks\": [...]}")
-    n.add_argument("--program", required=True)
-    n.add_argument("--routine", required=True)
-    n.add_argument("--software-revision", required=True, help="Logix Designer version of the target project, e.g. 33.01")
-    n.add_argument("--controller", help="controller name for the context element")
-    n.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
-    _out_flags(n)
-    n.set_defaults(_error=n.error)
+    if experimental("l5x_rungs_new") is not None:
+        _l5x_new_parser(ls)
 
     p = add("experimental-plcopen", "EXPERIMENTAL: write a ladder or function block POU as a PLCopen TC6 2.01 XML "
                                     "draft (untested in any editor)", cmd_plcopen,
             desc="EXPERIMENTAL. Write one LD or FBD POU into a new PLCopen TC6 2.01 XML file, as an untested draft for "
                  "an engineer to review: it has not been imported into any PLC editor. 'roundtrip' reads a POU from a "
-                 "PLCopen export and writes it back; 'new' writes a POU from a model (JSON). The written body is "
-                 "re-read and must give the same graph, or nothing is written. --schema checks the draft against a "
-                 "TC6 schema file you supply, with xmllint. Safety-related logic is refused. Input files are only "
-                 "read; an existing file is never overwritten. Exit 0, or 3 when refused.")
+                 "PLCopen export and writes it back; 'new' (draft-only, where present) writes a POU from a model "
+                 "(JSON). The written POU is re-read and compared with what it was written from, or nothing is "
+                 "written. --schema checks the draft against a TC6 schema file you supply, with xmllint. "
+                 "Safety-related logic is refused. Input files are only read; no file is ever overwritten, "
+                 "including the -o report. Exit 0, or 3 when refused.")
     ls = p.add_subparsers(dest="mode", metavar="MODE")
     ls.required = True
     r = ls.add_parser("roundtrip", help="read one LD/FBD POU from a PLCopen export and write it back", epilog=EPILOG,
@@ -851,17 +885,41 @@ def build_parser():
     r.add_argument("--pou", required=True, metavar="NAME")
     r.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
     r.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
-    _out_flags(r)
+    _draft_out_flags(r)
     r.set_defaults(_error=r.error)
-    n = ls.add_parser("new", help="write one LD/FBD POU from a model (JSON)", epilog=EPILOG,
-                      description="Write one LD or FBD POU from a model (name, pouType, language, interface, nodes, "
-                                  "wires) as an untested TC6 2.01 draft with a generated layout.")
+    if experimental("plcopen_new") is not None:
+        _plcopen_new_parser(ls)
+    _more_commands(add)
+    return ap
+
+
+def _l5x_new_parser(ls):
+    n = ls.add_parser("new", help="DRAFT-ONLY: write rungs from a graph model (JSON)", epilog=EPILOG,
+                      description="DRAFT-ONLY, not part of a release. Write rungs from a rungstone/graph@1 RLL model as "
+                                  "an untested rung-level .L5X draft.")
+    n.add_argument("model", help="JSON: a list of rung networks, or {\"networks\": [...]}")
+    n.add_argument("--program", required=True)
+    n.add_argument("--routine", required=True)
+    n.add_argument("--software-revision", required=True, help="Logix Designer version of the target project, e.g. 33.01")
+    n.add_argument("--controller", help="controller name for the context element")
+    n.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _draft_out_flags(n)
+    n.set_defaults(_error=n.error)
+
+
+def _plcopen_new_parser(ls):
+    n = ls.add_parser("new", help="DRAFT-ONLY: write one LD/FBD POU from a model (JSON)", epilog=EPILOG,
+                      description="DRAFT-ONLY, not part of a release. Write one LD or FBD POU from a model (name, "
+                                  "pouType, language, interface, nodes, wires) as an untested TC6 2.01 draft with a "
+                                  "generated layout.")
     n.add_argument("model", help="JSON model of one POU")
     n.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
     n.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
-    _out_flags(n)
+    _draft_out_flags(n)
     n.set_defaults(_error=n.error)
 
+
+def _more_commands(add):
     p = add("git-setup", "make plain `git diff` show TwinCAT and CODESYS files as readable text", cmd_git_setup,
             aliases=("git-diff",),
             desc="Plan (default), make (--write), check (--check) or undo (--remove [--write]) a git textconv filter "
@@ -887,7 +945,6 @@ def build_parser():
             desc="Check this copy: Python version, scripts present, the workbench binds to 127.0.0.1 only, and every "
                  "command runs on the repository's fixtures with all network calls refused. Exit 0 when all pass.")
     _out_flags(p)
-    return ap
 
 
 def run(argv):

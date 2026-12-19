@@ -521,5 +521,87 @@ os._exit(0)
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class ExperimentalWriterTests(CliBase):
+    """The experimental draft writers: no option may overwrite a file, and a release without the draft-only
+    modules offers no `new` mode."""
+
+    def copy(self, src, name):
+        dst = os.path.join(self.tmp, name)
+        shutil.copyfile(src, dst)
+        return dst
+
+    def sha(self, path):
+        import hashlib
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def cases(self):
+        l5x = self.copy(os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"), "Plant.L5X")
+        xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
+        return [(["experimental-l5x-rungs", "roundtrip", l5x, "--routine", "MainProgram/MainRoutine"], l5x, ".L5X"),
+                (["experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor"], xml, ".xml")]
+
+    def test_report_option_never_overwrites_the_source_export(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            out = os.path.join(self.tmp, "draft_a" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", src]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_option_never_overwrites_an_existing_file(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "report.md")
+            with open(report, "w") as f:
+                f.write("keep")
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_b" + ext), "-o", report]))
+            self.assertEqual(c, 3, err)
+            with open(report) as f:
+                self.assertEqual(f.read(), "keep")
+            os.remove(report)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks here")
+    def test_report_option_never_follows_a_link(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            link = os.path.join(self.tmp, "link_%s.md" % ext[1:])
+            os.symlink(src, link)
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_c" + ext), "-o", link]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+
+    def test_report_cannot_be_the_draft(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "same" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", out]))
+            self.assertEqual(c, 3, err)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_to_a_new_file_still_works(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "fresh_%s.md" % ext[1:])
+            self.ok(*(argv + ["--out", os.path.join(self.tmp, "draft_d" + ext), "-o", report]))
+            with open(report) as f:
+                self.assertIn("untested draft", f.read())
+
+    def test_a_release_without_the_draft_only_modules_has_no_new_mode(self):
+        import rungstone.experimental as ex
+        saved = dict((m, sys.modules.get("rungstone.experimental." + m)) for m in ex.DRAFT_ONLY)
+        try:
+            for m in ex.DRAFT_ONLY:
+                sys.modules["rungstone.experimental." + m] = None   # as if the file were left out
+            for cmd in ("experimental-l5x-rungs", "experimental-plcopen"):
+                c, _, _ = rs(cmd, "new", "--help")
+                self.assertEqual(c, 2)
+                self.ok(cmd, "roundtrip", "--help")
+        finally:
+            for m, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop("rungstone.experimental." + m, None)
+                else:
+                    sys.modules["rungstone.experimental." + m] = mod
+
+
 if __name__ == "__main__":
     unittest.main()

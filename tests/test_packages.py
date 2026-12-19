@@ -39,5 +39,49 @@ class PackageTests(unittest.TestCase):
             self.assertIn('DEFAULT_APP = "codex"', f.read())
 
 
+# The experimental draft writers are reached only through `python3 -m rungstone experimental-...`. Nothing that
+# a packaged skill edition carries may hold them, so an assistant running a skill cannot find or run them.
+WRITER_MARKERS = ("l5x_rung_draft", "plcopen_draft", "l5x_rungs", "plcopen_new", "UNTESTED DRAFT written by Rungstone")
+
+
+def writer_hits(names, read):
+    hits = []
+    for n in names:
+        base = os.path.basename(n)
+        if any(m in base for m in WRITER_MARKERS[:4]):
+            hits.append(n)
+        elif base.endswith((".py", ".md", ".json", ".txt")):
+            text = read(n)
+            if any(m in text for m in WRITER_MARKERS):
+                hits.append(n)
+    return hits
+
+
+class ExperimentalWritersStayOutOfPackages(unittest.TestCase):
+    def test_skill_folders_hold_no_writer(self):
+        names = []
+        for dp, _dns, fns in os.walk(os.path.join(ROOT, "skills")):
+            names += [os.path.join(dp, f) for f in fns if "__pycache__" not in dp]
+
+        def read(p):
+            with open(p, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        self.assertEqual(writer_hits(names, read), [])
+
+    def test_no_packaged_edition_holds_a_writer(self):
+        build("build_skills.py")
+        build("build_codex.py")
+        build("build_grok.py")
+        zips = [os.path.join(ROOT, "dist", f) for f in os.listdir(os.path.join(ROOT, "dist")) if f.endswith(".skill")]
+        for sub in ("codex", "grok"):
+            d = os.path.join(ROOT, "dist", sub)
+            zips += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".zip")]
+        self.assertGreaterEqual(len(zips), 5)
+        for z in zips:
+            with zipfile.ZipFile(z) as zf:
+                hits = writer_hits(zf.namelist(), lambda n: zf.read(n).decode("utf-8", "replace"))
+            self.assertEqual(hits, [], z)
+
+
 if __name__ == "__main__":
     unittest.main()
