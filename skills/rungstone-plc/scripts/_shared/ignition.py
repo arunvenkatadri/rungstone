@@ -34,6 +34,9 @@ ALARM_KEYS_READ = {"name", "mode", "setpointA", "setpointB", "priority", "label"
                    "timeOnDelaySeconds", "timeOffDelaySeconds", "enabled", "activePipeline"}
 VALUE_SOURCES = {"opc": "OPC", "memory": "Memory", "expr": "Expression", "db": "Query", "derived": "Derived",
                  "reference": "Reference"}
+ALARM_OVERRIDE_READING = ("experimental: an instance's alarm override merged onto the UDT definition's alarm of the same "
+                          "name, property by property (Exporting and Importing Tags: alarm configurations are merged "
+                          "with inherited definitions); not checked against a real export with alarm overrides")
 EXPERIMENTAL_JSON = ("experimental: read by pattern from a JSON resource whose layout the Ignition manual "
                      "does not describe")
 TAG_PATH_RE = re.compile(r"^\[[^\]\r\n]*\][^\r\n{}]+$")
@@ -67,7 +70,8 @@ def _params(node, scope):
     parameters of the enclosing instance (UDT Parameters page: a nested instance's parameters are passed from the
     parent). A null value is not filled (the manual: a reference to a null parameter stays as written)."""
     out = {}
-    for k, v in (node.get("parameters") or {}).items():
+    ps = node.get("parameters")
+    for k, v in (ps.items() if isinstance(ps, dict) else []):
         val = v.get("value") if isinstance(v, dict) and "bindType" not in v else v
         if isinstance(val, dict) and "bindType" in val:
             got, note = bound_value(val, scope)
@@ -241,6 +245,8 @@ def bound_value(v, params):
     Returns (value, note): value is the plain value, the parameter binding filled where every reference can be
     filled from the export, or None; note says why a value is not plain (expression binding, a parameter the
     export does not give)."""
+    if isinstance(v, list):
+        return None, "a list, not read"
     if not isinstance(v, dict):
         return v, None
     bt = str(v.get("bindType", "")).lower()
@@ -282,9 +288,45 @@ class TagReader(object):
         self.types = types if types is not None else {}
         self.own_types = []
         self.unread_tag, self.unread_alarm, self.paths = {}, {}, {}
+        self.malformed = []
 
     def gap(self, msg):
         self.gaps.append("%s: %s" % (self.file, msg))
+
+    def bad(self, where, key, val, want):
+        """A property whose value is not of the type the export layout uses: not read, named in one gap."""
+        self.malformed.append("%s %s (%s, %s expected)" % (where or "(top level)", key, type(val).__name__, want))
+
+    def name_of(self, node, where):
+        name = node.get("name")
+        if name is None or name == "":
+            return ""
+        if not isinstance(name, str):
+            self.bad(where, "name", name, "text")
+            return ""
+        return name
+
+    def kind_of(self, node, where):
+        tt = node.get("tagType")
+        if tt is not None and not isinstance(tt, str):
+            self.bad(where, "tagType", tt, "text")
+            return None
+        return tt
+
+    def items(self, node, key, where):
+        v = node.get(key)
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            self.bad(where, key, v, "list")
+            return []
+        return v
+
+    def nameless(self, node, folder, tt):
+        n = len(node.get("tags")) if isinstance(node.get("tags"), list) else 0
+        self.gap("a %s node with no name in %s is not read%s: a tag's path is built from its name, and no name "
+                 "is made up" % (tt or "tag", "folder " + "/".join(folder) if folder else "the top level",
+                                 " (with the %d node(s) under it)" % n if n else ""))
 
     def collect_types(self, node, path, in_types):
         if isinstance(node, list):
@@ -293,9 +335,12 @@ class TagReader(object):
             return
         if not isinstance(node, dict):
             return
-        tt = node.get("tagType")
-        name = node.get("name") or ""
+        tt = node.get("tagType") if isinstance(node.get("tagType"), str) else None
+        name = node.get("name") if isinstance(node.get("name"), str) else ""
         if tt == "UdtType" or (in_types and tt not in ("Folder", "Provider")):
+            if not name:
+                self.nameless(node, ["_types_"] + path, "UDT definition")
+                return
             key = "/".join([p for p in path + [name] if p])
             self.types[key] = node
             self.types.setdefault(name, node)
@@ -308,12 +353,12 @@ class TagReader(object):
                 now_types, sub = True, []
             else:
                 sub = path + [name]
-        for c in node.get("tags") or []:
+        for c in node.get("tags") if isinstance(node.get("tags"), list) else []:
             self.collect_types(c, sub, now_types)
 
     def type_members(self, type_id, depth=0):
         """Members and parameters of a UDT definition, with its parent definition's first (typeId on a definition)."""
-        if not type_id or depth > 8:
+        if not type_id or not isinstance(type_id, str) or depth > 8:
             return {}, {}
         t = self.types.get(type_id)
         if t is None and "/" not in type_id:
@@ -324,8 +369,8 @@ class TagReader(object):
         members = dict(members or {})
         params = dict(params or {})
         params.update(_params(t, {}))
-        for m in t.get("tags") or []:
-            if isinstance(m, dict) and m.get("name"):
+        for m in t.get("tags") if isinstance(t.get("tags"), list) else []:
+            if isinstance(m, dict) and isinstance(m.get("name"), str) and m.get("name"):
                 members[m["name"]] = _merge(members.get(m["name"]), m)
         return members, params
 
@@ -336,40 +381,57 @@ class TagReader(object):
             return
         if not isinstance(node, dict):
             return
-        tt = node.get("tagType")
-        name = node.get("name") or ""
+        where = "/".join(folder)
+        tt = self.kind_of(node, where)
+        name = self.name_of(node, where)
         if tt == "Folder" and name == "_types_" and not folder:
             return
-        if tt in ("Provider", None) and "tags" in node and not name:
-            self.walk(node.get("tags"), folder, params, instance)
-            return
-        if tt == "Folder":
-            self.walk(node.get("tags") or [], folder + [name] if name else folder, params, instance, inherited)
+        if not name and (tt == "Provider" or (tt is None and not folder and "tags" in node
+                                              and "valueSource" not in node and "opcItemPath" not in node)):
+            self.walk(self.items(node, "tags", where), folder, params, instance)
             return
         if tt == "UdtType":
             return
-        if tt == "UdtInstance":
-            self.instance(node, folder, params)
+        if not name:
+            self.nameless(node, folder, tt)
             return
-        if tt == "AtomicTag" or "valueSource" in node or "opcItemPath" in node or (inherited and name):
+        stub = tt is None and isinstance(node.get("tags"), list) and "valueSource" not in node and \
+            "opcItemPath" not in node
+        if tt == "Folder" or stub:
+            # a member written with only its name and members (its type is inherited) is a folder of members
+            self.walk(self.items(node, "tags", where), folder + [name], params, instance, inherited)
+            return
+        if tt == "UdtInstance":
+            self.instance(node, folder, params, inherited)
+            return
+        if tt == "AtomicTag" or "valueSource" in node or "opcItemPath" in node or inherited or tt is None:
             self.atomic(node, folder, params, instance, inherited)
             return
-        for c in node.get("tags") or []:
-            self.walk(c, folder, params, instance, inherited)
+        self.gap("tag %s: tagType %r is not read" % ("/".join(folder + [name]), tt))
 
-    def instance(self, node, folder, outer_params):
+    def instance(self, node, folder, outer_params, inherited=False):
         """A UDT instance: the definition's members (with its parent definition's), the instance's overrides merged
         onto them property by property, alarms and event scripts merged by name (Exporting and Importing Tags:
         "complex structures like Event Scripts and Alarm configurations will be merged with inherited
         definitions"). Parameters: the definition's defaults, then the instance's own values, a value bound to a
         parameter being filled from the enclosing instance; outer parameters are not visible otherwise."""
-        name = node.get("name") or ""
-        members, tparams = self.type_members(node.get("typeId"))
-        missing_def = members is None
-        if missing_def:
+        name = self.name_of(node, "/".join(folder))
+        type_id = node.get("typeId")
+        if type_id is not None and not isinstance(type_id, str):
+            self.bad("/".join(folder + [name]), "typeId", type_id, "text")
+            type_id = None
+        members, tparams = self.type_members(type_id)
+        missing_def = members is None or not type_id
+        if members is None:
             self.gap("UDT instance %s: its definition %s is not in the supplied tag exports, so members the instance "
                      "does not override are not read, and the properties of the ones it does are only what the "
-                     "instance changes" % ("/".join(folder + [name]), node.get("typeId")))
+                     "instance changes" % ("/".join(folder + [name]), type_id))
+        elif not type_id:
+            self.gap("UDT instance %s: its type (typeId) is not in the export%s, so members it does not list are not "
+                     "read, and the properties of the ones it lists are only what it states" % (
+                         "/".join(folder + [name]),
+                         " (inherited from a definition that is not in the supplied tag exports)" if inherited else ""))
+        if missing_def:
             members, tparams = {}, {}
         params = dict(tparams)
         own = _params(node, outer_params)
@@ -378,11 +440,13 @@ class TagReader(object):
         params["RootInstanceName"] = outer_params.get("RootInstanceName") or name
         params["InstanceName"] = name
         params["PathToParentFolder"] = "/".join(folder)
-        for m in node.get("tags") or []:
-            if isinstance(m, dict) and m.get("name"):
+        for m in self.items(node, "tags", "/".join(folder + [name])):
+            if isinstance(m, dict) and isinstance(m.get("name"), str) and m.get("name"):
                 members[m["name"]] = _merge(members.get(m["name"]), m)
+            elif isinstance(m, dict):
+                self.nameless(m, folder + [name], m.get("tagType") if isinstance(m.get("tagType"), str) else None)
         path = folder + [name]
-        tag = {"name": "/".join(path), "tag_type": "UdtInstance", "udt_type": node.get("typeId"),
+        tag = {"name": "/".join(path), "tag_type": "UdtInstance", "udt_type": type_id,
                "parameters": dict((k, v if not isinstance(v, Unresolved) else "not resolved: " + v.why)
                                   for k, v in own.items())}
         self.tags.append(tag)
@@ -395,30 +459,35 @@ class TagReader(object):
         for key, node in self.own_types:
             folder = ["_types_"] + key.split("/")
             self.tags.append({"name": "/".join(folder), "tag_type": "UdtType", "udt_definition": key,
-                              "parent_type": node.get("typeId"),
+                              "parent_type": node.get("typeId") if isinstance(node.get("typeId"), str) else None,
                               "parameters": dict((k, v if not isinstance(v, Unresolved) else None)
                                                  for k, v in _params(node, {}).items())})
-            self.def_walk(node.get("tags") or [], folder, key)
+            self.def_walk(self.items(node, "tags", "/".join(folder)), folder, key)
 
     def def_walk(self, nodes, folder, key):
-        for m in nodes:
+        for m in nodes if isinstance(nodes, list) else []:
             if not isinstance(m, dict):
                 continue
-            tt = m.get("tagType")
-            if tt == "Folder":
-                self.def_walk(m.get("tags") or [], folder + [m.get("name") or ""], key)
+            where = "/".join(folder)
+            tt = self.kind_of(m, where)
+            name = self.name_of(m, where)
+            if not name:
+                self.nameless(m, folder, tt)
+            elif tt == "Folder" or (tt is None and isinstance(m.get("tags"), list)):
+                self.def_walk(self.items(m, "tags", where), folder + [name], key)
             elif tt == "UdtInstance":
-                self.tags.append({"name": "/".join(folder + [m.get("name") or ""]), "tag_type": "UdtInstance",
-                                  "udt_type": m.get("typeId"), "udt_definition": key})
+                self.tags.append({"name": "/".join(folder + [name]), "tag_type": "UdtInstance",
+                                  "udt_type": m.get("typeId") if isinstance(m.get("typeId"), str) else None,
+                                  "udt_definition": key})
             else:
                 self.atomic(m, folder, None, None, definition=key)
 
     def atomic(self, node, folder, params, instance, inherited=False, definition=None):
-        name = node.get("name") or ""
+        name = self.name_of(node, "/".join(folder))
         path = folder + [name]
         full = "/".join(path)
         tag = {"name": full, "tag_type": node.get("tagType") or "AtomicTag", "folder": "/".join(folder)}
-        if definition:
+        if definition is not None:
             tag["udt_definition"] = definition
             params = {}
         else:
@@ -427,10 +496,16 @@ class TagReader(object):
             self.gap("tag path %s appears more than once; each is kept as written" % full)
         self.paths[full.lower()] = True
 
-        def bound(v):
-            if definition and isinstance(v, dict) and str(v.get("bindType", "")).lower() == "parameter":
+        def bound(v, key=None, want=None):
+            if definition is not None and isinstance(v, dict) and str(v.get("bindType", "")).lower() == "parameter":
                 return None, "UDT definition member: bound to %s, filled per instance" % v.get("binding")
-            return bound_value(v, params)
+            val, note = bound_value(v, params)
+            if want == "text" and val is not None and not isinstance(val, str):
+                self.bad(full, key, val, "text")
+                return None, "a %s, not read" % type(val).__name__
+            if want == "value" and isinstance(val, dict):
+                return None, note
+            return val, note
         for k in node:
             if k not in TAG_KEYS_READ:
                 self.unread_tag[k] = self.unread_tag.get(k, 0) + 1
@@ -447,6 +522,9 @@ class TagReader(object):
                 elif val is not True and str(val).lower() != "true":
                     off.append(("unknown", "%s is %r" % (what, val)))
         vs = node.get("valueSource") or ("opc" if node.get("opcItemPath") else None)
+        if vs is not None and not isinstance(vs, str):
+            self.bad(full, "valueSource", vs, "text")
+            vs = "not stated"
         if vs is None and inherited:
             tag["value_source"] = "not stated"
             tag.setdefault("notes", []).append("value source not in the export: inherited from a UDT definition "
@@ -454,7 +532,7 @@ class TagReader(object):
         else:
             vs = vs or "memory"
             tag["value_source"] = vs
-            if vs not in VALUE_SOURCES:
+            if vs not in VALUE_SOURCES and vs != "not stated":
                 self.gap("tag %s: value source %r is not one of the documented codes" % (full, vs))
         if instance:
             tag["udt_instance"] = instance
@@ -462,14 +540,14 @@ class TagReader(object):
                          ("readOnly", "read_only"), ("expression", "expression"), ("query", "query"),
                          ("datasource", "datasource"), ("opcServer", "opc_server")):
             if key in node:
-                val, note = bound(node[key])
+                val, note = bound(node[key], key, "value" if key == "readOnly" else "text")
                 if val is not None:
                     tag[out] = val
                 elif note:
                     tag.setdefault("notes", []).append("%s %s" % (key, note))
         if node.get("opcItemPath") not in (None, ""):
             raw = node["opcItemPath"]
-            val, note = bound(raw)
+            val, note = bound(raw, "opcItemPath", "text")
             if isinstance(raw, dict):
                 tag["opc_item_path_binding"] = raw.get("binding")
             if val and not isinstance(raw, dict) and PARAM_RE.search(val) and (instance or definition):
@@ -486,7 +564,7 @@ class TagReader(object):
                 tag["opc_unresolved"] = note
                 self.gap("tag %s: OPC item path %s" % (full, note))
         if "sourceTagPath" in node:
-            val, note = bound(node["sourceTagPath"])
+            val, note = bound(node["sourceTagPath"], "sourceTagPath", "text")
             if val:
                 tag["source_tag_path"] = val
                 tag["source_tag"] = relative_path(val, folder)
@@ -495,18 +573,24 @@ class TagReader(object):
             else:
                 self.gap("tag %s: source tag path %s" % (full, note))
         scripts = []
-        for ev in node.get("eventScripts") or []:
-            if isinstance(ev, dict) and ev.get("script"):
-                scripts.append({"event": ev.get("eventid"), "script": ev["script"], "enabled": ev.get("enabled")})
+        for ev in self.items(node, "eventScripts", full):
+            if isinstance(ev, dict) and isinstance(ev.get("script"), str) and ev["script"]:
+                scripts.append({"event": ev.get("eventid") if isinstance(ev.get("eventid"), str) else None,
+                                "script": ev["script"], "enabled": ev.get("enabled")})
+            elif isinstance(ev, dict) and ev.get("script"):
+                self.bad(full, "eventScripts script", ev.get("script"), "text")
         if scripts:
             tag["event_scripts"] = scripts
         alarms = []
-        for a in node.get("alarms") or []:
+        for a in self.items(node, "alarms", full):
             if not isinstance(a, dict):
                 continue
             rec = {}
+            if a.get("_override_merged"):
+                rec["status"] = "experimental"
+                rec["reading"] = ALARM_OVERRIDE_READING
             for k in a:
-                if k not in ALARM_KEYS_READ:
+                if k not in ALARM_KEYS_READ and k != "_override_merged":
                     self.unread_alarm[k] = self.unread_alarm.get(k, 0) + 1
             for key, out in (("name", "name"), ("mode", "mode"), ("setpointA", "setpoint"), ("setpointB", "setpoint_b"),
                              ("priority", "priority"), ("label", "label"), ("displayPath", "display_path"),
@@ -514,7 +598,8 @@ class TagReader(object):
                              ("timeOffDelaySeconds", "off_delay_s"), ("enabled", "enabled"),
                              ("activePipeline", "active_pipeline")):
                 if key in a:
-                    val, note = bound(a[key])
+                    val, note = bound(a[key], key, "text" if key in ("name", "mode", "label", "displayPath", "notes",
+                                                                     "activePipeline") else "value")
                     if val is not None:
                         rec[out] = val
                     elif note:
@@ -558,15 +643,21 @@ def _merge(base, override):
         key = MERGE_BY.get(k)
         if key and isinstance(v, list) and isinstance(base.get(k), list):
             order, by = [], {}
+            def ident(c):
+                return c.get(key) if isinstance(c.get(key), str) else ("unnamed", id(c))
             for c in base[k]:
                 if isinstance(c, dict):
-                    order.append(c.get(key))
-                    by[c.get(key)] = c
+                    order.append(ident(c))
+                    by[ident(c)] = c
             for c in v:
                 if isinstance(c, dict):
-                    if c.get(key) not in by:
-                        order.append(c.get(key))
-                    by[c.get(key)] = _merge(by.get(c.get(key)), c)
+                    if ident(c) not in by:
+                        order.append(ident(c))
+                        by[ident(c)] = c
+                    else:
+                        by[ident(c)] = _merge(by[ident(c)], c)
+                        if k == "alarms":
+                            by[ident(c)]["_override_merged"] = True
             out[k] = [by[n] for n in order]
         elif k == "parameters" and isinstance(v, dict) and isinstance(base.get(k), dict):
             merged = dict(base[k])
@@ -598,6 +689,10 @@ def read_tags(file, data, types=None):
     r.collect_types(data, [], False)
     r.walk(data, [], {}, None)
     r.definitions()
+    if r.malformed:
+        r.gap("%d propert%s with a value of an unexpected type, not read: %s%s" % (
+            len(r.malformed), "y" if len(r.malformed) == 1 else "ies", "; ".join(r.malformed[:10]),
+            "; ..." if len(r.malformed) > 10 else ""))
     for what, d in (("tag", r.unread_tag), ("alarm", r.unread_alarm)):
         if d:
             r.gap("%s properties not read (history, scaling, security, pipelines and the like): %s" % (

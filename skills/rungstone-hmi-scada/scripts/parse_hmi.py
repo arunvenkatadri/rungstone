@@ -245,18 +245,32 @@ def add_relative_refs(sc, text, folder):
 
 
 def ign_tags_json(path, data, tag_map, warnings, types=None):
-    """Ignition tag JSON export -> (tags, alarms, scripts, gaps) in the shared HMI record shape.
-    types: UDT definitions from every tag export of the run (ignition.collect_types)."""
+    """Ignition tag JSON export -> (tags, alarms, scripts, gaps, definitions) in the shared HMI record shape.
+    types: UDT definitions from every tag export of the run (ignition.collect_types).
+    definitions: UDT definitions and their members, which are not tags on the gateway: they are kept apart from
+    the live tags, with their alarms and event scripts inside each record, and give no PLC reference."""
     got = ignition.read_tags(path, data, types)
-    tags, alarms, scripts = [], [], []
+    tags, alarms, scripts, defs = [], [], [], []
     for g in got["tags"]:
         full = g["name"]
         if g.get("tag_type") in ("UdtInstance", "UdtType"):
-            tags.append(hc_compact({"name": full, "platform": "Ignition", "file": path, "tag_type": g["tag_type"],
-                                    "udt_type": g.get("udt_type"), "udt_definition": g.get("udt_definition"),
-                                    "parent_type": g.get("parent_type"), "parameters": g.get("parameters")}))
+            rec = hc_compact({"name": full, "platform": "Ignition", "file": path, "tag_type": g["tag_type"],
+                              "udt_type": g.get("udt_type"), "udt_definition": g.get("udt_definition"),
+                              "parent_type": g.get("parent_type"), "parameters": g.get("parameters")})
+            (defs if g.get("udt_definition") else tags).append(rec)
             continue
-        plc = ign_opc(g["opc_item_path"]) if g.get("opc_item_path") else None
+        if g.get("udt_definition"):
+            defs.append(hc_compact({
+                "name": full, "platform": "Ignition", "file": path, "udt_definition": g["udt_definition"],
+                "data_type": g.get("data_type"), "value_source": g.get("value_source"),
+                "description": g.get("documentation") or g.get("tooltip"), "read_only": g.get("read_only"),
+                "opc_item_path": g.get("opc_item_path"), "definition_binding": g.get("definition_binding"),
+                "source_tag_path": g.get("source_tag_path"), "expression": g.get("expression"), "notes": g.get("notes"),
+                "alarms": g.get("alarms"),
+                "event_scripts": [{"event": ev.get("event"), "lines": ev["script"].count("\n") + 1}
+                                  for ev in g.get("event_scripts", [])] or None}))
+            continue
+        plc = ign_opc(g["opc_item_path"]) if g.get("opc_item_path") and not g.get("opc_unresolved") else None
         if plc:
             tag_map[full.lower()] = plc
         ro = bool(g.get("read_only"))
@@ -276,7 +290,7 @@ def ign_tags_json(path, data, tag_map, warnings, types=None):
                 "notes": a.get("notes"), "deadband": a.get("deadband"), "on_delay_s": a.get("on_delay_s"),
                 "off_delay_s": a.get("off_delay_s"), "bound": a.get("bound"), "disabled": a.get("disabled"),
                 "disabled_basis": a.get("disabled_basis"), "disabled_state": a.get("disabled_state"),
-                "udt_definition": g.get("udt_definition")}))
+                "status": a.get("status"), "reading": a.get("reading")}))
         for ev in g.get("event_scripts", []):
             sc = script_summary(ev["script"], "tag %s %s" % (full, ev.get("event")), "python")
             sc.update({"file": path, "lines": ev["script"].count("\n") + 1, "tag": full, "event": ev.get("event")})
@@ -285,7 +299,7 @@ def ign_tags_json(path, data, tag_map, warnings, types=None):
             else:
                 add_relative_refs(sc, ev["script"], g.get("folder", ""))
             scripts.append(sc)
-    return tags, alarms, scripts, got["gaps"]
+    return tags, alarms, scripts, got["gaps"], defs
 
 
 def ign_tags_xml(path, root, tag_map):
@@ -701,7 +715,7 @@ def parse_paths(paths):
         else:
             files.append(p)
     res = {"tool": "rungstone/parse_hmi", "files": [], "screens": [], "tags": [], "alarms": [], "scripts": [],
-           "aveva": [], "warnings": [], "gaps": []}
+           "udt_definitions": [], "aveva": [], "warnings": [], "gaps": []}
     tag_map = {}
     deferred_views = []
     tag_exports = []  # (file, data): Ignition tag JSON, read after every UDT definition of the run is known
@@ -723,7 +737,8 @@ def parse_paths(paths):
     for f, data in tag_exports:
         if f in json_cache:
             continue
-        t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
+        t, a, sc, gaps, defs = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
+        res["udt_definitions"].extend(defs)
         res["tags"].extend(t)
         res["alarms"].extend(a)
         res["scripts"].extend(sc)
@@ -761,14 +776,15 @@ def parse_paths(paths):
                     deferred_views.append((f, data, None))
                     kind = "ignition-view"
                 elif ignition.is_tag_export(data):
-                    t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
+                    t, a, sc, gaps, defs = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
+                    res["udt_definitions"].extend(defs)
                     res["tags"].extend(t)
                     res["alarms"].extend(a)
                     res["scripts"].extend(sc)
                     res["gaps"].extend(gaps)
                     kind = "ignition-tags"
                 else:
-                    res["warnings"].append("%s: JSON not recognised as Ignition tags or Perspective view" % f)
+                    res["warnings"].append("%s: JSON not recognised as Ignition tags or a Perspective view, not read" % f)
             elif ext in SCRIPT_EXT:
                 res["scripts"].extend(parse_script_file(f, hc.read_text(f)))
                 kind = "script"
@@ -864,18 +880,24 @@ def parse_paths(paths):
     res["summary"] = {"files": len(res["files"]), "screens": len(res["screens"]),
                       "objects": sum(len(s["objects"]) for s in res["screens"]), "tags": len(res["tags"]),
                       "alarms": len(res["alarms"]), "scripts": len(res["scripts"]), "plc_refs": len(res["refs"]),
-                      "gaps": len(res["gaps"])}
+                      "gaps": len(res["gaps"]), "udt_definitions": len(res["udt_definitions"])}
+    if res["udt_definitions"]:
+        res["summary"]["note"] = ("tags counts live tags only (UDT instance records and their members); the %d "
+                                  "UDT definition record(s) and definition member(s) are under udt_definitions and "
+                                  "are not tags on the gateway" % len(res["udt_definitions"]))
+    else:
+        del res["udt_definitions"]
     return res
 
 
 def resolve_reference_tags(res, tag_map):
     """Reference and derived tags read and write their source tag (Ignition Tag Properties, sourceTagPath)."""
-    by_name = dict((t["name"].lower(), t) for t in res["tags"] if t.get("platform") == "Ignition")
+    by_name = dict((t["name"].lower(), t) for t in res["tags"] if t.get("platform") == "Ignition" and t.get("name"))
     for _ in range(8):
         changed = False
         for t in res["tags"]:
             src = t.get("source_tag")
-            if not src or t.get("plc_ref"):
+            if not src or t.get("plc_ref") or not t.get("name"):
                 continue
             plc = tag_map.get(src.lower())
             if plc:
@@ -974,8 +996,9 @@ def main(argv=None):
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(s)
         sm = res["summary"]
-        sys.stderr.write("parse_hmi: %d files, %d screens/%d objects, %d tags, %d alarms, %d scripts, %d PLC refs\n" % (
-            sm["files"], sm["screens"], sm["objects"], sm["tags"], sm["alarms"], sm["scripts"], sm["plc_refs"]))
+        sys.stderr.write("parse_hmi: %d files, %d screens/%d objects, %d tags, %d alarms, %d scripts, %d PLC refs%s\n" % (
+            sm["files"], sm["screens"], sm["objects"], sm["tags"], sm["alarms"], sm["scripts"], sm["plc_refs"],
+            ", %d UDT definition records (not tags)" % sm["udt_definitions"] if sm.get("udt_definitions") else ""))
     else:
         sys.stdout.write(s + "\n")
 

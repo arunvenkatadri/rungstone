@@ -300,7 +300,10 @@ class CommandsOnIgnition(unittest.TestCase):
 
     def test_inventory(self):
         sm = self.inv["summary"]
-        self.assertEqual((sm["screens"], sm["tags"], sm["alarms"], sm["gaps"]), (1, 22, 6, 13))  # 6 of the tags and 1 alarm are the FillStation definition itself
+        self.assertEqual((sm["screens"], sm["tags"], sm["alarms"], sm["gaps"]), (1, 16, 5, 13))
+        # the FillStation definition (its record and 5 members, one with an alarm) is not counted as tags
+        self.assertEqual(sm["udt_definitions"], 6)
+        self.assertEqual(sum(len(d.get("alarms", [])) for d in self.inv["udt_definitions"]), 1)
         kinds = dict((os.path.basename(f["file"]), f["kind"]) for f in self.inv["files"])
         self.assertEqual(kinds["FillLine.zip"], "ignition-project")
         tags = dict((t["name"], t) for t in self.inv["tags"])
@@ -422,9 +425,9 @@ class ReviewFixesPR36(unittest.TestCase):
     # B3: a file holding only definitions is read, and definitions in another file of the run are used
     def test_definitions_only_and_split_files(self):
         d = parse(os.path.join(REV, "udt_split", "line_udts.json"))
-        names = set(t["name"] for t in d["tags"])
-        self.assertIn("_types_/line_core/Line/Pressure", names)
-        self.assertEqual([a["name"] for a in d["alarms"]], ["High pressure"])
+        defs = by_name(d["udt_definitions"])
+        self.assertIn("_types_/line_core/Line/Pressure", defs)
+        self.assertEqual([a["name"] for a in defs["_types_/line_core/Line/Pressure"]["alarms"]], ["High pressure"])
         both = parse(os.path.join(REV, "udt_split"))
         t = by_name(both["tags"])
         self.assertEqual(t["Line2/Running"]["plc_ref"]["path"], "Line[2].Running")
@@ -489,6 +492,172 @@ class ReviewFixesPR36(unittest.TestCase):
         refs = [b.get("tag") or b.get("path") or json.dumps(b) for s in out["screens"] for o in s["objects"]
                 for b in o.get("bindings", [])]
         self.assertTrue(any("Area/Level" in r for r in refs), refs)
+
+
+
+def _tag_nodes(node, out):
+    """Every dict inside a tag export (tags, alarms, parameters, event scripts, bound values)."""
+    if isinstance(node, dict):
+        out.append(node)
+        for v in node.values():
+            _tag_nodes(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _tag_nodes(v, out)
+    return out
+
+
+class ReviewFixesPR36Round2(unittest.TestCase):
+    """Re-review of PR #36 at 7bdda43 on real exports. Each test failed on 7bdda43."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HMI)
+        import parse_hmi
+        import verify_bindings
+        cls.ph, cls.vb = parse_hmi, verify_bindings
+
+    def run_inv(self, docs):
+        """parse_hmi's tag path, in process: tags, reference resolution, cross-references, binding records."""
+        ph = self.ph
+        types = {}
+        for _, d in docs:
+            ignition.collect_types(d, types)
+        res = {"files": [], "screens": [], "tags": [], "alarms": [], "scripts": [], "gaps": [], "warnings": [],
+               "udt_definitions": []}
+        tag_map = {}
+        for f, d in docs:
+            got = ph.ign_tags_json(f, d, tag_map, res["warnings"], types)
+            res["tags"].extend(got[0])
+            res["alarms"].extend(got[1])
+            res["scripts"].extend(got[2])
+            res["gaps"].extend(got[3])
+            res["udt_definitions"].extend(got[4])
+        ph.resolve_reference_tags(res, tag_map)
+        res["refs"] = ph.aggregate(res)
+        res["bindings"] = self.vb.hmi_bindings(res)
+        json.dumps(res)
+        return res
+
+    # Major 1: gw-resources nodeconfig.json holds a single tag node with no name (Flintium, pidbot-manager)
+    def test_nameless_node(self):
+        p = os.path.join(tempfile.mkdtemp(), "nodeconfig.json")
+        with open(p, "w") as f:
+            json.dump({"tagType": "AtomicTag", "valueSource": "memory", "dataType": "Int4"}, f)
+        out = parse(p)
+        self.assertEqual(out["summary"]["tags"], 0)
+        self.assertTrue(any("no name" in g and "not read" in g for g in out["gaps"]), out["gaps"])
+        p2 = os.path.join(tempfile.mkdtemp(), "inv.json")
+        with open(p2, "w") as f:
+            json.dump({"tags": [{"tagType": "UdtInstance", "typeId": "X"},
+                                {"name": "F", "tagType": "Folder", "tags": [{"tagType": "Folder", "tags": []}]}]}, f)
+        out = parse(p2)
+        self.assertGreaterEqual(sum("no name" in g for g in out["gaps"]), 2, out["gaps"])
+
+    # Major 1: no input may crash the reader; every key of every node removed, or given a value of another type
+    def test_malformed_nodes_never_crash(self):
+        bases = [(os.path.basename(f), load(f)) for f in (
+            TAGS, os.path.join(REV, "tags_nested.json"), os.path.join(REV, "udt_split", "line_udts.json"),
+            os.path.join(REV, "udt_split", "line_tags.json"))]
+        odd = (None, "x", 7, True, [], {}, [None, "x"], {"bindType": "parameter"}, {"bindType": "Expression"})
+        runs = 0
+        for i, (fname, base) in enumerate(bases):
+            others = [b for j, b in enumerate(bases) if j != i]
+            nodes = _tag_nodes(base, [])
+            for n_idx in range(len(nodes)):
+                for key in list(nodes[n_idx].keys()):
+                    for val in (KeyError,) + odd:
+                        doc = json.loads(json.dumps(base))
+                        node = _tag_nodes(doc, [])[n_idx]
+                        if val is KeyError:
+                            del node[key]
+                        else:
+                            node[key] = val
+                        try:
+                            self.run_inv([(fname, doc)] + others)
+                        except Exception as e:  # noqa: BLE001 - the point of the test
+                            self.fail("%s: node %d key %r = %r: %s: %s" % (fname, n_idx, key, val,
+                                                                           type(e).__name__, e))
+                        runs += 1
+        self.assertGreater(runs, 1000)
+
+    # Major 2: a UDT definition member is not a live tag
+    def test_definitions_are_not_live_tags(self):
+        out = parse(os.path.join(REV, "tags_nested.json"))
+        self.assertTrue(out["udt_definitions"])
+        self.assertEqual(out["summary"]["udt_definitions"], len(out["udt_definitions"]))
+        self.assertFalse([t["name"] for t in out["tags"] if t.get("udt_definition") or t.get("tag_type") == "UdtType"])
+        self.assertFalse([t for t in out["tags"] if t["name"].startswith("_types_/")])
+        self.assertFalse([a for a in out["alarms"] if a.get("udt_definition")])
+        for r in out["refs"]:
+            self.assertFalse([w for w in r.get("readers", []) + r.get("writers", []) if "_types_/" in w], r)
+        self.assertEqual(out["summary"]["tags"], len(out["tags"]))
+        # definition alarms and event scripts stay with their definition
+        defs = by_name(out["udt_definitions"])
+        self.assertTrue(any(d.get("alarms") for d in defs.values()))
+        # definitions-only file: no tags, no bindings
+        only = parse(os.path.join(REV, "udt_split", "line_udts.json"))
+        self.assertEqual(only["summary"]["tags"], 0)
+        self.assertGreater(only["summary"]["udt_definitions"], 0)
+        for inv in (out, only):
+            self.assertFalse([b["where"] for b in self.vb.hmi_bindings(inv) if "_types_/" in b["where"]])
+        self.assertEqual(self.vb.hmi_bindings(only), [])
+
+    # The alarm-override merge is checked on the reproduction only (no real export has instance alarm overrides)
+    def test_alarm_override_labelled_experimental(self):
+        out = parse(os.path.join(REV, "tags_nested.json"))
+        al = dict(((a["tag"], a["name"]), a) for a in out["alarms"])
+        hi = al[("Area1/Skid7/Speed", "HiSpeed")]
+        self.assertEqual(hi.get("status"), "experimental")
+        self.assertIn("not checked against a real export", hi.get("reading", ""))
+        self.assertIsNone(al[("Area1/Skid8/Speed", "HiSpeed")].get("status"))
+        rep = json.loads(run(os.path.join(HMI, "migrate_tags.py"), "--hmi", os.path.join(REV, "tags_nested.json"),
+                             "--to", "ignition-json", "--out", tempfile.mkdtemp()))
+        merged = [r for r in rep["review"] if r.get("issue") == "override merged"]
+        self.assertEqual(merged[0]["alarms"], ["HiSpeed"])
+        # Skid8/Speed and Skid9/Speed read one address: each keeps its own two alarms, not the other's
+        per_tag = {}
+        for a in rep["alarms"]:
+            per_tag.setdefault(a["tag"], []).append(a["alarm"])
+        self.assertEqual(per_tag["Area1/Skid8/Speed"], ["HiSpeed", "LoSpeed"])
+        self.assertEqual(per_tag["Area1/Skid9/Speed"], ["HiSpeed", "LoSpeed"])
+
+    # Minor: a plain-text {Param} OPC path gives no PLC address
+    def test_plain_text_param_gives_no_address(self):
+        doc = {"tags": [{"name": "_types_", "tagType": "Folder", "tags": [
+            {"name": "P", "tagType": "UdtType", "tags": [
+                {"name": "A", "tagType": "AtomicTag", "valueSource": "opc", "opcItemPath": "ns=1;s=[{DeviceName}]Tag",
+                 "alarms": [{"name": "Hi", "mode": "AboveValue", "setpointA": 5}]}]}]},
+            {"name": "J", "tagType": "UdtInstance", "typeId": "P"}]}
+        res = self.run_inv([("m.json", doc)])
+        t = by_name(res["tags"])["J/A"]
+        self.assertIsNone(t.get("plc_ref"))
+        self.assertTrue(t.get("opc_unresolved"))
+        self.assertFalse([a for a in res["alarms"] if a.get("plc_ref")])
+        p = os.path.join(tempfile.mkdtemp(), "plain.json")
+        with open(p, "w") as f:
+            json.dump(doc, f)
+        out = os.path.join(tempfile.mkdtemp(), "deps.json")
+        run(os.path.join(PLC, "dependency_map.py"), "--plc", FILL_L5X, "--hmi", p, "-o", out)
+        self.assertNotIn('"plain.json tag J/A"', open(out).read())  # not a reference to PLC tag "Tag"
+
+    # Minor: members of a nested stub whose definition is missing are not "memory"
+    def test_nested_stub_without_definition(self):
+        doc = {"tags": [{"name": "I", "tagType": "UdtInstance", "typeId": "Gone", "tags": [
+            {"name": "Sub", "tagType": "UdtInstance", "tags": [{"name": "Tag", "tagType": "AtomicTag"}]},
+            {"name": "Meta", "tags": [{"name": "Tag", "tagType": "AtomicTag"}]}]}]}
+        got = ignition.read_tags("m.json", doc)
+        t = by_name(got["tags"])
+        self.assertEqual(t["I/Sub/Tag"]["value_source"], "not stated")
+        self.assertEqual(t["I/Meta/Tag"]["value_source"], "not stated")
+
+    # Minor: JSON that is neither a tag export nor a view, outside a project, is named in a warning
+    def test_other_json_named(self):
+        out = parse(os.path.join(REV, "web"))
+        kinds = dict((os.path.basename(f["file"]), f["kind"]) for f in out["files"])
+        self.assertEqual(kinds.get("tsconfig.json"), "unknown")
+        self.assertTrue(any("tsconfig.json" in w and "not read" in w for w in out["warnings"] + out["gaps"]),
+                        out["warnings"] + out["gaps"])
 
 
 if __name__ == "__main__":

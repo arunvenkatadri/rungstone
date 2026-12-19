@@ -106,6 +106,10 @@ def prio_basis(p):
 GROUPED = {"priority remap": "numeric priorities mapped by the example ranges in AVEVA's documentation (1-249, "
                              "250-499, 500-749, 750-999, 1 most severe); the site's alarm philosophy decides",
            "alarm text assumed": "no alarm message in the source; the draft uses the alarm name as its text",
+           "override merged": "the alarm's properties come from a UDT definition alarm with an instance's override "
+                              "merged onto it property by property, as the Ignition manual describes; this merge is "
+                              "experimental (not checked against a real export with alarm overrides): compare the "
+                              "alarm with the gateway",
            "not carried": "deadbands in the source are not written to the draft; set them by hand",
            "bit numbering": "bit alarms carried with the source's bit number; WinCC numbers the bits of the Word value, "
                             "and the bytes of a Word are swapped against many other systems (references/wincc.md): "
@@ -172,6 +176,8 @@ def alarm_plan(a, target, report):
 
     def review(risk, issue, detail):
         report["review"].append({"alarm": name, "risk": risk, "issue": issue, "detail": detail})
+    if a.get("status") == "experimental":
+        group_review(report, "override merged", name, "%s on %s" % (name, a.get("tag")))
 
     if "deviation" in c or "rate of change" in c:
         review("high", "no direct equivalent", "%s alarm not written: the draft %s output has no matching alarm "
@@ -283,8 +289,8 @@ def main(argv=None):
     tags = []
     seen = set()
     grouped = {}
-    udt_skipped = [t.get("name") for t in inv["tags"] if t.get("tag_type") in ("UdtType", "UdtInstance") or
-                   t.get("udt_definition")]
+    udt_skipped = [t.get("name") for t in inv.get("udt_definitions", []) + inv["tags"]
+                   if t.get("tag_type") in ("UdtType", "UdtInstance") or t.get("udt_definition")]
     if udt_skipped:
         report["review"].append({"tags": udt_skipped, "risk": "medium", "issue": "not written",
                                  "detail": "%d Ignition UDT definition(s), definition member(s) and instance record(s) "
@@ -292,6 +298,9 @@ def main(argv=None):
                                            "members with addresses filled in; rebuild the UDTs in the target by hand"
                                            % len(udt_skipped)})
     inv["alarms"] = [a for a in inv["alarms"] if not a.get("udt_definition")]
+    # an alarm belongs to the tag it names; the PLC address is used only when that tag is not in the inventory
+    # (two tags reading one address would otherwise both get each other's alarms)
+    tag_names = set((t.get("name") or "").lower() for t in inv["tags"])
     for t in inv["tags"]:
         if t.get("tag_type") in ("UdtType", "UdtInstance") or t.get("udt_definition"):
             continue
@@ -303,7 +312,8 @@ def main(argv=None):
         new, new_type = plc_path(ref)
         ct, basis = canon_type_basis(new_type or t.get("data_type"), ref["path"] if ref else None)
         alarms = [a for a in inv["alarms"] if (a.get("tag") or "").lower() == key or
-                  (a.get("plc_ref") and ref and a["plc_ref"].get("norm") == ref.get("norm"))]
+                  ((a.get("tag") or "").lower() not in tag_names and a.get("plc_ref") and ref and
+                   a["plc_ref"].get("norm") == ref.get("norm"))]
         ro = t.get("access") != "read/write"
         tags.append({"name": t.get("name"), "plc": new, "type": ct, "description": t.get("description"),
                      "read_only": ro, "memory": ref is None, "alarms": alarms, "cycle": t.get("acquisition_cycle")})

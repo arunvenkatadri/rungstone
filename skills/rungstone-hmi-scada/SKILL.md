@@ -142,6 +142,7 @@ DINT tag). Put each finding in the conflicts table with evidence, then open ques
 - In an Ignition project export, binary or serialized resources (Vision windows, `data.bin`) are listed as gaps,
   and JSON resources whose layout the Ignition manual does not describe are scanned only experimentally. So are
   named-query settings in `resource.json` and Perspective change scripts, transforms, message handlers and
-  custom methods (marked `experimental`). UDT definitions are listed but never migrated.
+  custom methods (marked `experimental`), and alarms merged from a UDT instance override. UDT definitions
+  are listed apart from the live tags (`udt_definitions`, counted separately) and never migrated.
 - Scripts are never executed; their behavior is described from reading them.
 - No live monitoring; this version analyses exported files only.

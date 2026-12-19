@@ -750,7 +750,7 @@ def scan_ign_tags(path_, data, ign_map, known):
             continue
         full = t["name"]
         lab = t.get("documentation") or t.get("tooltip")
-        if t.get("opc_item_path"):
+        if t.get("opc_item_path") and not t.get("opc_unresolved"):
             item = t["opc_item_path"]
             r = hmi_ref(item) or (None, item)
             m = re.match(r"^\s*ns=\d+;s=(?:\[([^\]]+)\])?(.+?)\s*$", item)

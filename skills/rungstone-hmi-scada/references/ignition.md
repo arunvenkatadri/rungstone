@@ -42,11 +42,22 @@ Read when the SCADA/HMI is Ignition 8.x (Perspective or Vision) or 7.9.
   - **Overrides.** Properties on an instance member replace the definition's; alarms are merged by alarm name
     and property by property, and event scripts by `eventid` (the manual: complex structures "will be merged
     with inherited definitions"). An override that leaves out `enabled` keeps the definition's disabled mark.
-  - **Definitions** are listed too (records `UdtType`, and members marked `udt_definition`) with their bindings
-    unfilled. They are not tags on the gateway: the migration does not write them.
+    An alarm built this way is marked **experimental** (`status`, `reading`), and the migration lists it for
+    review: no real export with alarm overrides on an instance has been available to check the merge against.
+  - **Definitions** are listed apart from the tags, under `udt_definitions` (records `UdtType`, and members
+    marked `udt_definition`, each with its alarms and event scripts), with their bindings unfilled. They are not
+    tags on the gateway: they are not in the tag count (`summary.tags` counts live tags, `summary.udt_definitions`
+    the definition records), not readers or writers in the cross-reference, not in the binding check, and the
+    migration does not write them.
+  - A member written with only its name and members (its type comes from the definition) is read as a folder of
+    members. When the definition is not in the supplied files, its members' value source is "not stated".
   - A plain string property containing `{Param}` (no `bindType` `parameter`) is not a parameter binding; it is
-    kept as written and reported. A definition that is not in the supplied files is a gap. Several tag export
+    kept as written and reported, and gives no PLC address. A definition that is not in the supplied files is a gap. Several tag export
     files given together share their definitions (a definitions-only file and an instances file).
+- **Nodes Rungstone cannot place.** A tag node with no name (for example a single tag node saved on its own,
+  as in a gateway's resource folders) is not read and is listed as a gap: a tag's path is built from its name,
+  and no name is made up. A property whose value is not of the type the export layout uses (a list where text is
+  expected, for example) is not read and is named in one gap per file. No input stops the run.
 - **Reference and derived tags** read (and write) the tag in `sourceTagPath`. Relative paths are resolved:
   `[.]` is the tag's own folder, `..` goes up one folder, `[~]` is the provider root.
 - **Bound alarm properties** (`{"bindType": "Expression", "value": "{[.]HI SP}"}` on `setpointA`, for example)
@@ -136,7 +147,8 @@ against a running gateway.
 | Built-in parameters, `{{ }}` escapes | Manual: UDT Parameters (pre-defined parameters), Tag Properties (OPC Item Path) |
 | Parameter offsets, operators and `|` formats; null and undefined parameters kept as not resolved | Manual: UDT Parameters (Parameter References: offsets and formatting, operators; a parameter that does not exist is shown as the literal text); authored files |
 | Nested instances taking parameters from the enclosing instance | Manual: UDT Parameters, Nested UDTs (UDT Definitions page); authored files; nested definitions seen in public exports |
-| Alarms and event scripts merged on override | Manual: Exporting and Importing Tags ("Event Scripts and Alarm configurations will be merged with inherited definitions"); merge key (`name`, `eventid`) from the export layout in the same page's example; authored files |
+| Alarms and event scripts merged on override | Manual: Exporting and Importing Tags ("Event Scripts and Alarm configurations will be merged with inherited definitions"); merge key (`name`, `eventid`) from the export layout in the same page's example; authored files. **Experimental for alarms**: checked on an authored reproduction only. No real export with alarm overrides on an instance member was found in the public exports searched (20 projects: the reviewer's 12 and the 8 used here); merged alarms carry `status: experimental` |
+| Nameless and malformed tag nodes | Single nameless tag nodes seen in public gateway resource folders; a test removes every key of every node of the authored tag files, and gives each a value of another type, and checks that the reader, the cross-reference and the binding check never stop |
 | Definitions in a separate file | Manual: Exporting and Importing Tags (definitions exported from the `_types_` folder); split files seen in public exports; authored files |
 | Project detection on `project.json` keys and `resource.json` folders | Manual: resource.json File, Project Export and Import; Nx and Docker folders seen in public exports; authored files |
 | Instance members overriding definition members, parent definitions | Manual: User Defined Types - UDTs (Parent Data Type; Override Instance Properties: an instance inherits the definition's members and properties, may override property values, and cannot add members). Whether an export writes only the overridden properties on an instance member is not stated; the reader merges property by property, which gives the same result either way |
