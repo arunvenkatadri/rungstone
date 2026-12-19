@@ -51,6 +51,55 @@ def clean(text):
     return lines
 
 
+def st_code_lines(lines):
+    """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
+    lines (nested, as CODESYS and TwinCAT allow), // comments, '...' and "..." literals ($ escapes kept
+    inside), and {...} pragmas or attributes. One string per input line, same count, so a caller can tokenise
+    code knowing that no keyword it finds comes from a comment, a string or a pragma."""
+    out, depth, close = [], 0, None
+    for line in lines:
+        buf, i, n = [], 0, len(line or "")
+        line = line or ""
+        while i < n:
+            if depth:
+                if line.startswith(close, i):
+                    depth -= 1
+                    i += 2
+                elif line.startswith("(*" if close == "*)" else "/*", i):
+                    depth += 1
+                    i += 2
+                else:
+                    i += 1
+                buf.append(" ")
+                continue
+            two = line[i:i + 2]
+            if two in ("(*", "/*"):
+                depth, close = 1, "*)" if two == "(*" else "*/"
+                buf.append("  ")
+                i += 2
+                continue
+            if two == "//":
+                break
+            c = line[i]
+            if c in "'\"":
+                j = i + 1
+                while j < n and line[j] != c:
+                    j += 2 if line[j] == "$" else 1
+                buf.append(" " * (min(j + 1, n) - i))
+                i = j + 1
+                continue
+            if c == "{":
+                j = line.find("}", i)
+                j = n if j < 0 else j + 1
+                buf.append(" " * (j - i))
+                i = j
+                continue
+            buf.append(c)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
 def obj(kind, name, declaration=None, body=None, language=None, parent=None):
     return {"kind": kind, "name": name, "parent": parent, "declaration": declaration or [], "body": body or [],
             "language": language}

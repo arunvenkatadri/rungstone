@@ -60,21 +60,53 @@ NOTE = ("This report describes what changed between the two exports. It does not
 # formats parse_project.py names when it cannot read a file
 NOT_READ_FORMATS = ("unknown", "unknown-xml", "binary-project", "refused-xml")
 SAFETY_FORMATS = ("twinsafe",)
-# names that read like a stop, an interlock, a permissive, a guard or a safety-related signal
-# names that read like a stop, an interlock, a permissive, a guard or a bypass, including the short forms
-# programmers use (ILK, EStp, Stp, Permit, Byp_): a name written another way is not matched
-ATTENTION_RE = re.compile(r"(?i)(stop|halt|abort|interlock|permissive|permit|perm_|_perm\b|guard|e_?stop|"
-                          r"emerg|light_?curtain|lockout|door|safe|trip|reset|bypass|override|"
-                          r"inhibit|jog|manual|mute|muting)")
-# short forms match only as a whole word of the name (xILK_Ok, xEStp, Byp_Door), not inside another word
-# (rMilkFlow, iLastPart)
-ATTENTION_SHORT = {"ilk", "stp", "estp", "byp", "perm"}
+# Names that read like a stop, an interlock, a permissive, a guard or a bypass, in one table. "part" terms are
+# found anywhere in the name (case and underscores ignored); "word" terms only as a whole word of the name
+# (split at camel case, underscores and digits, a plural s allowed), and, in an all-caps word, also at its start
+# (ILKOK, ESTPPB), so rMilkFlow or iLastPart do not match. Mostly English conventions plus common German,
+# French and Spanish terms; a name written another way is not matched, so the attention list can miss.
+ATTENTION_NAMES = (
+    # term, how, meaning
+    ("stop", "part", "stop"), ("halt", "part", "halt"), ("abort", "part", "abort"),
+    ("interlock", "part", "interlock"), ("interlck", "part", "interlock"), ("intlk", "part", "interlock"),
+    ("ilk", "word", "interlock"), ("permissive", "part", "permissive"), ("permit", "part", "permit"),
+    ("perm", "word", "permissive"), ("guard", "part", "guard"), ("estop", "part", "emergency stop"),
+    ("estp", "word", "emergency stop"), ("stp", "word", "stop"), ("emerg", "part", "emergency"),
+    ("emo", "word", "emergency off"), ("esd", "word", "emergency shutdown"), ("lightcurtain", "part", "light curtain"),
+    ("lockout", "part", "lockout"), ("door", "part", "door"), ("safe", "part", "safety"), ("trip", "part", "trip"),
+    ("reset", "part", "reset"), ("bypass", "part", "bypass"), ("byp", "word", "bypass"),
+    ("override", "part", "override"), ("inhibit", "part", "inhibit"), ("jog", "part", "jog"),
+    ("manual", "part", "manual"), ("mute", "part", "muting"), ("muting", "part", "muting"),
+    # German
+    ("notaus", "part", "emergency stop"), ("nothalt", "part", "emergency stop"), ("verriegel", "part", "interlock"),
+    ("schutz", "part", "guard"), ("freigabe", "part", "permissive"), ("sicherheit", "part", "safety"),
+    # French
+    ("urgence", "part", "emergency"), ("verrouill", "part", "interlock"), ("au", "word", "emergency stop"),
+    # Spanish
+    ("paro", "word", "stop"), ("enclavamiento", "part", "interlock"), ("seguridad", "part", "safety"),
+)
+ATTENTION_PART = tuple(t for t, how, _ in ATTENTION_NAMES if how == "part")
+ATTENTION_WORD = set(t for t, how, _ in ATTENTION_NAMES if how == "word")
+# all-caps run-ons accepted for these short forms only (ILKS, ILKOK, ESTPPB, STPPB)
+ATTENTION_CAPS_PREFIX = ("ilk", "estp", "stp")
+ATTENTION_CAPS_NOT = ("stpt",)  # STPT is a setpoint
 NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 
 def attention_name(name):
     name = name or ""
-    return bool(ATTENTION_RE.search(name)) or any(w.lower() in ATTENTION_SHORT for w in NAME_WORD_RE.findall(name))
+    flat = name.lower().replace("_", "")
+    if any(t in flat for t in ATTENTION_PART):
+        return True
+    for w in NAME_WORD_RE.findall(name):
+        lw = w.lower()
+        if lw in ATTENTION_WORD or (lw.endswith("s") and lw[:-1] in ATTENTION_WORD):
+            return True
+        if w.isupper() and lw.startswith(ATTENTION_CAPS_PREFIX) and not lw.startswith(ATTENTION_CAPS_NOT):
+            return True
+    return False
+
+
 # question categories that go to the attention list: conditions that no longer gate something, safety-related
 # items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
 ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer")
@@ -98,8 +130,50 @@ def try_sha256(path):
 
 
 # folders summarised as one entry each: their files are not PLC exports (git's object store, Rungstone's own
-# state), so they are listed, with whether their content differs, but not file by file
+# state), so they are listed, with whether their content differs, but not file by file. Only a real git
+# directory and Rungstone's own state folder at the root of an input (recognised by its marker) count: any
+# other folder with one of these names is user content and is compared like the rest.
 SUMMARY_DIRS = (".git", ".rungstone")
+STATE_MARKER = ".rungstone/rungstone-state.json"
+# build-output and library folders whose files are listed, not compared; a .git or .rungstone folder that walk()
+# did not summarise is user content and is compared
+SKIP_FOLDERS = set(de.SKIP_DIRS) - set(SUMMARY_DIRS)
+
+
+def is_git_dir(full):
+    return os.path.basename(full) == ".git" and os.path.isfile(os.path.join(full, "HEAD")) and \
+        os.path.isdir(os.path.join(full, "objects")) and os.path.isdir(os.path.join(full, "refs"))
+
+
+def is_state_dir(full, root):
+    """Rungstone's own state folder: .rungstone at the root of an input, holding the marker this report writes
+    there or the project.json that state.py writes."""
+    if os.path.basename(full) != ".rungstone" or \
+            os.path.normpath(os.path.dirname(full)) != os.path.normpath(root):
+        return False
+    if os.path.isfile(os.path.join(os.path.dirname(full), STATE_MARKER)):
+        return True
+    try:
+        with open(os.path.join(full, "project.json"), encoding="utf-8") as f:
+            return str(json.load(f).get("schema", "")).startswith("rungstone/project")
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def mark_state_dir(target, inputs):
+    """When the report is written into an input's top-level .rungstone folder, leave the marker that lets a
+    rerun recognise the folder as Rungstone's own state (and not compare its own earlier reports)."""
+    t = os.path.realpath(os.path.abspath(target))
+    for p in inputs:
+        r = os.path.realpath(os.path.abspath(p))
+        if os.path.isdir(r) and de.inside(t, r) and \
+                os.path.relpath(t, r).replace("\\", "/").split("/")[0] == ".rungstone":
+            m = os.path.join(r, STATE_MARKER)
+            if not os.path.exists(m):
+                os.makedirs(os.path.dirname(m), exist_ok=True)
+                with open(m, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({"schema": "rungstone/state-marker@1", "note": "Rungstone's own state and "
+                                        "reports; compared as one entry by what-changed"}) + "\n")
 FOLDER_HASH_CAP = 64 * 1024 * 1024
 
 
@@ -145,13 +219,13 @@ def walk(paths):
                 full = os.path.join(dp, d)
                 if os.path.islink(full):
                     folders.append({"path": full, "kind": "link"})
-                elif d in SUMMARY_DIRS:
+                elif is_git_dir(full) or is_state_dir(full, p):
                     folders.append({"path": full, "kind": "summary"})
                 else:
                     keep.append(d)
             dns[:] = keep
             rel_parts = os.path.relpath(dp, p).replace("\\", "/").split("/")
-            in_skip = any(x in de.SKIP_DIRS for x in rel_parts)
+            in_skip = any(x in SKIP_FOLDERS for x in rel_parts)
             for f in sorted(fns):
                 full = os.path.join(dp, f)
                 if f.lower().endswith(de.PLC_EXT) and not in_skip and os.access(full, os.R_OK):
@@ -174,7 +248,7 @@ def other_file_reason(path, rel_path=None):
     binary vendor project (with how to export it), a safety project file, a file that cannot be opened, or a
     file type the diff does not compare. rel_path is the path inside the input, for the folder test."""
     parts = (rel_path or path).replace("\\", "/").split("/")[:-1]
-    skip = next((x for x in parts if x in de.SKIP_DIRS), None)
+    skip = next((x for x in parts if x in SKIP_FOLDERS), None)
     ext = os.path.splitext(path)[1].lower()
     if ext in BINARY_EXT:
         pr = pp.parse_file(path, pp.Ctx([]))
@@ -206,9 +280,9 @@ def outside_inputs(target, inputs, what):
             raise SystemExit("%s %s is one of the inputs; write the report somewhere else" % (what, target))
         if os.path.isdir(r) and de.inside(t, r):
             rel = os.path.relpath(t, r).replace("\\", "/").split("/")
-            if ".rungstone" not in rel:
+            if rel[0] != ".rungstone":
                 raise SystemExit("%s %s is inside the input folder %s; write the report outside it (or under "
-                                 "its .rungstone/ folder)" % (what, target, p))
+                                 "its top-level .rungstone/ folder)" % (what, target, p))
 
 
 # ---------------------------------------------------------------- the report
@@ -374,6 +448,12 @@ def attention_items(res, questions):
         if hit and c["routine"] not in asked:
             add(c["routine"], "The interface of `%s` changed for %s, whose names read like a stop, interlock, "
                 "permissive, guard or bypass signal." % (c["routine"], ", ".join("`%s`" % n for n in hit)))
+    for r in res["routines"]["added"] + res["routines"]["removed"]:
+        hit = sorted(n for n in r.get("writes") or [] if attention_name(n))
+        if hit and r["routine"] not in asked:
+            add(r["routine"], "`%s` was %s; it writes %s, whose names read like a stop, interlock, permissive, "
+                "guard or bypass signal." % (r["routine"], "added" if r in res["routines"]["added"] else "removed",
+                                            ", ".join("`%s`" % n for n in hit)))
     for key, verb in (("added", "added"), ("removed", "removed"), ("changed", "changed")):
         for t in res["tags"][key]:
             if attention_name(t["name"]):
@@ -724,18 +804,19 @@ def note_bytes(report):
             g["why"] += " The file is only in the %s export." % ("before" if "before" in h else "after")
 
 
-def own_folder(what):
-    """A .git or .rungstone folder, or a path inside one: git's data and Rungstone's own state (earlier reports,
-    drawings). They stay in the gap list with whether their bytes changed, but a rerun or a second clone must
-    not put them first in the attention list."""
-    return any(p in SUMMARY_DIRS for p in str(what or "").replace("\\", "/").split("/"))
+def own_folder(what, own):
+    """A real git directory or Rungstone's own state folder (or a path inside one), as walk() recognised them:
+    they stay in the gap list with whether their bytes changed, but a rerun or a second clone must not put them
+    first in the attention list. A folder that only has one of those names is user content."""
+    what = str(what or "").replace("\\", "/")
+    return any(what == o or what.startswith(o) for o in own)
 
 
-def attend_unread(report):
+def attend_unread(report, own=()):
     """Files that changed but were not compared (not read, read in part, or safety-related and excluded) go to
     the attention list too: a change there is one this report cannot describe."""
     hit = [g for g in report["gaps"] if g["kind"] in ("not_read", "partly_read", "safety_excluded")
-           and g.get("bytes") in ("differ", "only before", "only after", "unknown") and not own_folder(g["what"])]
+           and g.get("bytes") in ("differ", "only before", "only after", "unknown") and not own_folder(g["what"], own)]
     if not hit:
         return
     names = ", ".join("`%s`%s" % (g["what"], "" if g["bytes"] == "differ" else " (%s)" % g["bytes"]) for g in hit[:12])
@@ -780,6 +861,8 @@ def run_files(a):
         labels = dict((f, os.path.relpath(f, root).replace("\\", "/") if os.path.isdir(root) else os.path.basename(f))
                       for f in plc + other)
         sides.append({"root": root, "plc": plc, "other": sorted(other), "folders": folder_entries(folders, root),
+                      "own": [os.path.relpath(x["path"], root).replace("\\", "/") + "/" for x in folders
+                              if x["kind"] == "summary"],
                       "hashes": hashes, "unreadable": unreadable, "labels": labels})
     b, af = sides
     seen = ([], [])
@@ -813,7 +896,7 @@ def run_files(a):
         report["gaps"].insert(0, gap("not_read", "both", labels.get(f, f), "this input changed while it was being "
                                                                          "read; run the report again on a stable copy"))
         report["gaps"][0]["bytes"] = "unknown"
-    attend_unread(report)
+    attend_unread(report, b["own"] + af["own"])
     return report
 
 
@@ -849,7 +932,8 @@ def run_git(a):
                     not str(status[g["what"]]).startswith("skipped"):
                 g["why"] += " This file is %s between the revisions: review it in its own tool." % status[g["what"]]
                 g["bytes"] = "differ"
-        attend_unread(report)
+        # files under the repository's own Rungstone state folder (with its marker) are the tool's output
+        attend_unread(report, [".rungstone/"] if is_state_dir(os.path.join(top, ".rungstone"), top) else [])
         for pr in seen[0] + seen[1]:
             pr.pop("_label", None)
     finally:
@@ -894,6 +978,9 @@ def main(argv=None):
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
+    for p in (a.md, a.out, a.svg_dir):
+        if p:
+            mark_state_dir(p, inputs)
         print(json.dumps({"written": a.out, "md": a.md, "summary": report["summary"]}))
     else:
         print(text)

@@ -366,7 +366,9 @@ def review_st_conditions(rv, w, h, ev):
     """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped (NOT,
     or a compare with FALSE), an AND that became an OR, a target the new version assigns again at top level
     (overriding an earlier write), and a top-level write of a constant TRUE/FALSE. Statements inside IF, CASE
-    and loops are left to the other questions: there a second write or a constant is ordinary branch code.
+    and loops are left to the other questions (there a second write or a constant is ordinary branch code),
+    except a new write in a branch to a target a top-level line already writes: on the scans where the branch
+    runs it overrides that write, as a maintenance or test bypass does.
     Rule based: a change written another way can still pass without a question."""
     writes = sorted(set(h.get("writes") or []))
     tname = ", ".join("`%s`" % t for t in writes)
@@ -396,6 +398,11 @@ def review_st_conditions(rv, w, h, ev):
         rv.ask("interlock", w, "`%s` is now assigned on more than one top-level line of this POU (outside IF, CASE "
                "and loops). The later assignment overrides the earlier one on every scan, so from that line on "
                "`%s` no longer depends on the earlier one's conditions. Which assignment is meant to win?" % (t, t), ev)
+    for t in h.get("written_in_branch") or []:
+        rv.ask("interlock", w, "`%s` is now written again inside an IF, CASE or loop, after a top-level line that "
+               "already writes it. On the scans where that branch runs, the new write overrides the top-level one "
+               "and its conditions. Is this a bypass (maintenance, test, manual), and what limits when it can run?"
+               % t, ev)
     if h["op"] in ("added", "changed"):
         top = h.get("top_level")
         old_const = set(m.group(1) for m in (CONST_WRITE_RE.match(x.get("text") or "") for x in h.get("old") or []) if m)

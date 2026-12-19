@@ -156,20 +156,35 @@ def iface(r):
 ST_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=")
 
 
-ST_OPEN_RE = re.compile(r"(?i)(?<![\w])(IF|CASE|FOR|WHILE|REPEAT)\b")
-ST_CLOSE_RE = re.compile(r"(?i)\bEND_(IF|CASE|FOR|WHILE|REPEAT)\b")
+ST_WORD_RE = re.compile(r"[A-Za-z_]\w*")
+ST_OPENERS = {"IF", "CASE", "FOR", "WHILE", "REPEAT"}
+ST_CLOSERS = {"END_IF", "END_CASE", "END_FOR", "END_WHILE", "END_REPEAT"}
 
 
 def branch_numbers(items):
     """Numbers of structured-text lines inside IF, CASE, FOR, WHILE or REPEAT (or opening one): statements
-    there run only on some scans, or many times in one."""
+    there run only on some scans, or many times in one. Keywords count only as whole words of code: comments
+    (also across lines and nested), strings and pragmas are blanked first."""
     out, depth = set(), 0
-    for x in items:
-        text = re.sub(r"//.*$|\(\*.*?\*\)|'[^']*'|\"[^\"]*\"", " ", x[1] or "")
-        opens, closes = len(ST_OPEN_RE.findall(text)), len(ST_CLOSE_RE.findall(text))
+    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items])):
+        words = [w.upper() for w in ST_WORD_RE.findall(code)]
+        opens = sum(1 for w in words if w in ST_OPENERS)
+        closes = sum(1 for w in words if w in ST_CLOSERS)
         if depth > 0 or opens:
             out.add(x[0])
         depth = max(0, depth + opens - closes)
+    return out
+
+
+def st_writes(items):
+    """[(index, number, target, top level)] for each structured-text assignment, read from code only."""
+    branch = branch_numbers(items)
+    out = []
+    for k, (x, code) in enumerate(zip(items, plc_text.st_code_lines([x[1] for x in items]))):
+        for m in re.finditer(r"(?:^|;|\bTHEN\b|\bELSE\b|\bDO\b|:(?!=))\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=", code, re.I):
+            t = m.group(1)
+            if t.upper() not in ST_OPENERS and t.upper() != "FOR":
+                out.append((k, x[0], t, x[0] not in branch))
     return out
 
 
@@ -177,12 +192,22 @@ def assigned_twice(items):
     """Targets that more than one top-level structured-text line of a routine assigns (outside IF, CASE and
     loops): there the later assignment overrides the earlier one on every scan."""
     seen, twice = set(), set()
-    branch = branch_numbers(items)
-    for x in items:
-        m = ST_ASSIGN_RE.match(x[1] or "")
-        if m and x[0] not in branch:
-            (twice if m.group(1) in seen else seen).add(m.group(1))
+    for _, _, t, top in st_writes(items):
+        if top:
+            (twice if t in seen else seen).add(t)
     return twice
+
+
+def written_after_top(items):
+    """{target: line numbers} of writes inside a branch that come after a top-level write of the same target:
+    on the scans where the branch runs, they override the top-level write (a maintenance or test bypass)."""
+    first_top, out = {}, {}
+    for k, num, t, top in st_writes(items):
+        if top:
+            first_top.setdefault(t, k)
+        elif t in first_top:
+            out.setdefault(t, []).append(num)
+    return out
 
 
 def diff_routine(old, new, context, known_types):
@@ -191,6 +216,9 @@ def diff_routine(old, new, context, known_types):
     lang = new.get("language") or old.get("language")
     newly_twice = (assigned_twice(b) - assigned_twice(a)) if kind == "line" else set()
     branch_b = branch_numbers(b) if kind == "line" else set()
+    code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b]))) if kind == "line" else {}
+    over_a = written_after_top(a) if kind == "line" else {}
+    over_b = dict((t, ns) for t, ns in written_after_top(b).items() if t not in over_a) if kind == "line" else {}
     sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -212,8 +240,14 @@ def diff_routine(old, new, context, known_types):
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
                       "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
         if kind == "line":
-            hunks[-1]["top_level"] = [x["number"] for x in new_items if x["number"] not in branch_b]
-        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(x["text"]) for x in new_items
+            # top-level lines that hold code (not a comment or blank line), for the constant-write rule
+            hunks[-1]["top_level"] = [x["number"] for x in new_items
+                                      if x["number"] not in branch_b and code_b.get(x["number"], "").strip()]
+            nums = set(x["number"] for x in new_items)
+            again_in_branch = sorted(t for t, ns in over_b.items() if nums.intersection(ns))
+            if again_in_branch:
+                hunks[-1]["written_in_branch"] = again_in_branch
+        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(code_b.get(x["number"], "")) for x in new_items
                                                 if x["number"] not in branch_b) if m) & newly_twice)
         if again:
             # a target the new version assigns on more than one line, and the old one did not: the later

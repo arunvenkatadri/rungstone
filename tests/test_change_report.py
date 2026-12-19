@@ -277,6 +277,8 @@ def st(body, decl=""):
             "  xMotor : BOOL;\n%sEND_VAR\n%s\nEND_PROGRAM\n" % (decl, body))
 
 
+# the parts of a real git directory: HEAD, objects and refs
+GIT_DIR = {".git/HEAD": "ref: refs/heads/main\n", ".git/objects/info/packs": "", ".git/refs/heads/main": "0" * 40 + "\n"}
 GUARDED = "xMotor := xStart AND xGuard AND NOT xEStp;\n"
 UNGUARDED = "xMotor := xStart AND NOT xEStp;\n"
 
@@ -305,8 +307,8 @@ class NothingSkippedSilently(Base):
             self.assertIn("did not compare", md)
 
     def test_git_folder_summarised_and_folder_links_listed(self):
-        b, a = pair(self.tmp, {"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"},
-                    {"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n"})
+        b, a = pair(self.tmp, dict(GIT_DIR, **{"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"}),
+                    dict(GIT_DIR, **{"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n"}))
         target = os.path.join(self.tmp, "elsewhere")
         os.makedirs(target)
         with open(os.path.join(target, "Other.st"), "w") as f:
@@ -335,8 +337,9 @@ class NothingSkippedSilently(Base):
         self.assertRegex(g["why"], "(?i)could not be opened.*permission")
 
     def test_own_and_git_folders_stay_out_of_attention(self):
-        b, a = pair(self.tmp, {"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"},
-                    {"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n", ".rungstone/reports/r.md": "# old report\n"})
+        b, a = pair(self.tmp, dict(GIT_DIR, **{"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"}),
+                    dict(GIT_DIR, **{"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n",
+                                     ".rungstone/reports/r.md": "# old report\n", cr.STATE_MARKER: "{}\n"}))
         r, _ = self.report(b, a, svg=False)
         whats = dict((x["what"], x) for x in r["gaps"])
         self.assertEqual(whats[".git/"]["bytes"], "differ")
@@ -348,6 +351,32 @@ class NothingSkippedSilently(Base):
         r, _ = self.report(b, a, svg=False)
         self.assertIn("notes.L5K", " ".join(x["why"] for x in r["attention"]))
         self.assertNotIn(".rungstone/", " ".join(x["why"] for x in r["attention"]))
+
+    def test_folders_named_like_state_or_git_are_user_content(self):
+        for rel in (".rungstone/Main.st", "src/.rungstone/logic/Main.st", "lib/.git/Main.st"):
+            b, a = pair(os.path.join(self.tmp, rel.replace("/", "_")), {rel: st(GUARDED)}, {rel: st(UNGUARDED)})
+            r, _ = self.report(b, a, svg=False)
+            self.assertIn("xGuard", " ".join(x["why"] for x in r["attention"]), rel)
+            self.assertEqual(r["summary"]["textual_routines_changed"], 1, rel)
+
+    def test_new_pou_writing_an_interlock_name(self):
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED)},
+                    {"Main.st": st(GUARDED), "Extra.st": "PROGRAM Extra\nxGuard := TRUE;\nEND_PROGRAM\n"})
+        r, _ = self.report(b, a, svg=False)
+        self.assertIn("`Extra` was added; it writes `xGuard`", " ".join(x["why"] for x in r["attention"]))
+
+    def test_report_written_under_state_folder_marks_it(self):
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED)}, {"Main.st": st(GUARDED)})
+        md = os.path.join(a, ".rungstone", "reports", "r.md")
+        script(b, a, "--md", md, "-o", os.path.join(a, ".rungstone", "r.json"))
+        self.assertTrue(os.path.isfile(os.path.join(a, cr.STATE_MARKER)))
+        # the rerun keeps its own earlier report out of the comparison and out of attention
+        r, _ = self.report(b, a, svg=False)
+        self.assertEqual(r["attention"], [])
+        self.assertIn(".rungstone/", [x["what"] for x in r["gaps"]])
+        # only the input's own top-level state folder may be written into
+        with self.assertRaises(SystemExit):
+            script(b, a, "--md", os.path.join(a, "src", ".rungstone", "r.md"))
 
     def test_dotfile_wording(self):
         b, a = pair(self.tmp, {".gitattributes": "*.st text\n"}, {".gitattributes": "*.st binary\n"})
@@ -471,6 +500,28 @@ class StructuredTextAttention(Base):
         r, _ = self.report_for("xMotor := xStart AND xK1;\n", "xMotor := xStart AND xK1 = FALSE;\n", decl)
         self.assertIn("`xK1` is now read inverted", " ".join(x["why"] for x in r["attention"]))
 
+    def test_branch_write_after_a_guarded_write(self):
+        decl = "  xMaint : BOOL;\n"
+        for after in ("IF xMaint THEN\n  xMotor := TRUE;\nEND_IF;\n", "IF xMaint THEN xMotor := TRUE; END_IF;\n"):
+            r, _ = self.report_for(GUARDED, GUARDED + after, decl)
+            why = " ".join(x["why"] for x in r["attention"])
+            self.assertIn("`xMotor` is now written again", why, after)
+            shutil.rmtree(self.tmp)
+            os.makedirs(self.tmp)
+
+    def test_multi_line_comment_does_not_hide_top_level_writes(self):
+        for cm in ("(* run it\n   if held *)\n", "(* runs\n   while held *)\n", "(* in\n   case of fault *)\n",
+                   "(* outer (* nested\n if *) still comment\n for *)\n", "/* SCL\n   repeat */\n",
+                   "{attribute 'if'}\n", "s := 'IF';\n", "// if\n"):
+            r, _ = self.report_for(cm + GUARDED, cm + GUARDED + "xMotor := xStart;\n", "  s : STRING;\n")
+            self.assertIn("more than one top-level line", " ".join(x["why"] for x in r["attention"]), cm)
+            shutil.rmtree(self.tmp)
+            os.makedirs(self.tmp)
+            r, _ = self.report_for(cm + GUARDED, cm + "xILK_Ok := TRUE;\n" + GUARDED, "  s : STRING;\n")
+            self.assertIn("set to the constant TRUE", " ".join(x["why"] for x in r["attention"]), cm)
+            shutil.rmtree(self.tmp)
+            os.makedirs(self.tmp)
+
     def test_short_names_match_words_not_letters(self):
         decl = "  rMilkFlow : REAL;\n  iLastPart : INT;\n  xFirstPass : BOOL;\n"
         r, _ = self.report_for("rMilkFlow := 1.0;\niLastPart := 1;\nxFirstPass := xStart;\n",
@@ -574,3 +625,38 @@ class Wiring(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BranchDepth(unittest.TestCase):
+    """Nesting depth comes from code only: block keywords inside comments, strings and pragmas never count."""
+
+    def lines(self, text):
+        return [(i + 1, t, None) for i, t in enumerate(text.split("\n"))]
+
+    def test_keywords_in_comments_strings_and_pragmas(self):
+        import diff_exports as de
+        words = "IF THEN END_IF CASE OF END_CASE FOR DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT"
+        for wrap in ("(* %s *)", "(*\n%s\n*)", "(* a (* %s *) b\n %s *)", "// %s", "/* %s\n */", "{%s}",
+                     "{attribute '%s'}", "s := '%s';", 's := "%s";', "s := '$'%s';"):
+            for w in words.split() + [words, words.lower()]:
+                text = wrap.replace("%s", w) + "\nx := TRUE;\ny := FALSE;"
+                self.assertEqual(de.branch_numbers(self.lines(text)), set(), text)
+
+    def test_real_blocks_still_count(self):
+        import diff_exports as de
+        text = "IF a THEN\n  x := TRUE; (* END_IF *)\nEND_IF;\ny := FALSE;\nfor i := 0 to 9 do\n a[i] := 0;\nend_for;\nz := 1;"
+        self.assertEqual(de.branch_numbers(self.lines(text)), {1, 2, 3, 5, 6, 7})
+
+
+class AttentionNames(unittest.TestCase):
+    def test_names(self):
+        hits = ["xILK_Ok", "xILKS", "Ilks", "ILKS_OK", "bILKOK", "ESTPPB", "STPPB", "xEStp", "INTLK", "xIntlk",
+                "Interlck", "EMO_PB", "xESD", "NotAus", "NOT_AUS", "bNotHalt", "Schutztuer", "Verriegelung",
+                "xFreigabe", "ArretUrgence", "AU_Ok", "Verrouillage", "Paro", "ParoEmergencia", "Enclavamiento",
+                "xBypDoor", "bPermOk", "xLightCurtain"]
+        misses = ["rMilkFlow", "iLastPart", "rLastPos", "xFirstPass", "xAuto", "rAuxTemp", "xDemo", "iParallel",
+                  "xEmotion", "rDesDensity", "xAutomatic", "iStpt", "rSTPT", "TankSTPT_Hi"]
+        for n in hits:
+            self.assertTrue(cr.attention_name(n), n)
+        for n in misses:
+            self.assertFalse(cr.attention_name(n), n)
