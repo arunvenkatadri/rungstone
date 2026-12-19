@@ -503,5 +503,111 @@ class NotesSayWhatWasAssumed(unittest.TestCase):
         self.assertEqual(ReachFromBodies.both(self, scl, "fb.scl"), [("high", True)])
 
 
+class SourcePositionsOnly(unittest.TestCase):
+    """An occurrence of the target is a read only where it is known to be a source: a right-hand side, a condition,
+    an input operand by the instruction's signature, an input or in-out binding. A destination operand, an output
+    binding (=>), an S= / R= target is a write; an operand of an instruction whose roles are not modelled leaves
+    the answer open (reported, with the note)."""
+
+    GVL = "VAR_GLOBAL\n  gStop : BOOL;\nEND_VAR\n"
+    FN = ("FUNCTION FC_K : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nVAR\n  y : BOOL;\n  tp : TP;\nEND_VAR\n%s\nFC_K := 0;\n"
+          "END_FUNCTION\n")
+    PRG = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  n : INT;\nEND_VAR\ngStop := a;\nn := FC_K(1);\n"
+           "gStop := b;\nEND_PROGRAM\n")
+
+    def st(self, callee):
+        return ReachFromBodies.both(self, self.GVL + self.FN % callee + self.PRG)
+
+    def test_output_binding_is_a_write(self):
+        self.assertEqual([s for s, _ in self.st("tp(IN := x > 0, PT := T#1S, Q => gStop);")], ["high"])
+        self.assertEqual(self.st("tp(IN := gStop, PT := T#1S, Q => y);"), [])
+        self.assertEqual(self.st("y := LibFn(gStop, x);"), [])
+
+    def test_output_binding_between_the_writes_in_the_caller(self):
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  c : BOOL;\n  q : BOOL;\n  tp : TP;\nEND_VAR\nq := a;\n"
+               "tp(IN := c, PT := T#1S, Q => q);\nq := b;\nEND_PROGRAM\n")
+        self.assertEqual([s for s, _ in ReachFromBodies.both(self, prg)], ["high"])
+        self.assertEqual(ReachFromBodies.both(self, prg.replace("IN := c", "IN := q").replace("Q => q", "Q => c")), [])
+
+    def test_set_and_reset_are_writes(self):
+        self.assertEqual([s for s, _ in self.st("gStop S= x > 0;")], ["high"])
+        self.assertEqual([s for s, _ in self.st("gStop R= x > 0;")], ["high"])
+        self.assertEqual(self.st("y S= gStop;"), [])
+
+    def test_write_before_read_inside_a_loop(self):
+        self.assertEqual([s for s, _ in self.st("WHILE x > 0 DO\n  gStop := FALSE;\n  y := gStop;\n  x := x - 1;\nEND_WHILE;")],
+                         ["high"])
+        self.assertEqual([s for s, _ in self.st("REPEAT\n  gStop := FALSE;\n  x := x - 1;\nUNTIL gStop OR x <= 0\n"
+                                                "END_REPEAT;")], ["high"])
+        self.assertEqual(self.st("WHILE x > 0 DO\n  y := gStop;\n  gStop := FALSE;\n  x := x - 1;\nEND_WHILE;"), [])
+        self.assertEqual(self.st("WHILE x > 0 DO\n  gStop := FALSE;\n  x := x - 1;\nEND_WHILE;\ny := gStop;"), [])
+        self.assertEqual(self.st("IF x > 0 THEN\n  gStop := FALSE;\nELSE\n  y := gStop;\nEND_IF;"), [])
+        self.assertEqual([s for s, _ in self.st("IF x > 0 THEN\n  gStop := FALSE;\n  y := gStop;\nEND_IF;")], ["high"])
+
+    def test_var_external_is_the_global(self):
+        fn = ("FUNCTION FC_K : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nVAR_EXTERNAL\n  gStop : BOOL;\nEND_VAR\nVAR\n  y : BOOL;\n"
+              "END_VAR\n%s\nFC_K := 0;\nEND_FUNCTION\n")
+        self.assertEqual(ReachFromBodies.both(self, self.GVL + fn % "y := gStop;" + self.PRG), [])
+        self.assertEqual([s for s, _ in ReachFromBodies.both(self, self.GVL + fn % "y := x > 0;" + self.PRG)], ["high"])
+
+    def test_calling_the_instance_reads_its_members(self):
+        fb = ("FUNCTION_BLOCK FB_H\nVAR_INPUT\n  fSpeed : REAL;\n  fOther : REAL;\nEND_VAR\nVAR_OUTPUT\n  q : BOOL;\nEND_VAR\n"
+              "q := %s > 0;\nEND_FUNCTION_BLOCK\n")
+        prg = ("PROGRAM P\nVAR\n  fbH : FB_H;\n  tmr : TON;\nEND_VAR\nfbH.fSpeed := 1;\nfbH();\nfbH.fSpeed := 2;\n"
+               "END_PROGRAM\n")
+        self.assertEqual(ReachFromBodies.both(self, fb % "fSpeed" + prg), [])
+        self.assertEqual([s for s, _ in ReachFromBodies.both(self, fb % "fOther" + prg)], ["high"])
+        lib = "PROGRAM P\nVAR\n  tmr : TON;\nEND_VAR\ntmr.PT := T#1S;\ntmr();\ntmr.PT := T#2S;\nEND_PROGRAM\n"
+        self.assertEqual(ReachFromBodies.both(self, lib), [])
+
+    def test_property_set_then_instance_called(self):
+        fb = ('<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n<POU Name="FB_H">\n'
+              '<Declaration><![CDATA[FUNCTION_BLOCK FB_H\nVAR_OUTPUT\n  bHigh : BOOL;\nEND_VAR\nVAR\n  _fValue : REAL;\n'
+              'END_VAR]]></Declaration>\n<Implementation><ST><![CDATA[%s]]></ST></Implementation>\n'
+              '<Property Name="fValue"><Declaration><![CDATA[PROPERTY fValue : REAL]]></Declaration>\n'
+              '<Set Name="Set"><Declaration><![CDATA[VAR\nEND_VAR]]></Declaration><Implementation><ST><![CDATA['
+              '_fValue := fValue;]]></ST></Implementation></Set>\n</Property>\n</POU>\n</TcPlcObject>\n')
+        prg = ('<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n<POU Name="P_Test">\n'
+               '<Declaration><![CDATA[PROGRAM P_Test\nVAR\n  fbH : FB_H;\nEND_VAR]]></Declaration>\n<Implementation><ST>'
+               '<![CDATA[fbH.fValue := 30;\nfbH();\nfbH.fValue := 20;]]></ST></Implementation>\n</POU>\n</TcPlcObject>\n')
+        with tempfile.TemporaryDirectory() as d:
+            res = []
+            for body in ("bHigh := _fValue > 50;", "bHigh := FALSE;"):
+                for name, text in (("FB_H.TcPOU", fb % body), ("P_Test.TcPOU", prg)):
+                    with open(os.path.join(d, name), "w") as f:
+                        f.write(text)
+                r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "lint.py"), os.path.join(d, "FB_H.TcPOU"),
+                                    os.path.join(d, "P_Test.TcPOU")], capture_output=True, text=True, cwd=ROOT, timeout=120)
+                res.append(len([f for f in json.loads(r.stdout)["findings"] if f["rule"] == "overwritten_assignment"]))
+        self.assertEqual(res, [0, 1])
+
+    MAIN = ["Status := 1;", "JSR(Sub, 0);", "Status := 2;"]
+
+    def test_logix_st_destination_operands(self):
+        for sub in (["IF Level_OK THEN MOV(0, Status); END_IF;"], ["COP(Recipe[0], Status, 1);"], ["CLR(Status);"]):
+            self.assertEqual(len(overwritten(l5x_sub(self.MAIN, sub), "fill.L5X")), 1, sub)
+        for sub in (["MOV(Status, Copy[0]);"], ["COP(Status, Copy[0], 1);"], ["IF Status > 0 THEN Copy[0] := 1; END_IF;"]):
+            self.assertEqual(overwritten(l5x_sub(self.MAIN, sub), "fill.L5X"), [], sub)
+        found = overwritten(l5x_sub(self.MAIN, ["XYZ_Unmodelled(Status);"]), "fill.L5X")
+        self.assertEqual(len(found), 1)
+        self.assertIn("could not be determined", found[0])
+        self.assertIn("XYZ_Unmodelled", found[0])
+
+    def test_logix_ladder_destination_operands(self):
+        for sub in (["XIC(Level_OK)MOV(0,Status);"], ["XIC(Level_OK)CPT(Status,Copy[0] + (1 * 2));"],
+                    ["XIC(Level_OK)ADD(Copy[0],1,Status);"]):
+            self.assertEqual(len(overwritten(l5x_sub(self.MAIN, sub, "RLL"), "fill.L5X")), 1, sub)
+        for sub in (["MOV(Status,Copy[0]);"], ["EQU(Status,3)OTE(Level_OK);"], ["CPT(Copy[0],Status + 1);"]):
+            self.assertEqual(overwritten(l5x_sub(self.MAIN, sub, "RLL"), "fill.L5X"), [], sub)
+        found = overwritten(l5x_sub(self.MAIN, ["XIC(Level_OK)XYZ_Unmodelled(Status);"], "RLL"), "fill.L5X")
+        self.assertEqual(len(found), 1)
+        self.assertIn("could not be determined", found[0])
+
+    def test_logix_destination_between_the_writes(self):
+        self.assertEqual(len(overwritten(l5x_st(["Status := 1;", "COP(Recipe[0], Status, 1);", "Status := 2;"]),
+                                         "fill.L5X")), 1)
+        self.assertEqual(overwritten(l5x_st(["Status := 1;", "COP(Status, Copy[0], 1);", "Status := 2;"]), "fill.L5X"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
