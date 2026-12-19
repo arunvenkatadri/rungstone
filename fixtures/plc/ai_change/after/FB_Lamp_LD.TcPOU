@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_Lamp_LD" Id="{6c1e3f2a-1d2b-4c5e-9f00-0a1b2c3d4e5f}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Lamp_LD
+VAR_INPUT
+	bRun : BOOL;
+	bFault : BOOL;
+END_VAR
+VAR_OUTPUT
+	bLamp : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <NWL>
+        <XmlArchive>
+          <Data>
+            <o xml:space="preserve" t="NWLImplementationObject">
+              <v n="NetworkListComment">""</v>
+              <v n="DefaultViewMode">"Ladder"</v>
+              <l2 n="NetworkList" cet="Network">
+                <o>
+                  <v n="Comment">"Lamp on when faulted"</v>
+                  <n n="Label" />
+                  <v n="OutCommented">false</v>
+                  <o n="NetworkObject" t="BoxTreeLadder">
+                    <v n="Operand">"bFault"</v>
+                  </o>
+                </o>
+              </l2>
+            </o>
+          </Data>
+          <TypeList>
+            <Type n="Boolean">System.Boolean</Type>
+            <Type n="NWLImplementationObject">{25e509de-2a87-4d1e-8c2c-9b63fe4e4e2f}</Type>
+          </TypeList>
+        </XmlArchive>
+      </NWL>
+    </Implementation>
+  </POU>
+</TcPlcObject>

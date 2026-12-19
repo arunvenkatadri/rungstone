@@ -141,7 +141,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, written to a new folder only: inheritance flattened, methods and properties turned into inputs and outputs, vendor syntax rewritten, a portability report that lists every CODESYS-specific construct with a question for the engineer wherever a decision or manual work is needed, and a test harness that holds the original and migrated function blocks to the same tests ([how it works](skills/rungstone-plc/references/codesys-migration.md)). Motion review of standard control code that drives servo axes through PLCopen MC_* blocks (Beckhoff, CODESYS SoftMotion, Siemens technology objects), with Rockwell motion instructions as experimental: motion block errors nobody reads, and hard-coded motion values. Each is a thing to look at with its reasoning; the block table is checked against the PLCopen specification, and both checks were run by an independent reviewer on real open-licence TwinCAT and CODESYS projects ([checks, sources and how each part was checked](skills/rungstone-plc/references/motion-checks.md)). |
 | `skills/rungstone-hmi-scada` | **Phase 3: HMI/SCADA.** Explain screens, buttons, indicators and scripts. Retarget bindings with `mapping.csv`. Migrate tag databases, scripts and alarms (screens as draft layouts only). Verify bindings. Check consistency across PLC + HMI + SCADA. Clean up alarms from alarm history (ISA-18.2 style: floods, chattering, standing alarms, priorities, response text). |
 | `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. Review a PID loop from trend exports: data quality, loop behaviour, possible causes with their evidence, the PID block as read; no tuning values ([method](skills/rungstone-ops/references/pid-loop-analysis.md)). |
-| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:motion` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
+| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:motion` `/rungstone:diff` `/rungstone:review` `/rungstone:what-changed` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
 | `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
 | `mcp/historian` | **Full edition only, optional.** Read-only historian connector (SQLite, CSV, ODBC, OPC UA). **Off until you configure it** in the plugin settings. See below. |
@@ -296,6 +296,26 @@ rungs/lines side by side with what else reads the changed tags):
 
 ![Workbench verification results, labelled simulated, not hardware-tested](docs/images/workbench-verify.png)
 
+## Review what an AI changed
+
+AI assistants can now drive graphical PLC and HMI editors themselves. Rungstone's part is the check after the
+change: export the project before and after (an AI assistant's edit, a colleague's, or your own), and
+**`/rungstone:what-changed`** (or `python3 -m rungstone what-changed BEFORE AFTER` with no AI model) writes one
+report for a person to review before anything goes near a machine:
+
+- what needs the engineer's attention first: changes that touch interlocks, permissives, stops, guards,
+  bypasses or safety-related items (found by names and rules, so it can miss a change);
+- a separate list of everything that could not be read or compared (binary project archives, formats and
+  graphical content Rungstone does not read, parts read only in part, safety-related logic): every file in
+  the inputs is either compared or listed there with whether its bytes changed;
+- textual logic changes line by line, graphical logic changes element by element and wire by wire with a
+  before and after drawing per changed network, tags, types, declarations, tasks and I/O mapping;
+- what else the change can reach, and the review questions.
+
+It reads the exports only and never writes to a PLC. It describes the change and never says it is right: the
+engineer decides. The guide, with what is and is not read per vendor, is
+[docs/review-ai-changes.md](docs/review-ai-changes.md).
+
 ## PLC changes in git: diff and review
 
 CODESYS projects are binary and TwinCAT files are XML full of GUIDs and line-id tables, so a plain `git diff`
@@ -360,7 +380,8 @@ command line: `python3 -m rungstone` in a clone or an unpacked release source zi
 needs no AI model; Python 3.9 or later is all it needs. It makes no network connections of its own: its Python
 process runs with network calls refused, and the `git` it starts can use no transport and runs no command a
 repository configures (files you name on a network share are read as you chose). Subcommands: `parse`,
-`check`, `motion`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`, `deps`,
+`check`, `motion`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`,
+`what-changed`, `deps`,
 `simulate`, `tests`, `lockin`, `migrate`, `git-setup`, `workbench` (127.0.0.1 only) and `doctor`, each with
 `--help`, Markdown or `--json` output and documented exit codes for scripts and CI. `tests/test_cli.py` and
 `tests/test_git_safe.py` check this, including git reads of a repository that plants commands for git to run.
@@ -378,7 +399,7 @@ assistant. Safety-rated logic stays excluded. See [docs/no-ai-mode.md](docs/no-a
   provide. They write results to `.rungstone/`, `out/` and `export/` in your project folder and print compact
   JSON, so Claude reads summaries rather than whole projects where it can.
 - **The scripts make no network calls.** No script opens an outbound connection, sends telemetry or fetches
-  anything. The git reads in `/rungstone:diff`, `/rungstone:review` and `/rungstone:git-diff` run git in an
+  anything. The git reads in `/rungstone:diff`, `/rungstone:review`, `/rungstone:what-changed` and `/rungstone:git-diff` run git in an
   environment the script builds (no inherited git settings, no user or system git config, every transport
   refused) and run no command a repository configures (fsmonitor, filters, diff drivers, external diff, pager,
   hooks): working-tree files are read as plain files. A repository is refused if it is a partial clone (so no
