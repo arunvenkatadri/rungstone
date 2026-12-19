@@ -441,11 +441,13 @@ class LanguageTable(Base):
         self.assertEqual(len(pr["tags"]), 2)
         self.assertNotIn("not_read", pr)
 
-    def test_st_profile_counts(self):
+    def test_st_reader_counts(self):
         sys.path.insert(0, os.path.join(ROOT, "shared", "py"))
+        sys.path.insert(0, PLC)
+        import st_reader
         import textsniff
-        self.assertEqual(textsniff.st_profile("a := 1;\nfb(IN := a);\nb := 2;")[:2], (3, 0))
-        known, unknown, samples = textsniff.st_profile("LD a\nST b\n")
+        self.assertEqual(st_reader.read_statements("a := 1;\nfb(IN := a);\nb := 2;")[:2], (3, 0))
+        known, unknown, samples = st_reader.read_statements("LD a\nST b\n")
         self.assertEqual((known, unknown), (0, 1))
         self.assertTrue(textsniff.is_il_body(["START:", "  LD a", "  CAL t(", "    IN := a,", "  )", "  ST q"]))
         self.assertFalse(textsniff.is_il_body(["q := a;", "LD a"]))

@@ -138,7 +138,7 @@ def covered(rc, res):
     input was not read. Every command's result carries parse_project.coverage() as "coverage"."""
     cov = (res or {}).get("coverage") or {}
     if cov.get("status") == "none":
-        sys.stderr.write("rungstone: nothing was analysed: no input given could be read (see Not read)\n")
+        sys.stderr.write("rungstone: nothing was analysed: no logic or tags in the input given could be read (see Not read)\n")
         return INPUT
     if cov.get("status") == "partial":
         sys.stderr.write("rungstone: not everything was analysed: %d file(s) or object(s) were not read "

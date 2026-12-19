@@ -122,7 +122,7 @@ When a command returns 1:
 
 A file Rungstone recognises but has no reader for (an S7-200 statement list, a vendor mnemonic list, an
 alarm or event log saved as CSV) and a routine or block it cannot read (an
-IL body, textual SFC, a body that does not parse as Structured Text) are never analysed as something else. Every
+IL body, textual SFC, a body Rungstone's Structured Text reader cannot read) are never analysed as something else. Every
 command, named file or folder alike, lists them under "Not read" (`not_read` in `--json`, with `coverage` saying
 `complete`, `partial` or `none`) and says so at the top of its report:
 
@@ -130,6 +130,10 @@ command, named file or folder alike, lists them under "Not read" (`not_read` in 
   exit code is 3, whatever the command found or did not find;
 - some of it was not read: the report starts with **Not everything was analysed** and the exit code is at least
   1, also with `--exit-zero` or `--fail-on none`. A CI gate never passes green on input it did not analyse.
+
+Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind it (`parse_project.py`,
+`lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they
+return 0 whenever they ran, so a gate built on a script's exit code passes on input that was not analysed.
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.
