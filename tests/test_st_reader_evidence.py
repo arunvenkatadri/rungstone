@@ -551,11 +551,29 @@ class ReadByTheReader(Base):
                      "REGION Some text\n a := 1;\nEND_REGION Some text\n",
                      "CLOCK;\nfb.Action;\n",
                      "CASE s OF 'a': x := 1; 'b', 'c': x := 2; END_CASE",
-                     "p^ := 1; r REF= v; q S= a; q R= b;"):
+                     "p^ := 1; r REF= v; q S= a; q R= b;",
+                     # the forms the merged PRs #34 and #38 rely on (main at ebd92de refused them): an output
+                     # bound to nothing, a Logix enumerated operand written as words, a variable named Return
+                     "pw(Axis := ax, Enable := bOn, Status =>, Error =>, ErrorID =>);",
+                     "MAM(Ax, MAM_1, 0, 100.0, 10.0, Units per sec, 50.0, Units per sec2, Trapezoidal);",
+                     "Return := Door; Exit[1] := a; b := Return; c := Continue.x;"):
             with self.subTest(text):
                 known, unknown, samples = st_reader.read_statements(text)
                 self.assertEqual(unknown, 0, samples)
                 self.assertGreater(known, 0)
+
+    def test_words_are_one_operand_only_inside_an_argument_list(self):
+        import st_reader
+        for text in ("Units per sec;", "a := Units per sec;", "f(x + Units per sec);",
+                     "Exit := ;"):
+            with self.subTest(text):
+                self.assertEqual(st_reader.read_statements(text)[1], 1)
+
+    def test_an_output_bound_to_nothing_writes_nothing(self):
+        import st_reader
+        body = st_reader.parse_st("pw(Axis := ax, Error =>, ErrorID => nErr);")
+        outs = [a for a in body[0][3] if a[0] == "out"]
+        self.assertEqual([(a[1], a[2] is None) for a in outs], [("error", True), ("errorid", False)])
 
     def test_the_simulator_says_not_run_for_forms_it_does_not_model(self):
         import simulate as sim
