@@ -10,8 +10,9 @@ line breaks are UTF-16 line breaks (a zero byte beside every newline, which a si
 A file in another single-byte code page (cp1250 Central European, for example) or in Shift-JIS still reads as
 cp1252 or Latin-1, and some letters then come out different. That is why every encoding that was guessed is
 recorded (GUESSED, read by not_utf8_warning) and the readers report it: they cannot tell the code page from the
-bytes alone.
+bytes alone. GUESSED is keyed by absolute path and holds one run: each command calls reset() when it starts.
 """
+import os
 
 GUESSED = {}
 SURE = ("utf-8", "utf-8 (byte order mark)", "utf-16 little-endian (byte order mark)",
@@ -86,13 +87,18 @@ def read_text_enc(path):
     with open(path, "rb") as f:
         text, enc = decode(f.read())
     if enc not in SURE:
-        GUESSED[path] = enc
+        GUESSED[os.path.abspath(path)] = enc
     return text, enc
+
+
+def reset():
+    """Forget the files of the previous run."""
+    GUESSED.clear()
 
 
 def not_utf8_warning(path):
     """The warning for a file whose encoding had to be guessed (or had bytes replaced), else None."""
-    enc = GUESSED.get(path)
+    enc = GUESSED.get(os.path.abspath(path))
     if not enc:
         return None
     return ("%s: encoding %s. The file is not UTF-8 and has no byte order mark, so its code page was guessed; names "
@@ -101,5 +107,6 @@ def not_utf8_warning(path):
 
 
 def not_utf8_warnings(paths=None):
-    return [not_utf8_warning(p) for p in sorted(GUESSED) if paths is None or p in paths]
+    keep = None if paths is None else set(os.path.abspath(p) for p in paths)
+    return [not_utf8_warning(p) for p in sorted(GUESSED) if keep is None or p in keep]
 

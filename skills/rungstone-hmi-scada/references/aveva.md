@@ -98,7 +98,8 @@ FillTank3,Line3,Default,,,,,Fill tank 3,...,FILL_DI.Fast.Tank_Level,95.0,...
   `<attribute>.Alarmed`, `.ActiveAlarmState` (the alarming state), `.AlarmSourceAttr` (an attribute that reads
   the PLC's own alarm bit), `.BooleanAlarm.TimeDeadband`, `.Priority`, `.DescAttrName`, `.Category`. Priority 1 to
   999, 1 most urgent. An alarm whose `Alarmed` or `LimitAlarmed` is false is kept and marked `disabled`; with
-  no `Alarmed` column its enabled state is not in the file. With no alarm message set, AVEVA's pages differ on
+  no `Alarmed` column, or (for a limit alarm) no `LimitAlarmed` column, its enabled state is not in the file: a
+  value locked in the template is left out of the dump, so the column's absence says nothing about the value. With no alarm message set, AVEVA's pages differ on
   what is shown (the object's `ShortDesc` on one page, the attribute description on another); the output says so.
 - An `AlarmSourceAttr` of `me.<attribute>` takes the PLC address of that attribute's input; a value whose first
   part is a DI object used by I/O references in the same file is read as `DIObject.ScanGroup.Item`; anything
@@ -144,7 +145,8 @@ checked against a real InTouch application or Galaxy, and no real export was fou
 | General columns (`Area`, `Container`, `ShortDesc`, `IODevice` ...) as header names | AVEVA [248987] says general columns such as these come first; the exact header spellings are not shown |
 | QuickScript: `;` ends a statement, `'` line comments, `{ }` comments, `=` assigns and `==` compares, `IF ... THEN ... ELSEIF ... ELSE ... ENDIF`, `Me` and relative references | AVEVA documentation [247043, 247154, 247147, 247148, 248888]; read by pattern, not a full parser (writes list is a lower bound); authored files |
 | Migration of alarms: direction, disabled alarms, deviation and rate of change, setpoint 0 | Ignition 8.1 Tag Alarm Properties (`mode`, `enabled`); the WinCC and FactoryTalk drafts are Rungstone's own simplified CSV layouts. Disabled or possibly disabled alarms are written disabled (Ignition) or not written (CSV drafts), each with a review item; deviation and rate of change are never written; priority ranges are AVEVA's example [319323] and every remap is a review item |
-| Migration of values the file does not state | Rungstone's rule, not a vendor format: a limit taken from AVEVA's default [315618], or an alarm whose condition or state the file does not give, is not written (high review item); a priority that is empty, defaulted or not recognised, a missing alarm text, an unknown data type or access, and the WinCC acquisition cycle are written with a review item naming the value used and where it comes from; the access then is read-only |
+| Migration of InTouch tag types | AVEVA [316419, 316354, 316355, 316356]: Discrete to Boolean, Integer (32 bit) to a 32-bit integer, Real (32 bit) to a 32-bit float, Message to a string; Indirect, Group Var, Hist Trend and Tag ID tags are not mapped (a review item) |
+| Migration of values the file does not state | Rungstone's rule, not a vendor format: a limit taken from AVEVA's default [315618], or an alarm whose condition or state the file does not give, is not written (high review item); a priority that is empty, defaulted or not recognised, a missing alarm text, an unknown data type or access, and a missing WinCC acquisition cycle are written with a review item naming the value used and where it comes from; the access then is read-only. Items that repeat per tag or per alarm (access, type, priority remaps, alarm texts, deadbands) are one item per file naming each tag or alarm |
 | File encoding | Not documented by AVEVA: a byte order mark decides; UTF-16 without one only when the bytes show its pattern (zero bytes, or UTF-16 line breaks); then UTF-8, then cp1252. Anything else than UTF-8 or a byte order mark is a guess, reported as a gap here and as a warning by every reader that uses the shared decoder |
 | `<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>` cells | Not documented: not read, listed as gaps |
 
@@ -163,4 +165,8 @@ went in. A value the file does not state is never written as if it were stated: 
 (AVEVA's default 0 would apply in InTouch) and a state alarm whose alarm state is not in the file are not
 written, with a high review item each; a priority that is empty (AVEVA's default 1), missing (Galaxy) or not
 recognised is written at the level shown in a high review item that names the assumed value and where it comes
-from; a missing alarm text, data type or access is handled the same way (access not stated: read-only).
+from; a missing alarm text, data type or access is handled the same way (access not stated: read-only). InTouch
+tag types are mapped from AVEVA's documented types (Discrete, Integer 32 bit, Real 32 bit, Message). A Galaxy
+limit alarm whose `LimitAlarmed` is not in the dump is treated like one with no `Alarmed`: written disabled in
+Ignition, left out of the CSV drafts, with a review item each. A WinCC discrete alarm (trigger tag and trigger
+bit) is written as a bit alarm (Ignition `Bit` mode with `bitPosition`).

@@ -804,11 +804,19 @@ def _gr_instance(name, template, row, path, ln, res, blob_cols, unread):
             disabled_by.append("%s.Alarmed is %s" % (pre, alarmed))
         elif alarmed and not yes(alarmed):
             rec["disabled_state"] = "unknown: %s.Alarmed is %r" % (pre, alarmed)
+        unstated = []
+        if not alarmed:
+            unstated.append("%s.Alarmed" % pre)
+        if segs[-1] in GR_LIMITS and len(segs) > 1 and not la:
+            # LimitAlarmed switches the whole Limit Alarms feature [266783]; a value locked in the template is
+            # left out of the dump, so a missing column says nothing about whether the feature is on
+            unstated.append("%s.LimitAlarmed" % attr)
         if disabled_by:
             rec["disabled"] = True
             rec["disabled_basis"] = "; ".join(disabled_by)
-        elif not alarmed and "disabled_state" not in rec:
-            rec["enabled"] = "not stated in the file (locked in the template or left at its default)"
+        elif unstated and "disabled_state" not in rec:
+            rec["enabled"] = "not stated in the file: %s not in the dump (locked in the template or left at its " \
+                             "default, value unknown)" % " and ".join(unstated)
         msg = g.get("DescAttrName") or None
         if msg and msg.lower().startswith("me."):
             target = msg[3:]

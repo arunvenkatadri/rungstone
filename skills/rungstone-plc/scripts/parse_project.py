@@ -1842,6 +1842,7 @@ def main(argv=None):
                     help="release a name-heuristic safety exclusion after an engineer confirmed it is NOT safety-rated "
                          "(exact program/routine/block name; repeatable). Vendor-flagged safety cannot be released.")
     args = ap.parse_args(argv)
+    textdecode.reset()  # encoding warnings are per run
     ctx = Ctx(args.allow_suspected)
     projects = []
     for f in args.files:

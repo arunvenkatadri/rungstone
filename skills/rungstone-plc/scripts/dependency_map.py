@@ -1243,6 +1243,7 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="write JSON here (default stdout)")
     ap.add_argument("--md", help="also write a Markdown report here")
     args = ap.parse_args(argv)
+    pp.textdecode.reset()  # encoding warnings are per run
 
     projects = load_projects(args.plc, args.allow_suspected)
     idx = build_index(projects)

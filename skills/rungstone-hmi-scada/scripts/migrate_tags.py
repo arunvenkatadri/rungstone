@@ -55,17 +55,31 @@ PRIO = {"ignition-json": {"critical": "Critical", "high": "High", "medium": "Med
         "factorytalk-csv": {"critical": "1000", "high": "750", "medium": "500", "low": "250", "diagnostic": "1"}}
 
 
+# AVEVA InTouch tag types (shared/py/aveva.py IT_SECTIONS): Discrete, Integer (32 bit), Real (32 bit) and Message,
+# per AVEVA InTouch "Map Application Server data types to InTouch data types" [316419] and the tag pages
+# [316354, 316355, 316356]. Indirect, Group Var, Hist Trend and Tag ID tags have no PLC value type: not mapped.
+INTOUCH_TYPES = {"discrete": "bool", "integer": "int32", "real": "float32", "message": "string"}
+
+
 def canon_type(dt, path):
+    return canon_type_basis(dt, path)[0]
+
+
+def canon_type_basis(dt, path):
+    """(type, basis): basis 'declared' (the source's type), 'inferred from member/address' or 'not known'."""
     d = (dt or "").strip().lower()
     for rx, c in CANON:
         if re.match(rx, d):
-            return c
+            return c, "declared"
+    m = re.match(r"^(memory|i/o) (discrete|integer|real|message)$", d)
+    if m:
+        return INTOUCH_TYPES[m.group(2)], "declared"
     mem = (path or "").lower().rsplit(".", 1)[-1] if "." in (path or "") else ""
     if mem in MEMBER_TYPES:
-        return MEMBER_TYPES[mem]
+        return MEMBER_TYPES[mem], "inferred from member/address"
     if re.search(r"/\d+$", path or ""):
-        return "bool"
-    return "unknown"
+        return "bool", "inferred from member/address"
+    return "unknown", "not known"
 
 
 def prio_bucket(p):
@@ -88,17 +102,47 @@ def prio_basis(p):
     return "medium", "priority %r not recognised" % p
 
 
+# medium items that repeat per alarm are gathered into one item each (group_review / flush_groups)
+GROUPED = {"priority remap": "numeric priorities mapped by the example ranges in AVEVA's documentation (1-249, "
+                             "250-499, 500-749, 750-999, 1 most severe); the site's alarm philosophy decides",
+           "alarm text assumed": "no alarm message in the source; the draft uses the alarm name as its text",
+           "not carried": "deadbands in the source are not written to the draft; set them by hand",
+           "bit numbering": "bit alarms carried with the source's bit number; WinCC numbers the bits of the Word value, "
+                            "and the bytes of a Word are swapped against many other systems (references/wincc.md): "
+                            "check the bit against the target driver's byte order"}
+
+
+def group_review(report, issue, alarm, item):
+    report.setdefault("_groups", {}).setdefault(issue, []).append((alarm, item))
+
+
+def flush_groups(report):
+    for issue, items in sorted(report.pop("_groups", {}).items()):
+        seen, uniq = set(), []
+        for x in items:
+            if x not in seen:
+                seen.add(x)
+                uniq.append(x)
+        report["review"].append({"alarms": [a for a, _ in uniq], "risk": "medium", "issue": issue,
+                                 "detail": "%d alarm(s), %s: %s" % (len(uniq), GROUPED[issue],
+                                                                     "; ".join(i for _, i in uniq))})
+    seen, out = set(), []
+    for r in report["review"]:
+        k = json.dumps(r, sort_keys=True)
+        if k not in seen:
+            seen.add(k)
+            out.append(r)
+    report["review"] = out
+
+
 def numeric_priority_review(a, report, target_prio):
     s = str(a.get("priority") if a.get("priority") is not None else "").strip()
     if a.get("priority_scale") and re.fullmatch(r"\d+", s):
-        report["review"].append({"alarm": a.get("name"), "risk": "medium", "issue": "priority remap",
-                                 "detail": "priority %s on a %s scale written as %s, using the example ranges in "
-                                           "AVEVA's documentation (1-249, 250-499, 500-749, 750-999); the site's alarm "
-                                           "philosophy decides" % (s, a["priority_scale"], target_prio)})
+        group_review(report, "priority remap", a.get("name"), "%s %s -> %s" % (a.get("name"), s, target_prio))
 
 
 LIMIT_MODES = {"lolo": "BelowValue", "lo": "BelowValue", "hi": "AboveValue", "hihi": "AboveValue"}
-DIRECTION = {"BelowValue": "below", "AboveValue": "above", "Equality": "equal to"}
+DIRECTION = {"BelowValue": "below", "AboveValue": "above", "Equality": "equal to", "Bit": "bit set"}
 
 
 def num_text(v):
@@ -150,6 +194,11 @@ def alarm_plan(a, target, report):
         if not numeric:
             review("high", "setpoint missing", "%s alarm not written: the alarm state %r is not 0/1" % (a.get("condition"), sp))
             return None
+    elif not c and re.fullmatch(r"\d+", str(a.get("trigger_bit") if a.get("trigger_bit") is not None else "").strip()):
+        # WinCC discrete alarm: trigger tag + trigger bit, the alarm comes when that bit is set (references/wincc.md)
+        mode, sp = "Bit", 1
+        if target != "wincc-csv":
+            group_review(report, "bit numbering", name, "%s bit %s" % (name, str(a.get("trigger_bit")).strip()))
     else:
         review("high", "condition not stated", "alarm not written: the source does not name its condition or direction "
                                                "(%r, value %r) in a form Rungstone reads, and guessing (for example "
@@ -176,21 +225,22 @@ def alarm_plan(a, target, report):
     prio = PRIO[target][bucket]
     if "priority" in dflt:
         review("high", "priority assumed", "written as %s: the source leaves the priority empty; %s is %s, mapped "
-                                           "to %s" % (prio, src, dflt["priority"], prio))
+                                           "to %s by the example ranges in AVEVA's documentation"
+               % (prio, src, dflt["priority"], prio))
     elif pwhy:
         review("high", "priority assumed", "written as %s: %s; %s is Rungstone's middle level, not a value from the "
                                            "source" % (prio, pwhy, prio))
+    else:
+        numeric_priority_review(a, report, prio)
     label = a.get("message")
     if not label:
         label = name
-        review("medium", "alarm text assumed", "no alarm message in the source; the draft uses the alarm name %r"
-               % name)
+        group_review(report, "alarm text assumed", name, name)
     for k, what in (("deadband", "value deadband"), ("time_deadband_s", "time deadband (s)")):
-        if a.get(k) not in (None, ""):
-            review("medium", "not carried", "%s %s in the source is not written to the draft; set it by hand"
-                   % (what, a[k]))
+        if a.get(k) not in (None, "") and a.get(k) != 0:
+            group_review(report, "not carried", name, "%s %s %s" % (name, what, a[k]))
     return {"mode": mode, "direction": DIRECTION[mode], "setpoint": sp, "enabled": not why, "priority": prio,
-            "label": label}
+            "label": label, "bit": str(a.get("trigger_bit")).strip() if mode == "Bit" else None}
 
 
 def ign_safe(name):
@@ -232,6 +282,7 @@ def main(argv=None):
 
     tags = []
     seen = set()
+    grouped = {}
     for t in inv["tags"]:
         key = (t.get("name") or "").lower()
         if key in seen:
@@ -239,40 +290,43 @@ def main(argv=None):
         seen.add(key)
         ref = t.get("plc_ref")
         new, new_type = plc_path(ref)
-        ct = canon_type(new_type or t.get("data_type"), ref["path"] if ref else None)
+        ct, basis = canon_type_basis(new_type or t.get("data_type"), ref["path"] if ref else None)
         alarms = [a for a in inv["alarms"] if (a.get("tag") or "").lower() == key or
                   (a.get("plc_ref") and ref and a["plc_ref"].get("norm") == ref.get("norm"))]
         ro = t.get("access") != "read/write"
         tags.append({"name": t.get("name"), "plc": new, "type": ct, "description": t.get("description"),
-                     "read_only": ro, "memory": ref is None, "alarms": alarms})
-        basis = "declared" if t.get("data_type") and ct != "unknown" else "inferred from member/address" \
-            if ct != "unknown" else "not known"
-        report["tags"].append({"name": t.get("name"), "plc": new, "type": TARGET_TYPES[args.to][ct],
-                               "type_basis": basis, "read_only": ro})
-        if basis != "declared":
-            report["review"].append({"tag": t.get("name"), "risk": "high", "issue": "data type assumed",
-                                     "detail": "written as %s: %s" % (TARGET_TYPES[args.to][ct], (
-                                         "the source type %r is not one Rungstone maps and no member or address "
-                                         "gives it; %s is a placeholder" % (t.get("data_type"), TARGET_TYPES[args.to][ct]))
-                                         if basis == "not known" else "the source states no type; inferred from the "
-                                         "member name or address %r" % (ref["path"] if ref else None))})
+                     "read_only": ro, "memory": ref is None, "alarms": alarms, "cycle": t.get("acquisition_cycle")})
+        tt = TARGET_TYPES[args.to][ct]
+        report["tags"].append({"name": t.get("name"), "plc": new, "type": tt, "type_basis": basis, "read_only": ro})
+        where = os.path.basename(t.get("file") or "") or "the source"
+        if basis == "not known":
+            grouped.setdefault(("data type assumed", "%s: the source type is not one Rungstone maps (%s) and no member "
+                                "or address gives it; written as %s, a placeholder"
+                                % (where, t.get("data_type") or "none stated", tt)), []).append(t.get("name"))
+        elif basis != "declared":
+            grouped.setdefault(("data type assumed", "%s: the source states no type; written as %s, inferred from the "
+                                "member name or address" % (where, tt)), []).append(t.get("name"))
         if t.get("access") not in ("read", "read/write"):
-            report["review"].append({"tag": t.get("name"), "risk": "high", "issue": "access assumed",
-                                     "detail": "written read-only: the source does not say whether operators may "
-                                               "write this tag; make it writable only after checking"})
+            grouped.setdefault(("access assumed", "%s: the source does not say whether operators may write these "
+                                "tags; written read-only, make a tag writable only after checking" % where),
+                               []).append(t.get("name"))
+        if args.to == "wincc-csv" and not t.get("acquisition_cycle"):
+            grouped.setdefault(("value assumed (medium)", "%s: no acquisition cycle in the source; written as 1 s, a Rungstone "
+                                "placeholder" % where), []).append(t.get("name"))
     orphan_alarms = [a for a in inv["alarms"] if not any(a in t["alarms"] for t in tags)]
-    for a in inv["alarms"]:
-        numeric_priority_review(a, report, PRIO[args.to][prio_bucket(a.get("priority"))])
+    # one review item per source file for each kind of tag-level assumption, naming the tags
+    for (issue, why), names in sorted(grouped.items()):
+        risk = "medium" if issue.endswith(" (medium)") else "high"
+        issue = issue.replace(" (medium)", "")
+        report["review"].append({"tags": names, "risk": risk, "issue": issue,
+                                 "detail": "%d tag(s): %s. %s" % (len(names), ", ".join(names[:20]) +
+                                                                 (", ..." if len(names) > 20 else ""), why)})
 
     if args.to == "ignition-json":
         for a in orphan_alarms:
             report["review"].append({"alarm": a.get("name"), "risk": "high", "issue": "not written",
                                      "detail": "alarm not written: its trigger tag %r is not in the tag database, and "
                                                "an Ignition tag alarm needs its tag; add it by hand" % a.get("tag")})
-    if args.to == "wincc-csv":
-        report["review"].append({"risk": "medium", "issue": "value assumed",
-                                 "detail": "Acquisition cycle 1 s is written for every tag: a Rungstone placeholder, "
-                                           "not a value from the source; set the cycle the site needs"})
     if args.to == "ignition-json":
         root = {"name": "", "tagType": "Provider", "tags": []}
         folders = {}
@@ -302,9 +356,13 @@ def main(argv=None):
                     plan = alarm_plan(a, args.to, report)
                     if plan is None:
                         continue
-                    al = {"name": a.get("name") or "Alarm", "mode": plan["mode"], "setpointA": float(plan["setpoint"]),
-                          "priority": plan["priority"],
-                          "label": plan["label"], "notes": a.get("notes") or ""}
+                    al = {"name": a.get("name") or "Alarm", "mode": plan["mode"]}
+                    if plan["mode"] == "Bit":
+                        al["bitPosition"] = int(plan["bit"])
+                    else:
+                        al["setpointA"] = float(plan["setpoint"])
+                    al.update({"priority": plan["priority"],
+                               "label": plan["label"], "notes": a.get("notes") or ""})
                     if not plan["enabled"]:
                         al["enabled"] = False
                     tag["alarms"].append(al)
@@ -323,7 +381,7 @@ def main(argv=None):
                 w.writerow([re.sub(r"[\\/]", "_", t["name"]), "Default tag table", "" if t["memory"] else args.device,
                             "" if (t["memory"] or absolute) else t["plc"], TARGET_TYPES[args.to][t["type"]],
                             "" if t["memory"] else ("Absolute access" if absolute else "Symbolic access"),
-                            t["plc"] if absolute else "", "1 s", t["description"] or ""])
+                            t["plc"] if absolute else "", t["cycle"] or "1 s", t["description"] or ""])
         report["files"].append(p)
         p = os.path.join(args.out, "DRAFT_Alarms.csv")
         with open(p, "w", newline="", encoding="utf-8") as f:
@@ -337,7 +395,9 @@ def main(argv=None):
                 if plan is None:
                     continue
                 n += 1
-                if plan["mode"] == "Equality":
+                if plan["mode"] == "Bit":
+                    note = "discrete alarm when bit %s of the trigger tag is set" % plan["bit"]
+                elif plan["mode"] == "Equality":
                     note = ("alarm when the trigger equals %s; BOOL trigger: WinCC discrete alarms need a Word/Int "
                             "trigger tag + bit - pack in PLC or use analog alarm" % plan["setpoint"])
                 else:
@@ -369,9 +429,13 @@ def main(argv=None):
                 plan = alarm_plan(a, args.to, report)
                 if plan is None:
                     continue
-                cond = "%s (alarm when %s %s)" % (a.get("condition") or plan["mode"], plan["direction"],
-                                                 num_text(plan["setpoint"]))
-                w.writerow([a.get("name"), tname, cond, num_text(plan["setpoint"]),
+                if plan["mode"] == "Bit":
+                    cond, spc = "Bit %s (alarm when bit %s of the tag is 1)" % (plan["bit"], plan["bit"]), ""
+                else:
+                    cond = "%s (alarm when %s %s)" % (a.get("condition") or plan["mode"], plan["direction"],
+                                                     num_text(plan["setpoint"]))
+                    spc = num_text(plan["setpoint"])
+                w.writerow([a.get("name"), tname, cond, spc,
                             plan["priority"], plan["label"], notes])
                 report["alarms"].append({"alarm": a.get("name"), "tag": tname, "enabled": plan["enabled"]})
         report["files"].append(p)
@@ -433,6 +497,7 @@ def main(argv=None):
             open(base + ".html", "w", encoding="utf-8").write("\n".join(h))
             report["files"] += [base + ".md", base + ".html"]
 
+    flush_groups(report)
     readme = ["# DRAFT migration output (Rungstone)", "",
               "Target: %s. Generated from: %s." % (args.to, ", ".join(sorted(set(f["file"] for f in inv["files"])))), "",
               "These files are drafts. Before importing into the target project:", "",

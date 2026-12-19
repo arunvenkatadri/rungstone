@@ -338,7 +338,7 @@ class CommandsOnAveva(unittest.TestCase):
         self.assertEqual(modes["TankLevel.HiHi"], ("AboveValue", 95.0, "Critical"))
         self.assertEqual(modes["Pump3.Running"], ("Equality", 0.0, "High"))
         self.assertNotIn("TankLevel.ROC", modes)
-        issues = set((r.get("alarm"), r.get("issue")) for r in self.mig_report["review"])
+        issues = set(issues_of(self.mig_report))
         self.assertIn(("TankLevel.ROC", "no direct equivalent"), issues)
         self.assertIn(("TankLevel.LoLo", "priority remap"), issues)
         self.assertIs(enabled["FillTank3.Level.Lo"], False)  # Alarmed=false: written disabled
@@ -558,11 +558,16 @@ DEFAULTS_DOC = (":IOAccess,Application,Topic\r\nP1,DASABCIP,T1\r\n"
                 "LoAlarmPri,AlarmComment\r\n"
                 "Press,$System,P1,PT1,On,,,On,2,,Low pressure\r\n")
 GALAXY_DOC = (":TEMPLATE=$Tank\r\n:Tagname,Sw.InputSource,Sw.Alarmed,Sw.Category,Lvl.InputSource,Lvl.Hi.Alarmed,"
-              "Lvl.Hi.Limit\r\nO1,D.S.Sw,true,Process,D.S.Lvl,true,9\r\n")
+              "Lvl.Hi.Limit,Lvl.LimitAlarmed\r\nO1,D.S.Sw,true,Process,D.S.Lvl,true,9,true\r\n")
 
 
 def issues_of(rep):
-    return dict(((r.get("alarm") or r.get("tag"), r["issue"]), r) for r in rep["review"])
+    """{(alarm or tag name, issue): item}; grouped items (alarms / tags lists) give one key per name."""
+    out = {}
+    for r in rep["review"]:
+        for n in r.get("alarms") or r.get("tags") or [r.get("alarm") or r.get("tag")]:
+            out[(n, r["issue"])] = r
+    return out
 
 
 def written_alarms(out, to):
@@ -667,6 +672,145 @@ class ReviewFixes2(unittest.TestCase):
         self.assertTrue(any("guessed" in w for pr in pj["projects"] for w in pr.get("warnings", [])), pj)
         dm = json.loads(run(os.path.join(PLC, "dependency_map.py"), "--plc", FILL_L5X, "--hmi", p))
         self.assertTrue(any("guessed" in w for w in dm.get("warnings", [])))
+
+
+WINCC = os.path.join(ROOT, "fixtures", "hmi", "wincc")
+IGNITION = os.path.join(ROOT, "fixtures", "hmi", "ignition")
+FT = os.path.join(ROOT, "fixtures", "hmi", "factorytalk")
+
+
+def migrate_paths(paths, to, tmp):
+    out = tempfile.mkdtemp(dir=tmp)
+    rep = os.path.join(out, "rep.json")
+    run(os.path.join(HMI, "migrate_tags.py"), "--hmi", *paths, "--to", to, "--out", os.path.join(out, "o"), "-o", rep)
+    return os.path.join(out, "o"), load(rep)
+
+
+class ReviewFixes3(unittest.TestCase):
+    """Third review of PR #32: stated conditions and types are carried, unstated enables are never written enabled,
+    and review items stay meaningful. Each test failed on d57e8ce."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="rungstone-aveva-review3-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    # R1: a WinCC discrete alarm states its condition by trigger tag and bit
+    def test_wincc_discrete_alarms_carried(self):
+        for to in ("wincc-csv", "factorytalk-csv"):
+            out, rep = migrate_paths([WINCC], to, self.tmp)
+            alarms = written_alarms(out, to)
+            self.assertEqual(sorted(alarms), ["Tank1_LowLevel", "Tank2_LowLevel", "Valve1_Fault"], to)
+            self.assertFalse([r for r in rep["review"] if r["issue"] == "condition not stated"], to)
+        out, _ = migrate_paths([WINCC], "wincc-csv", self.tmp)
+        self.assertEqual([r[5] for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:]], ["0", "1", "2"])
+        out, _ = migrate_paths([WINCC], "factorytalk-csv", self.tmp)
+        self.assertIn("bit 2", written_alarms(out, "factorytalk-csv")["Valve1_Fault"][2])
+        doc = ("Name;PLC tag;Connection;DataType\nAlarm_Word_1;DB1.Alarms;PLC_1;Word\n")
+        src = os.path.join(self.tmp, "w")
+        os.makedirs(src, exist_ok=True)
+        with open(os.path.join(src, "HMITags.csv"), "w") as f:
+            f.write(doc)
+        shutil.copy(os.path.join(WINCC, "DiscreteAlarms.csv"), src)
+        out, _ = migrate_paths([src], "ignition-json", self.tmp)
+        al = written_alarms(out, "ignition-json")["Valve1_Fault"]
+        self.assertEqual((al["mode"], al["bitPosition"]), ("Bit", 2))
+        self.assertNotIn("setpointA", al)
+
+    # R2: the documented InTouch tag types are mapped
+    def test_intouch_types_mapped(self):
+        out, rep = migrate_paths([DBDUMP], "ignition-json", self.tmp)
+        types = dict((t["name"], (t["type"], t["type_basis"])) for t in rep["tags"])
+        self.assertEqual(types["TankFull"], ("Boolean", "declared"))
+        self.assertEqual(types["TankLevel"], ("Float4", "declared"))
+        self.assertEqual(types["RecipeName"], ("String", "declared"))
+        self.assertFalse([r for r in rep["review"] if r["issue"] == "data type assumed"])
+
+    # R3: a Galaxy limit alarm whose LimitAlarmed is not in the dump is never written enabled
+    def test_galaxy_limit_alarmed_not_in_dump(self):
+        doc = (":TEMPLATE=$Tank\r\n:Tagname,Lvl.InputSource,Lvl.Hi.Alarmed,Lvl.Hi.Limit,Lvl.Hi.Priority\r\n"
+               "O1,D.S.Lvl,true,9,500\r\n")
+        a = aveva.read("g.csv", doc)["alarms"][0]
+        self.assertIn("LimitAlarmed", a["enabled"])
+        out, rep = migrate(doc, "ignition-json", self.tmp, name="g.csv")
+        self.assertIs(written_alarms(out, "ignition-json")["O1.Lvl.Hi"]["enabled"], False)
+        self.assertIn("LimitAlarmed", issues_of(rep)[("O1.Lvl.Hi", "disabled or possibly disabled")]["detail"])
+        for to in ("wincc-csv", "factorytalk-csv"):
+            out, rep = migrate(doc, to, self.tmp, name="g.csv")
+            self.assertNotIn("O1.Lvl.Hi", written_alarms(out, to))
+            self.assertEqual(issues_of(rep)[("O1.Lvl.Hi", "disabled or possibly disabled")]["risk"], "high")
+
+    # r1: a deadband of 0 is no deadband; r2: one priority item per alarm, none for alarms not written
+    def test_deadband_zero_and_priority_items(self):
+        doc = (":IOReal,Group,AccessName,ItemName,HiAlarmState,HiAlarmValue,HiAlarmPri,LoAlarmState,LoAlarmValue,"
+               "LoAlarmPri,AlarmValueDeadband,AlarmComment\r\nPress,$System,P1,PT1,On,,,On,2,,0,Low\r\n")
+        _, rep = migrate(doc, "wincc-csv", self.tmp)
+        self.assertNotIn(("Press.Lo", "not carried"), issues_of(rep))
+        issues = list(issues_of(rep))
+        self.assertEqual([i for i in issues if i[0] == "Press.Lo" and "priority" in i[1]], [("Press.Lo", "priority assumed")])
+        self.assertFalse([i for i in issues if i[0] == "Press.Hi" and "priority" in i[1]])
+
+    # r3: tag-level assumptions are one item per file, naming the tags
+    def test_tag_items_grouped(self):
+        _, rep = migrate_paths([WINCC], "wincc-csv", self.tmp)
+        acc = [r for r in rep["review"] if r["issue"] == "access assumed"]
+        self.assertEqual(len(acc), 1)
+        self.assertEqual(len(acc[0]["tags"]), 5)
+
+    # the stated acquisition cycle is carried; only tags without one get the placeholder
+    def test_acquisition_cycle_carried(self):
+        out, rep = migrate_paths([WINCC], "wincc-csv", self.tmp)
+        rows = dict((r[0], r[7]) for r in read_csv_rows(os.path.join(out, "DRAFT_HMITags.csv"), ";")[1:])
+        self.assertEqual(rows["Master_Run"], "500 ms")
+        self.assertFalse([r for r in rep["review"] if r["issue"] == "value assumed"])
+
+    # r4: encoding warnings belong to one run, and a file is one entry whatever path reaches it
+    def test_encoding_registry_per_run(self):
+        sys.path.insert(0, os.path.join(ROOT, "shared", "py"))
+        import textdecode
+        p = os.path.join(self.tmp, "cp.csv")
+        with open(p, "wb") as f:
+            f.write("Füll;1\n".encode("cp1252"))
+        textdecode.reset()
+        textdecode.read_text(p)
+        textdecode.read_text(os.path.relpath(p))
+        self.assertEqual(len(textdecode.not_utf8_warnings()), 1)
+        textdecode.reset()
+        self.assertEqual(textdecode.not_utf8_warnings(), [])
+
+
+# Review items on the ordinary, complete fixture exports, per source and target: the counts may only go down.
+# Every item left is something the source does not state: DBDump, the rate-of-change and deviation alarms and the
+# experimental group disable (high), grouped priority remaps, alarm texts and deadbands (medium); Galaxy, the tag
+# types (a dump has none) and alarms whose Alarmed or LimitAlarmed is not in the dump (high); WinCC, the access of
+# its tags (no read-only column), the bit numbering of discrete alarms carried to another platform, and in Ignition the discrete alarms whose trigger word is not in the tag file.
+REVIEW_BUDGET = {
+    ("dbdump", "ignition-json"): (6, 3), ("dbdump", "wincc-csv"): (7, 3), ("dbdump", "factorytalk-csv"): (6, 3),
+    ("galaxy", "ignition-json"): (12, 10), ("galaxy", "wincc-csv"): (11, 10), ("galaxy", "factorytalk-csv"): (10, 10),
+    ("wincc", "ignition-json"): (4, 4), ("wincc", "wincc-csv"): (1, 1), ("wincc", "factorytalk-csv"): (2, 1),
+    ("ignition", "ignition-json"): (0, 0), ("ignition", "wincc-csv"): (1, 0), ("ignition", "factorytalk-csv"): (0, 0),
+    ("factorytalk", "ignition-json"): (0, 0), ("factorytalk", "wincc-csv"): (0, 0), ("factorytalk", "factorytalk-csv"): (0, 0),
+}
+SOURCES = {"dbdump": [DBDUMP], "galaxy": [GALAXY], "wincc": [WINCC], "ignition": [IGNITION], "factorytalk": [FT]}
+
+
+class ReviewItemBudget(unittest.TestCase):
+    def test_counts_do_not_grow(self):
+        tmp = tempfile.mkdtemp(prefix="rungstone-budget-")
+        try:
+            got = {}
+            for (src, to), budget in sorted(REVIEW_BUDGET.items()):
+                _, rep = migrate_paths(SOURCES[src], to, tmp)
+                n = (len(rep["review"]), sum(1 for r in rep["review"] if r.get("risk") == "high"))
+                got[(src, to)] = n
+            over = dict((k, (v, REVIEW_BUDGET[k])) for k, v in got.items()
+                        if REVIEW_BUDGET[k] is None or v[0] > REVIEW_BUDGET[k][0] or v[1] > REVIEW_BUDGET[k][1])
+            self.assertEqual(over, {}, "review items (total, high) over budget: %r" % over)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

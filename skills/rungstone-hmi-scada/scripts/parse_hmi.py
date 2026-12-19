@@ -484,7 +484,8 @@ def rows_to_records(path, rows, platform_hint, warnings):
               conn=col("connection", "device", "shortcut"),
               dtype=col("datatype", "data type", "type", "tag type", "native type", "hmi datatype"),
               desc=col("comment", "description", "tag description", "documentation", "label"),
-              ro=col("read only", "readonly"), acc=col("access", "access mode", "access method", "accessrights"))
+              ro=col("read only", "readonly"), acc=col("access", "access mode", "access method", "accessrights"),
+              cyc=col("acquisition cycle"))
     for n, r in enumerate(rows[hi + 1:], start=hi + 2):
         if not any(x.strip() for x in r):
             continue
@@ -500,7 +501,8 @@ def rows_to_records(path, rows, platform_hint, warnings):
         ro = (g("ro") or "").lower()
         access = "read" if ro in ("t", "true", "yes", "1", "y") else "read/write" if ro in ("f", "false", "no", "0", "n") else None
         tags.append(hc_compact({"name": g("name") or raw, "plc_ref": plc, "data_type": g("dtype"), "description": g("desc"),
-                                "access": access, "platform": platform_hint, "file": path, "row": n}))
+                                "access": access, "acquisition_cycle": g("cyc"), "platform": platform_hint,
+                                "file": path, "row": n}))
     return kind, tags, alarms
 
 
@@ -582,6 +584,7 @@ SCRIPT_EXT = (".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js")
 
 
 def parse_paths(paths):
+    textdecode.reset()  # encoding warnings are per run
     files = []
     for p in paths:
         if os.path.isdir(p):
