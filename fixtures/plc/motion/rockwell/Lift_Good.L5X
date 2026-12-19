@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Lift_Good" TargetType="Controller" ContainsContext="false" ExportDate="Fri Dec 18 10:00:00 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Target" Name="Lift_Good" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Description><![CDATA[Authored for Rungstone's motion review tests. One axis sequenced the way the motion checks expect.]]></Description>
+<DataTypes/>
+<Modules/>
+<AddOnInstructionDefinitions/>
+<Tags>
+<Tag Name="Axis_Lift" TagType="Base" DataType="AXIS_CIP_DRIVE" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MSO_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAH_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAM_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAS_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAFR_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Step" TagType="Base" DataType="DINT" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Start_PB" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Stop_Req" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Reset_PB" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Fault" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Pos" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Min" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Max" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Speed" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Accel" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+</Tags>
+<Programs>
+<Program Name="LiftProgram" TestEdits="false" MainRoutineName="Lift" Disabled="false" UseAsFolder="false">
+<Tags/>
+<Routines>
+<Routine Name="Lift" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N"><Comment><![CDATA[Step 0: enable the drive]]></Comment><Text><![CDATA[EQU(Lift_Step,0)XIC(Start_PB)MSO(Axis_Lift,MSO_Lift);]]></Text></Rung>
+<Rung Number="1" Type="N"><Text><![CDATA[EQU(Lift_Step,0)XIC(Axis_Lift.ServoActionStatus)MOV(10,Lift_Step);]]></Text></Rung>
+<Rung Number="2" Type="N"><Comment><![CDATA[Step 10: home]]></Comment><Text><![CDATA[EQU(Lift_Step,10)MAH(Axis_Lift,MAH_Lift);]]></Text></Rung>
+<Rung Number="3" Type="N"><Text><![CDATA[EQU(Lift_Step,10)XIC(MAH_Lift.PC)MOV(20,Lift_Step);]]></Text></Rung>
+<Rung Number="4" Type="N"><Comment><![CDATA[Step 20: move to the recipe position, limited to the travel range]]></Comment><Text><![CDATA[EQU(Lift_Step,20)XIC(Start_PB)XIC(Axis_Lift.AxisHomedStatus)LIM(Lift_Min,Lift_Pos,Lift_Max)MAM(Axis_Lift,MAM_Lift,0,Lift_Pos,Lift_Speed,Units per sec,Lift_Accel,Units per sec2,Lift_Accel,Units per sec2,Trapezoidal,0,0,Units per sec3,Disabled,Programmed,0,None,0,0);]]></Text></Rung>
+<Rung Number="5" Type="N"><Text><![CDATA[EQU(Lift_Step,20)XIC(MAM_Lift.PC)MOV(30,Lift_Step);]]></Text></Rung>
+<Rung Number="6" Type="N"><Text><![CDATA[EQU(Lift_Step,30)XIO(Start_PB)MOV(20,Lift_Step);]]></Text></Rung>
+<Rung Number="7" Type="N"><Comment><![CDATA[Any motion error]]></Comment><Text><![CDATA[[XIC(MSO_Lift.ER) ,XIC(MAH_Lift.ER) ,XIC(MAM_Lift.ER) ,XIC(MAS_Lift.ER) ,XIC(MAFR_Lift.ER) ,XIC(Axis_Lift.AxisFault) ]OTL(Lift_Fault);]]></Text></Rung>
+<Rung Number="8" Type="N"><Text><![CDATA[XIC(Lift_Fault)MOV(90,Lift_Step);]]></Text></Rung>
+<Rung Number="9" Type="N"><Comment><![CDATA[Stop on request or fault]]></Comment><Text><![CDATA[[XIC(Stop_Req) ,XIC(Lift_Fault) ]MAS(Axis_Lift,MAS_Lift,All,No,0,Units per sec2,No,0,Units per sec3);]]></Text></Rung>
+<Rung Number="10" Type="N"><Comment><![CDATA[Step 90: reset, then start again from enable and home]]></Comment><Text><![CDATA[EQU(Lift_Step,90)XIC(Reset_PB)MAFR(Axis_Lift,MAFR_Lift);]]></Text></Rung>
+<Rung Number="11" Type="N"><Text><![CDATA[EQU(Lift_Step,90)XIC(MAFR_Lift.DN)OTU(Lift_Fault)MOV(0,Lift_Step);]]></Text></Rung>
+</RLLContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+<Tasks>
+<Task Name="MainTask" Type="CONTINUOUS" Priority="10" Watchdog="500" DisableUpdateOutputs="false" InhibitTask="false">
+<ScheduledPrograms><ScheduledProgram Name="LiftProgram"/></ScheduledPrograms>
+</Task>
+</Tasks>
+</Controller>
+</RSLogix5000Content>
