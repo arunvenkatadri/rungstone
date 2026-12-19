@@ -430,6 +430,25 @@ NumOfGVLs: 0
 END_LIBRARY
 """
 
+# Round 2, major 2: a block whose header has other text before it on its line. Two byte-order marks (seen in
+# a real file), and stray text before a non-empty first block.
+TWO_BOMS = "\ufeff\ufeffFUNCTION \"Called\" : Void\nBEGIN\n\"Out\" := \"In\";\nEND_FUNCTION\n\n" \
+           "FUNCTION_BLOCK \"Caller\"\nBEGIN\n\"Called\"();\nEND_FUNCTION_BLOCK\n"
+TEXT_BEFORE = """x FUNCTION_BLOCK FB_First
+VAR
+    a : BOOL;
+END_VAR
+a := NOT a;
+END_FUNCTION_BLOCK
+
+FUNCTION_BLOCK FB_Second
+VAR
+    b : BOOL;
+END_VAR
+b := TRUE;
+END_FUNCTION_BLOCK
+"""
+
 # ---------------------------------------------------------------- minors
 
 # A declarations-only POU with no END_PROGRAM, as one CODESYS-based tool exports a program's variable part
@@ -568,6 +587,29 @@ class StillRefused(Base):
                 # the unit's IMPLEMENTATION holds a real ST function, which is read: that file is partial
                 self.assertEqual(read, ["ADD_ONE"] if name == "u_tools.st" else [],
                                  "no body of another language may be analysed")
+
+
+class DroppedBlocks(Base):
+    def test_byte_order_marks_do_not_hide_a_block(self):
+        for name in ("main.scl", "main.st"):
+            with self.subTest(name):
+                p = os.path.join(self.tmp, name)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(TWO_BOMS)
+                pr = self.parse(p)
+                self.assertEqual(sorted(r["name"] for r in pr["routines"]), ["Called", "Caller"])
+                self.assertNotIn("not_read", pr)
+
+    def test_a_block_whose_header_is_not_found_is_not_read(self):
+        for name in ("blocks.st", "blocks.scl"):
+            with self.subTest(name):
+                pr = self.parse(self.write(name, TEXT_BEFORE))
+                self.assertIn("FB_Second", [r["name"] for r in pr["routines"]])
+                self.assertTrue(pr.get("not_read"), "a dropped block must never read as complete")
+                self.assertIn("no header", pr["not_read"][0]["reason"])
+        code, out, err = cli("parse", self.write("blocks.st", TEXT_BEFORE), "--json")
+        self.assertEqual(json.loads(out)["coverage"]["status"], "partial")
+        self.assertEqual(code, 1)
 
 
 class Minors(Base):

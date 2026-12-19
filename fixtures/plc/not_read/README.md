@@ -32,6 +32,7 @@ All the tests use files authored for Rungstone. None was run on real customer or
 | Alarm, event or trend log saved as CSV: a `Time`, `Timestamp`, `Date` (or similar) column | Rungstone's own rule, not a vendor document: an I/O list has one row per signal, a log one row per event. Not read as tags. |
 | Vendor mnemonic lists (`LD X0`, `OUT Y0`, ...) | **Experimental.** Not checked against vendor documentation. The output says so. |
 | CODESYS V2.3 graphical bodies (`_LD_BODY` and similar) | **Experimental.** The layout is not publicly documented. The output says so. |
+| Blocks in a text source: every `END_FUNCTION_BLOCK`, `END_FUNCTION`, `END_PROGRAM`, `END_ORGANIZATION_BLOCK`, `END_DATA_BLOCK`, `END_TYPE`, ... must have a header Rungstone found, and text before the first header is listed | Rungstone's own rule, not a vendor document: a block whose header has other text before it on its line was dropped with no note. Now the file is listed as not read in part, so it never reads as complete. Byte-order marks before a header are ignored. |
 | Unit structure (`UNIT name;` with an `IMPLEMENTATION` section): the unit's uses and interface | **Experimental.** Not checked against a document; seen in the corpus run of PR #33. The functions in the unit are read as ST where the reader reads them; the unit itself is listed as not read. |
 | CODESYS V2.3 library reference (`LIBRARY`, `NumOfPOUs:`, `END_LIBRARY`): POU names only, no code | **Experimental.** Not checked against a document; seen in the corpus run of PR #33. The output says so. |
 

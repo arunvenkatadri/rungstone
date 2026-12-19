@@ -232,6 +232,12 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
+BLOCK_END_RE = re.compile(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
+                          r"PROPERTY|INTERFACE)\b", re.I | re.M)
+BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
+                           "text before the header on its line hides it), so they were not read.")
+TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
+                        "put its header at the start of a line.")
 UNIT_RE = re.compile(r"^\s*UNIT\s+(\w+)\s*;", re.I | re.M)
 UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
                  "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
@@ -1180,8 +1186,10 @@ def parse_configuration(project, text):
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     text = parse_configuration(project, text)
-    # headers are found outside comments: a comment that says "Function Block : Name" is not a block
-    starts = list(BLOCK_START_RE.finditer(st_reader.blank_comments(text)))
+    # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
+    # byte-order mark is not text before a header
+    search = st_reader.blank_comments(text).replace("\ufeff", " ")
+    starts = list(BLOCK_START_RE.finditer(search))
     if not starts:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
@@ -1289,9 +1297,25 @@ def parse_iec_text(path_, text, ctx, fmt):
                 mark_not_read(project, name, NOT_ST_NOT_READ % (lang, lang, unknown, known + unknown,
                                                                 "; ".join("'%s'" % x for x in samples)))
         project["routines"].append(compact(entry))
-    unit = UNIT_RE.search(st_reader.blank_comments(text))
+    unit = UNIT_RE.search(search)
     if unit and re.search(r"^\s*IMPLEMENTATION\b", text, re.I | re.M):
         mark_not_read(project, unit.group(1), UNIT_NOT_READ)
+    # Declared blocks against the blocks found: a block whose header has other text before it on its line is
+    # not found, and must not leave the file reading as complete.
+    ends = {}
+    for m in BLOCK_END_RE.finditer(search):
+        ends[m.group(1).upper()] = ends.get(m.group(1).upper(), 0) + 1
+    heads = {}
+    for m in starts:
+        heads[m.group(1).upper()] = heads.get(m.group(1).upper(), 0) + 1
+    missing = sum(max(0, n - heads.get(k, 0)) for k, n in ends.items())
+    lead = ""
+    if starts:
+        lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
+    if missing:
+        mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
+    elif lead:
+        mark_not_read(project, os.path.basename(path_), TEXT_BEFORE_NOT_READ % re.sub(r"\s+", " ", lead)[:60])
     return project
 
 
