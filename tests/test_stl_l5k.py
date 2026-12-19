@@ -223,7 +223,7 @@ OPERAND_PLACEHOLDER = re.compile(r"\b(TON|TOF|RTO|CTU|CTD)\(([^,()]+),[^,()]+,[^
 
 
 def same_rung(text):
-    """TON(t,30000,0) in L5K neutral text (1756-RM084K: TON(timer,preset,accum)) is TON(t,?,?) in the L5X."""
+    """TON(t,30000,0) in L5K neutral text (1756-RM014E p.221: TON(timer,preset,accum)) is TON(t,?,?) in the L5X."""
     return OPERAND_PLACEHOLDER.sub(r"\1(\2,?,?)", text)
 
 
@@ -234,7 +234,8 @@ class L5kReaderTests(unittest.TestCase):
         self.assertEqual(k["format"], "rockwell-l5k")
         for key in ("tasks", "data_types", "aois", "excluded_safety", "third_party", "io_links"):
             self.assertEqual(x.get(key), k.get(key), key)
-        # not in the L5K syntax documented in 1756-RM084K: minor revision, module I/O point comments, ExternalAccess
+        # not written in Fill_Station.L5K, and never filled in by the reader: minor revision, module I/O point
+        # comments, ExternalAccess (RM014E p.129 documents it but gives no default)
         self.assertEqual(k["controller"], dict(x["controller"], revision="33"))
         self.assertEqual(k["io_modules"], [dict((a, b) for a, b in m.items() if a != "io_comments") for m in x["io_modules"]])
         drop = ("external_access", "source")
@@ -267,7 +268,7 @@ class L5kReaderTests(unittest.TestCase):
 
     def test_packer(self):
         pr = project(PACKER)
-        self.assertEqual(pr["controller"]["description"], "Case packer\r\nline 2")       # $N
+        self.assertEqual(pr["controller"]["description"], "Case packer\nline 2")  # $N: CR LF (p.41), LF as in .L5X
         self.assertEqual(pr["tasks"], [{"name": "Main", "type": "PERIODIC", "priority": "10", "programs": ["Packing"],
                                         "rate_raw": "10000"}])     # kept as written: the unit is not confirmed
         dt = pr["data_types"][0]

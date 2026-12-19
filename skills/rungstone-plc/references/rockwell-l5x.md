@@ -59,20 +59,22 @@ You cannot read it. Report it as unreadable; do not guess its behavior from its 
 
 ### L5K
 
-The ASCII export, read by an **experimental** reader: its format details come from 1756-RM084K-EN-P (IE_VER
-2.6) read from a third-party copy, and are unconfirmed at the source. Say so whenever you report on an L5K,
-and suggest the `.L5X` export. Form: optional `(* ... *)` header, `IE_VER := ...;`, then
-`CONTROLLER name (attributes)` with `DATATYPE`, `MODULE`, `TAG`, `PROGRAM` (with `TAG`, `ROUTINE`,
-`ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE`, and in v24+ files `CHILD_PROGRAMS`) and `TASK` components, each
-closed by its `END_` keyword. Rungs are `N: neutral text;` with `RC: "comment";` before them; ST lines start
-with `'`. `parse_project.py` reads it into the same model as an L5X (format `rockwell-l5k`), so every script
-treats it like an L5X; timer and counter presets stay as written in the rung text. Not read, and listed: FBD
-and SFC routines, ST routines with online edits (`LOGIC` blocks), AOI definitions, `CHILD_PROGRAMS` with
-content, unknown components, module I/O point comments, tag data values. When the programs and routines the
-file declares do not all reach the model, the whole file is not read. Every program of a controller that is,
-or may be, a GuardLogix (an S in the catalog suffix, a safety marking, an unknown or missing type) is excluded
-as possible safety logic: ask for an `.L5X`. Task `Rate` is kept as written (`rate_raw`): its unit is not
-confirmed. Tested on authored files only.
+The ASCII export. Its format was checked against Rockwell's Import/Export manual (1756-RM014E-EN-P,
+November 2026), and on two real exports the model equals the `.L5X` export of the same project. Form: optional
+`(* ... *)` header, `IE_VER := ...;`, then `CONTROLLER name (attributes)` with `DATATYPE`, `MODULE`, `TAG`,
+`PROGRAM` (with `TAG`, `ROUTINE`, `ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE` and `CHILD_PROGRAMS`) and `TASK`
+components, each closed by its `END_` keyword; a line starting `REMARK,` is a comment. Rungs are
+`N: neutral text;` with `RC: "comment";` before them; ST lines start with `'`. `parse_project.py` reads it into
+the same model as an L5X (format `rockwell-l5k`), so every script treats it like an L5X; timer and counter
+presets stay as written in the rung text. Not read, and listed: FBD and SFC routines, ST routines with online
+edits (`LOGIC` blocks), AOI definitions, `CHILD_PROGRAMS` with content, unknown components, tag statements in no
+documented form, module I/O point comments, tag data values. When the programs and routines the file declares
+do not all reach the model, the whole file is not read. The routines of a program with `UseAsFolder := 1` (in
+`.L5X`, `UseAsFolder="true"`) are not executed by the controller and are listed as not read. Every program of a
+GuardLogix (an S in the catalog suffix, or `Class := Safety` or another safety marking in the file) is excluded
+as safety logic. An unknown or missing controller type with no safety marking is read as standard, and the
+output says the type was not recognised: repeat that. Task `Rate` is kept as written (`rate_raw`): the manual
+gives two units. For FBD, SFC or AOI logic, ask for the `.L5X` export.
 
 ## 3. Rung neutral text
 

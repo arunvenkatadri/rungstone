@@ -623,6 +623,11 @@ def parse_l5x(path_, root, ctx):
                     size="%d routines" % n_rt)
             continue
         routines = kid(p, "Routines")
+        if (p.attrib.get("UseAsFolder") or "").strip().lower() in ("1", "true"):
+            # RM014E p.197: the controller "does not execute any routines" of a program used as a folder
+            for rt in kids(routines, "Routine") if routines is not None else []:
+                mark_not_read(project, "%s/%s" % (pname, rt.attrib.get("Name")), FOLDER_NOT_READ % pname)
+            continue
         for rt in kids(routines, "Routine") if routines is not None else []:
             l5x_routine(project, rt, pname, "routine", ctx, None)
         if p.attrib.get("MainRoutineName"):
@@ -634,10 +639,14 @@ def parse_l5x(path_, root, ctx):
 
 
 
-L5K_EXPERIMENTAL = ("Experimental L5K reader: the Rockwell format details it relies on are not confirmed at their "
-                    "source (the Import/Export manual was read from a third-party copy, 1756-RM084K, version 15) and "
-                    "it was tested on files written for Rungstone only. The .L5X export of the same project is the "
-                    "checked path.")
+FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
+                   "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
+
+
+L5K_NOTE = ("L5K reader: the format was checked against Rockwell's Import/Export manual (1756-RM014E, November "
+            "2026), and on two real exports the model matched the .L5X export of the same project. FBD and SFC "
+            "routines, add-on instruction definitions and online edits are read from .L5X only, so the .L5X "
+            "export is the fuller path.")
 
 
 def parse_l5k(path_, text, ctx):
@@ -657,8 +666,8 @@ def parse_l5k(path_, text, ctx):
         project["controller"]["revision"] = project["controller"]["revision"][:-5]
     if notes.get("ie_ver"):
         project["target"]["ie_ver"] = notes["ie_ver"]
-    # task rate: kept as written for every version. The unit could not be confirmed at the source for any
-    # IE_VER (the Rockwell manual was read from a third-party copy only), so it is never converted.
+    # task rate: kept as written for every version. RM014E gives microseconds (p.313) but its safety task example
+    # is in milliseconds (p.315), so the unit is not certain and it is never converted.
     for el, t in zip(root.iter("Task"), project["tasks"]):
         raw = el.attrib.get("RateL5K")
         if not raw:
@@ -666,8 +675,9 @@ def parse_l5k(path_, text, ctx):
         t.pop("rate_ms", None)
         t["rate_raw"] = raw
         project["warnings"].append("Task %s: Rate := %s is kept as written; its unit is not confirmed for IE_VER %s "
-                                   "(experimental L5K reader)." % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
-    project["warnings"].insert(0, L5K_EXPERIMENTAL)
+                                   "(Rockwell 1756-RM014E gives microseconds on p.313 but milliseconds in an example on p.315)."
+                                   % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
+    project["warnings"].insert(0, L5K_NOTE)
     excluded = set(e.get("name") for e in project["excluded_safety"])
     for prog, item, lang, reason in notes["unread"]:
         if prog and prog in excluded:
@@ -676,13 +686,15 @@ def parse_l5k(path_, text, ctx):
         if lang:
             project["routines"].append({"id": rid, "program": prog, "name": item, "language": lang, "kind": "routine"})
         mark_not_read(project, rid, reason)
+    if notes.get("type_note"):
+        project["warnings"].append(notes["type_note"])
     if notes.get("guardlogix"):
-        # which programs are safety programs is not known from an L5K (see l5k_source), so none is read
+        # every program of a (possible) safety controller is excluded, standard ones too: the safe side
         for prog in notes["programs"]:
-            exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. The L5K documentation "
-                    "read does not say how safety programs and tasks are marked in an L5K file, so no program, "
-                    "routine or tag of this controller was read. Export it as .L5X, where safety programs are "
-                    "marked." % notes.get("safety_reason"), "suspected")
+            exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. Safety logic is never "
+                    "analysed, and this reader excludes every program, routine and tag of such a controller, "
+                    "standard ones included, rather than rely on each program's Class attribute (1756-RM014E "
+                    "p.196). Export it as .L5X for the standard programs." % notes.get("safety_reason"), "suspected")
     return project
 
 

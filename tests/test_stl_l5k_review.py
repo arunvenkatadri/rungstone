@@ -175,12 +175,37 @@ class GuardLogixTests(unittest.TestCase):
                 self.assertEqual(ex, ["Cell"])
                 self.assertEqual(routines, [])
 
-    def test_unknown_or_missing_controller_type_is_treated_as_safety(self):
-        for text in (self.text.replace("1756-L61S", "Emulate"),
-                     self.text.replace("ProcessorType := 1756-L61S,\n", "")):
-            ex, routines = self.excluded(text)
-            self.assertEqual(ex, ["Cell"])
-            self.assertEqual(routines, [])
+    def test_unknown_or_missing_controller_type_without_safety_marking_is_read(self):
+        # Round 2 major 3: RM014E documents how safety is marked in L5K (Class := Safety on programs p.196,
+        # tasks p.313, safety tags p.171, AOIs p.121; SafetySignature, SafetyLocked, SafetyTagMap p.61). A type
+        # this reader does not know, with none of those in the file and no S in its suffix, is standard, and
+        # the output says the type was not recognised.
+        for label, text in (("1769-L24ER-QB1B", self.text.replace("1756-L61S", "1769-L24ER-QB1B")),
+                            ("Emulate 5570", self.text.replace("1756-L61S", '"Emulate 5570"')),
+                            ("1789-L60", self.text.replace("1756-L61S", "1789-L60")),
+                            ("missing", self.text.replace("ProcessorType := 1756-L61S,\n", ""))):
+            with self.subTest(label):
+                p = os.path.join(self.d, "g.L5K")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                out = parse(p)
+                self.assertEqual(out["excluded_safety"], [])
+                pr = out["projects"][0]
+                self.assertEqual(len(pr["routines"]), 1)
+                self.assertTrue(any("not recognised" in w for w in pr["warnings"]), pr["warnings"])
+
+    def test_unknown_controller_type_with_a_safety_marking_is_excluded(self):
+        for mark_from, mark_to in (("PROGRAM Cell (Main := Main)", "PROGRAM Cell (Main := Main, Class := Safety)"),
+                                   ("ProcessorType := 1756-L61S,", "ProcessorType := 1756-L61S,\n\tSafetyTagMap := \"\",")):
+            with self.subTest(mark_to):
+                text = self.text.replace(mark_from, mark_to).replace("1756-L61S", "1789-L60")
+                ex, routines = self.excluded(text)
+                self.assertEqual(ex, ["Cell"])
+                self.assertEqual(routines, [])
+
+    def test_an_s_in_an_unknown_type_suffix_is_safety(self):
+        ex, routines = self.excluded(self.text.replace("1756-L61S", "1769-L30ERMS-X"))
+        self.assertEqual(ex, ["Cell"])
 
     def test_safety_marking_in_the_file(self):
         text = self.text.replace("1756-L61S", "1756-L73").replace("PROGRAM Cell (Main := Main)",
@@ -197,7 +222,7 @@ class GuardLogixTests(unittest.TestCase):
 
 
 class RateAndExperimentalTests(unittest.TestCase):
-    """M3: the task rate is kept as written for every version; the L5K reader says it is experimental."""
+    """M3: the task rate is kept as written for every version; the L5K output says what the reader was checked against."""
 
     def test_rate_kept_as_written(self):
         with tempfile.TemporaryDirectory() as d:
@@ -210,12 +235,16 @@ class RateAndExperimentalTests(unittest.TestCase):
                 pr = parse(p)["projects"][0]
                 self.assertEqual(pr["tasks"][0].get("rate_raw"), rate)
                 self.assertNotIn("rate_ms", pr["tasks"][0])
-                self.assertTrue(any("unit" in w and "not confirmed" in w for w in pr["warnings"]))
+                self.assertTrue(any("unit" in w and "not confirmed" in w and "p.313" in w and "p.315" in w
+                                    for w in pr["warnings"]), pr["warnings"])
 
-    def test_l5k_output_says_experimental(self):
+    def test_l5k_output_names_the_manual_and_the_real_file_check(self):
+        """Round 2: the format was checked against 1756-RM014E and two real exports; the blanket label is gone."""
         pr = parse(os.path.join(FIX, "l5k", "Fill_Station.L5K"))["projects"][0]
-        self.assertTrue(any("experimental" in w.lower() and "not confirmed" in w for w in pr["warnings"]),
-                        pr["warnings"])
+        note = pr["warnings"][0]
+        self.assertIn("1756-RM014E", note)
+        self.assertIn("real", note)
+        self.assertNotIn("xperimental", " ".join(pr["warnings"]))
 
 
 STL_DBS = """FUNCTION FC 5 : VOID
@@ -331,6 +360,124 @@ class StlTests(unittest.TestCase):
             md = f.read()
         self.assertNotIn("TIA Portal sources are not scored", md)
         self.assertIn("STEP 7", md)
+
+
+MANUAL_MINORS = """IE_VER := 2.26;
+CONTROLLER Cell (ProcessorType := "1756-L71", Major := 33)
+REMARK, a record that starts with REMARK and a comma is a comment (RM014E p.50)
+\tMODULE $NoName (Parent := "Local", CatalogNumber := "1769-IQ16/A", Slot := 2)
+\tEND_MODULE
+\tTAG
+\t\tKonst : DINT (Constant := Yes) := 5;
+\t\tTwoLines : BOOL (Description := "first$Nsecond$Lthird") := 0;
+\t\tRun : BOOL (ExternalAccess := Read/Write) := 0;
+\t\tSpeed : DINT (Description := "speed") := 0;
+\t\tFast OF Speed : DINT (ExternalAccess := Read Only);
+\t\tPlain OF Run (ExternalAccess := None);
+\t\tDiverter OF Local:4:O.Data.5 (RADIX := Decimal);
+\t\tSomething odd here;
+\tEND_TAG
+\tPROGRAM Live (Main := "R", UseAsFolder := 0)
+REMARK, inside a program
+\t\tROUTINE R
+\t\t\tN: XIC(Run)OTE(Fast);
+\t\tEND_ROUTINE
+\tEND_PROGRAM
+\tPROGRAM Folder (Main := "R2", UseAsFolder := 1)
+\t\tTAG
+\t\t\tLocal1 : BOOL := 0;
+\t\tEND_TAG
+\t\tROUTINE R2
+\t\t\tN: XIC(Run)OTE(Plain);
+\t\tEND_ROUTINE
+\tEND_PROGRAM
+\tTASK T (Type := CONTINUOUS, Rate := 10, Priority := 10)
+\t\tLive;
+\tEND_TASK
+END_CONTROLLER
+"""
+
+FOLDER_L5X = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.00" TargetName="Cell" TargetType="Controller">
+<Controller Use="Target" Name="Cell" ProcessorType="1756-L71">
+<Tags><Tag Name="Run" TagType="Base" DataType="BOOL"/><Tag Name="Out" TagType="Base" DataType="BOOL"/></Tags>
+<Programs>
+<Program Name="Folder" MainRoutineName="R2" UseAsFolder="true"><Routines>
+<Routine Name="R2" Type="RLL"><RLLContent><Rung Number="0" Type="N"><Text><![CDATA[XIC(Run)OTE(Out);]]></Text></Rung></RLLContent></Routine>
+</Routines></Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>
+"""
+
+
+class ManualMinorTests(unittest.TestCase):
+    """PR #35 round 2 minors, each checked against Rockwell 1756-RM014E (page numbers in the names)."""
+
+    def parsed(self, text, name="m.L5K"):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            return parse(p)["projects"][0]
+
+    def test_remark_record_is_a_comment_p50(self):
+        pr = self.parsed(MANUAL_MINORS)
+        self.assertEqual(pr["format"], "rockwell-l5k", pr.get("not_read"))
+        self.assertIn("Live/R", [r["id"] for r in pr["routines"]])
+
+    def test_typed_alias_is_read_p124(self):
+        pr = self.parsed(MANUAL_MINORS)
+        tags = {t["name"]: t for t in pr["tags"]}
+        self.assertEqual(tags["Fast"].get("tag_type"), "Alias")
+        self.assertEqual(tags["Fast"].get("alias_for"), "Speed")
+        self.assertEqual(tags["Fast"].get("external_access"), "Read Only")
+        self.assertEqual(tags["Diverter"].get("alias_for"), "Local:4:O.Data.5")
+
+    def test_a_tag_statement_the_reader_cannot_match_is_listed_as_not_read(self):
+        pr = self.parsed(MANUAL_MINORS)
+        items = [n["item"] for n in pr.get("not_read") or []]
+        self.assertTrue(any("Something odd here" in i for i in items), pr.get("not_read"))
+
+    def test_external_access_kept_when_written_never_invented_p129(self):
+        pr = self.parsed(MANUAL_MINORS)
+        tags = {t["name"]: t for t in pr["tags"]}
+        self.assertEqual(tags["Run"].get("external_access"), "Read/Write")
+        self.assertEqual(tags["Plain"].get("external_access"), "None")
+        self.assertIsNone(tags["Speed"].get("external_access"))
+
+    def test_constant_yes_is_a_constant_p129(self):
+        pr = self.parsed(MANUAL_MINORS)
+        self.assertIs({t["name"]: t for t in pr["tags"]}["Konst"].get("constant"), True)
+
+    def test_a_description_line_break_is_lf_as_in_the_l5x_model_p41(self):
+        """$N is carriage return and line feed (p.41); an .L5X description reaches the model with LF only, because
+        XML parsing turns CR LF into LF, so the L5K model does the same."""
+        pr = self.parsed(MANUAL_MINORS)
+        self.assertEqual({t["name"]: t for t in pr["tags"]}["TwoLines"].get("description"), "first\nsecond\nthird")
+
+    def test_a_continuous_task_has_no_rate_p313(self):
+        pr = self.parsed(MANUAL_MINORS)
+        self.assertNotIn("rate_raw", pr["tasks"][0])
+        self.assertFalse([w for w in pr["warnings"] if "Rate :=" in w], pr["warnings"])
+
+    def test_an_unnamed_module_has_no_name(self):
+        """Real exports write $NoName where the .L5X twin has no Name (not in RM014E; seen in a real export and its .L5X twin)."""
+        pr = self.parsed(MANUAL_MINORS)
+        mods = [m for m in pr.get("io_modules", []) if m.get("catalog") == "1769-IQ16/A"]
+        self.assertEqual(len(mods), 1)
+        self.assertNotIn("name", mods[0])
+
+    def test_use_as_folder_program_is_not_analysed_as_live_p197(self):
+        for text, name in ((MANUAL_MINORS, "m.L5K"), (FOLDER_L5X, "m.L5X")):
+            with self.subTest(name):
+                pr = self.parsed(text, name)
+                ids = [r["id"] for r in pr.get("routines", [])]
+                self.assertNotIn("Folder/R2", ids)
+                nr = [n for n in pr.get("not_read") or [] if n["item"] == "Folder/R2"]
+                self.assertTrue(nr and "folder" in nr[0]["reason"].lower(), pr.get("not_read"))
+                if name.endswith("L5K"):
+                    self.assertIn("Local1", [t["name"] for t in pr["tags"]])
 
 
 if __name__ == "__main__":

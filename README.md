@@ -180,14 +180,15 @@ Two checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bo
 
 ### STL source and L5K
 
-Both readers were tested on files written for Rungstone only, not on real project exports. The STL reader's
-format details were checked against Siemens' own manuals; see [fixtures/plc/stl/README.md](fixtures/plc/stl/README.md).
-**The L5K reader is experimental:** the Rockwell format details it relies on could not be confirmed at their
-source (the Import/Export manual was read from a third-party copy, and an independent check could not reach it),
-so every Rockwell claim in [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md) is marked unconfirmed, and
-every L5K result says the reader is experimental. Export `.L5X` where you can: that is the checked path.
+The STL reader was tested on files written for Rungstone; its format details were checked against Siemens' own
+manuals (see [fixtures/plc/stl/README.md](fixtures/plc/stl/README.md)). The L5K reader's format details were
+checked against Rockwell's Import/Export manual (1756-RM014E, November 2026), part by part, and on two real
+exports its model equals the `.L5X` export of the same project; [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md)
+lists each part with its page, whether real files had it, and the few details the manual does not give (the unit
+of a task `Rate`, kept as written). The `.L5X` export is still the fuller path: FBD, SFC and add-on instructions
+are read from `.L5X` only.
 
-| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` (experimental) |
+| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` |
 |---|---|---|
 | parse | blocks, properties, declarations, UDTs, DBs, networks (title, comment, statements), CALL parameters | the same model as the `.L5X` reader (controller, UDTs, modules, tags with aliases, descriptions and member comments, programs, ladder and ST routines, tasks), except that TON/TOF/RTO/CTU/CTD keep their preset and accum operands as written in L5K (`TON(t,30000,0)`, `?` in `.L5X`) and a task rate is kept as written |
 | dependency map, cross-reference, logic trace | yes: each operand is read or written by its instruction; a CALL parameter takes its direction from the called block when that block is in the same file, otherwise it is "unknown"; a DB-relative access (`DBX 0.0`) is a tag of the DB opened before it in the same block, or a warning when that DB is not known | yes, as for `.L5X` |
@@ -199,10 +200,12 @@ every L5K result says the reader is experimental. Export `.L5X` where you can: t
 
 Not read, and listed as not read: blocks with the `KNOW_HOW_PROTECT` property, L5K FBD and SFC routines, ST
 routines with online edits, add-on instruction definitions, a `CHILD_PROGRAMS` block with content, any other
-component the reader does not know, and every program of a controller that is, or may be, a GuardLogix (safety)
-controller: a catalog number with an S in its suffix, a safety marking in the file, or a controller type the reader
-does not know (excluded as possible safety logic). An L5K file whose declared programs and routines do not all
-reach the model is not read at all, rather than read in part. Tag data values are not read from either format.
+component the reader does not know, a tag statement in no documented form, the routines of a program used as a
+folder (`UseAsFolder`, in `.L5X` too: the controller does not execute them), and every program of a GuardLogix
+(safety) controller: a catalog number with an S in its suffix, or a safety marking in the file (`Class := Safety`
+on a program or task, safety tags or safety signature attributes). A controller type the reader does not
+recognise, with neither, is read as standard logic and the output says the type was not recognised. An L5K file
+whose declared programs and routines do not all reach the model is not read at all, rather than read in part. Tag data values are not read from either format.
 STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warning and gives no reference.
 
 ## Install

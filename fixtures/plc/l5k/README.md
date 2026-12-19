@@ -1,7 +1,6 @@
 # Rockwell L5K fixtures
 
-Written for Rungstone's tests (original content). None is a real project file, and the reader has been
-tested on these files only.
+Written for Rungstone's tests (original content). None is a real project file.
 
 - `Fill_Station.L5K`: the project in `fixtures/plc/timers_hmi/Fill_Station.L5X`, written in L5K syntax.
   The tests check that both give the same model, the same cross-reference and the same simulation.
@@ -9,32 +8,52 @@ tested on these files only.
   a member comment, program tags, a ladder routine with rung comments (one with a `;` inside the
   comment) and branches, an ST routine, an FBD routine (not read), an AOI definition (not read) and a
   periodic task.
-- `Guard_Cell.L5K`: a GuardLogix controller (`1756-L61S`). Its programs are excluded as possible safety
-  logic.
+- `Guard_Cell.L5K`: a GuardLogix controller (`1756-L61S`). Its programs are excluded as safety logic.
 
 ## How each part of the reader was checked
 
-**The L5K reader is experimental.** Source: Rockwell Automation, *Logix5000 Controllers Import/Export Reference
-Manual*, publication 1756-RM084K-EN-P, May 2005 (RSLogix 5000 version 15, `IE_VER := 2.6`). The copy read was
-hosted by a third party, because Rockwell's literature site refused automated reads; its page footers carry that
-publication number. An independent review could not reach that copy or Rockwell's site, so **every row below is
-unconfirmed at the source**. The newer editions of this manual were not read; v24 and later files have parts
-(`CHILD_PROGRAMS`, `MainRoutineName`) that edition does not describe, and those are handled from the form of real
-files reported by the review, written here from scratch.
+Source: Rockwell Automation, *Logix 5000 Controllers Import/Export Reference Manual*, publication
+1756-RM014E-EN-P, November 2026, read in the owner's copy (nothing from it is copied here). The page column
+gives where each form is described. "Real exports" means two real project exports, each with the `.L5X`
+export of the same project (a 1769-L24ER-QB1B project, version 36, and a 1756-L72 project, version 37). For
+both, the L5K model equals the `.L5X` model in data types, I/O modules, tags (with aliases, descriptions and
+member comments), routines, every rung and ST line (791 of 791) and tasks. The only difference is the
+controller's minor revision, which the L5K does not carry. Every row is also covered by the authored fixtures
+and tests.
 
-| Part | Read from (unconfirmed) |
-|---|---|
-| Header remarks, `IE_VER := 2.6;`, `CONTROLLER name (attributes)` ... `END_CONTROLLER`, component order | 1756-RM084K, chapter 2 |
-| `(* ... *)` comments and the description escapes `$$`, `$'`, `$Q`, `$L`, `$N`, `$P`, `$R`, `$T`, `$xxxx` | chapter 2 |
-| `DATATYPE` members and `BIT name host : bit`, `Hidden := 1` | chapter 3, "Define a Data Type" |
-| `MODULE` attributes `Parent`, `CatalogNumber`, `Slot`, `Description` | chapter 3, "Define a Module" |
-| `TAG` declarations `name : TYPE[dims] (attributes) := value;`, aliases `name OF alias (attributes);`, `Comment<specifier>` | chapter 3, "Define a Tag" |
-| `PROGRAM` with `Main`, `Fault`, `Type`, `Description`; program `TAG` block; `ROUTINE`, `ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE` | chapter 3, "Define a Program" |
-| `TASK` with `Type`, `Rate`, `Priority` and `program;` lines | chapter 3, "Define a Task" |
-| Rungs `N: neutral text;`, other rung types for online edits, `RC: "comment";` before a rung, branches `[ , ]` | chapter 4 |
-| `ST_ROUTINE` lines that start with a single quote; `LOGIC` blocks for online edits | chapter 6 |
-| The rung text: neutral text is kept exactly as written (with its `;`), as the `.L5X` reader keeps it | chapter 4; the `Fill_Station` comparison |
-| `CHILD_PROGRAMS` ... `END_CHILD_PROGRAMS` in a program; `MainRoutineName` / `FaultRoutineName` program attributes | not in that edition: the review of real v24+ files. An empty block is skipped; one with content is listed as not read. |
+| Part | RM014E | Real exports |
+|---|---|---|
+| `CONTROLLER name (attributes)` ... `END_CONTROLLER`; `ProcessorType` | p.55, p.57 | yes |
+| `REMARK,` records are comments | p.50 | no (authored only) |
+| Description escapes `$$`, `$'`, `$Q`, `$L`, `$N` (CR LF), `$P`, `$R`, `$T`, `$xxxx` | p.41, p.50 | `$N` only |
+| `DATATYPE` members and `BIT name host : bit`, `Hidden := 1` | p.76-77 | yes |
+| `MODULE` with `Parent`, `CatalogNumber` | p.65 and after | yes |
+| `TAG` statements `name : type (attributes) := value;`, aliases `name OF alias (attributes);` | p.124 | yes |
+| Typed aliases `name OF alias : type (attributes);` | p.124 | no (authored only) |
+| `Comment<specifier>` member comments; `Constant := Yes/No`; `ExternalAccess` | p.125, p.129 | yes |
+| `PROGRAM` with `Main`, `Fault`, `Class`; program `TAG`; `ROUTINE`, `ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE` | p.195-196 | yes (no FBD, SFC or `Class`) |
+| `UseAsFolder := 1`: the routines are not executed | p.197 | no (`UseAsFolder := 0` only) |
+| `CHILD_PROGRAMS` (an empty block is skipped; one with content is listed as not read) | p.195 | yes (empty) |
+| Rungs `RC: "comment";` and `<RungType> : <neutral text>;`; `TON(timer,preset,accum)` | p.208, p.221 | yes |
+| `ST_ROUTINE` lines that start with a quote; `LOGIC` blocks for online edits (not read) | p.285, p.289-290 | yes (no `LOGIC`) |
+| `ADD_ON_INSTRUCTION_DEFINITION` (not read); `ENCODED_DATA` (cannot be read) | p.97, p.112 | yes (AOI only) |
+| `TASK` with `Type`, `Class`, `Rate`, `Priority` and `program;` lines; `Rate` only for a periodic task | p.313, p.315 | yes (continuous only) |
+| Safety markings: `Class := Safety` on a program or task, safety tags, `SafetySignature`, `SafetyLocked`, `SafetyTagMap` | p.61, p.121, p.171, p.196, p.313 | no (no safety project) |
+
+Not in RM014E, so not relied on:
+
+- `IE_VER := ...;` is recorded as written and never interpreted.
+- `(* ... *)` comments are not described; real exports start with such a header, and the reader blanks them.
+- `$"` in a description appears only in the CSV appendix (p.365). It is read as a double quote.
+- The unit of a task's `Rate`: p.313 gives microseconds, but the safety task example on p.315 is in
+  milliseconds. The value is kept as written (`rate_raw`) with a warning, never converted.
+- `MainRoutineName` / `FaultRoutineName` are the `.L5X` names (p.196); an L5K uses `Main` and `Fault`. Both are
+  accepted.
+- `$NoName` as a module name: the `.L5X` twin of a real export has no name there, so it is read as no name.
+- `$N` is CR LF (p.41). An `.L5X` description reaches the model with LF only (XML parsing turns CR LF into LF),
+  so L5K line ends are made LF too.
+- When an L5K leaves out `ExternalAccess`, nothing is filled in: p.129 gives no default (an `.L5X` export
+  writes one for every tag).
 
 ## Safeguards that do not depend on the documentation
 
@@ -42,29 +61,25 @@ files reported by the review, written here from scratch.
   definitions) must reach the model, or be listed as not read. If any is missing, the reader did not understand
   part of the structure, and the whole file is reported as not read rather than read in part.
 - **Unknown components** (in a program or the controller) are skipped to their own `END_` line and listed as not
-  read; their `END_` keyword is never taken as a name. `ENCODED_DATA` (source-protected content) is listed as
-  "cannot be read".
+  read; their `END_` keyword is never taken as a name. A tag statement in no form described on p.124 is listed
+  as not read. `ENCODED_DATA` (source-protected content) is listed as "cannot be read".
 
-## What could not be confirmed, and what is not done
+## Safety controllers
 
-- **GuardLogix.** The edition read says nothing about safety programs, safety tasks or safety tags in L5K. So
-  no program, routine or tag is read when the controller is, or may be, a safety controller: a Logix catalog
-  number (1756, 1768, 1769, 5069) with an S in its suffix (1756-L61S, 1756-L73SXT, 1756-L7SP, 1768-L43S,
-  1768-L45S, 1769-L36ERMS, 5069-L320ERS2 ...), a `Class := Safety` or safety attribute anywhere in the file, a
-  missing controller type, or one the reader does not know. Each program is listed as excluded safety logic.
-  This over-excludes on purpose. Export such a project as `.L5X`.
-- **Task rate.** The unit of `Rate` is not confirmed for any `IE_VER` (the edition read gives microseconds for
-  2.6; a v12 file shows `Rate := 10.000`). The value is kept as written (`rate_raw`) with a warning, never
-  converted.
-- **`$"` in a description.** The escape table does not list it, but the manual's own program example uses it.
-  It is read as a double quote.
-- **The quote that starts an ST line.** The manual prints it as a typographic quote. The reader accepts the
-  ASCII `'` and the typographic `‘`.
-- **Not described in that edition, so not read:** add-on instruction definitions (later versions), and any
-  other component it does not describe. Each is listed under "Not read".
-- **Not read:** FBD and SFC routines (their L5K text form is not decoded), ST routines with online edits
-  (which edit runs is not known from the file), module I/O point comments, the controller's minor revision,
-  and tag data values.
-- TON, TOF, RTO, CTU and CTD are written with their preset and accum values in L5K (`TON(t,30000,0)`) and
-  with `?` in `.L5X`. The rung text keeps what the file says, so this is where the L5K and L5X models of the
-  same project differ.
+Every program, routine and tag of a safety controller is excluded and listed as safety logic: a Logix catalog
+number with an S in its suffix (1756-L61S, 1756-L73SXT, 1756-L7SP, 1768-L43S, 1769-L36ERMS, 5069-L320ERS2 ...),
+or a safety marking anywhere in the file (table above). A controller type the reader does not recognise
+(1769-L24ER-QB1B, an emulator, a 1789 SoftLogix) or a missing type, with no S in its suffix and no safety marking
+in the file, is read as standard logic, and the output says the type was not recognised.
+
+## Not read
+
+FBD and SFC routines (their L5K text form is not decoded), ST routines with online edits (which edit runs is not
+known from the file), add-on instruction definitions, a `CHILD_PROGRAMS` block with content, the routines of a
+program used as a folder, module I/O point comments, the controller's minor revision and tag data values. Each
+is listed under "Not read" where it occurs. The `.L5X` export of the same project reads FBD, SFC and add-on
+instructions.
+
+TON, TOF, RTO, CTU and CTD are written with their preset and accum values in L5K (`TON(t,30000,0)`) and with `?`
+in `.L5X`. The rung text keeps what the file says, so this is where the L5K and L5X models of the same project
+differ.
