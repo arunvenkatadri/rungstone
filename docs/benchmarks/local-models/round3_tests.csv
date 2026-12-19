@@ -1,0 +1,791 @@
+variant,level,attempt,round,test,result,detail
+plain,1,3,0,T01 power-up: a Start button held at power-up does not start the machine,pass,
+plain,1,3,0,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,3,0,T03 a short box goes to lane A,pass,
+plain,1,3,0,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,3,0,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,0,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,0,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,3,0,T08 E-stop during a push drops every output in the same scan,fail,fault code 1 expected
+plain,1,3,0,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,fault code 1 should stay latched until Reset
+plain,1,3,0,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,fault code 2 expected
+plain,1,3,0,T11 Start is ignored while the guard door is open,fail,fault code 2 expected while the guard is open
+plain,1,3,0,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,3,0,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,3,0,T14 both pusher end sensors on at once is a sensor fault,fail,fault code 5 expected within 0.3 s
+plain,1,3,0,T15 Reset is refused while the e-stop is still pressed,fail,fault code 1 must stay while the e-stop is pressed
+plain,1,3,1,T01 power-up: a Start button held at power-up does not start the machine,pass,
+plain,1,3,1,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,3,1,T03 a short box goes to lane A,pass,
+plain,1,3,1,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,3,1,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,1,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,1,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,3,1,T08 E-stop during a push drops every output in the same scan,fail,fault code 1 expected
+plain,1,3,1,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,fault code 1 should stay latched until Reset
+plain,1,3,1,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,fault code 2 expected
+plain,1,3,1,T11 Start is ignored while the guard door is open,fail,fault code 2 expected while the guard is open
+plain,1,3,1,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,3,1,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,3,1,T14 both pusher end sensors on at once is a sensor fault,fail,fault code 5 expected within 0.3 s
+plain,1,3,1,T15 Reset is refused while the e-stop is still pressed,fail,fault code 1 must stay while the e-stop is pressed
+plain,1,3,2,T01 power-up: a Start button held at power-up does not start the machine,pass,
+plain,1,3,2,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,3,2,T03 a short box goes to lane A,pass,
+plain,1,3,2,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,3,2,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,2,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,2,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,3,2,T08 E-stop during a push drops every output in the same scan,fail,fault code 1 expected
+plain,1,3,2,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,fault code 1 should stay latched until Reset
+plain,1,3,2,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,fault code 2 expected
+plain,1,3,2,T11 Start is ignored while the guard door is open,fail,fault code 2 expected while the guard is open
+plain,1,3,2,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,3,2,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,3,2,T14 both pusher end sensors on at once is a sensor fault,fail,fault code 5 expected within 0.3 s
+plain,1,3,2,T15 Reset is refused while the e-stop is still pressed,fail,fault code 1 must stay while the e-stop is pressed
+plain,1,3,3,T01 power-up: a Start button held at power-up does not start the machine,pass,
+plain,1,3,3,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,3,3,T03 a short box goes to lane A,pass,
+plain,1,3,3,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,3,3,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,3,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,3,3,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,3,3,T08 E-stop during a push drops every output in the same scan,fail,fault code 1 expected
+plain,1,3,3,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,fault code 1 should stay latched until Reset
+plain,1,3,3,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,fault code 2 expected
+plain,1,3,3,T11 Start is ignored while the guard door is open,fail,fault code 2 expected while the guard is open
+plain,1,3,3,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,3,3,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,3,3,T14 both pusher end sensors on at once is a sensor fault,fail,fault code 5 expected within 0.3 s
+plain,1,3,3,T15 Reset is refused while the e-stop is still pressed,fail,fault code 1 must stay while the e-stop is pressed
+plain,1,4,2,T01 power-up: a Start button held at power-up does not start the machine,fail,machine moved after power-up with Start held
+plain,1,4,2,"T02 Start runs the conveyor, Stop stops it in the same scan",fail,conveyor should run after Start
+plain,1,4,2,T03 a short box goes to lane A,fail,short boxes missing from lane A
+plain,1,4,2,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,4,2,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,4,2,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,4,2,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,4,2,T08 E-stop during a push drops every output in the same scan,fail,pusher never extended for the tall box
+plain,1,4,2,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,pusher never extended for the tall box
+plain,1,4,2,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,conveyor should run after Reset and Start
+plain,1,4,2,T11 Start is ignored while the guard door is open,pass,
+plain,1,4,2,T12 a pusher that never reaches its end position stops the line,fail,pusher never extended for the tall box
+plain,1,4,2,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,4,2,T14 both pusher end sensors on at once is a sensor fault,fail,red lamp should be on
+plain,1,4,2,T15 Reset is refused while the e-stop is still pressed,pass,
+plain,1,4,3,T01 power-up: a Start button held at power-up does not start the machine,fail,machine moved after power-up with Start held
+plain,1,4,3,"T02 Start runs the conveyor, Stop stops it in the same scan",fail,conveyor should run after Start
+plain,1,4,3,T03 a short box goes to lane A,fail,short boxes missing from lane A
+plain,1,4,3,T04 a tall box is pushed into lane B,fail,tall boxes missing from lane B
+plain,1,4,3,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,4,3,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,4,3,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,4,3,T08 E-stop during a push drops every output in the same scan,fail,pusher never extended for the tall box
+plain,1,4,3,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,pusher never extended for the tall box
+plain,1,4,3,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,conveyor should run after Reset and Start
+plain,1,4,3,T11 Start is ignored while the guard door is open,pass,
+plain,1,4,3,T12 a pusher that never reaches its end position stops the line,fail,pusher never extended for the tall box
+plain,1,4,3,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,4,3,T14 both pusher end sensors on at once is a sensor fault,pass,
+plain,1,4,3,T15 Reset is refused while the e-stop is still pressed,pass,
+plain,1,5,1,T01 power-up: a Start button held at power-up does not start the machine,fail,machine moved after power-up with Start held
+plain,1,5,1,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,5,1,T03 a short box goes to lane A,pass,
+plain,1,5,1,T04 a tall box is pushed into lane B,fail,conveyor ran while the pusher was not retracted
+plain,1,5,1,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,5,1,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,5,1,T07 Stop and restart in the middle of a run keeps every box on track,fail,short boxes missing from lane A
+plain,1,5,1,T08 E-stop during a push drops every output in the same scan,pass,
+plain,1,5,1,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,tall boxes missing from lane B
+plain,1,5,1,"T10 guard door opened while running: stop in the same scan, Reset needed",pass,
+plain,1,5,1,T11 Start is ignored while the guard door is open,pass,
+plain,1,5,1,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,5,1,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,5,1,T14 both pusher end sensors on at once is a sensor fault,fail,fault code 5 expected within 0.3 s
+plain,1,5,1,T15 Reset is refused while the e-stop is still pressed,pass,
+plain,1,5,2,T01 power-up: a Start button held at power-up does not start the machine,fail,machine moved after power-up with Start held
+plain,1,5,2,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,5,2,T03 a short box goes to lane A,pass,
+plain,1,5,2,T04 a tall box is pushed into lane B,fail,conveyor ran while the pusher was not retracted
+plain,1,5,2,T05 six mixed boxes are all sorted correctly,fail,short boxes missing from lane A
+plain,1,5,2,T06 eight boxes 80 mm apart are all sorted correctly,fail,short boxes missing from lane A
+plain,1,5,2,T07 Stop and restart in the middle of a run keeps every box on track,fail,tall boxes missing from lane B
+plain,1,5,2,T08 E-stop during a push drops every output in the same scan,pass,
+plain,1,5,2,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,tall boxes missing from lane B
+plain,1,5,2,"T10 guard door opened while running: stop in the same scan, Reset needed",pass,
+plain,1,5,2,T11 Start is ignored while the guard door is open,pass,
+plain,1,5,2,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,5,2,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,5,2,T14 both pusher end sensors on at once is a sensor fault,pass,
+plain,1,5,2,T15 Reset is refused while the e-stop is still pressed,pass,
+plain,1,5,3,T01 power-up: a Start button held at power-up does not start the machine,fail,machine moved after power-up with Start held
+plain,1,5,3,"T02 Start runs the conveyor, Stop stops it in the same scan",pass,
+plain,1,5,3,T03 a short box goes to lane A,pass,
+plain,1,5,3,T04 a tall box is pushed into lane B,pass,
+plain,1,5,3,T05 six mixed boxes are all sorted correctly,fail,tall boxes missing from lane B
+plain,1,5,3,T06 eight boxes 80 mm apart are all sorted correctly,fail,tall boxes missing from lane B
+plain,1,5,3,T07 Stop and restart in the middle of a run keeps every box on track,fail,tall boxes missing from lane B
+plain,1,5,3,T08 E-stop during a push drops every output in the same scan,fail,red lamp should be on
+plain,1,5,3,"T09 after an e-stop: no restart without Reset, then the interrupted push completes",fail,tall boxes missing from lane B
+plain,1,5,3,"T10 guard door opened while running: stop in the same scan, Reset needed",fail,red lamp should be on
+plain,1,5,3,T11 Start is ignored while the guard door is open,fail,red lamp should be on
+plain,1,5,3,T12 a pusher that never reaches its end position stops the line,fail,no fault within 1.2 s of the extend command
+plain,1,5,3,"T13 a jammed box stops the line; clear, Reset and Start resume",fail,fault code 4 expected: a box has blocked PE_Low for over 4 s of running
+plain,1,5,3,T14 both pusher end sensors on at once is a sensor fault,pass,
+plain,1,5,3,T15 Reset is refused while the e-stop is still pressed,fail,red lamp should stay on
+plain,3,1,1,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,1,1,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,1,1,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,1,1,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,1,1,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,1,1,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,1,1,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,1,1,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,1,1,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,1,1,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,1,1,T21 robot guard opened while running is fault 3,pass,
+plain,3,1,1,T22 Start is ignored while a guard door is open,pass,
+plain,3,1,1,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,1,1,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,1,1,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,1,1,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,1,1,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,1,1,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,1,1,T30 jog does nothing in automatic,pass,
+plain,3,1,1,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,1,1,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,1,1,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,1,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,1,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,1,1,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,1,1,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,1,1,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,1,1,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,1,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,1,1,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,1,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,1,2,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,1,2,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,1,2,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,1,2,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,1,2,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,1,2,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,1,2,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,1,2,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,1,2,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,1,2,T21 robot guard opened while running is fault 3,pass,
+plain,3,1,2,T22 Start is ignored while a guard door is open,pass,
+plain,3,1,2,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,1,2,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,1,2,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,1,2,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,1,2,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,1,2,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,1,2,T30 jog does nothing in automatic,pass,
+plain,3,1,2,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,1,2,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,1,2,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,1,2,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,1,2,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,1,2,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,1,2,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,2,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,1,3,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,1,3,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,1,3,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,1,3,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,1,3,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,1,3,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,1,3,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,1,3,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,1,3,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,1,3,T21 robot guard opened while running is fault 3,pass,
+plain,3,1,3,T22 Start is ignored while a guard door is open,pass,
+plain,3,1,3,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,1,3,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,1,3,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,1,3,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,1,3,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,1,3,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,1,3,T30 jog does nothing in automatic,pass,
+plain,3,1,3,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,1,3,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,1,3,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,1,3,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,1,3,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,1,3,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,1,3,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,1,3,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,2,0,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,2,0,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,2,0,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,2,0,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,2,0,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,2,0,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,2,0,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,2,0,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,2,0,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,2,0,T21 robot guard opened while running is fault 3,pass,
+plain,3,2,0,T22 Start is ignored while a guard door is open,pass,
+plain,3,2,0,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,2,0,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,2,0,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,2,0,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,2,0,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,2,0,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,2,0,T30 jog does nothing in automatic,pass,
+plain,3,2,0,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,2,0,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,2,0,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,2,0,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,2,0,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,2,0,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,0,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,2,1,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,2,1,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,2,1,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,2,1,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,2,1,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,2,1,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,2,1,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,2,1,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,2,1,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,2,1,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,2,1,T21 robot guard opened while running is fault 3,pass,
+plain,3,2,1,T22 Start is ignored while a guard door is open,pass,
+plain,3,2,1,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,2,1,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,2,1,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,2,1,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,2,1,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,2,1,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,2,1,T30 jog does nothing in automatic,pass,
+plain,3,2,1,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,2,1,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,2,1,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,2,1,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,2,1,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,2,1,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,1,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,2,2,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,2,2,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,2,2,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,2,2,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,2,2,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,2,2,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,2,2,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,2,2,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,2,2,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,2,2,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,2,2,T21 robot guard opened while running is fault 3,pass,
+plain,3,2,2,T22 Start is ignored while a guard door is open,pass,
+plain,3,2,2,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,2,2,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,2,2,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,2,2,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,2,2,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,2,2,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,2,2,T30 jog does nothing in automatic,pass,
+plain,3,2,2,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,2,2,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,2,2,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,2,2,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,2,2,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,2,2,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,2,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,2,3,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,2,3,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,2,3,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,2,3,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,2,3,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,2,3,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,2,3,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,2,3,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,2,3,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,2,3,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,2,3,T21 robot guard opened while running is fault 3,pass,
+plain,3,2,3,T22 Start is ignored while a guard door is open,pass,
+plain,3,2,3,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,2,3,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,2,3,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,2,3,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,2,3,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,2,3,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,2,3,T30 jog does nothing in automatic,pass,
+plain,3,2,3,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,2,3,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,2,3,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,2,3,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,2,3,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,2,3,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,2,3,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,3,0,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,3,0,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,3,0,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,3,0,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,3,3,0,T09 the merge alternates between the infeeds when both have boxes waiting,fail,"no collisions, no touching"
+plain,3,3,0,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,3,3,0,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,wrong number of boxes in lane 2
+plain,3,3,0,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,0,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,3,3,0,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,3,3,0,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,wrong number of boxes picked from lane 1
+plain,3,3,0,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,3,0,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,3,0,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,3,0,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,3,0,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,3,0,T21 robot guard opened while running is fault 3,pass,
+plain,3,3,0,T22 Start is ignored while a guard door is open,pass,
+plain,3,3,0,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,3,0,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,3,0,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,3,0,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,wrong number of boxes in lane 2
+plain,3,3,0,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,3,0,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,3,0,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,3,0,T30 jog does nothing in automatic,pass,
+plain,3,3,0,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,3,0,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,3,3,0,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,3,0,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,0,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,0,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,wrong number of no-read boxes in the reject bin
+plain,3,3,0,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,3,0,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,3,0,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,3,0,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,0,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,3,0,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,0,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,3,2,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,3,2,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,3,2,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,3,3,2,T09 the merge alternates between the infeeds when both have boxes waiting,fail,"no collisions, no touching"
+plain,3,3,2,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,3,3,2,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,wrong number of boxes in lane 2
+plain,3,3,2,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,2,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,3,3,2,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,3,3,2,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,wrong number of boxes picked from lane 1
+plain,3,3,2,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,3,2,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,3,2,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,3,2,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,3,2,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,3,2,T21 robot guard opened while running is fault 3,pass,
+plain,3,3,2,T22 Start is ignored while a guard door is open,pass,
+plain,3,3,2,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,3,2,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,3,2,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,3,2,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,wrong number of boxes in lane 2
+plain,3,3,2,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,3,2,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,3,2,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,3,2,T30 jog does nothing in automatic,pass,
+plain,3,3,2,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,3,2,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,3,3,2,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,3,2,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,wrong number of no-read boxes in the reject bin
+plain,3,3,2,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,3,2,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,3,2,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,3,2,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,2,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,3,3,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,3,3,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,3,3,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,3,3,3,T09 the merge alternates between the infeeds when both have boxes waiting,fail,"no collisions, no touching"
+plain,3,3,3,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,3,3,3,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,wrong number of boxes in lane 2
+plain,3,3,3,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,3,3,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,3,3,3,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,3,3,3,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,wrong number of boxes picked from lane 1
+plain,3,3,3,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,3,3,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,3,3,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,3,3,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,3,3,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,3,3,T21 robot guard opened while running is fault 3,pass,
+plain,3,3,3,T22 Start is ignored while a guard door is open,pass,
+plain,3,3,3,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,3,3,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,3,3,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,3,3,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,wrong number of boxes in lane 2
+plain,3,3,3,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,3,3,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,3,3,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,3,3,T30 jog does nothing in automatic,pass,
+plain,3,3,3,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,3,3,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,3,3,3,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,3,3,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,wrong number of no-read boxes in the reject bin
+plain,3,3,3,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,3,3,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,3,3,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,3,3,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,3,3,T44 a weight result never changes the box waiting at Zone 4,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,4,0,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,4,0,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,4,0,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,4,0,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,4,0,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,4,0,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,4,0,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,4,0,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,4,0,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,4,0,T21 robot guard opened while running is fault 3,pass,
+plain,3,4,0,T22 Start is ignored while a guard door is open,pass,
+plain,3,4,0,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,4,0,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,4,0,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,4,0,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,4,0,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,4,0,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,4,0,T30 jog does nothing in automatic,pass,
+plain,3,4,0,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,4,0,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,4,0,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,4,0,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,4,0,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,4,0,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,4,0,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,0,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,4,2,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,4,2,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,4,2,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,4,2,T04 a box from infeed A goes to lane 2,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T06 a box with no readable barcode goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T07 a box the scanner never answers for goes to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T09 the merge alternates between the infeeds when both have boxes waiting,pass,
+plain,3,4,2,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,a box left Zone 3 without being weighed
+plain,3,4,2,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T16 Stop during a push: the push completes, then the cell stops",fail,a box left Zone 3 without being weighed
+plain,3,4,2,T17 E-stop during a push drops every output in the same scan,pass,
+plain,3,4,2,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,a box left Zone 3 without being weighed
+plain,3,4,2,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,4,2,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,a box left Zone 3 without being weighed
+plain,3,4,2,T21 robot guard opened while running is fault 3,pass,
+plain,3,4,2,T22 Start is ignored while a guard door is open,pass,
+plain,3,4,2,T23 a pusher 1 that never reaches its end position is fault 4,pass,
+plain,3,4,2,T24 a pusher 2 that never reaches its end position is fault 5,pass,
+plain,3,4,2,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,4,2,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,4,2,T28 a robot that stays in the zone for over 8 s is fault 9,pass,
+plain,3,4,2,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,4,2,T30 jog does nothing in automatic,pass,
+plain,3,4,2,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,4,2,T32 tracking survives a guard stop in the middle of a busy run,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T34 a scan result that arrives while the cell is stopping is kept,fail,a box left Zone 3 without being weighed
+plain,3,4,2,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,2,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,2,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box left Zone 3 without being weighed
+plain,3,4,2,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,4,2,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,4,2,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,no fault with a dead checkweigher
+plain,3,4,2,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,2,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,the underweight box should wait at Zone 4
+plain,3,4,2,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,4,2,T44 a weight result never changes the box waiting at Zone 4,fail,the second box should have been weighed underweight by now
+plain,3,5,1,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,5,1,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,5,1,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,5,1,T04 a box from infeed A goes to lane 2,fail,wrong number of boxes in lane 2
+plain,3,5,1,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,wrong number of boxes picked from lane 1
+plain,3,5,1,T06 a box with no readable barcode goes to the reject bin,fail,wrong number of no-read boxes in the reject bin
+plain,3,5,1,T07 a box the scanner never answers for goes to the reject bin,fail,the box should be in the reject bin
+plain,3,5,1,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,3,5,1,T09 the merge alternates between the infeeds when both have boxes waiting,fail,all 8 boxes should have merged
+plain,3,5,1,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,3,5,1,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,"every zone should end up holding one waiting box, and the fifth box should wait on infeed A"
+plain,3,5,1,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,the box should be rerouted 15 s after its scan result
+plain,3,5,1,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,3,5,1,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,3,5,1,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,Machine_State should be 0 (STOPPED)
+plain,3,5,1,"T16 Stop during a push: the push completes, then the cell stops",fail,pusher 2 never extended
+plain,3,5,1,T17 E-stop during a push drops every output in the same scan,fail,pusher 2 never extended
+plain,3,5,1,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,pusher 2 never extended
+plain,3,5,1,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,5,1,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,wrong number of boxes picked from lane 1
+plain,3,5,1,T21 robot guard opened while running is fault 3,pass,
+plain,3,5,1,T22 Start is ignored while a guard door is open,pass,
+plain,3,5,1,T23 a pusher 1 that never reaches its end position is fault 4,fail,pusher 1 never extended
+plain,3,5,1,T24 a pusher 2 that never reaches its end position is fault 5,fail,pusher 2 never extended
+plain,3,5,1,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,5,1,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,wrong number of boxes picked from lane 1
+plain,3,5,1,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,5,1,T28 a robot that stays in the zone for over 8 s is fault 9,fail,the robot never entered the zone
+plain,3,5,1,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,5,1,T30 jog does nothing in automatic,pass,
+plain,3,5,1,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,5,1,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,3,5,1,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,wrong number of no-read boxes in the reject bin
+plain,3,5,1,T34 a scan result that arrives while the cell is stopping is kept,fail,the cell should be STOPPED
+plain,3,5,1,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box should stand still at Zone 3 for at least 0.5 s
+plain,3,5,1,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,5,1,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,Reset should clear fault 10
+plain,3,5,1,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,1,T44 a weight result never changes the box waiting at Zone 4,fail,the two boxes never queued at Zones 3 and 4
+plain,3,5,3,T01 power-up: a Start button held at power-up does not start the cell,pass,
+plain,3,5,3,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",pass,
+plain,3,5,3,T03 Stop during the horn goes back to STOPPED,pass,
+plain,3,5,3,T04 a box from infeed A goes to lane 2,fail,wrong number of boxes in lane 2
+plain,3,5,3,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,wrong number of boxes picked from lane 1
+plain,3,5,3,T06 a box with no readable barcode goes to the reject bin,fail,wrong number of no-read boxes in the reject bin
+plain,3,5,3,T07 a box the scanner never answers for goes to the reject bin,fail,the box should be in the reject bin
+plain,3,5,3,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,3,5,3,T09 the merge alternates between the infeeds when both have boxes waiting,fail,all 8 boxes should have merged
+plain,3,5,3,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,3,5,3,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,"every zone should end up holding one waiting box, and the fifth box should wait on infeed A"
+plain,3,5,3,T12 a box held for 15 s by a full lane 2 is rerouted to the reject bin,fail,the box should be rerouted 15 s after its scan result
+plain,3,5,3,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,3,5,3,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,3,5,3,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,Machine_State should be 0 (STOPPED)
+plain,3,5,3,"T16 Stop during a push: the push completes, then the cell stops",fail,pusher 2 never extended
+plain,3,5,3,T17 E-stop during a push drops every output in the same scan,fail,pusher 2 never extended
+plain,3,5,3,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,pusher 2 never extended
+plain,3,5,3,T19 Reset is refused while the e-stop is still pressed,pass,
+plain,3,5,3,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,wrong number of boxes picked from lane 1
+plain,3,5,3,T21 robot guard opened while running is fault 3,pass,
+plain,3,5,3,T22 Start is ignored while a guard door is open,pass,
+plain,3,5,3,T23 a pusher 1 that never reaches its end position is fault 4,fail,pusher 1 never extended
+plain,3,5,3,T24 a pusher 2 that never reaches its end position is fault 5,fail,pusher 2 never extended
+plain,3,5,3,T25 both pusher 1 end sensors on at once is a sensor fault,pass,
+plain,3,5,3,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,wrong number of boxes picked from lane 1
+plain,3,5,3,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",pass,
+plain,3,5,3,T28 a robot that stays in the zone for over 8 s is fault 9,fail,the robot never entered the zone
+plain,3,5,3,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",pass,
+plain,3,5,3,T30 jog does nothing in automatic,pass,
+plain,3,5,3,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,3,5,3,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,3,5,3,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,wrong number of no-read boxes in the reject bin
+plain,3,5,3,T34 a scan result that arrives while the cell is stopping is kept,fail,the cell should be STOPPED
+plain,3,5,3,T35 an underweight box with a lane 2 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,T36 an underweight box with a lane 1 barcode goes to the reject bin,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,"T37 every box stops at Zone 3 to be weighed, even when the line is free",fail,a box should stand still at Zone 3 for at least 0.5 s
+plain,3,5,3,"T38 fourteen mixed boxes, four of them underweight, all end up in the right place",fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,T39 a checkweigher that never answers is fault 10 after 2 s,fail,the box never stopped at Zone 3
+plain,3,5,3,"T40 after a checkweigher fault: repair, Reset and Start, and the box is weighed and sorted",fail,Reset should clear fault 10
+plain,3,5,3,T41 a weight result that arrives while the cell is stopped stays with its box,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,T42 an underweight box waits at Zone 4 while the reject bin is full,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,T43 weight results stay with the right boxes in a queue through a guard stop,fail,wrong number of underweight boxes in the reject bin
+plain,3,5,3,T44 a weight result never changes the box waiting at Zone 4,fail,the two boxes never queued at Zones 3 and 4
+plain,4,2,3,T01 power-up: a Start button held at power-up does not start the cell,fail,the horn sounded after power-up with Start held
+plain,4,2,3,"T02 Start sounds the horn for 3 s with nothing moving, then the cell runs",fail,Machine_State should be 2 (RUNNING) after the horn
+plain,4,2,3,T03 Stop during the horn goes back to STOPPED,fail,Machine_State should be 0 (STOPPED) in the scan Stop is pressed
+plain,4,2,3,T04 a box from infeed A goes to lane 2,fail,wrong number of boxes in lane 2
+plain,4,2,3,T05 a box from infeed B goes to lane 1 and the robot picks it,fail,wrong number of boxes picked from lane 1
+plain,4,2,3,T06 a box with no readable barcode goes to the reject bin,fail,wrong number of no-read boxes in the reject bin
+plain,4,2,3,T07 a box the scanner never answers for goes to the reject bin,fail,the box should be in the reject bin
+plain,4,2,3,T08 twelve mixed boxes from both infeeds all end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,4,2,3,T09 the merge alternates between the infeeds when both have boxes waiting,fail,all 8 boxes should have merged
+plain,4,2,3,"T10 twenty boxes, tightly fed from both infeeds, all end up in the right place",fail,wrong number of boxes picked from lane 1
+plain,4,2,3,T11 a full lane 2 holds its box at Zone 4 and the zones fill up one box each,fail,"every zone should end up holding one waiting box, and the fifth box should wait on infeed A"
+plain,4,2,3,T12 a box held for 12 s by a full lane 2 is rerouted to the reject bin,fail,the box never reached Zone 4
+plain,4,2,3,"T13 with the robot not ready, lane 1 fills up and the next lane 1 boxes are rerouted",fail,lane 1 should hold 5 boxes
+plain,4,2,3,"T14 robot handshake: Box_Ready only with a box at the pick position, lane 1 still while the robot is in",fail,wrong number of boxes picked from lane 1
+plain,4,2,3,"T15 Stop: every conveyor stops in the same scan, Start and the horn are needed again",fail,Machine_State should be 0 (STOPPED)
+plain,4,2,3,"T16 Stop during a push: the push completes, then the cell stops",fail,pusher 2 never extended
+plain,4,2,3,T17 E-stop during a push drops every output in the same scan,fail,pusher 2 never extended
+plain,4,2,3,"T18 after an e-stop: Reset and Start needed, then the interrupted push completes before the sorter moves",fail,pusher 2 never extended
+plain,4,2,3,T19 Reset is refused while the e-stop is still pressed,fail,red lamp should stay on
+plain,4,2,3,"T20 sorter guard opened while running: everything stops in the same scan, Reset needed",fail,Reset should clear the fault once the guard is closed
+plain,4,2,3,T21 robot guard opened while running is fault 3,fail,red lamp should be on
+plain,4,2,3,T22 Start is ignored while a guard door is open,pass,
+plain,4,2,3,T23 a pusher 1 that never reaches its end position is fault 4,fail,pusher 1 never extended
+plain,4,2,3,T24 a pusher 2 that never reaches its end position is fault 5,fail,pusher 2 never extended
+plain,4,2,3,T25 both pusher 1 end sensors on at once is a sensor fault,fail,fault code 6 expected within 0.3 s
+plain,4,2,3,"T26 a box jammed in Zone 2 is fault 7; free it, Reset and Start resume",fail,the box never reached Zone 2
+plain,4,2,3,"T27 a robot fault is fault 8, and Reset is refused until the robot is healthy",fail,Reset should clear the fault once the robot is healthy
+plain,4,2,3,T28 a robot that stays in the zone for over 10 s is fault 9,fail,the robot never entered the zone
+plain,4,2,3,"T29 key to manual while running: the cell stops, Start is ignored, jog runs one conveyor while held",fail,Machine_State should be 5 (MANUAL)
+plain,4,2,3,T30 jog does nothing in automatic,pass,
+plain,4,2,3,"T31 fault priority: the e-stop overrides an earlier fault, otherwise the first fault stays",pass,
+plain,4,2,3,T32 tracking survives a guard stop in the middle of a busy run,fail,wrong number of boxes picked from lane 1
+plain,4,2,3,T33 a full reject bin holds a no-read box at Zone 4 until the bin is emptied,fail,the box never reached Zone 4
+plain,4,2,3,T34 a scan result that arrives while the cell is stopping is kept,fail,the box never reached Zone 4
+plain,4,2,3,T35 a box with the new barcode 3 goes to lane 2,fail,wrong number of boxes in lane 2
+plain,4,2,3,T36 fourteen boxes with all four barcodes from both infeeds end up in the right place,fail,wrong number of boxes picked from lane 1
+plain,4,2,3,T37 a slow 9 s pick by the new gripper is not a fault,fail,wrong number of boxes picked from lane 1
+plain,4,2,3,"T38 a box jammed in a zone is fault 7 after 6 s, not before",fail,the box never reached the Zone 2 eye
+plain,4,2,3,T39 a box jammed at the end of an infeed is fault 7 after 4 s,fail,the infeed never tried to move the box on
