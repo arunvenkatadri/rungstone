@@ -493,3 +493,27 @@ class DocsOnDataBlockStartValues(unittest.TestCase):
         with open(os.path.join(ROOT, "docs", "git-diff-review.md"), encoding="utf-8") as f:
             doc = " ".join(f.read().split())
         self.assertNotIn("start values after `BEGIN` are not compared", doc)
+
+
+class MoreHeaderForms(unittest.TestCase):
+    """STEP 7 Classic STL source and a pragma above a TYPE (written for this test)."""
+
+    def objects(self, name, text):
+        import tempfile
+        import plc_text
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            return {o["name"]: o["declaration"] for o in plc_text.text_objects(p, pp.Ctx([])) or []}
+
+    def test_stl_block_header_and_declarations(self):
+        stl = ('FUNCTION_BLOCK FB 12\nTITLE =Feeder\nVERSION : 0.3\n\nVAR_INPUT\n  run : BOOL ;\nEND_VAR\nBEGIN\n'
+               'NETWORK\nTITLE =\n      A     #run;\n      =     Q      0.0;\nEND_FUNCTION_BLOCK\n')
+        objs = self.objects("Feeder.awl", stl)
+        self.assertEqual(list(objs), ["FB12"])
+        self.assertEqual(objs["FB12"][1:5], ["TITLE =Feeder", "VERSION : 0.3", "VAR_INPUT", "  run : BOOL ;"])
+
+    def test_pragma_above_a_type(self):
+        objs = self.objects("E_Err.st", "{attribute 'qualified_only'}\nTYPE E_Err :\n(\n  OK := 0,\n  BAD := 1\n);\nEND_TYPE\n")
+        self.assertEqual(objs["E_Err"][0], "{attribute 'qualified_only'}")

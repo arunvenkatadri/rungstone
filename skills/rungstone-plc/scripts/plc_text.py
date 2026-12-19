@@ -377,24 +377,32 @@ TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DAT
 TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
 TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
 TEXT_BEGIN_RE = re.compile(r"^\s*BEGIN\b", re.I)
+TEXT_PRAGMA_LINE_RE = re.compile(r"^\s*\{[^{}]*\}\s*$")
 
 
 def text_objects(path_, ctx=None):
-    """Objects of an IEC 61131-3 ST or SCL source file, in the same shape as objects(): per POU, type, DB,
+    """Objects of an IEC 61131-3 ST, SCL or STEP 7 STL source file, in the same shape as objects(): per POU, type, DB,
     configuration and global variable block, its declaration lines (header, VAR ... END_VAR sections with
     initial values, CONSTANT and RETAIN; a TYPE or CONFIGURATION entirely; a DATA_BLOCK's start values) and
-    its code. Returns None for files that are not ST or SCL source. Safety-related blocks lose their content
+    its code. Returns None for files that are not ST, SCL or STL source. Safety-related blocks lose their content
     and keep a fingerprint, as in objects()."""
     text = pp.read_text(path_)
     if text.lstrip().startswith("<"):
         return None
     parsed = pp.parse_file(path_, ctx or pp.Ctx())
-    if parsed.get("format") not in ("iec-st", "siemens-scl"):
+    if parsed.get("format") not in ("iec-st", "siemens-scl", "siemens-stl"):
         return None
+    if parsed.get("format") == "siemens-stl":   # FUNCTION_BLOCK FB 12 is block FB12, as parse_project names it
+        text = pp.STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     objs, stack, globals_n = [], [], 0
     in_var = False
+    lead = []   # {attribute ...} lines just above a TYPE belong to it
     for line in clean(text):
         m = TEXT_START_RE.match(line)
+        if not stack and not in_var and not m and TEXT_PRAGMA_LINE_RE.match(line):
+            lead.append(line)
+            continue
+        lead, held = [], lead
         if m and not in_var:
             if stack and stack[-1].get("_head"):   # a parent with no VAR section or BEGIN: its lines were code
                 stack[-1]["body"] += stack[-1]["_head"]
@@ -409,7 +417,7 @@ def text_objects(path_, ctx=None):
             # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
             # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
             o["_head"] = None if o["_all_decl"] else []
-            o["declaration"].append(line)
+            o["declaration"] += (held if kw == "TYPE" and not stack else []) + [line]
             objs.append(o)
             stack.append(o)
             continue
