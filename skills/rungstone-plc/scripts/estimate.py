@@ -55,7 +55,8 @@ JOB_REFS = {
     "verify": ["SKILL.md", "references/output-formats.md", "references/translation-pitfalls.md"],
     "depmap": ["SKILL.md", "references/output-formats.md"],
 }
-FORMAT_REF = {"rockwell-l5x": "references/rockwell-l5x.md", "ladder-text": "references/rockwell-l5x.md",
+FORMAT_REF = {"rockwell-l5x": "references/rockwell-l5x.md", "rockwell-l5k": "references/rockwell-l5x.md",
+              "siemens-stl": "references/siemens-scl.md", "ladder-text": "references/rockwell-l5x.md",
               "siemens-simaticml": "references/siemens-scl.md", "siemens-scl": "references/siemens-scl.md",
               "plcopen-xml": "references/plcopen-xml.md", "beckhoff-twincat": "references/plcopen-xml.md",
               "iec-st": "references/plcopen-xml.md"}

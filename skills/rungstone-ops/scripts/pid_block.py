@@ -199,11 +199,12 @@ def read_blocks(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     if low.endswith(".l5k") or textsniff.is_l5k(text):
-        raise SystemExit("%s: Rockwell .L5K is not read (no L5K reader yet), so no PID block was read from it. "
-                         "Save the project as .L5X in Studio 5000, or describe the block in JSON." % source)
+        raise SystemExit("%s: PID blocks are read from the tag data values of an .L5X. The L5K reader reads tags "
+                         "without their values, so no PID block was read from it. Save the project as .L5X in Studio "
+                         "5000, or describe the block in JSON." % source)
     if textsniff.is_stl_source(text):
-        raise SystemExit("%s: STEP 7 STL source is not read (no STL reader yet), so no PID block was read from it. "
-                         "Export the block from TIA Portal as SimaticML XML, or describe it in JSON." % source)
+        raise SystemExit("%s: PID blocks are not read from STEP 7 STL source, so none was read from it. Export the "
+                         "block from TIA Portal as SimaticML XML, or describe it in JSON." % source)
     return read_st(text, source)
 
 

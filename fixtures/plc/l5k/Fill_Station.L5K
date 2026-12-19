@@ -1,0 +1,72 @@
+(*********************************************
+
+  Import-Export
+  Version   := RSLogix 5000 v15.00
+  Owner     := Rungstone fixture
+  Exported  := Tue Mar 04 09:12:44 2025
+
+  Authored for Rungstone: the Fill_Station project of
+  fixtures/plc/timers_hmi/Fill_Station.L5X written in the
+  L5K syntax of publication 1756-RM084K-EN-P.
+
+**********************************************)
+IE_VER := 2.6;
+
+CONTROLLER Fill_Station (Description := "Bottle fill station - line 3",
+                         ProcessorType := 1769-L33ER,
+                         Major := 33)
+	MODULE Local (Parent := Local,
+	              CatalogNumber := 1769-L33ER,
+	              Major := 33,
+	              Slot := 0)
+	END_MODULE
+	MODULE DI_Card (Parent := Local,
+	                CatalogNumber := 1769-IQ16,
+	                Major := 2,
+	                Slot := 1)
+	END_MODULE
+	MODULE DO_Card (Parent := Local,
+	                CatalogNumber := 1769-OB16,
+	                Major := 2,
+	                Slot := 2)
+	END_MODULE
+	TAG
+		Start_PB OF Local:1:I.Data.0 (Description := "Start pushbutton", RADIX := Decimal);
+		Stop_PB OF Local:1:I.Data.1 (Description := "Stop pushbutton, wired normally closed", RADIX := Decimal);
+		Tank_Full OF Local:1:I.Data.2 (Description := "Tank high level switch", RADIX := Decimal);
+		Fill_Valve OF Local:2:O.Data.0 (Description := "Fill valve solenoid", RADIX := Decimal);
+		Fill_Active : BOOL (Description := "Fill cycle in progress",
+		                    RADIX := Decimal) := 0;
+		Start_OS : BOOL (RADIX := Decimal) := 0;
+		Cycle_Done : BOOL (Description := "One-scan pulse at end of fill",
+		                   RADIX := Decimal) := 0;
+		Fill_Timer : TIMER (Description := "Fill duration timer") := [0,30000,0];
+		Batch_Count : COUNTER (Description := "Rejected batches") := [0,100,0];
+		HMI_Reset_Count : BOOL (Description := "HMI reset batch counter",
+		                        RADIX := Decimal) := 0;
+	END_TAG
+
+	PROGRAM MainProgram (Main := MainRoutine,
+	                     Mode := 0,
+	                     DisableFlag := 0)
+		ROUTINE MainRoutine
+			RC: "Operator start latches the fill cycle";
+			N: XIC(Start_PB)ONS(Start_OS)XIO(Fill_Active)OTL(Fill_Active);
+			RC: "Fill for the preset time. Preset is adjustable from the HMI.";
+			N: XIC(Fill_Active)TON(Fill_Timer,30000,0);
+			N: XIC(Fill_Active)XIO(Fill_Timer.DN)XIO(Tank_Full)OTE(Fill_Valve);
+			RC: "End of fill on time or high level";
+			N: XIC(Fill_Active)[XIC(Fill_Timer.DN) ,XIC(Tank_Full) ]OTU(Fill_Active)OTE(Cycle_Done);
+			N: XIO(Stop_PB)OTU(Fill_Active);
+			N: XIC(Cycle_Done)CTU(Batch_Count,100,0);
+			N: XIC(HMI_Reset_Count)RES(Batch_Count);
+		END_ROUTINE
+	END_PROGRAM
+
+	TASK MainTask (Type := CONTINUOUS,
+	               Priority := 10,
+	               Watchdog := 500)
+		MainProgram;
+	END_TASK
+
+END_CONTROLLER
