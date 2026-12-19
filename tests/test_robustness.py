@@ -132,6 +132,17 @@ class DeepBranchesListed(unittest.TestCase):
         self.assertEqual(parsed(f.write("ok.L5X", L5X % ("", program("Main", [shallow])))).get("warnings", []), [])
         f.tmp.cleanup()
 
+    def test_rung_without_text_is_not_a_crash(self):
+        # A <Rung> with a comment and no <Text> element: the depth check must not need the text.
+        f = Files()
+        empty = '<Rung Number="1" Type="N"><Comment><![CDATA[spare]]></Comment></Rung>'
+        doc = (L5X % ("", program("Main", ["XIC(A)OTE(B);"]))).replace("</RLLContent>", empty + "</RLLContent>")
+        p = f.write("norungtext.L5X", doc)
+        for cmd in ("parse", "check", "lockin"):
+            self.assertIn(cli(cmd, p, rc=None).returncode, (0, 1), cmd)
+        self.assertIn(cli("diff", p, p, rc=None).returncode, (0, 1))
+        f.tmp.cleanup()
+
 
 class DeepXmlAndEncodings(unittest.TestCase):
     def test_deep_element_nesting_is_refused_not_a_crash(self):
