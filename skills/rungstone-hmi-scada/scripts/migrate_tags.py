@@ -155,6 +155,45 @@ DEFAULT_SOURCE = {"AVEVA InTouch": "AVEVA's documented default for an empty fiel
 KNOWN_MODES = {"abovevalue": "AboveValue", "belowvalue": "BelowValue", "equality": "Equality"}
 
 
+def alarm_owners(inv, report):
+    """{id(alarm): lower-case name of the tag it is written on}.
+
+    An alarm belongs to the tag it names. Only when no tag of that name is in the inventory is the PLC address
+    used, and only when exactly one tag reads that address: the match is an inference and gets a review item.
+    Two tags reading one address never share each other's alarms (a live alarm could otherwise land on a tag
+    whose own alarms are disabled)."""
+    names = set((t.get("name") or "").lower() for t in inv["tags"])
+    by_addr = {}
+    for t in inv["tags"]:
+        ref = t.get("plc_ref")
+        if ref and ref.get("norm"):
+            by_addr.setdefault(ref["norm"], [])
+            if (t.get("name") or "").lower() not in [n.lower() for n in by_addr[ref["norm"]]]:
+                by_addr[ref["norm"]].append(t.get("name") or "")
+    owner = {}
+    for a in inv["alarms"]:
+        named = (a.get("tag") or "").lower()
+        if named in names:
+            owner[id(a)] = named
+            continue
+        norm = (a.get("plc_ref") or {}).get("norm")
+        cands = by_addr.get(norm, []) if norm else []
+        if len(cands) == 1:
+            owner[id(a)] = cands[0].lower()
+            report["review"].append({
+                "alarm": a.get("name"), "risk": "high", "issue": "matched by address",
+                "detail": "the alarm names %r, which is not in the tag inventory; it is written on %s because that is "
+                          "the only tag reading the same PLC address (%s). This is an inference: confirm the alarm "
+                          "belongs to that tag" % (a.get("tag"), cands[0], a["plc_ref"].get("path"))})
+        elif len(cands) > 1:
+            report["review"].append({
+                "alarm": a.get("name"), "risk": "high", "issue": "not matched",
+                "detail": "the alarm names %r, which is not in the tag inventory, and %d tags read the same PLC address "
+                          "(%s: %s); it is not put on any of them. Decide which tag it belongs to"
+                          % (a.get("tag"), len(cands), a["plc_ref"].get("path"), ", ".join(cands))})
+    return owner
+
+
 def alarm_plan(a, target, report):
     """Whether and how an alarm is written for the target; None when it is not written (a review item says why).
 
@@ -283,6 +322,7 @@ def main(argv=None):
     tags = []
     seen = set()
     grouped = {}
+    owner = alarm_owners(inv, report)
     for t in inv["tags"]:
         key = (t.get("name") or "").lower()
         if key in seen:
@@ -291,8 +331,7 @@ def main(argv=None):
         ref = t.get("plc_ref")
         new, new_type = plc_path(ref)
         ct, basis = canon_type_basis(new_type or t.get("data_type"), ref["path"] if ref else None)
-        alarms = [a for a in inv["alarms"] if (a.get("tag") or "").lower() == key or
-                  (a.get("plc_ref") and ref and a["plc_ref"].get("norm") == ref.get("norm"))]
+        alarms = [a for a in inv["alarms"] if owner.get(id(a)) == key]
         ro = t.get("access") != "read/write"
         tags.append({"name": t.get("name"), "plc": new, "type": ct, "description": t.get("description"),
                      "read_only": ro, "memory": ref is None, "alarms": alarms, "cycle": t.get("acquisition_cycle")})
