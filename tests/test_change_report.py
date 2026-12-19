@@ -334,6 +334,27 @@ class NothingSkippedSilently(Base):
         self.assertEqual(g["bytes"], "unknown")
         self.assertRegex(g["why"], "(?i)could not be opened.*permission")
 
+    def test_own_and_git_folders_stay_out_of_attention(self):
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"},
+                    {"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n", ".rungstone/reports/r.md": "# old report\n"})
+        r, _ = self.report(b, a, svg=False)
+        whats = dict((x["what"], x) for x in r["gaps"])
+        self.assertEqual(whats[".git/"]["bytes"], "differ")
+        self.assertIn(".rungstone/", whats)
+        self.assertEqual(r["attention"], [])
+        # a user's own file next to them still reaches attention
+        with open(os.path.join(a, "notes.L5K"), "w") as f:
+            f.write("x\n")
+        r, _ = self.report(b, a, svg=False)
+        self.assertIn("notes.L5K", " ".join(x["why"] for x in r["attention"]))
+        self.assertNotIn(".rungstone/", " ".join(x["why"] for x in r["attention"]))
+
+    def test_dotfile_wording(self):
+        b, a = pair(self.tmp, {".gitattributes": "*.st text\n"}, {".gitattributes": "*.st binary\n"})
+        r, _ = self.report(b, a, svg=False)
+        g = next(x for x in r["gaps"] if x["what"] == ".gitattributes")
+        self.assertNotIn(" are not compared", g["why"])
+
     def test_other_extensions_listed_with_bytes(self):
         b, a = pair(self.tmp, {"Main.L5K": "CONTROLLER a\n", ".hmi.csv": "a,1\n"},
                     {"Main.L5K": "CONTROLLER b\n", ".hmi.csv": "a,2\n"})
@@ -406,11 +427,61 @@ class StructuredTextAttention(Base):
 
     def test_overriding_write(self):
         base = "xMotor := xStart AND xILK_Ok AND NOT xEStp;\n"
-        self.check(base, base + "xMotor := xStart;\n", "`xMotor` is now assigned on more than one line")
+        self.check(base, base + "xMotor := xStart;\n", "`xMotor` is now assigned on more than one top-level line")
 
     def test_constant_write(self):
         base = "xMotor := xStart AND xILK_Ok;\n"
         self.check(base, "xILK_Ok := TRUE;\n" + base, "`xILK_Ok` is now set to the constant TRUE")
+
+    def report_for(self, before, after, decl=""):
+        b, a = pair(self.tmp, {"Main.st": st(before, decl)}, {"Main.st": st(after, decl)})
+        return self.report(b, a, svg=False)
+
+    def test_branch_code_does_not_bury_a_real_inversion(self):
+        decl = "  iStep : INT;\n  iCnt : INT;\n  xV1 : BOOL;\n  xV2 : BOOL;\n  xK1 : BOOL;\n"
+        before = "CASE iStep OF\n 0: IF xStart THEN iStep := 10; END_IF;\nEND_CASE;\nxMotor := xStart AND xK1;\n"
+        after = ("CASE iStep OF\n 0: IF xStart THEN iStep := 10; END_IF;\n 10: xV1 := TRUE;\n     xV2 := FALSE;\n"
+                 "     iCnt := 0;\n     IF xStart THEN iStep := 20; END_IF;\n 20: xV1 := FALSE;\n     xV2 := TRUE;\n"
+                 "     iCnt := 1;\n     IF xStart THEN iStep := 0; END_IF;\nEND_CASE;\nxMotor := xStart AND NOT xK1;\n")
+        r, _ = self.report_for(before, after, decl)
+        self.assertIn("`xK1` is now read inverted", r["attention"][0]["why"])
+        text = " ".join(x["why"] for x in r["attention"])
+        self.assertNotIn("constant", text)
+        self.assertNotIn("more than one line", text)
+
+    def test_if_else_and_loop_assignments_are_not_overrides(self):
+        decl = "  i : INT;\n  a : ARRAY[0..9] OF INT;\n"
+        r, _ = self.report_for("xMotor := FALSE;\n", "IF i > 0 THEN\n  xMotor := TRUE;\nELSE\n  xMotor := FALSE;\n"
+                               "END_IF;\nFOR i := 0 TO 9 DO\n  a[i] := 0;\nEND_FOR;\n", decl)
+        qs = " ".join(q["question"] for q in r["questions"])
+        self.assertNotIn("constant", qs)
+        self.assertNotIn("more than one line", qs)
+
+    def test_counter_reset_is_not_a_constant_condition(self):
+        r, _ = self.report_for("xMotor := xStart;\n", "xMotor := xStart;\niCnt := 0;\n", "  iCnt : INT;\n")
+        self.assertNotIn("constant", " ".join(q["question"] for q in r["questions"]))
+
+    def test_inversion_on_two_lines_and_compare_with_false(self):
+        decl = "  xK1 : BOOL;\n  xN : BOOL;\n"
+        r, _ = self.report_for("xMotor := xStart AND xK1;\nxN := xK1;\n",
+                               "xMotor := xStart AND NOT xK1;\nxN := NOT xK1;\n", decl)
+        self.assertIn("`xK1` is now read inverted", " ".join(x["why"] for x in r["attention"]))
+        shutil.rmtree(self.tmp)
+        os.makedirs(self.tmp)
+        r, _ = self.report_for("xMotor := xStart AND xK1;\n", "xMotor := xStart AND xK1 = FALSE;\n", decl)
+        self.assertIn("`xK1` is now read inverted", " ".join(x["why"] for x in r["attention"]))
+
+    def test_short_names_match_words_not_letters(self):
+        decl = "  rMilkFlow : REAL;\n  iLastPart : INT;\n  xFirstPass : BOOL;\n"
+        r, _ = self.report_for("rMilkFlow := 1.0;\niLastPart := 1;\nxFirstPass := xStart;\n",
+                               "rMilkFlow := 2.0;\niLastPart := 2;\nxFirstPass := xStart;\n", decl)
+        self.assertEqual(r["attention"], [])
+
+    def test_no_target_wording(self):
+        r, _ = self.report_for("xMotor := xStart\n  AND xILK_Ok;\n", "xMotor := xStart\n  AND NOT xILK_Ok;\n")
+        text = " ".join(q["question"] for q in r["questions"])
+        self.assertIn("`xILK_Ok` is now read inverted", text)
+        self.assertNotIn("writes the logic here", text)
 
 
 class ReadOnly(Base):

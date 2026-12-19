@@ -156,12 +156,31 @@ def iface(r):
 ST_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=")
 
 
+ST_OPEN_RE = re.compile(r"(?i)(?<![\w])(IF|CASE|FOR|WHILE|REPEAT)\b")
+ST_CLOSE_RE = re.compile(r"(?i)\bEND_(IF|CASE|FOR|WHILE|REPEAT)\b")
+
+
+def branch_numbers(items):
+    """Numbers of structured-text lines inside IF, CASE, FOR, WHILE or REPEAT (or opening one): statements
+    there run only on some scans, or many times in one."""
+    out, depth = set(), 0
+    for x in items:
+        text = re.sub(r"//.*$|\(\*.*?\*\)|'[^']*'|\"[^\"]*\"", " ", x[1] or "")
+        opens, closes = len(ST_OPEN_RE.findall(text)), len(ST_CLOSE_RE.findall(text))
+        if depth > 0 or opens:
+            out.add(x[0])
+        depth = max(0, depth + opens - closes)
+    return out
+
+
 def assigned_twice(items):
-    """Targets that more than one structured-text line of a routine assigns."""
+    """Targets that more than one top-level structured-text line of a routine assigns (outside IF, CASE and
+    loops): there the later assignment overrides the earlier one on every scan."""
     seen, twice = set(), set()
+    branch = branch_numbers(items)
     for x in items:
         m = ST_ASSIGN_RE.match(x[1] or "")
-        if m:
+        if m and x[0] not in branch:
             (twice if m.group(1) in seen else seen).add(m.group(1))
     return twice
 
@@ -171,6 +190,7 @@ def diff_routine(old, new, context, known_types):
     _, b = items_of(new)
     lang = new.get("language") or old.get("language")
     newly_twice = (assigned_twice(b) - assigned_twice(a)) if kind == "line" else set()
+    branch_b = branch_numbers(b) if kind == "line" else set()
     sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -191,7 +211,10 @@ def diff_routine(old, new, context, known_types):
                       "old": old_items, "new": new_items, "context_before": before,
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
                       "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
-        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(x["text"]) for x in new_items) if m) & newly_twice)
+        if kind == "line":
+            hunks[-1]["top_level"] = [x["number"] for x in new_items if x["number"] not in branch_b]
+        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(x["text"]) for x in new_items
+                                                if x["number"] not in branch_b) if m) & newly_twice)
         if again:
             # a target the new version assigns on more than one line, and the old one did not: the later
             # assignment overrides the earlier one each scan unless they sit in different branches

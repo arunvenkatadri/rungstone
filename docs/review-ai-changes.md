@@ -52,8 +52,8 @@ appears once as a file and once for its graphical body.
   logic export does not hold or Rungstone does not read: device configuration, HMI screens, the native
   graphical archive of a TwinCAT POU, a binary project file. Every file in the two exports is either compared or
   listed there with whether its bytes differ between before and after; hidden files and folders are compared
-  like any other, a `.git` or `.rungstone` folder is listed as one entry, and a link to a folder is listed but
-  not followed. A file that changed but was not compared is also an attention item: it is a part of the change
+  like any other, a `.git` or `.rungstone` folder (git's data, Rungstone's own reports) is listed as one entry
+  but is not an attention item, and a link to a folder is listed but not followed. A file that changed but was not compared is also an attention item: it is a part of the change
   nobody reviewed, so open it in its own tool. What the exports do not hold (settings kept only in the
   controller, a part of the project you did not export) cannot appear at all.
 - **Safety-related logic stays out.** Rungstone excludes safety-rated logic everywhere: it is never read,
@@ -69,7 +69,7 @@ appears once as a file and once for its graphical body.
 
 | Section | What it shows |
 |---|---|
-| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second write that overrides an earlier one, a condition set to a constant, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals. Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a condition set to a constant TRUE or FALSE outside any IF, CASE or loop, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals. Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
 | Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
 | Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
 | Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |

@@ -321,7 +321,7 @@ def review_logic(rv, res, outputs):
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\")[^\"]*\"|'[^']*'|(:=|[()&;,]|<>|<=|>=|[<>=+\-*/])|"
                          r"(#?[A-Za-z_][\w]*(?:\.[A-Za-z_#\"][\w\"]*)*(?:\[[^\]]*\])?)")
 BOOL_OPS = {"AND", "AND_THEN", "&", "OR", "OR_ELSE", "XOR"}
-CONST_WRITE_RE = re.compile(r"(?i)^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=\s*(TRUE|FALSE|1|0)\s*;")
+CONST_WRITE_RE = re.compile(r"(?i)^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=\s*(TRUE|FALSE)\s*;")
 
 
 def operand_forms(lines):
@@ -348,50 +348,64 @@ def operand_forms(lines):
                 j -= 1
             if j >= 0 and toks[j] == ("op", "(") and j > 0 and toks[j - 1] == ("op", "NOT"):
                 negated, j = not negated, j - 2
+            k = i + 1
+            # x = FALSE and x <> TRUE read x inverted, as NOT x does
+            if k + 1 < len(toks) and toks[k] in (("op", "="), ("op", "<>")) and toks[k + 1][0] == "id" and \
+                    toks[k + 1][1].upper() in ("TRUE", "FALSE"):
+                if (toks[k][1] == "=") != (toks[k + 1][1].upper() == "TRUE"):
+                    negated = not negated
+                k += 2
             join = toks[j][1] if j >= 0 and toks[j][0] == "op" and toks[j][1] in BOOL_OPS else ""
-            if not join and i + 1 < len(toks) and toks[i + 1][0] == "op" and toks[i + 1][1] in BOOL_OPS:
-                join = toks[i + 1][1]
+            if not join and k < len(toks) and toks[k][0] == "op" and toks[k][1] in BOOL_OPS:
+                join = toks[k][1]
             out.setdefault(v, set()).add((negated, {"AND_THEN": "AND", "&": "AND", "OR_ELSE": "OR"}.get(join, join)))
     return out
 
 
 def review_st_conditions(rv, w, h, ev):
-    """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped, an
-    AND that became an OR, a target the new version assigns again (overriding an earlier write), and a write of
-    a constant TRUE/FALSE. Rule based: a change written another way can still pass without a question."""
-    targets = sorted(set(h.get("writes") or [])) or ["the logic here"]
-    tname = ", ".join("`%s`" % t for t in targets) if targets[0] != "the logic here" else targets[0]
+    """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped (NOT,
+    or a compare with FALSE), an AND that became an OR, a target the new version assigns again at top level
+    (overriding an earlier write), and a top-level write of a constant TRUE/FALSE. Statements inside IF, CASE
+    and loops are left to the other questions: there a second write or a constant is ordinary branch code.
+    Rule based: a change written another way can still pass without a question."""
+    writes = sorted(set(h.get("writes") or []))
+    tname = ", ".join("`%s`" % t for t in writes)
+    in_what = "in the logic that writes %s" % tname if writes else "in this logic"
     if h["op"] == "changed":
         a, b = operand_forms(h.get("old") or []), operand_forms(h.get("new") or [])
         joins = {}
         for n in sorted(set(a).intersection(b)):
-            if a[n] == b[n] or len(a[n]) != 1 or len(b[n]) != 1:
+            if a[n] == b[n]:
                 continue
-            (na, oa), (nb, ob) = list(a[n])[0], list(b[n])[0]
-            if na != nb:
-                rv.ask("interlock", w, "`%s` is now read %s in the logic that writes %s (it was read %s). Is the "
-                       "inverted condition intended, and what does %s do now when `%s` is in its normal state?"
-                       % (n, "inverted (NOT)" if nb else "without NOT", tname, "inverted (NOT)" if na else "without NOT",
-                          tname, n), ev)
-            if oa != ob and oa and ob:
-                joins.setdefault((oa, ob), []).append(n)
+            na, nb = set(x[0] for x in a[n]), set(x[0] for x in b[n])
+            if len(na) == 1 and len(nb) == 1 and na != nb:
+                rv.ask("interlock", w, "`%s` is now read %s %s (it was read %s). Is the inverted condition intended, "
+                       "and what happens now when `%s` is in its normal state?"
+                       % (n, "inverted (NOT, or compared with FALSE)" if True in nb else "without NOT", in_what,
+                          "inverted" if True in na else "without NOT", n), ev)
+            ja, jb = set(x[1] for x in a[n]), set(x[1] for x in b[n])
+            if len(ja) == 1 and len(jb) == 1 and ja != jb and "" not in ja and "" not in jb:
+                joins.setdefault((list(ja)[0], list(jb)[0]), []).append(n)
         for (oa, ob), ns in sorted(joins.items()):
             names = ", ".join("`%s`" % n for n in ns)
-            extra = " With OR, %s can now be TRUE without every one of them." % tname if ob == "OR" else ""
-            rv.ask("interlock", w, "%s %s now joined with %s instead of %s in the logic that writes %s.%s Was that "
-                   "intended?" % (names, "is" if len(ns) == 1 else "are", ob, oa, tname, extra), ev)
+            extra = (" With OR, %s can now be TRUE without every one of them." % tname) if ob == "OR" and writes else \
+                (" With OR, the expression can now be TRUE without every one of them." if ob == "OR" else "")
+            rv.ask("interlock", w, "%s %s now joined with %s instead of %s %s.%s Was that intended?"
+                   % (names, "is" if len(ns) == 1 else "are", ob, oa, in_what, extra), ev)
     for t in h.get("assigned_again") or []:
-        rv.ask("interlock", w, "`%s` is now assigned on more than one line of this POU. Unless the assignments sit in "
-               "different branches, the later one overrides the earlier one every scan, and the conditions in the "
-               "earlier one stop having any effect. Which assignment is meant to win?" % t, ev)
+        rv.ask("interlock", w, "`%s` is now assigned on more than one top-level line of this POU (outside IF, CASE "
+               "and loops). The later assignment overrides the earlier one on every scan, so from that line on "
+               "`%s` no longer depends on the earlier one's conditions. Which assignment is meant to win?" % (t, t), ev)
     if h["op"] in ("added", "changed"):
+        top = h.get("top_level")
         old_const = set(m.group(1) for m in (CONST_WRITE_RE.match(x.get("text") or "") for x in h.get("old") or []) if m)
         for x in h.get("new") or []:
             m = CONST_WRITE_RE.match(x.get("text") or "")
-            if m and m.group(1) not in old_const:
-                rv.ask("interlock", w, "`%s` is now set to the constant %s here. Everything that reads `%s` sees %s "
-                       "from this point of the scan, whatever its own conditions say. Was that intended?"
-                       % (m.group(1), m.group(2).upper(), m.group(1), m.group(2).upper()), ev)
+            if m and m.group(1) not in old_const and (top is None or x.get("number") in top):
+                v = m.group(2).upper()
+                rv.ask("interlock", w, "`%s` is now set to the constant %s here, outside any IF, CASE or loop, so on "
+                       "every scan it is %s from this line until something later writes it. Was that intended?"
+                       % (m.group(1), v, v), ev)
 
 
 ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")

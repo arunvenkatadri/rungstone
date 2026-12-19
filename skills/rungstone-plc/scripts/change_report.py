@@ -63,9 +63,18 @@ SAFETY_FORMATS = ("twinsafe",)
 # names that read like a stop, an interlock, a permissive, a guard or a safety-related signal
 # names that read like a stop, an interlock, a permissive, a guard or a bypass, including the short forms
 # programmers use (ILK, EStp, Stp, Permit, Byp_): a name written another way is not matched
-ATTENTION_RE = re.compile(r"(?i)(stop|stp|halt|abort|interlock|ilk|permissive|permit|perm_|_perm\b|guard|e_?stop|"
-                          r"emerg|light_?curtain|lockout|door|safe|trip|reset|bypass|byp_|override|"
+ATTENTION_RE = re.compile(r"(?i)(stop|halt|abort|interlock|permissive|permit|perm_|_perm\b|guard|e_?stop|"
+                          r"emerg|light_?curtain|lockout|door|safe|trip|reset|bypass|override|"
                           r"inhibit|jog|manual|mute|muting)")
+# short forms match only as a whole word of the name (xILK_Ok, xEStp, Byp_Door), not inside another word
+# (rMilkFlow, iLastPart)
+ATTENTION_SHORT = {"ilk", "stp", "estp", "byp", "perm"}
+NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def attention_name(name):
+    name = name or ""
+    return bool(ATTENTION_RE.search(name)) or any(w.lower() in ATTENTION_SHORT for w in NAME_WORD_RE.findall(name))
 # question categories that go to the attention list: conditions that no longer gate something, safety-related
 # items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
 ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer")
@@ -177,8 +186,9 @@ def other_file_reason(path, rel_path=None):
     if skip:
         return "not_read", "in a `%s` folder, which this report does not compare (build output, library cache or " \
                            "tool state; a POU there would collide with the project's own)" % skip
-    return "not_read", "%s are not compared by this report (it compares PLC project exports; HMI/SCADA files, " \
-                       "documents and other files are left out)" % file_type(path)
+    t = file_type(path)
+    return "not_read", "%s %s not compared by this report (it compares PLC project exports; HMI/SCADA files, " \
+                       "documents and other files are left out)" % (t, "is" if t.startswith("`") else "are")
 
 
 # extensions parse_project.py answers for without reading the file
@@ -336,7 +346,7 @@ def attention_items(res, questions):
         for h in c["hunks"]:
             if h["op"] == "comment" or rc.where(c["routine"], h) in asked:
                 continue
-            hit = sorted(n for n in names_in((h.get("old") or []) + (h.get("new") or [])) if ATTENTION_RE.search(n))
+            hit = sorted(n for n in names_in((h.get("old") or []) + (h.get("new") or [])) if attention_name(n))
             if hit:
                 add(rc.where(c["routine"], h), "This change is in logic that reads or writes %s, whose names read "
                     "like a stop, interlock, permissive, guard or bypass signal." % ", ".join("`%s`" % n for n in hit))
@@ -345,7 +355,7 @@ def attention_items(res, questions):
                 continue
             els = [e["element"] for k in ("added", "removed", "changed") for e in d["elements"][k]]
             els += [x["element"] for x in d.get("drives") or []]
-            hit = sorted(set(e.split(" ", 1)[1] if " " in e else e for e in els if ATTENTION_RE.search(e)))
+            hit = sorted(set(e.split(" ", 1)[1] if " " in e else e for e in els if attention_name(e)))
             if hit:
                 add(rc.graph_where(c["routine"], d), "Graphical elements that read like a stop, interlock, "
                     "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit))
@@ -354,19 +364,19 @@ def attention_items(res, questions):
         if w in asked:
             continue
         hit = sorted(set(n for h in d["hunks"] for x in (h.get("old") or []) + (h.get("new") or [])
-                         for n in [rc.decl_name(x.get("text"))] if n and ATTENTION_RE.search(n)))
+                         for n in [rc.decl_name(x.get("text"))] if n and attention_name(n)))
         if hit:
             add(w, "The declaration of %s changed; the name%s read%s like a stop, interlock, permissive, guard or "
                 "bypass signal." % (", ".join("`%s`" % n for n in hit), "s" if len(hit) > 1 else "",
                                     "" if len(hit) > 1 else "s"))
     for c in res["routines"]["changed"]:
-        hit = sorted(x["name"] for x in c.get("interface") or [] if ATTENTION_RE.search(x["name"] or ""))
+        hit = sorted(x["name"] for x in c.get("interface") or [] if attention_name(x["name"]))
         if hit and c["routine"] not in asked:
             add(c["routine"], "The interface of `%s` changed for %s, whose names read like a stop, interlock, "
                 "permissive, guard or bypass signal." % (c["routine"], ", ".join("`%s`" % n for n in hit)))
     for key, verb in (("added", "added"), ("removed", "removed"), ("changed", "changed")):
         for t in res["tags"][key]:
-            if ATTENTION_RE.search(t["name"]):
+            if attention_name(t["name"]):
                 add(("%s %s" % (t.get("scope") or "", t["name"])).strip(), "Tag `%s` was %s; its name reads like a "
                     "stop, interlock, permissive, guard or bypass signal." % (t["name"], verb))
     return out
@@ -714,11 +724,18 @@ def note_bytes(report):
             g["why"] += " The file is only in the %s export." % ("before" if "before" in h else "after")
 
 
+def own_folder(what):
+    """A .git or .rungstone folder, or a path inside one: git's data and Rungstone's own state (earlier reports,
+    drawings). They stay in the gap list with whether their bytes changed, but a rerun or a second clone must
+    not put them first in the attention list."""
+    return any(p in SUMMARY_DIRS for p in str(what or "").replace("\\", "/").split("/"))
+
+
 def attend_unread(report):
     """Files that changed but were not compared (not read, read in part, or safety-related and excluded) go to
     the attention list too: a change there is one this report cannot describe."""
     hit = [g for g in report["gaps"] if g["kind"] in ("not_read", "partly_read", "safety_excluded")
-           and g.get("bytes") in ("differ", "only before", "only after", "unknown")]
+           and g.get("bytes") in ("differ", "only before", "only after", "unknown") and not own_folder(g["what"])]
     if not hit:
         return
     names = ", ".join("`%s`%s" % (g["what"], "" if g["bytes"] == "differ" else " (%s)" % g["bytes"]) for g in hit[:12])
@@ -739,7 +756,7 @@ def folder_entries(folders, root):
         else:
             digest, n, by_size = folder_digest(x["path"])
             what = "git's own data" if os.path.basename(x["path"]) == ".git" else "Rungstone's own state"
-            out.append((label, digest, "%s (%d files), not a PLC export: not compared%s%s" % (
+            out.append((label, digest, "%s (%d files), not a PLC export: not compared, and not an attention item%s%s" % (
                 what, n, "; use --git to compare revisions" if what.startswith("git") else "",
                 "; past %d MiB compared by file names and sizes only" % (FOLDER_HASH_CAP // 1048576) if by_size else "")))
     return out
