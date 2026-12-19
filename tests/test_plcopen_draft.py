@@ -542,5 +542,26 @@ class Round3FindingTests(Base):
         pd.roundtrip(path, "Main", self.out("ft.xml"))
 
 
+class CorpusFindingTests(Base):
+    """Found by the corpus run : an action or transition body is not a POU."""
+
+    src = ReviewFindingTests.src
+
+    def test_an_action_body_is_refused_not_crashed(self):
+        fbd = ('<actions><action name="R"><body><FBD><inVariable localId="1" height="30" width="30">'
+               '<position x="10" y="10"/><connectionPointOut><relPosition x="30" y="15"/></connectionPointOut>'
+               '<expression>A</expression></inVariable><outVariable localId="2" height="30" width="30">'
+               '<position x="100" y="10"/><connectionPointIn><relPosition x="0" y="15"/><connection refLocalId="1"/>'
+               '</connectionPointIn><expression>B</expression></outVariable></FBD></body></action></actions>')
+        path = self.src(actions=fbd)
+        ids = [r["id"] for r in pp.parse_file(path, pp.Ctx())["routines"]]
+        sub = [i for i in ids if i.startswith("Main") and i != "Main"]
+        self.assertTrue(sub, ids)
+        with self.assertRaises(pd.DraftError) as cm:
+            pd.roundtrip(path, sub[0], self.out())
+        self.assertIn("not a POU", str(cm.exception))
+        self.assertFalse(os.path.exists(self.out()))
+
+
 if __name__ == "__main__":
     unittest.main()

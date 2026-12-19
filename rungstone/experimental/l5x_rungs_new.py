@@ -84,7 +84,7 @@ def new(model_path, program, routine, software_revision, out, controller=None):
     refuse_safety(program, routine, nets)
     if any(DRAFT_MARKER in (net.get("comment") or "") for net in nets):
         raise DraftError("a model comment already holds Rungstone's draft marker; remove it first")
-    unsure = refuse_safety_io(None, nets)   # no export to tell module I/O apart: every module reference is named
+    unsure = refuse_safety_io(None, nets)   # no export to resolve names in: every name is listed as not established
     rungs = [{"number": net["number"], "text": rung_text(net), "comment": net.get("comment")} for net in nets]
     doc = l5x_document(controller or "Controller", program, routine, rungs, software_revision)
     back = reread_text(doc, out, program, routine)
@@ -94,7 +94,7 @@ def new(model_path, program, routine, software_revision, out, controller=None):
     write_new(out, doc)
     return {"mode": "new", "sha256": sha256_of(out), "written": given, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
             "graphs_identical": True, "rung_text": [r["text"] for r in rungs],
-            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "io_not_determined": unsure,
+            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "not_established": unsure,
             "draft_marker": DRAFT_MARKER, "notice": NOTICE}
 
 

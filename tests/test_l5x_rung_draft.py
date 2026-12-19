@@ -109,7 +109,18 @@ class RoundTripTests(Base):
         self.assertEqual(res["text_identical_ignoring_spaces"], 7)
 
     def test_mixer_round_trip_with_branches(self):
-        self.check_roundtrip(MIXER, "Mixer/Interlocks")
+        # Mixer_v1.L5X holds an ESTOP sheet, so the safety gate refuses the whole export; the branch test runs on a
+        # copy without that routine
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(MIXER, "Mixer/Interlocks", self.out("gated.L5X"))
+        self.assertIn("does not write drafts from projects that contain safety content", str(cm.exception))
+        with open(MIXER, encoding="utf-8-sig") as f:
+            text = f.read()
+        i, j = text.index('<Routine Name="Guarding"'), text.index("</Routine>", text.index('<Routine Name="Guarding"'))
+        src = os.path.join(self.tmp, "Mixer_no_guarding.L5X")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text[:i] + text[j + len("</Routine>"):])
+        self.check_roundtrip(src, "Mixer/Interlocks")
 
     def test_written_file_is_rung_level_l5x(self):
         dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
@@ -187,15 +198,16 @@ class RoundTripTests(Base):
         with open(src, "w", encoding="utf-8") as f:
             f.write(text)
         res = dr.roundtrip(src, "P/R", self.out())
-        self.assertEqual(res["tags_not_in_source"], [])   # a module reference is listed apart, as not determined
-        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Rack:5:I"])
+        self.assertEqual(res["tags_not_in_source"], [])   # a module reference is listed apart, as not established
+        self.assertEqual([x["reference"] for x in res["not_established"]], ["Rack:5:I"])
         src2 = os.path.join(self.tmp, "io_present.L5X")
         with open(src2, "w", encoding="utf-8") as f:
             f.write(text.replace('<Tag Name="Cfg"', io_tag + '<Tag Name="Cfg"', 1))
         out2 = os.path.join(self.tmp, "io_out.L5X")
         res2 = dr.roundtrip(src2, "P/R", out2)
         self.assertEqual(res2["tags_not_in_source"], [])
-        self.assertEqual(res2["io_not_determined"], [])   # the copied tag's module data type names the catalog
+        # the export holds the module's tag but not the module: still not established
+        self.assertEqual([x["reference"] for x in res2["not_established"]], ["Rack:5:I"])
         self.assertIn("Rack:5:I", res2["context"]["controller_tags"])
 
     def test_safety_class_definition_is_refused(self):
@@ -472,12 +484,22 @@ class RereviewFindingTests(Base):
         return path
 
     def refused(self, text, *words):
+        """Refused twice over: by the round trip (the whole-export gate sees the safety module), and by the tracing
+        behind the gate, called directly, which must name the path (words)."""
         with self.assertRaises(dr.DraftError) as cm:
             dr.roundtrip(self.src(text), "P/R", self.out())
         self.assertFalse(os.path.exists(self.out()))
+        self.assertIn("safety", str(cm.exception))
+        with self.assertRaises(dr.DraftError) as cm2:
+            self.second_line(text)
         for w in ("safety",) + words:
-            self.assertIn(w, str(cm.exception))
-        return str(cm.exception)
+            self.assertIn(w, str(cm2.exception))
+        return str(cm2.exception)
+
+    def second_line(self, text):
+        path = self.src(text, "trace.L5X")
+        r = next(x for x in pp.parse_file(path, pp.Ctx())["routines"] if x["id"] == "P/R")
+        return dr.refuse_safety_io(text, [gm.rll_graph(x.get("text") or "", x["number"]) for x in r["rungs"]], "P")
 
     # N1: a rung that reads or writes a safety I/O module's tags is refused, whether or not the tag is in the export
     def test_n1_write_to_a_safety_output_module_named_in_modules_is_refused(self):
@@ -509,20 +531,20 @@ class RereviewFindingTests(Base):
         src = self.src(with_modules(DEPS_EXPORT, LOCAL + module("Std", "1734-IB8", "Local", "2"),
                                     "XIC(Std:I.Data.0)OTE(b);"))
         res = dr.roundtrip(src, "P/R", self.out())
-        self.assertEqual(res["io_not_determined"], [])
+        self.assertNotIn("Std:I", [x["reference"] for x in res["not_established"]])   # 1734-IB8: known standard
         self.assertNotIn("Std:I", res["tags_not_in_source"])
 
     def test_n1_module_reference_the_export_cannot_settle_is_a_named_uncertainty(self):
         # a rung export carries no Modules section: whether Rack:5 is a safety module cannot be told from it
         src = self.src(DEPS_EXPORT.replace("XIC(Cfg.In.V.0)", "XIC(Rack:5:I.Data.0)XIC(Cfg.In.V.0)"))
         res = dr.roundtrip(src, "P/R", self.out())
-        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Rack:5:I"])
-        self.assertIn("safety", res["io_not_determined"][0]["why"])
+        self.assertEqual([x["reference"] for x in res["not_established"]], ["Rack:5:I"])
+        self.assertIn("no Modules section", res["not_established"][0]["why"])
         self.assertNotIn("Rack:5:I", res["tags_not_in_source"])
         # and a module the Modules section does not hold
         src = self.src(with_modules(DEPS_EXPORT, LOCAL, "XIC(Gone:I.Data.0)OTE(b);"), "s2.L5X")
         res = dr.roundtrip(src, "P/R", self.out("d2.L5X"))
-        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Gone:I"])
+        self.assertIn("Gone:I", [x["reference"] for x in res["not_established"]])
 
     # N2: instruction keywords, expression operators and routine names are not reported as missing tags
     def test_n2_keywords_operators_and_routines_are_not_listed_as_missing(self):
@@ -621,10 +643,11 @@ SAFE_MODS = LOCAL + module("Adapter", "1734-AENTR", "Local", "1") + module("Safe
 
 class Round3FindingTests(Base):
     """Findings of the third review of PR #29 (5922b63): every way a rung's tag reference can reach an I/O module
-    is resolved to the module and refused when it is a safety module, or named as not determined."""
+    is resolved to the module and refused when it is a safety module, or named as not established."""
 
     src = RereviewFindingTests.src
     refused = RereviewFindingTests.refused
+    second_line = RereviewFindingTests.second_line
 
     def written(self, text, name="w.L5X"):
         res = dr.roundtrip(self.src(text, "s_" + name), "P/R", self.out(name))
@@ -632,7 +655,7 @@ class Round3FindingTests(Base):
         return res
 
     def undetermined(self, res):
-        return [x["reference"] for x in res["io_not_determined"]]
+        return [x["reference"] for x in res["not_established"]]
 
     # N1b: program parameters and ParameterConnections
     def test_n1b_input_parameter_connected_to_a_safety_module_is_refused(self):
@@ -663,23 +686,24 @@ class Round3FindingTests(Base):
                                   'Name="pin" TagType="Base" DataType="BOOL" Usage="Output"'), "SafeOut")
 
     def test_n1b_connection_to_a_standard_module_is_written_with_no_note(self):
-        res = self.written(param_export("XIC(pin)OTE(b);", conn("\\P.pin", "Std:I.Data.0"), modules=SAFE_MODS))
-        self.assertEqual(res["io_not_determined"], [])
+        res = self.written(param_export("XIC(pin)OTE(b);", conn("\\P.pin", "Std:I.Data.0"), modules=STD_MODS))
+        self.assertEqual(res["not_established"], [])
 
     def test_n1b_connection_to_a_module_the_export_lacks_is_not_determined(self):
-        res = self.written(param_export("XIC(pin)OTE(b);", conn("\\P.pin", "Gone:I.Data.0"), modules=SAFE_MODS))
+        res = self.written(param_export("XIC(pin)OTE(b);", conn("\\P.pin", "Gone:I.Data.0"), modules=STD_MODS))
         # listed under the name the rung uses, with the module it could not resolve in the reason
         self.assertEqual(self.undetermined(res), ["pin"])
-        self.assertIn("module Gone", res["io_not_determined"][0]["why"])
+        self.assertIn("module Gone", res["not_established"][0]["why"])
 
     def test_n1b_parameter_whose_connections_the_export_does_not_carry_is_not_determined(self):
         res = self.written(param_export("XIC(pin)OTE(b);", target="Rung"))
         self.assertEqual(self.undetermined(res), ["pin"])
-        self.assertIn("parameter", res["io_not_determined"][0]["why"])
+        self.assertIn("parameter", res["not_established"][0]["why"])
 
-    def test_n1b_unconnected_parameter_in_a_whole_controller_export_has_no_note(self):
-        res = self.written(param_export("XIC(pin)OTE(b);", modules=SAFE_MODS))
-        self.assertEqual(res["io_not_determined"], [])
+    def test_n1b_unconnected_parameter_in_a_whole_controller_export_is_not_established(self):
+        # round 4: positive evidence only; a parameter with no connection in the export is listed
+        res = self.written(param_export("XIC(pin)OTE(b);", modules=STD_MODS))
+        self.assertEqual(self.undetermined(res), ["pin"])
 
     # N1c: consumed and produced tags
     def consumed(self, producer):
@@ -687,23 +711,27 @@ class Round3FindingTests(Base):
                 '<ConsumeInfo Producer="%s" RemoteTag="Tx" RemoteInstance="0" RPI="20" Unicast="false"/></Tag>\n'
                 % producer)
 
-    def test_n1c_consumed_tag_from_a_safety_controller_is_not_determined(self):
-        res = self.written(param_export("XIC(Rx.0)OTE(b);", modules=SAFE_MODS, ctrl_tags=self.consumed("GL")))
-        self.assertEqual(self.undetermined(res), ["Rx"])
-        self.assertIn("GL", res["io_not_determined"][0]["why"])
+    def test_n1c_consumed_tag_from_a_safety_controller(self):
+        # round 4: the safety controller in the export stops the whole export at the gate
+        with self.assertRaises(dr.DraftError) as cm:
+            self.written(param_export("XIC(Rx.0)OTE(b);", modules=SAFE_MODS, ctrl_tags=self.consumed("GL")))
+        self.assertIn("1756-L83ES", str(cm.exception))
+        notes = self.second_line(param_export("XIC(Rx.0)OTE(b);", modules=SAFE_MODS, ctrl_tags=self.consumed("GL")))
+        self.assertIn("GL", dict((x["reference"], x["why"]) for x in notes)["Rx"])
 
     def test_n1c_consumed_tag_from_an_unknown_producer_is_not_determined(self):
-        res = self.written(param_export("XIC(Rx.0)OTE(b);", modules=SAFE_MODS, ctrl_tags=self.consumed("Far")))
+        res = self.written(param_export("XIC(Rx.0)OTE(b);", modules=STD_MODS, ctrl_tags=self.consumed("Far")))
         self.assertEqual(self.undetermined(res), ["Rx"])
 
-    def test_n1c_consumed_tag_from_a_standard_controller_has_no_note(self):
-        res = self.written(param_export("XIC(Rx.0)OTE(b);", modules=SAFE_MODS, ctrl_tags=self.consumed("CL")))
-        self.assertEqual(res["io_not_determined"], [])
+    def test_n1c_consumed_tag_from_a_standard_controller_is_not_established(self):
+        # round 4: consumed data comes from another controller, which the export does not describe
+        res = self.written(param_export("XIC(Rx.0)OTE(b);", modules=STD_MODS, ctrl_tags=self.consumed("CL")))
+        self.assertEqual(self.undetermined(res), ["Rx"])
 
     def test_n1c_produced_tag_is_not_determined(self):
         tag = ('<Tag Name="Tx" TagType="Produced" DataType="DINT" ExternalAccess="Read/Write">'
                '<ProduceInfo ProduceCount="2" PLC5Type="false"/></Tag>\n')
-        res = self.written(param_export("XIC(b)MOV(1,Tx);", modules=SAFE_MODS, ctrl_tags=tag))
+        res = self.written(param_export("XIC(b)MOV(1,Tx);", modules=STD_MODS, ctrl_tags=tag))
         self.assertEqual(self.undetermined(res), ["Tx"])
 
     # modules named without a tag: immediate output, module object access, message paths
@@ -718,10 +746,10 @@ class Round3FindingTests(Base):
 
     def test_message_to_a_safety_module_is_refused_and_an_unresolved_path_is_named(self):
         self.refused(param_export("XIC(b)MSG(Msg1);", modules=SAFE_MODS, ctrl_tags=self.message("SafeIn")), "SafeIn")
-        res = self.written(param_export("XIC(b)MSG(Msg1);", modules=SAFE_MODS, ctrl_tags=self.message("1, 0, 2, 5")))
+        res = self.written(param_export("XIC(b)MSG(Msg1);", modules=STD_MODS, ctrl_tags=self.message("1, 0, 2, 5")))
         self.assertEqual(self.undetermined(res), ["Msg1"])
-        res = self.written(param_export("XIC(b)MSG(Msg1);", modules=SAFE_MODS, ctrl_tags=self.message("Std")), "m2.L5X")
-        self.assertEqual(res["io_not_determined"], [])
+        res = self.written(param_export("XIC(b)MSG(Msg1);", modules=STD_MODS, ctrl_tags=self.message("Std")), "m2.L5X")
+        self.assertEqual(res["not_established"], [])
 
     # paths the previous fix already closed, kept as tests of the class
     def test_indexed_indirect_and_aoi_argument_paths_are_refused(self):
@@ -731,10 +759,10 @@ class Round3FindingTests(Base):
 
     def test_status_flags_are_not_taken_for_modules(self):
         # S:FS (first scan), S:N, S:Z, S:V, S:C, S:MINOR are controller status flags, not a module named S
-        res = self.written(param_export("XIC(S:FS)XIO(S:MINOR)OTE(b);", modules=SAFE_MODS))
-        self.assertEqual(res["io_not_determined"], [])
+        res = self.written(param_export("XIC(S:FS)XIO(S:MINOR)OTE(b);", modules=STD_MODS))
+        self.assertEqual(res["not_established"], [])
         res = self.written(param_export("XIC(S:FS)OTE(b);"), "nomods.L5X")
-        self.assertEqual(res["io_not_determined"], [])
+        self.assertEqual(res["not_established"], [])
 
     # minors
     def test_deeply_nested_branches_are_refused_not_crashed(self):
@@ -772,6 +800,235 @@ class Round3FindingTests(Base):
         self.assertNotIn("\u202e", msg)
         self.assertIn("\\x1b", msg)
         self.assertIn("\\u202e", msg)
+
+
+STD_MODS = LOCAL + module("Adapter", "1734-AENTR", "Local", "1") + module("Std", "1734-IB8", "Adapter", "4") + \
+    module("ENB", "1756-EN2T", "Local", "2") + module("CL", "1756-L83E", "Local", "6")
+GATE_MSG = "Rungstone does not write drafts from projects that contain safety content"
+
+
+class Round4GateTests(Base):
+    """Fourth review of PR #29 (788f30c): a whole-export gate refuses any export that shows safety content anywhere,
+    before any tracing. Every safety marker, and the reviewer's four cases. Each test failed before its fix."""
+
+    src = RereviewFindingTests.src
+
+    def gated(self, text, *words):
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertFalse(os.path.exists(self.out()))
+        msg = str(cm.exception)
+        self.assertIn(GATE_MSG, msg)
+        for w in words:
+            self.assertIn(w, msg)
+        return msg
+
+    def base(self, **kw):
+        kw.setdefault("modules", STD_MODS)
+        return param_export("XIC(b)OTE(b);", **kw)   # a rung that touches nothing but a standard tag
+
+    def test_standard_export_passes_the_gate(self):
+        dr.roundtrip(self.src(self.base()), "P/R", self.out())
+
+    def test_safety_controller_type(self):
+        self.gated(self.base().replace('<Controller Use="Target" Name="C">',
+                                       '<Controller Use="Target" Name="C" ProcessorType="1756-L83ES">'), "1756-L83ES")
+
+    def test_safety_controller_type_compact_guardlogix(self):
+        self.gated(self.base().replace('<Controller Use="Target" Name="C">',
+                                       '<Controller Use="Target" Name="C" ProcessorType="5069-L330ERMS2">'))
+
+    def test_safety_task(self):
+        self.gated(self.base().replace("</Programs>", '</Programs><Tasks><Task Name="ST" Type="PERIODIC" Class="Safety">'
+                                       '<ScheduledPrograms><ScheduledProgram Name="Q"/></ScheduledPrograms></Task></Tasks>'),
+                   "Task ST")
+
+    def test_safety_program(self):
+        self.gated(self.base().replace('<Program Name="Q" MainRoutineName="M">',
+                                       '<Program Name="Q" MainRoutineName="M" Class="Safety">'), "Program Q")
+
+    def test_safety_routine(self):
+        self.gated(self.base().replace('<Routine Name="M" Type="RLL">', '<Routine Name="M" Type="RLL" Class="Safety">'),
+                   "Routine M")
+
+    def test_safety_tag_class(self):
+        self.gated(self.base().replace('<Tag Name="Other" TagType="Base"', '<Tag Name="Other" TagType="Base" Class="Safety"'),
+                   "Tag Other")
+
+    def test_safety_data_type_and_aoi_class(self):
+        self.gated(self.base().replace('<DataType Name="Unused" Family="NoFamily" Class="User">',
+                                       '<DataType Name="Unused" Family="NoFamily" Class="Safety">'), "DataType Unused")
+        self.gated(self.base().replace('<AddOnInstructionDefinition Name="Ramp" Revision="1.0">',
+                                       '<AddOnInstructionDefinition Name="Ramp" Revision="1.0" Class="Safety">'), "Ramp")
+
+    def test_safety_instruction_in_another_routine(self):
+        self.gated(self.base().replace("<![CDATA[NOP();]]>", "<![CDATA[DCS(Gate1,x);]]>"), "DCS")
+
+    def test_safety_signature_and_controller_safety_settings(self):
+        self.gated(self.base().replace("<DataTypes>", '<SafetyInfo SafetySignature="16#0000_4a74_0352_14ab"/><DataTypes>'),
+                   "signature")
+        self.gated(self.base().replace("<DataTypes>", '<SafetyInfo SafetyLocked="false" SafetyLevel="SIL2/PLd"/><DataTypes>'),
+                   "SafetyInfo")
+
+    def test_zero_signature_and_safety_disabled_pass(self):
+        text = self.base().replace("<DataTypes>", '<SafetyInfo SafetySignature="16#0000_0000_0000_0000"/>'
+                                   '<SafetyInfo SafetyEnabled="false"/><DataTypes>')
+        dr.roundtrip(self.src(text), "P/R", self.out())
+
+    def test_safety_module_anywhere_in_the_export(self):
+        self.gated(self.base(modules=STD_MODS + module("SafeIn", "1734-IB8S", "Adapter", "2")), "SafeIn", "1734-IB8S")
+
+    def test_safety_enabled_module(self):
+        self.gated(self.base(modules=STD_MODS + module("Odd", "1734-XX99", "Adapter", "2", ' SafetyEnabled="true"')),
+                   "Odd", "SafetyEnabled")
+
+    def test_safety_catalogs_from_the_review(self):
+        for cat in ("1734-IE4S", "1756-OBV8S", "5094-IB16S", "5094-OB16S", "2198-D057-ERS3", "2198-H008-ERS2",
+                    "1756-L7SP", "1756-L8SP"):
+            self.gated(self.base(modules=STD_MODS + module("M1", cat, "Local", "7")), cat)
+
+    def test_safety_partner(self):
+        self.gated(self.base(modules=STD_MODS + module("Partner", "1756-L7SP", "Local", "1")), "Partner")
+
+    def test_safety_module_data_type_on_a_tag(self):
+        tag = '<Tag Name="Rack:3:I" TagType="Base" DataType="AB:1734_IB8S:I:0" ExternalAccess="Read/Write"/>\n'
+        self.gated(self.base(ctrl_tags=tag), "Rack:3:I")
+
+    # the reviewer's four cases, as they were built: each export holds the safety module
+    def test_m1_controller_level_parameter_connection(self):
+        text = param_export("XIC(pin)OTE(b);", modules=STD_MODS + module("SafeIn", "1734-IB8S", "Adapter", "2"))
+        text = text.replace("</Programs>", "</Programs><ParameterConnections>%s</ParameterConnections>"
+                            % conn("\\P.pin", "SafeIn:I.Pt00Data"))
+        self.gated(text)
+
+    def test_m2_reference_only_module_is_not_established(self):
+        text = param_export("XIC(SafeRef:I.Pt00Data)OTE(b);", modules=STD_MODS + '<Module Use="Reference" Name="SafeRef"></Module>')
+        res = dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertIn("SafeRef:I", [x["reference"] for x in res["not_established"]])
+
+    def test_m3_jsr_parameter(self):
+        self.gated(param_export("JSR(Sub,1,SafeIn:I.Pt00Data);", modules=STD_MODS + module("SafeIn", "1734-IB8S", "Adapter", "2")))
+
+    def test_m4_multi_hop_message_path(self):
+        mods = STD_MODS + module("GL", "1756-L83ES", "ENB", "10.0.0.7").replace('ParentModPortId="1"', 'ParentModPortId="2"')
+        self.gated(param_export("XIC(b)MSG(Msg1);", modules=mods,
+                                ctrl_tags=Round3FindingTests.message(None, "ENB, 2, 10.0.0.7, 1, 0")))
+
+
+class Round4EvidenceTests(Base):
+    """For exports that pass the gate: a rung is written without a note only when every name it uses resolves to
+    something positively known to be standard. Each test failed before its fix."""
+
+    src = RereviewFindingTests.src
+
+    def notes(self, rung, **kw):
+        kw.setdefault("modules", STD_MODS)
+        name = "o%d.L5X" % len(os.listdir(self.tmp))
+        res = dr.roundtrip(self.src(param_export(rung, **kw), "s" + name), "P/R", self.out(name))
+        return dict((x["reference"], x["why"]) for x in res["not_established"]), res
+
+    def test_standard_tags_and_known_standard_module_io_have_no_note(self):
+        notes, res = self.notes("XIC(b)XIC(Std:I.Data.0)XIC(Cfg.In.V.0)XIC(S:FS)OTE(Other);")
+        self.assertEqual(notes, {})
+        self.assertIn("Safety I/O check", res["safety_check"])
+
+    def test_name_not_defined_in_the_export(self):
+        notes, _ = self.notes("XIC(Nowhere)OTE(b);")
+        self.assertIn("not defined", notes["Nowhere"])
+
+    def test_module_not_described(self):
+        notes, _ = self.notes("XIC(Gone:I.Data.0)OTE(b);")
+        self.assertIn("Gone", notes["Gone:I"])
+
+    def test_unknown_catalog(self):
+        notes, _ = self.notes("XIC(Pro:I.Data.0)OTE(b);", modules=STD_MODS + module("Pro", "MVI56E-MCM", "Local", "3"))
+        self.assertIn("MVI56E-MCM", notes["Pro:I"])
+
+    def test_reference_only_module(self):
+        notes, _ = self.notes("XIC(R1:I.Data.0)OTE(b);", modules=STD_MODS + '<Module Use="Reference" Name="R1"></Module>')
+        self.assertIn("only by name", notes["R1:I"])
+
+    def test_parameter_without_a_connection_even_in_a_whole_controller_export(self):
+        notes, _ = self.notes("XIC(pin)OTE(b);")
+        self.assertIn("connection", notes["pin"])
+
+    def test_parameter_connected_to_known_standard_io_has_no_note(self):
+        notes, _ = self.notes("XIC(pin)OTE(b);", p_conns=conn("\\P.pin", "Std:I.Data.0"))
+        self.assertEqual(notes, {})
+
+    def test_jsr_parameters_are_checked(self):
+        notes, _ = self.notes("JSR(Sub,2,Nowhere,Gone:I.Data.0);")
+        self.assertIn("Nowhere", notes)
+        self.assertIn("Gone:I", notes)
+
+    def test_subroutine_parameters_are_not_established(self):
+        notes, _ = self.notes("SBR(b)XIC(b)RET(Other);")
+        self.assertIn("b", notes)
+        self.assertIn("Other", notes)
+
+    def test_message_paths(self):
+        msg = Round3FindingTests.message
+        notes, _ = self.notes("XIC(b)MSG(Msg1);", ctrl_tags=msg(None, "Std"))
+        self.assertEqual(notes, {})
+        notes, _ = self.notes("XIC(b)MSG(Msg1);", ctrl_tags=msg(None, "THIS"))
+        self.assertEqual(notes, {})
+        notes, _ = self.notes("XIC(b)MSG(Msg1);", ctrl_tags=msg(None, "ENB, 2, 10.0.0.9"))
+        self.assertIn("10.0.0.9", notes["Msg1"])
+        empty = msg(None, "").replace(' ConnectionPath=""', "")
+        notes, _ = self.notes("XIC(b)MSG(Msg1);", ctrl_tags=empty)
+        self.assertIn("path", notes["Msg1"])
+
+    def test_axis_to_drive(self):
+        axis = ('<Tag Name="Ax1" TagType="Base" DataType="AXIS_CIP_DRIVE" ExternalAccess="Read/Write"><Data Format="Axis">'
+                '<AxisParameters MotionModule="Drive2:Ch1"/></Data></Tag>\n')
+        notes, _ = self.notes("XIC(b)MSO(Ax1,MsoCtl);", ctrl_tags=axis,
+                              modules=STD_MODS + module("Drive2", "2198-H008-ER", "ENB", "10.0.0.8"))
+        self.assertIn("Drive2", notes["Ax1"])
+
+    def test_consumed_and_produced_tags(self):
+        cons = Round3FindingTests.consumed(None, "CL")
+        notes, _ = self.notes("XIC(Rx.0)OTE(b);", ctrl_tags=cons)
+        self.assertIn("Rx", notes)
+
+    def test_add_on_instruction_logic_is_refused(self):
+        src = self.src(DEPS_EXPORT.replace('<Tag Name="Cfg"', '<Tag Name="Cfg"'), "aoi.L5X")
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(src, "AOI:Ramp/Logic", self.out())
+        self.assertIn("add-on instruction", str(cm.exception))
+
+
+class Round4TracingTests(Base):
+    """The tracing behind the gate (second line), called directly with an export the gate would refuse: M1 to M4."""
+
+    def trace(self, rung, **kw):
+        text = param_export(rung, **kw)
+        nets = [gm.rll_graph(rung, 0)]
+        return dr.refuse_safety_io(text, nets, "P")
+
+    SAFE = STD_MODS + module("SafeIn", "1734-IB8S", "Adapter", "2")
+
+    def test_m1_controller_level_connection_is_followed(self):
+        text = param_export("XIC(pin)OTE(b);", modules=self.SAFE).replace(
+            "</Programs>", "</Programs><ParameterConnections>%s</ParameterConnections>" % conn("\\P.pin", "SafeIn:I.Pt00Data"))
+        with self.assertRaises(dr.DraftError):
+            dr.refuse_safety_io(text, [gm.rll_graph("XIC(pin)OTE(b);", 0)], "P")
+
+    def test_m2_reference_only_module_is_noted(self):
+        notes = self.trace("XIC(SafeRef:I.Pt00Data)OTE(b);", modules=STD_MODS + '<Module Use="Reference" Name="SafeRef"></Module>')
+        self.assertIn("SafeRef:I", [x["reference"] for x in notes])
+
+    def test_m3_jsr_argument_is_followed(self):
+        with self.assertRaises(dr.DraftError):
+            self.trace("JSR(Sub,1,SafeIn:I.Pt00Data);", modules=self.SAFE)
+        with self.assertRaises(dr.DraftError):
+            self.trace("JSR(Sub,0,SafeIn:I.Pt00Data);", modules=self.SAFE)
+
+    def test_m4_every_hop_of_a_message_path_is_walked(self):
+        mods = STD_MODS + module("GL", "1756-L83ES", "ENB", "10.0.0.7").replace('ParentModPortId="1"', 'ParentModPortId="2"')
+        with self.assertRaises(dr.DraftError):
+            self.trace("XIC(b)MSG(Msg1);", modules=mods, ctrl_tags=Round3FindingTests.message(None, "ENB, 2, 10.0.0.7, 1, 0"))
+        with self.assertRaises(dr.DraftError):
+            self.trace("XIC(b)MSG(Msg1);", modules=self.SAFE, ctrl_tags=Round3FindingTests.message(None, "Adapter, 1, 2"))
 
 
 if __name__ == "__main__":

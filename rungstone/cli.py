@@ -554,8 +554,10 @@ def cmd_l5x_rungs(a):
         lines.append("Names the rungs use that the source export does not define as tags, data types, add-on "
                      "instructions, routines or programs, so nothing was copied for them (they must already exist in "
                      "the project): %s." % ", ".join(res["tags_not_in_source"]))
-    for x in res.get("io_not_determined") or []:
-        lines.append("Not determined: `%s`: %s." % (x["reference"], x["why"]))
+    for x in res.get("not_established") or []:
+        lines.append("Not established: `%s`: %s." % (x["reference"], x["why"]))
+    if res.get("safety_check"):
+        lines += ["", res["safety_check"]]
     if res.get("draft_marker"):
         lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
                      "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."

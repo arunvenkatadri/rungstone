@@ -396,13 +396,18 @@ EXPRESSION_WORDS = set(dm.CPT_FUNCS) | {"ATAN", "ASIN", "ACOS", "EXP", "EXPT", "
                                         "BNOT", "BAND", "BOR", "BXOR"}
 
 
+# Arguments that name a routine, a label or a system object rather than a tag. JSR's first argument is the routine;
+# the rest (the input count, then input and return parameters) are operands.
+NON_TAG_ARGS = {"JSR": [0], "JMP": [0], "LBL": [0], "GSV": [0, 1, 2], "SSV": [0, 1, 2], "TND": "all"}
+
+
 def operand_names(nets):
     """Every name the rungs use as a tag, a module I/O tag or a member path's root: not the arguments that name a
     routine, a label or a system object class (JSR, JMP, LBL, GSV, SSV), and not expression operators."""
     names = set()
     for net in nets:
         for n in net.get("nodes", []):
-            skip = dm.NON_TAG_ARGS.get((n.get("type") or "").upper(), [])
+            skip = NON_TAG_ARGS.get((n.get("type") or "").upper(), [])
             params = n.get("params") or {}
             vals = [n.get("operand")]
             for k in range(1, len(params) + 1):
@@ -417,9 +422,58 @@ def operand_names(nets):
 # Module I/O references: safety I/O modules
 # --------------------------------------------------------------------------
 
+SAFETY_GATE = ("refused: Rungstone does not write drafts from projects that contain safety content; this export contains: %s. "
+               "Nothing was written.")
+SAFETY_INFO_CONTROLLER = ("SafetyLevel", "SafetyLocked", "SignatureRunModeProtect", "ConfigureSafetyIOAlways")
+
+
+def safety_gate(src_text, pr):
+    """Refuse the whole export, before any tracing, if it shows safety content anywhere: a safety controller type,
+    a safety task, program, routine, tag, data type or add-on instruction (Class="Safety"), a safety signature or
+    a safety controller's settings, a safety module or catalog (also as a module tag's data type), SafetyEnabled,
+    a safety partner, a safety instruction in any logic, or anything the reader excludes as vendor-flagged safety."""
+    root = pp.safe_xml.fromstring(src_text.encode("utf-8"))
+    found = []
+    for el in root.iter():
+        a = el.attrib
+        tag = el.tag if isinstance(el.tag, str) else ""
+        where = ("%s %s" % (tag, a["Name"])) if a.get("Name") else tag
+        if a.get("Class") == "Safety":
+            found.append("%s is safety-class (Class=\"Safety\")" % where)
+        if a.get("SafetyEnabled") == "true":
+            found.append("%s has SafetyEnabled=\"true\"" % where)
+        for k in ("ProcessorType", "CatalogNumber"):
+            m = pp.SAFETY_MODULE_RE.search(a.get(k, ""))
+            if m:
+                found.append("%s has the safety %s %s" % (where, "controller type" if k == "ProcessorType"
+                                                           else "catalog number", a[k]))
+        dt = a.get("DataType", "")
+        if dt.startswith("AB:") and pp.SAFETY_MODULE_RE.search(dt.replace("_", "-")):
+            found.append("%s has the safety module data type %s" % (where, dt))
+        if tag == "SafetyInfo":
+            if any(k in a for k in SAFETY_INFO_CONTROLLER):
+                found.append("a safety controller's settings (SafetyInfo %s)" % ", ".join(
+                    "%s=%s" % (k, a[k]) for k in SAFETY_INFO_CONTROLLER if k in a))
+            if re.search(r"[1-9A-Fa-f]", a.get("SafetySignature", "").replace("16#", "")):
+                found.append("a safety signature (%s)" % a["SafetySignature"])
+        if tag in ("Text", "Line") and el.text:
+            m = pp.ROCKWELL_SAFETY_RE.search(el.text)
+            if m:
+                found.append("the safety instruction %s in its logic" % m.group(1))
+    for e in pr.get("excluded_safety", []):
+        if e.get("confidence") == "vendor-flagged":
+            found.append("%s %s (%s)" % (e.get("kind"), e.get("name"), e.get("reason")))
+    if found:
+        seen = []
+        for f in found:
+            if f not in seen:
+                seen.append(f)
+        raise DraftError(SAFETY_GATE % "; ".join(seen[:6] + (["and %d more" % (len(seen) - 6)] if len(seen) > 6 else [])))
+
+
 def source_modules(src_text):
-    """[{name, parent, slot, safety (reason or None)}] of the source export's Modules section, or None when the
-    export has no Modules section (rung and routine exports carry none)."""
+    """[{name, parent, port, slot, catalog, use, safety (reason or None)}] of the source export's Modules section,
+    or None when the export has none (rung and routine exports may carry none)."""
     if src_text is None or not re.search(r"<Modules\b", src_text):
         return None
     root = pp.safe_xml.fromstring(src_text.encode("utf-8"))
@@ -439,13 +493,24 @@ def source_modules(src_text):
         elif pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")):
             why = "its definition names safety I/O (%s)" % pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")).group(0)
         out.append({"name": a.get("Name") or "", "parent": a.get("ParentModule") or "",
-                    "slot": up.get("Address"), "catalog": a.get("CatalogNumber"), "safety": why})
+                    "port": a.get("ParentModPortId"), "slot": up.get("Address"), "catalog": a.get("CatalogNumber"),
+                    "use": a.get("Use"), "safety": why})
     return out
 
 
 PROG_REF_RE = re.compile(r"\\([A-Za-z_]\w*)\.([A-Za-z_]\w*)")   # \Program.Tag: another program's tag or parameter
 PARAM_USAGES = ("Input", "Output", "InOut", "Public")
 STATUS_FLAGS = ("FS", "N", "Z", "V", "C", "MINOR")   # S:FS and the like: controller status flags, not a module S
+# Module families whose catalog numbers Rungstone knows as standard (with no safety catalog and no SafetyEnabled):
+# ControlLogix, POINT I/O, CompactLogix 1769, FLEX I/O, Compact 5000 I/O, FLEX 5000 I/O, ArmorBlock, ArmorPOINT,
+# 1719, 1715, Stratix. Drives and third-party modules are not on it.
+STANDARD_CATALOG_RE = re.compile(r"(?i)^(1756|1734|1769|1794|5069|5094|5032|1732E|1738|1719|1715|1783|1768)-")
+SUBROUTINE_ARGS = ("SBR", "RET")
+
+
+def status_flag(ref):
+    p = ref.split(":")
+    return len(p) == 2 and p[0].upper() == "S" and p[1].upper() in STATUS_FLAGS
 
 
 def endpoint(text, scope):
@@ -464,7 +529,6 @@ class SourceIndex(object):
 
     def __init__(self, src_text):
         root = pp.safe_xml.fromstring(src_text.encode("utf-8"))
-        self.whole = root.attrib.get("TargetType") == "Controller"   # a whole-controller export holds every connection
         ctrl = root.find("Controller")
         self.ctrl = {}
         self.progs = {}
@@ -472,10 +536,12 @@ class SourceIndex(object):
         if ctrl is not None:
             self.ctrl = dict((t.attrib.get("Name", "").lower(), t) for t in ctrl.findall("Tags/Tag"))
             for p in ctrl.findall("Programs/Program"):
-                name = p.attrib.get("Name", "")
-                self.progs[name.lower()] = dict((t.attrib.get("Name", "").lower(), t) for t in p.findall("Tags/Tag"))
-                for c in p.iter("ParameterConnection"):
-                    self.conns.append((endpoint(c.attrib.get("EndPoint1"), name), endpoint(c.attrib.get("EndPoint2"), name)))
+                self.progs[p.attrib.get("Name", "").lower()] = dict((t.attrib.get("Name", "").lower(), t)
+                                                                    for t in p.findall("Tags/Tag"))
+            # Studio 5000 writes ParameterConnections under the Controller; a program may hold its own. An endpoint
+            # without \Program. is a controller-scope name.
+            for c in ctrl.iter("ParameterConnection"):
+                self.conns.append((endpoint(c.attrib.get("EndPoint1"), None), endpoint(c.attrib.get("EndPoint2"), None)))
         self.modules = source_modules(src_text)
 
     def tag(self, scope, name):
@@ -487,7 +553,7 @@ class SourceIndex(object):
         return None, None
 
     def connected(self, scope, name):
-        key = (scope.lower(), name.lower())
+        key = ((scope or "").lower(), name.lower())
         out = []
         for a, b in self.conns:
             for x, y in ((a, b), (b, a)):
@@ -501,125 +567,188 @@ def module_hits(modules, ref):
     module name (IOT, GSV/SSV of the Module class, a message path)."""
     parts = ref.split(":")
     if len(parts) > 2 and parts[1].isdigit():
-        return "%s:%s" % (parts[0], parts[1]), [m for m in modules or [] if m["parent"].lower() == parts[0].lower()
-                                                and m["slot"] == parts[1] and m["name"].lower() != parts[0].lower()]
+        return "slot %s of %s" % (parts[1], parts[0]), [
+            m for m in modules or [] if m["parent"].lower() == parts[0].lower() and m["slot"] == parts[1]
+            and m["name"].lower() != parts[0].lower()]
     return parts[0], [m for m in modules or [] if m["name"].lower() == parts[0].lower()]
 
 
 def io_seeds(nets):
-    """Every reference in the rungs that can reach a module: tag and module-tag names, \\Program.Tag references,
-    and the module named by GSV/SSV of the Module class."""
-    seeds = [(None, x) for x in sorted(operand_names(nets))]
+    """(scope, name, subroutine?) for every name in the rungs: tag and module-tag names, \Program.Tag references,
+    the module named by GSV/SSV of the Module class; SBR and RET operands are marked."""
+    seeds = []
     for net in nets:
         for n in net.get("nodes", []):
+            t = (n.get("type") or "").upper()
             params = n.get("params") or {}
-            vals = [n.get("operand")] + list(params.values())
-            for v in vals:
-                seeds += [(m.group(1), m.group(2)) for m in PROG_REF_RE.finditer(str(v or ""))]
-            if (n.get("type") or "").upper() in ("GSV", "SSV") and str(params.get("arg1", "")).lower() == "module":
-                seeds.append(("#module", str(params.get("arg2", ""))))
+            for x in sorted(operand_names([{"nodes": [n]}])):
+                seeds.append((None, x, t in SUBROUTINE_ARGS))
+            for v in [n.get("operand")] + list(params.values()):
+                seeds += [(m.group(1), m.group(2), False) for m in PROG_REF_RE.finditer(str(v or ""))]
+            if t in ("GSV", "SSV") and str(params.get("arg1", "")).lower() == "module":
+                seeds.append(("#module", str(params.get("arg2", "")), False))
     return seeds
 
 
+SAFETY_CHECK = ("Safety I/O check: Rungstone does not write drafts from exports that show safety content anywhere (a "
+                "safety controller, task, program, routine, tag, data type or add-on instruction, a safety signature, a "
+                "safety module, catalog or partner, SafetyEnabled, a safety instruction). For the rest, a name a rung "
+                "uses is listed under \"Not established\" unless it resolves, in this export, to a tag of standard "
+                "class or to the I/O of a module whose catalog Rungstone knows as standard, following aliases, "
+                "program parameter connections, other programs' tags, message paths and axis-to-drive links. This is "
+                "a reading of what the export says. It does not follow data that reaches a tag through other logic, "
+                "another controller, or anything the export does not describe, so a routine with nothing listed has "
+                "not been shown to be free of safety data; the engineer decides.")
+
+
 def refuse_safety_io(src_text, nets, program=None):
-    """Follow every way a rung's tag reference can reach an I/O module (module I/O tags, aliases, program parameters
-    and their ParameterConnections, other programs' tags, consumed and produced tags, message paths, modules named
-    by IOT or GSV/SSV) and refuse the rungs if one reaches a safety module. Returns the references the export cannot
-    settle, each with the reason, as [{"reference", "why"}]."""
+    """Second line, behind safety_gate: follow every name the rungs use (module I/O tags, aliases, program parameters
+    and their connections, other programs' tags, JSR parameters, consumed and produced tags, message paths hop by
+    hop, axis-to-drive links, modules named by IOT or GSV/SSV). Refuse the rungs if a path reaches a safety module;
+    return [{"reference", "why"}] for every name that does not resolve to something positively known to be
+    standard: a tag of standard class, or the I/O of a module whose catalog is a known standard one."""
     idx = SourceIndex(src_text) if src_text is not None else None
     modules = idx.modules if idx else None
-    unsure, seen = {}, set()
-    todo = [(program if s is None else s, r, r) for s, r in io_seeds(nets)]
+    notes = {}
 
     def note(origin, why):
-        unsure.setdefault(origin, why)
+        notes.setdefault(origin, why)
 
-    def module(ref, origin, route):
-        """True when ref names a module (refused if safety), False when the export does not show it as one."""
+    def module_ok(ref, origin, route):
+        """None when ref is the I/O of a known standard module; else why not. Refuses a safety module."""
         label, hits = module_hits(modules, ref)
         for m in hits:
             if m["safety"]:
                 raise DraftError("refused: the rungs use %s%s, which reaches module %s (%s). Rungstone does not write "
                                  "logic that reads or writes safety I/O." % (origin, route, label, m["safety"]))
-        return bool(hits)
+        if not hits:
+            if modules is None:
+                return "the source export has no Modules section, so module %s is not described in it" % label
+            return "the source export's Modules section has no module %s" % label
+        m = hits[0]
+        if not m["catalog"]:
+            return "module %s is listed in the export only by name (Use=\"Reference\"), with no catalog number" % label
+        if not STANDARD_CATALOG_RE.search(m["catalog"]):
+            return "module %s has catalog %s, which is not one Rungstone knows as standard" % (label, m["catalog"])
+        return None
 
-    while todo:
-        scope, ref, origin = todo.pop(0)
-        route = "" if ref == origin else " (through %s)" % ref
+    def path_ok(path, origin, route):
+        """Walk a message path hop by hop: Module, port, address, port, address ... Each module reached must be a
+        known standard one; a hop that leaves the modules the export describes is not established."""
+        hops = [h.strip() for h in path.split(",")]
+        if hops == ["THIS"]:
+            return None   # the controller itself
+        if not hops[0] or hops[0].isdigit():
+            cur, rest = "Local", hops   # a path that starts with a port starts at the controller
+        else:
+            cur, rest = hops[0], hops[1:]
+        why = module_ok(cur, origin, route)
+        if why:
+            return why
+        for k in range(0, len(rest) - 1, 2):
+            port, addr = rest[k], rest[k + 1]
+            nxt = [m for m in modules or [] if m["parent"].lower() == cur.lower() and m["port"] == port
+                   and (m["slot"] or "").lower() == addr.lower() and m["name"].lower() != cur.lower()]
+            if not nxt:
+                return ("message path %r leaves the modules the export describes at port %s, address %s of %s"
+                        % (path, port, addr, cur))
+            cur = nxt[0]["name"]
+            why = module_ok(cur, origin, route)
+            if why:
+                return why
+        return None
+
+    def resolve(scope, ref, origin, chain, depth, seen=frozenset()):
+        """None when established; else why not. Raises DraftError on a safety module."""
+        route = "" if not chain else " (%s)" % ", ".join(chain)
+        if depth > 40:
+            return "the chain of aliases and connections from %s is too long to follow" % origin
         if scope == "#module":
-            if not module(ref, origin, route) and idx is not None:
-                note(origin, "names module %s, which the source export's Modules section does not hold, so whether "
-                             "it is a safety I/O module cannot be told from it; check it before importing" % ref)
-            continue
-        key = ((scope or "").lower(), ref.lower())
-        if key in seen or len(seen) > 5000:
-            continue
-        seen.add(key)
-        if idx is None:   # no export (new rungs): only a module I/O tag shows that it reaches a module
-            p2 = ref.split(":")
-            if ":" in ref and not (len(p2) == 2 and p2[0].upper() == "S" and p2[1].upper() in STATUS_FLAGS):
-                note(origin, "no source export tells which module %s is, so whether it is a safety I/O module cannot "
-                             "be told; check it before importing" % ref.split(":")[0])
-            continue
+            if idx is None:
+                return "no source export describes module %s" % ref
+            return module_ok(ref, origin, route)
+        if status_flag(ref):
+            return None
+        if idx is None:
+            return "there is no source export to resolve it in (new rungs)"
         tscope, el = idx.tag(scope, ref)
-        parts = ref.split(":")
-        if len(parts) == 2 and parts[0].upper() == "S" and parts[1].upper() in STATUS_FLAGS:
-            continue
         if ":" in ref:
-            if module(ref, origin, route):
-                continue
-            dt = el.attrib.get("DataType", "") if el is not None else ""
-            if dt.startswith("AB:"):
-                continue   # a module I/O tag whose data type names the catalog, checked when the tag is copied
-            label = module_hits(modules, ref)[0]
-            note(origin, ("the source export has no Modules section, so whether module %s is a safety I/O module "
-                          "cannot be told from it; check it before importing" % label) if modules is None else
-                 ("the source export's Modules section holds no module %s, so whether it is a safety I/O module "
-                  "cannot be told from it; check it before importing" % label))
-            continue
+            why = module_ok(ref, origin, route)
+            if why and el is not None and el.attrib.get("DataType", "").startswith("AB:"):
+                why += "; the export holds its tag %s but not the module" % ref
+            return why
         if el is None:
-            if modules and module(ref, origin, route):
-                continue   # a module named directly (IOT and similar), not a safety one
-            continue       # not a tag of the export: listed among the names it does not define
+            label, hits = module_hits(modules, ref)
+            if hits:
+                return module_ok(ref, origin, route)
+            return "%s is not defined in this export" % ref
         a = el.attrib
+        name = a.get("Name", ref)
+        if a.get("Class") not in (None, "Standard"):
+            return "%s has class %s" % (name, a.get("Class"))
         alias = a.get("AliasFor")
         if alias:
             e = endpoint(alias, tscope)
-            if e:
-                todo.append((e[0], e[1], origin))
+            if not e:
+                return "%s is an alias for %s, which does not name a tag" % (name, alias)
+            why = resolve(e[0], e[1], origin, chain + ["%s is an alias for %s" % (name, alias)], depth + 1, seen)
+            if why:
+                return "%s is an alias for %s: %s" % (name, alias, why)
         if tscope and a.get("Usage") in PARAM_USAGES:
-            ends = idx.connected(tscope, a.get("Name", ref))
+            ends = idx.connected(tscope, name)
+            if not ends and a.get("Usage") != "Public" and not alias:
+                return ("%s is a program %s parameter, and this export holds no connection for it"
+                        % (name, a.get("Usage").lower()))
+            here = ((tscope or "").lower(), name.lower())
             for e in ends:
-                todo.append((e[0], e[1], origin))
-            if not ends and not alias and a.get("Usage") != "Public" and not idx.whole:
-                note(origin, "%s is a program %s parameter, and this export does not carry the connections of its "
-                             "program's parameters, so whether it reaches a safety I/O module cannot be told from it; "
-                             "check it before importing" % (a.get("Name"), a.get("Usage").lower()))
+                if ((e[0] or "").lower(), e[1].lower()) in seen | {here}:
+                    continue   # a connection is read from both ends; do not walk back the way we came
+                shown = ("\\%s.%s" % e) if e[0] else e[1]
+                why = resolve(e[0], e[1], origin, chain + ["%s is connected to %s" % (name, shown)], depth + 1,
+                              seen | {here})
+                if why:
+                    return "%s is connected to %s: %s" % (name, shown, why)
         if a.get("TagType") == "Consumed":
             info = el.find("ConsumeInfo")
             producer = info.attrib.get("Producer", "") if info is not None else ""
-            label, hits = module_hits(modules, producer) if producer else ("", [])
-            if not hits:
-                note(origin, "%s is consumed from %s, which the source export's Modules section does not hold, so "
-                             "where its data comes from cannot be told from it; check it before importing"
-                             % (a.get("Name"), producer or "a producer the export does not name"))
-            elif any(m["safety"] for m in hits):
-                note(origin, "%s is consumed from controller %s (%s), a safety controller; check that the data it "
-                             "consumes is standard before importing" % (a.get("Name"), producer,
-                                                                        hits[0]["catalog"]))
-        elif a.get("TagType") == "Produced":
-            note(origin, "%s is a produced tag: other controllers, which this export does not describe, consume it, "
-                         "so whether a safety controller does cannot be told from it; check it before importing"
-                 % a.get("Name"))
-        if a.get("DataType", "").upper() == "MESSAGE":
+            if producer:
+                label, hits = module_hits(modules, producer)
+                if any(m["safety"] for m in hits):
+                    return "%s is consumed from %s, a safety controller (%s)" % (name, producer, hits[0]["catalog"])
+            return "%s is consumed from %s: its data comes from another controller" % (
+                name, producer or "a producer the export does not name")
+        if a.get("TagType") == "Produced":
+            return "%s is a produced tag: other controllers, which this export does not describe, consume it" % name
+        dt = a.get("DataType", "").upper()
+        if dt == "MESSAGE":
             mp = el.find(".//MessageParameters")
             path = (mp.attrib.get("ConnectionPath") or mp.attrib.get("Path") or "") if mp is not None else ""
-            first = path.split(",")[0].strip()
-            if first and not module(first, origin, " (message path %s)" % path):
-                note(origin, "message %s has the path %r, which does not name a module in the source export, so "
-                             "whether it reaches a safety I/O module cannot be told from it; check it before importing"
-                     % (a.get("Name"), path))
-    return [{"reference": k, "why": v} for k, v in sorted(unsure.items())]
+            if not path.strip():
+                return "message %s has no path in this export" % name
+            why = path_ok(path, origin, route + " (message path %s)" % path)
+            if why:
+                return "message %s: %s" % (name, why)
+        if dt.startswith("AXIS_") and dt != "AXIS_VIRTUAL":
+            ap = el.find(".//AxisParameters")
+            mm = (ap.attrib.get("MotionModule") if ap is not None else None) or a.get("MotionModule") or ""
+            if not mm or mm == "<NA>":
+                return "axis %s names no drive in this export" % name
+            why = module_ok(mm.split(":")[0], origin, route + " (axis %s on %s)" % (name, mm))
+            if why:
+                return "axis %s runs on %s: %s" % (name, mm, why)
+        return None
+
+    for scope, ref, sub in io_seeds(nets):
+        origin = ref if scope in (None, "#module") else "\\%s.%s" % (scope, ref)
+        if origin in notes:
+            continue
+        why = resolve(program if scope is None else scope, ref, origin, [], 0)
+        if sub and not why:
+            why = ("%s is a subroutine parameter (SBR/RET): what the routine's callers pass in or take back is not "
+                   "followed" % ref)
+        if why:
+            note(origin, why)
+    return [{"reference": k, "why": v} for k, v in sorted(notes.items())]
 
 
 def refuse_copied_safety(pr, ctx, names):
@@ -740,11 +869,17 @@ def roundtrip(src, routine_id, out):
     pr = pp.parse_file(src, pp.Ctx())
     if pr.get("format") != "rockwell-l5x":
         raise DraftError("%s is not a Rockwell .L5X export (read as %s)" % (src, pr.get("format")))
+    with open(src, encoding="utf-8-sig", errors="replace") as f:
+        safety_gate(f.read(), pr)   # before any tracing: an export with safety content anywhere is not drafted from
     for e in pr.get("excluded_safety", []):
         name = str(e.get("name") or "")
         if name in (routine_id, program) or name.startswith(routine_id + " "):
             raise DraftError("refused: %s is excluded as safety-related (%s). Rungstone does not write "
                              "safety-related logic." % (name, e.get("reason")))
+    if routine_id.startswith("AOI:"):
+        raise DraftError("%s is the logic of an add-on instruction; a rung-level draft cannot carry it back into the "
+                         "add-on instruction (its parameters and local tags are not program tags), so it is not "
+                         "written" % routine_id)
     r = next((x for x in pr.get("routines", []) if x.get("id") == routine_id), None)
     if r is None:
         raise DraftError("routine %s not found in %s" % (routine_id, src))
@@ -800,7 +935,7 @@ def roundtrip(src, routine_id, out):
     return {"mode": "roundtrip", "written": given, "routine": routine_id, "rungs": len(rungs),
             "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
             "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": ctx_names,
-            "tags_not_in_source": missing, "io_not_determined": unsure, "draft_marker": DRAFT_MARKER, "sha256": digest,
+            "tags_not_in_source": missing, "not_established": unsure, "safety_check": SAFETY_CHECK, "draft_marker": DRAFT_MARKER, "sha256": digest,
             "notice": NOTICE_BASE % NOTICE_COPIED}
 
 

@@ -689,6 +689,9 @@ def roundtrip(src, pou_name, out, schema=None):
     with open(src, "rb") as f:
         root = pp.safe_xml.fromstring(f.read())
     pou_el = next((p for p in root.iter() if gm.lname(p) == "pou" and p.attrib.get("name") == pou_name), None)
+    if pou_el is None:
+        raise DraftError("%s is not a POU (it is an action or transition body inside one); only whole POUs are "
+                         "written" % pou_name)
     body = gm.kid(pou_el, "body")
     lang_el = gm.kid(body, r["language"])
     dts, dep_pous, dt_names, pou_names = dependencies(root, pou_el)

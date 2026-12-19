@@ -542,7 +542,7 @@ class ExperimentalWriterTests(CliBase):
                 (["experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor"], xml, ".xml")]
 
     def test_rereview_report_names_module_uncertainty_and_the_draft_marker(self):
-        """N1: a module reference the export cannot settle is named in the report; m3: the report says where the
+        """N1: a module reference the export does not establish is named in the report; m3: the report says where the
         draft marker is."""
         src = os.path.join(self.tmp, "Rung.L5X")
         with open(os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"), encoding="utf-8-sig") as f:
@@ -555,9 +555,11 @@ class ExperimentalWriterTests(CliBase):
         c, out, err = rs("experimental-l5x-rungs", "roundtrip", src, "--routine", "MainProgram/MainRoutine",
                          "--out", os.path.join(self.tmp, "d.L5X"))
         self.assertEqual(c, 0, err)
-        self.assertIn("Not determined", out)
+        self.assertIn("Not established", out)
         self.assertIn("Rack:5:I", out)
-        self.assertIn("safety I/O module", out)
+        # round 4: the report says in one paragraph what the check does and does not establish
+        self.assertIn("Safety I/O check:", out)
+        self.assertIn("has not been shown to be free of safety data", out)
         self.assertIn("draft marker", out)
         xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
         c, out, err = rs("experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor",

@@ -117,6 +117,52 @@ routine, including add-on instruction logic, so its counts differ from the revie
 | Refused for safety I/O | 0. The corpus holds no rung that reaches a safety module |
 | Not determined | 91 references in 41 written routines: 64 module references whose module the export's Modules section does not hold (62 are aliases to slots of Ethernet adapters whose modules are not listed, 2 are mangled operands in a tool-generated file), 25 message paths given as numeric CIP paths or `THIS`, 2 module parameters of an add-on instruction |
 
+## Fourth review of `788f30c`: a safety gate and positive evidence
+
+The fourth review found four major gaps in the L5X tracing. The approach changed rather than adding another patch:
+the writer now needs positive evidence before it writes a rung with no note, and it refuses whole exports that show
+any safety content. The PLCopen round trip was approved as experimental and moved to its own pull request (#41), with
+no L5X writer and no new-logic mode in it. Each fix below has a test that failed first.
+
+**Gate.** Before any tracing, an export that shows safety content anywhere is refused, and nothing is written. The
+message says Rungstone does not write drafts from projects that contain safety content and names what it found.
+Markers: a safety controller type, a `Class="Safety"` task, program, routine or tag, `SafetyEnabled="true"`, a safety
+controller's `SafetyInfo` settings (`SafetyLevel`, `SafetyLocked`, `SignatureRunModeProtect`,
+`ConfigureSafetyIOAlways`), a non-zero `SafetySignature`, a safety catalog number on any module (a safety partner
+included), a safety module tag data type (`AB:...S`), a safety instruction in rung text, and anything the reader flags
+as vendor safety content. Standard exports carry `SafetyEnabled="false"`, a zero signature and `SafetyNetwork` port
+numbers; these are not markers. Each marker has its own test.
+
+**Positive evidence.** For an export that passes the gate, a rung is written with no note only when every name it uses
+resolves to a tag defined in the export with standard class, or to the I/O of a module present with a catalog
+Rungstone knows as standard. Everything else is listed under "Not established". The report ends with one paragraph
+saying what the check does and does not establish, and that a routine with nothing listed has not been shown to be
+free of safety data.
+
+| Finding | Fix |
+|---|---|
+| **M1** Real exports put `ParameterConnections` under the Controller, which was never read | Read wherever they are; tests with a Controller-level connection to a safety module (refused) and to a standard one. A connection is read from both ends without walking back the way it came |
+| **M2** A `Use="Reference"` module with no catalog counted as standard | A module with no catalog, or a catalog Rungstone does not know as standard, is not established |
+| **M3** JSR parameters were never checked | `JSR`, `SBR` and `RET` operands are followed; `SBR`/`RET` parameters are always listed, since the callers are not followed. The routine name in `JSR`, `JMP`/`LBL` labels and `GSV`/`SSV` class names are not taken for tags |
+| **M4** Message paths judged by their first hop | Every hop is walked from `Local` (or the named module): port and address must match a child module in the export. An empty path is listed; `THIS` is the controller itself |
+| Axis-to-drive link | An axis is established only when its `MotionModule` is a module present with a standard catalog; drives are not on the standard list |
+| Catalog gaps | 1734-IE4S, 1756-OBV8S, 5094-IB16S/OB16S, 2198-...-ERS2/3/4 and 1756-L7SP/L8SP are known as safety catalogs |
+| Wording | Notes say "slot N of X" and name the alias chain. "names module Module_In" no longer arises: it came from add-on instruction logic, which is now refused |
+| `AB:` tag skip comment was wrong | No skip: a module tag held in `Tags` whose module the export does not hold is listed, and a safety `AB:` data type is caught by the gate |
+| AOI logic drafted as program "AOI:x" | Refused: a rung-level draft cannot carry an add-on instruction's own logic back |
+| PLCopen action or transition body (found by the corpus run of #41) | Refused as not a POU, instead of crashing |
+
+L5X corpus run after these changes (`/tmp/rungstone-corpus.EoYxlj`, read in place, every ladder routine tried):
+
+| | Count |
+|---|---|
+| Files | 120: 87 with ladder routines, 29 with none, 4 not read as L5X |
+| Refused by the gate | 2 files (a 5069-L330ERMS2 project and a 1756-L83ES fixture), holding 45 ladder routines |
+| Routines written | 117: 75 with no note, 42 with notes |
+| Not established | 254 references in those 42 routines: 152 names not defined in the export (151 in one tool-generated file), 70 module references (mostly aliases to adapter slots the Modules section does not hold), 23 message paths (most to a `Local` that a program export does not describe), 9 consumed tags |
+| Routines refused | 91: 69 add-on instruction logic, 11 with no rungs, 5 safety names, 2 with no instructions, 2 not read completely, 1 with localized comments, 1 in RSLogix 500 branch keywords |
+| Crashes | 0 |
+
 ## Rockwell L5X rungs: verification table
 
 Real exports compared (all MIT-licensed):
