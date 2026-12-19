@@ -26,6 +26,7 @@ PLC file is escaped, so a hostile export cannot add markup or script to the page
 
 import difflib
 import html
+import itertools
 import json
 import re
 
@@ -612,39 +613,85 @@ def link_changes(o, n, pairs):
     return len(lo ^ ln)
 
 
-def twins(o, n, pairs, rounds=20):
-    """Where an element has an identical twin, the order alone cannot say which of the two was added or removed:
-    keep the pairing under which the fewest connections change."""
-    key_o = dict((x["id"], element_key(x)) for x in o["nodes"])
-    key_n = dict((x["id"], element_key(x)) for x in n["nodes"])
-    for _ in range(rounds):
-        best, cost = None, link_changes(o, n, pairs)
-        used = set(pairs.values())
-        for x, kx in key_o.items():       # an unpaired old element takes a twin's partner
-            if x in pairs:
-                continue
-            for y, y2 in list(pairs.items()):
-                if key_o[y] == kx:
-                    trial = dict(pairs)
-                    del trial[y]
-                    trial[x] = y2
-                    c = link_changes(o, n, trial)
-                    if c < cost:
-                        best, cost = trial, c
-        for x2, kx in key_n.items():      # an unpaired new element takes a twin's partner
-            if x2 in used:
-                continue
-            for y, y2 in list(pairs.items()):
-                if key_n[y2] == kx:
-                    trial = dict(pairs)
-                    trial[y] = x2
-                    c = link_changes(o, n, trial)
-                    if c < cost:
-                        best, cost = trial, c
-        if best is None:
+def twins(o, n, pairs, rounds=5, limit=720):
+    """Identical elements (same kind, operands and modifiers) can be paired in more than one way, and the order or
+    position alone cannot say which is which. Within each group of identical elements, keep the pairing under
+    which the fewest connections change; among equal ones, the one that moves elements least (PLCopen), then the
+    one in rung order. Every pairing of a group is tried when there are at most `limit` of them; a larger group
+    is improved by exchanging partners two at a time until no exchange helps."""
+    rll = o.get("language") == "RLL"
+    groups = {}
+    for side, net in ((0, o), (1, n)):
+        for x in net.get("nodes", []):
+            groups.setdefault(element_key(x), ([], []))[side].append(x["id"])
+    po = dict((x["id"], x.get("pos") or [0, 0]) for x in o.get("nodes", []))
+    pn = dict((x["id"], x.get("pos") or [0, 0]) for x in n.get("nodes", []))
+    first = dict(pairs)
+    seen = {}   # the connections between kept elements depend only on which elements are kept
+
+    def kept_links(side, net, keep):
+        k = (side, frozenset(keep))
+        if k not in seen:
+            seen[k] = links(net, keep)
+        return seen[k]
+
+    def cost(p):
+        back = dict((b, a) for a, b in p.items())
+        lo = kept_links(0, o, set(p))
+        ln = set((back[a], q, back[b], r) for a, q, b, r in kept_links(1, n, set(back)))
+        far = 0 if rll else sum(abs(po[a][0] - pn[b][0]) + abs(po[a][1] - pn[b][1]) for a, b in p.items())
+        return (len(lo ^ ln), far, len([a for a, b in p.items() if first.get(a) != b]))
+
+    def tries(A, B, rest):
+        if len(A) <= len(B):
+            if count(len(B), len(A)) <= limit:
+                for perm in itertools.permutations(B, len(A)):
+                    yield dict(rest, **dict(zip(A, perm)))
+                return
+        elif count(len(A), len(B)) <= limit:
+            for perm in itertools.permutations(A, len(B)):
+                yield dict(rest, **dict(zip(perm, B)))
             return
-        pairs.clear()
-        pairs.update(best)
+        cur = dict((a, b) for a, b in pairs.items() if a in A)
+        for a1, a2 in itertools.combinations(A, 2):   # exchange the partners of two, or give one's to the other
+            t = dict(cur)
+            b1, b2 = t.pop(a1, None), t.pop(a2, None)
+            if b2 is not None:
+                t[a1] = b2
+            if b1 is not None:
+                t[a2] = b1
+            yield dict(rest, **t)
+        for a in A:                                   # an unpaired new twin takes one's place
+            for b in B:
+                if b not in cur.values():
+                    yield dict(rest, **dict(cur, **{a: b}))
+    for _ in range(rounds):
+        better = False
+        for A, B in groups.values():
+            if not A or not B or len(A) + len(B) < 3:
+                continue
+            rest = dict((a, b) for a, b in pairs.items() if a not in A)
+            best, low = None, cost(pairs)
+            if low[0] == 0 and (rll or all(po[a] == pn[pairs[a]] for a in A if a in pairs)):
+                continue   # no connection changes and none of these twins moved: nothing to improve
+            for t in tries(A, B, rest):
+                c = cost(t)
+                if c < low:
+                    best, low = t, c
+            if best is not None:
+                pairs.clear()
+                pairs.update(best)
+                better = True
+        if not better:
+            return
+
+
+def count(m, k):
+    """The number of ways to pair k of m elements in order (m! / (m - k)!)."""
+    out = 1
+    for i in range(m - k + 1, m + 1):
+        out *= i
+    return out
 
 
 def links(net, keep):
@@ -671,6 +718,9 @@ def links(net, keep):
 def exact_marks(o, n):
     """Marks for both drawings and the change list, from matching the elements of the two sides."""
     res = {"old": {}, "new": {}, "old_wires": {}, "new_wires": {}, "lines": [], "counts": {}, "moved": []}
+    if (o or {}).get("gaps") or (n or {}).get("gaps"):
+        res["unread"] = True   # not read on one side at least: nothing of it is compared (its gaps say why)
+        return res
     if o is None or n is None:
         side, net = ("new", n) if o is None else ("old", o)
         st = "added" if o is None else "removed"
@@ -697,7 +747,7 @@ def exact_marks(o, n):
             y = nb[pairs[x["id"]]]
             res["old"][x["id"]] = res["new"][y["id"]] = "changed"
             la, lb = element_label(x), element_label(y)
-            fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x) | set(y))
+            fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x).union(y))
                       if a not in LAYOUT and a != "pins" and x.get(a) != y.get(a)]
             if la != lb:
                 res["lines"].append("changed %s -> %s" % (la, lb))
@@ -1057,6 +1107,8 @@ def net_text(net):
 
 def summary(d, m):
     c = m["counts"]
+    if m.get("unread"):
+        return "not compared: not read from the export"
     if not c and any(x.startswith("connection ") for x in m["lines"]):
         return "connections changed"
     if not c and m["moved"]:
@@ -1074,11 +1126,9 @@ def fmt_v(v):
 
 
 def change_lines(d, m):
-    """The change list of a card: the element matching's lines, then what graph_diff adds about inputs and gaps."""
+    """The change list of a card: what the element matching found (one source, the same as the marks), then what
+    was not read. graph_diff's own lists key twins by their position, so they are not used here."""
     out = list(m["lines"])
-    for x in d.get("drives") or []:
-        out.append("input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected",
-                                                                 x["old"] or "not connected"))
     if m["moved"]:
         out.append("moved: %s" % ", ".join(m["moved"]))
     for g in d.get("gaps") or []:

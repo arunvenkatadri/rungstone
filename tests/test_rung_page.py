@@ -322,6 +322,27 @@ class ExactMarks(unittest.TestCase):
         self.assertEqual((old, new), ([("XIO(p)", "removed")], []))
         self.assertEqual(m["lines"], ["removed XIO(p)"])
 
+    def test_moved_twin_in_a_plcopen_body_marks_nothing(self):
+        """N2: two identical contacts; moving one past the other changes their order by position, not the logic."""
+        import xml.etree.ElementTree as ET
+
+        def body(x2):
+            el = ('<leftPowerRail localId="1" width="10" height="80"><position x="10" y="10"/>'
+                  '<connectionPointOut formalParameter=""/></leftPowerRail>'
+                  '<contact localId="2" width="30" height="20"><position x="%d" y="10"/><connectionPointIn>'
+                  '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>rev</variable></contact>'
+                  '<contact localId="4" width="30" height="20"><position x="100" y="10"/><connectionPointIn>'
+                  '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>rev</variable></contact>'
+                  '<coil localId="3" width="30" height="20"><position x="200" y="10"/><connectionPointIn>'
+                  '<connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>A</variable></coil>'
+                  '<coil localId="5" width="30" height="20"><position x="200" y="60"/><connectionPointIn>'
+                  '<connection refLocalId="4"/></connectionPointIn><connectionPointOut/><variable>B</variable></coil>'
+                  % x2)
+            return gm.plcopen_graph(ET.fromstring('<LD xmlns="http://www.plcopen.org/xml/tc6_0200">%s</LD>' % el), "LD")
+        m = rp.exact_marks(body(60), body(130))
+        self.assertEqual((m["old"], m["new"], m["old_wires"], m["new_wires"]), ({}, {}, {}, {}))
+        self.assertEqual(m["moved"], ["contact rev"])
+
     def test_timer_preset(self):
         old, new, m = marks_of("XIC(a)TON(t,5000,0);", "XIC(a)TON(t,3000,0);")
         self.assertEqual((old, new), ([("TON(t,5000,0)", "changed")], [("TON(t,3000,0)", "changed")]))
@@ -357,7 +378,8 @@ class Pages(Base):
             os.makedirs(os.path.join(self.tmp, side))
             with open(os.path.join(self.tmp, side, "Cell.L5X"), "w", encoding="utf-8") as f:
                 f.write(rll_l5x(rungs))
-        return self.page(os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a"))
+        return self.page(os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a"), "--md",
+                         os.path.join(self.tmp, "out", "page.md"))
 
     def test_marks_on_the_page_are_exact(self):
         page = self.two([("MUL(a,2,b)MUL(c,2,d)OTE(y);", None)], [("MUL(a,2,b)XIO(q)MUL(c,2,d)OTE(y);", None)])
@@ -370,6 +392,35 @@ class Pages(Base):
         self.assertNotIn("could not all be read", page)
         self.assertNotIn("Not drawn", page)
         self.assertIn("new words", page)
+
+    def test_one_unreadable_rung_leaves_the_others_compared(self):
+        """N1: a rung whose text cannot be read is listed as not read; its routine's other rungs still compare
+        rung by rung, and nothing that still exists is shown as removed."""
+        before = [("XIC(a)OTE(y);", None), ("XIC(b)OTE(z);", None), ("XIC(Start)OTE(Run);", None),
+                  ("XIC(c)OTE(w);", None)]
+        after = [("XIC(a)OTE(y);", None), ("XIC(b)XIO(q)OTE(z);", None), ("XIC(Start)OTE(Run", None),
+                 ("XIC(c)OTE(w);", None)]
+        page = self.two(before, after)
+        with open(os.path.join(self.tmp, "out", "page.md"), encoding="utf-8") as f:
+            md = f.read()
+        self.assertNotIn("removed", re.sub(r"<[^>]+>", " ", page.split('id="ladder"', 1)[1].split('id="routines"')[0])
+                         .replace("removed (before)", ""))
+        self.assertNotIn("Not in this version", page)
+        self.assertIn("added XIO(q)", page)                     # rung 1 is drawn and compared as usual
+        self.assertIn("rung 2", page)
+        self.assertIn("1 read in part", page)                   # the unreadable rung is listed and counted
+        self.assertIn("Logic rung 2", md)
+        self.assertIn("rung 2: not compared element by element: its rung text was not read", md)
+        self.assertNotRegex(md, r"(?i)rung [0-3] removed|removed rung")
+
+    def test_change_list_has_one_source(self):
+        """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reports changed contacts and
+        "input ... now comes from" lines; the card lists only what the element matching found."""
+        page = self.two([("[XIC(E)MOV(a,b) ,XIO(E)MOV(a,b) ];", None)], [("[XIO(E)MOV(a,b) ,XIC(E)MOV(a,b) ];", None)])
+        card = page.split('id="ladder"', 1)[1].split('id="routines"')[0]
+        self.assertNotIn("now comes from", card)
+        self.assertIn("no element or connection changed", card)
+        self.assertNotIn('class="el ', card)
 
     def test_leg_swap_routine_says_what_happened(self):
         page = self.two([("[XIC(a) ,XIO(b) ]OTE(y);", None)], [("[XIO(b) ,XIC(a) ]OTE(y);", None)])

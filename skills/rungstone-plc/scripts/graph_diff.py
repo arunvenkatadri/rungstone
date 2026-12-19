@@ -29,8 +29,10 @@ CATEGORY = {"step": "steps", "macro_step": "steps", "jump_step": "steps", "stop"
             "action": "actions", "action_block": "actions"}
 
 
-def routine_graphs(r):
-    """The routine's networks as graphs: parse_project's graphs, or Logix/neutral rung text read as ladder."""
+def routine_graphs(r, partial=False):
+    """The routine's networks as graphs: parse_project's graphs, or Logix/neutral rung text read as ladder.
+    A rung whose text is not read makes the whole list empty, unless partial: then that rung is kept as a
+    network that holds only its rail, its text and the gap, and the routine's other rungs are graphs as usual."""
     out = []
     for n in r.get("networks") or []:
         if n.get("graph"):
@@ -42,14 +44,14 @@ def routine_graphs(r):
             if x.get("withheld"):
                 continue
             g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
-            if g.get("gaps"):
+            if g.get("gaps") and not partial:
                 return []   # rung text not in the bracketed form: the text diff covers it
             out.append(g)
     return out
 
 
 def has_graph(r):
-    return bool(routine_graphs(r))
+    return bool(routine_graphs(r, partial=True))
 
 
 def base_key(n):
@@ -282,9 +284,11 @@ def net_text(nets, n):
 
 def diff_routine(old_r, new_r):
     """[{network old/new numbers, status, elements, wires, moved, counts}] for networks that differ, or []."""
-    ga, gb = routine_graphs(old_r) if old_r else [], routine_graphs(new_r) if new_r else []
-    ta = [norm_text(net_text(ga, n)) for n in ga]
-    tb = [norm_text(net_text(gb, n)) for n in gb]
+    ga = routine_graphs(old_r, partial=True) if old_r else []
+    gb = routine_graphs(new_r, partial=True) if new_r else []
+    # a rung that was not read is matched by its rung text; its graph holds only the rail
+    ta = [norm_text("rung text: " + n["text"] if n.get("gaps") and "text" in n else net_text(ga, n)) for n in ga]
+    tb = [norm_text("rung text: " + n["text"] if n.get("gaps") and "text" in n else net_text(gb, n)) for n in gb]
     pairs = []
     sm = difflib.SequenceMatcher(a=ta, b=tb, autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -296,7 +300,10 @@ def diff_routine(old_r, new_r):
         cand = []
         for i in range(i1, i2):
             for j in range(j1, j2):
-                r = difflib.SequenceMatcher(a=ta[i], b=tb[j], autojunk=False).ratio()
+                x, y = ta[i], tb[j]
+                if (ga[i].get("gaps") or gb[j].get("gaps")) and "text" in ga[i] and "text" in gb[j]:
+                    x, y = norm_text(ga[i]["text"]), norm_text(gb[j]["text"])
+                r = difflib.SequenceMatcher(a=x, b=y, autojunk=False).ratio()
                 same_no = str(ga[i].get("number")) == str(gb[j].get("number"))
                 if r >= 0.4 or (same_no and i2 - i1 == j2 - j1):
                     cand.append((-r, -int(same_no), i, j))
@@ -314,15 +321,24 @@ def diff_routine(old_r, new_r):
     pairs.sort(key=sort_key)
     out = []
     for o, n in pairs:
-        d = diff_network(o, n, ga, gb)
-        if o is not None and n is not None and is_empty(d):
+        unread = (o or {}).get("gaps") or (n or {}).get("gaps")
+        if unread:
+            # not read on one side at least: nothing of it is compared element by element (its gap says so)
+            if o is not None and n is not None and o.get("text") == n.get("text"):
+                continue
+            d = diff_network(None, None)
+        else:
+            d = diff_network(o, n, ga, gb)
+        if o is not None and n is not None and not unread and is_empty(d):
             continue
         d["status"] = "added" if o is None else "removed" if n is None else "changed"
+        if unread:
+            d["not_read"] = True
         d["old"] = o.get("number") if o else None
         d["new"] = n.get("number") if n else None
         d["kind"] = (n or o).get("kind")
         d["language"] = (n or o).get("language")
-        d["layout_only"] = d["status"] == "changed" and not any(d["elements"].values()) and not any(d["wires"].values())
+        d["layout_only"] = d["status"] == "changed" and not unread and not any(d["elements"].values()) and not any(d["wires"].values())
         d["gaps"] = sorted(set((o or {}).get("gaps", []) + (n or {}).get("gaps", [])))
         if not d["gaps"]:
             del d["gaps"]
@@ -343,6 +359,8 @@ def public(diffs):
 def summary_line(d):
     c = d.get("counts") or {}
     parts = ["%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())]
+    if d.get("not_read"):
+        return "not compared element by element: its rung text was not read (the text change is below)"
     if d.get("layout_only"):
         return "layout only (elements moved, nothing else changed)"
     return ", ".join(parts) or "no element or wire changes"
