@@ -346,6 +346,31 @@ END_PROGRAM
         self.assertFalse(any("used elsewhere" in r for r in f[0]["reasoning"]))
         self.assertTrue(any("may be this axis" in r for r in f[0]["reasoning"]), f[0]["reasoning"])
 
+    def test_same_name_in_another_block_is_not_the_same_axis(self):
+        # stStage is VAR_IN_OUT in both blocks; the read in FB_StageStatus does not establish FB_StageEnable's axis.
+        f = of(review(("st", "InOut_Same_Name.st")), "ignored_errors")
+        self.assertEqual([(x["instance"], x["severity"], x["confidence"]) for x in f], [("mcPower", "medium", "unsure")])
+        self.assertFalse(any("used elsewhere" in r for r in f[0]["reasoning"]), f[0]["reasoning"])
+        self.assertTrue(any("may be this axis" in r for r in f[0]["reasoning"]), f[0]["reasoning"])
+        self.assertIn("caller", f[0]["unsure"])
+
+    def test_comma_list_declarations_are_reported_as_not_read(self):
+        res = review_text("(* t *)\nPROGRAM P\nVAR\n  axA : AXIS_REF;\n  mvA, mvB : MC_MoveAbsolute;\n"
+                          "  bGo : BOOL;\nEND_VAR\nmvA(Axis:=axA, Execute:=bGo);\nEND_PROGRAM\n")
+        na = [x for x in res["not_assessed"] if "mvA, mvB" in x["name"]]
+        self.assertEqual(len(na), 1, res["not_assessed"])
+        self.assertIn("line 5", na[0]["name"])
+        self.assertIn("not read", na[0]["reason"])
+
+    def test_one_line_var_declaration_is_reported_as_not_read(self):
+        res = review_text("(* t *)\nPROGRAM P\nVAR pw : MC_Power; END_VAR\npw(Axis:=ax, Enable:=TRUE);\nEND_PROGRAM\n")
+        self.assertEqual(len([x for x in res["not_assessed"] if "pw : MC_Power" in x["name"]]), 1, res["not_assessed"])
+
+    def test_declarations_that_were_read_are_not_reported(self):
+        for p in ("Array_Axes.st", "Array_Blocks.st", "Empty_Binding.st", "Bad_Errors.st"):
+            res = review(("st", p))
+            self.assertFalse([x for x in res["not_assessed"] if "declaration" in x["reason"]], p)
+
     def test_axis_member_that_is_only_written_is_not_a_read(self):
         res = review_text("(* t *)\nPROGRAM W\nVAR\nax : AXIS_REF;\nmv : MC_MoveAbsolute;\nbGo : BOOL;\np, v : LREAL;\n"
                           "END_VAR\n"
@@ -509,6 +534,26 @@ END_PROGRAM
         self.assertTrue(res["excluded_safety"])
         self.assertIn("Not reviewed (safety-related, excluded)", mc.to_markdown(res, "x"))
 
+    def test_unread_declaration_in_a_safety_pou_is_not_named(self):
+        res = review_text("""(* test *)
+PROGRAM SafetyMotion
+  VAR
+    fbA, fbB : MC_MoveAbsolute;
+  END_VAR
+  fbA(Axis := Ax, Execute := a);
+END_PROGRAM
+
+PROGRAM Main
+  VAR
+    mvA, mvB : MC_MoveAbsolute;
+  END_VAR
+  mvA(Axis := Ax, Execute := a);
+END_PROGRAM
+""", "Mixed.st")
+        names = " ".join(x["name"] for x in res["not_assessed"])
+        self.assertIn("mvA, mvB", names)
+        self.assertNotIn("fbA", names)
+
     def test_guardlogix_safety_program_excluded(self):
         res = mc.analyse(dm.load_projects([os.path.join(ROOT, "fixtures", "plc", "estop", "Conveyor_Cell.L5X")], []))
         self.assertTrue(any("Safety" in (x["name"] or "") for x in res["excluded_safety"]))
@@ -536,6 +581,15 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["findings"], [])
         rc, _, _ = self.run_cli("motion", os.path.join(FIX, "rockwell", "Lift_Bad.L5X"), "--fail-on", "none")
         self.assertEqual(rc, 0)
+
+    def test_default_fail_on_is_medium(self):
+        # A CI gate that can never fail is a trap: the default must fail on a medium finding, not on a low one.
+        rc, _, _ = self.run_cli("motion", os.path.join(FIX, "rockwell", "Lift_Bad.L5X"))
+        self.assertEqual(rc, 1)
+        rc, _, _ = self.run_cli("motion", os.path.join(FIX, "st", "Bad_Values.st"))
+        self.assertEqual(rc, 0)          # low findings only
+        rc, out, _ = self.run_cli("motion", "--help")
+        self.assertIn("default: medium", " ".join(out.split()))
 
     def test_script_writes_md_and_json(self):
         d = tempfile.mkdtemp()

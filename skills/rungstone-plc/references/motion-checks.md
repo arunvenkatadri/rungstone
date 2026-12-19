@@ -90,9 +90,11 @@ Unrecognised code mostly hides findings, but not always. Precisely:
 - A read of one literal element of an array of blocks (`pw[1].Error`) does not count for another
   (`pw[2]`); a read through a variable index (`pw[i].Error`) counts for every element.
 - Only an axis-level error used on the same axis by name (`Axes[MASTER]` and `Axes[MASTER]`) lowers a
-  finding to low. One used on an axis that may be the same (`ax[i]` against `ax[2]`, or two different
-  named-constant indices, which the review does not resolve) is named in the reasoning as "may be
-  this axis"; the finding stays medium and is marked unsure.
+  finding to low. For an axis local to a block or passed in (VAR, VAR_IN_OUT, VAR_INPUT, by
+  reference), the read must also be in that block. One used on an axis that may be the same (`ax[i]`
+  against `ax[2]`, two different named-constant indices, or a VAR_IN_OUT of the same name in another
+  block, none of which the review resolves) is named in the reasoning as "may be this axis"; the
+  finding stays medium and is marked unsure.
 - A read of a block's Error that this reader does not see (through a pointer, an HMI, a comms
   mapping, another controller, or a file not supplied) produces an `ignored_errors` finding that is
   wrong. The finding says the HMI or comms may read it; the engineer decides.
@@ -219,18 +221,21 @@ files** (real project exports). Anything not checked against at least the docume
 | MC_MoveModulo row | no: **experimental** | no | no |
 | Rockwell rows (all 18) | no: **experimental**, unconfirmed | yes (`Lift_Good.L5X`, `Lift_Bad.L5X`) | no (no open-licence Logix project with motion instructions was found) |
 | Axis error member names | bError (CODESYS) yes; the rest no; they only soften a finding | yes | not measured |
-| `ignored_errors` | premise: PLCopen 2.2.2 | yes | yes: first run 19 right, 0 wrong of 21; second run 63 findings, 0 wrong (53 right, 5 right with a false reasoning line from empty output bindings, 5 arguable HasError cases; both since fixed and tested on authored files only) |
-| `hardcoded_motion_values` | input names: PLCopen and vendor help | yes | yes: first run 11 of 11, second run 24 of 24 right |
+| `ignored_errors` | premise: PLCopen 2.2.2 | yes | yes: first run 19 right, 0 wrong of 21; second run 63 findings, 0 wrong; third run 70 findings, 0 wrong (65 right, 5 arguable HasError cases, marked unsure) |
+| `hardcoded_motion_values` | input names: PLCopen and vendor help | yes | yes: first run 11 of 11, second and third runs 24 of 24 right |
 | Array indices, arrays of blocks, axes held by reference, several projects in one run, files with no program code | not a documentation question | yes, rebuilt from the patterns the review found | yes, in the second run on the same 8 projects |
-| Outputs bound to nothing, writes to axis members, reads of another array element, unrecognised axis error members (HasError) | not a documentation question | yes (`Empty_Binding.st`, `Has_Error.st`, test snippets) | no: fixed after the second run |
+| Outputs bound to nothing, writes to axis members, reads of another array element, unrecognised axis error members (HasError) | not a documentation question | yes (`Empty_Binding.st`, `Has_Error.st`, test snippets) | yes, in the third run (the empty-binding fix confirmed on the TF5500 Gearing sample) |
+| Same name in another block not taken as the same axis; declarations that were not read listed under not assessed | not a documentation question | yes (`InOut_Same_Name.st`, test snippets) | no: fixed after the third run (it changes 2 findings in that run from low to medium) |
 | Siemens SCL and technology objects | MC_MoveJog only | yes (`FB_Feeder.scl`) | no (no open-licence project found) |
 | Safety exclusion | reuses Rungstone's exclusion (`safety-exclusion.md`) | yes | not measured separately |
 
-**Real-file results.** A second run on the same 8 projects with motion code (after the array and
-reference fixes) gave `ignored_errors` 63 findings with 0 wrong and `hardcoded_motion_values` 24 of 24
-right. In that run, an output bound to nothing (`Error =>,`) counted as a read: it hid 3 findings and
-put an untrue "axis-level error is read" line on 5. That is fixed (see above) but not re-run on the
-real projects. The first run is below.
+**Real-file results.** A third run on the same 8 projects with motion code gave `ignored_errors` 70
+findings with 0 wrong (5 arguable: an unrecognised HasError read on the same axis, marked unsure) and
+`hardcoded_motion_values` 24 of 24 right; it found 2 findings softened to low from a VAR_IN_OUT of the
+same name in another block, which is fixed since (they stay medium). A second run, before the
+empty-binding fix, gave `ignored_errors` 63 findings with 0 wrong and `hardcoded_motion_values` 24 of
+24; in it an output bound to nothing (`Error =>,`) counted as a read, hiding 2 findings and putting an
+untrue "axis-level error is read" line on 5. The first run is below.
 
 An independent reviewer ran the first version of this review on twelve
 open-licence projects (eight with motion code the parser read: TwinCAT, TwinCAT MC3 and CODESYS
@@ -256,12 +261,14 @@ than wrong on real code.
 
 ## Known gaps
 
-- The fixes made after the second real-file run (outputs bound to nothing, writes to axis members,
-  reads of another array element, unrecognised axis error members) and the MC_Jog row are tested on
-  authored files built from the real patterns, not yet re-run on the real projects.
-- Declarations are read one per line. A block declared on the same line as `VAR` or as another
-  declaration (`VAR pw : MC_Power; END_VAR`) has no known type and is not reviewed unless its type
-  can be inferred from the instance name (this hides findings).
+- The fixes made after the third real-file run (same name in another block, declarations listed as
+  not read) and the corrected MC_Jog row are tested on authored files built from the real patterns,
+  not yet re-run on the real projects.
+- Declarations are read one per line. A motion block declared in a comma list (`mvA, mvB :
+  MC_MoveAbsolute;`) or on the same line as `VAR` or as another declaration (`VAR pw : MC_Power;
+  END_VAR`) has no known type and is not reviewed. Each such declaration found in the file's text is
+  listed under "Not assessed" with its file and line.
+  None of the 460 motion declarations in the 8 real projects used these forms.
 - No Siemens or Rockwell real project with motion code was available; those paths are tested on
   authored files only, and every Rockwell row is unconfirmed.
 - Pointer access to blocks (`POINTER TO MC_MoveAbsolute`, `p^`), arrays indexed through other

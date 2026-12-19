@@ -415,6 +415,7 @@ class Model(object):
         self.excluded = []
         self.safety_seen = []
         self.unread = []          # files that produced no routines: not read as PLC code
+        self.unread_decls = []    # (file, line, text, names): motion block declarations the parser did not read
         self.pou_files = {}       # POU name lower -> set of files that define it
 
 
@@ -566,7 +567,49 @@ def build_model(projects, table):
                 md.corpus.append((scope, "\n".join(x.get("text") or "" for x in r["rungs"])))
             for g in r.get("graph_gaps") or []:
                 md.gaps.append({"name": rid, "reason": "not read from the export: %s" % g})
+        if routines:
+            unread_declarations(md, pr, routines)
     return md
+
+
+DECL_SCAN_RE = re.compile(r'(?<![\w.#"])([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?:AT\s+%\S+\s*)?:(?!=)\s*'
+                          r'((?:ARRAY\s*\[[^\]]*\]\s*OF\s+|(?:REFERENCE|POINTER)\s+TO\s+)?"?[A-Za-z_][\w.]*"?)'
+                          r'\s*(?::=[^;]*)?;', re.I)
+POU_HEAD_RE = re.compile(r'^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+"?([A-Za-z_]\w*)', re.I)
+
+
+def unread_declarations(md, pr, routines):
+    """Declarations of motion blocks in the file's text that the parser did not read (a comma list such as
+    mvA, mvB : MC_MoveAbsolute, or a declaration on the VAR line). Those blocks have no known type and are not
+    reviewed, so they are listed rather than silently skipped. Excluded safety POUs are not looked at."""
+    path = pr.get("file")
+    if not path or not os.path.isfile(path):
+        return
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = strip_comments(f.read())
+    except (OSError, ValueError):
+        return
+    known = set(md.globals)
+    for r in routines:
+        known.update(var_types(r))
+    for dt in pr.get("data_types") or []:
+        known.update((m.get("name") or "").lower() for m in dt.get("members") or [])
+    excluded = [(e.get("name") or "").lower() for e in pr.get("excluded_safety") or [] if e.get("name")]
+    pou = None
+    for n, line in enumerate(text.splitlines(), 1):
+        h = POU_HEAD_RE.match(line)
+        if h:
+            pou = h.group(1).lower()
+        if pou and any(pou in x or x in pou for x in excluded):
+            continue
+        for m in DECL_SCAN_RE.finditer(line):
+            if base_type(m.group(2)) not in md.t["named"]:
+                continue
+            names = [x.strip() for x in m.group(1).split(",")]
+            missing = [x for x in names if x.lower() not in known]
+            if missing:
+                md.unread_decls.append((path, n, re.sub(r"\s+", " ", m.group(0)), missing))
 
 
 # --------------------------------------------------------------------------
@@ -901,7 +944,18 @@ ERRORISH_RE = re.compile(r"err|fault", re.I)
 
 
 def check_errors(cx):
-    all_toks = set(x for _, txt in cx.md.corpus for x in tokens(read_text(txt), keep_index=True))
+    toks_by_scope = {}
+    for sc, txt in cx.md.corpus:
+        toks_by_scope.setdefault(sc, set()).update(tokens(read_text(txt), keep_index=True))
+    all_toks = set().union(*toks_by_scope.values()) if toks_by_scope else set()
+
+    def same_axis(tk, axis):
+        """The token names this axis by name, in the block that owns it when the axis is local to a block or passed
+        in (a VAR_IN_OUT of the same name in another block is not established as the same axis)."""
+        scope, sep, head = axis.partition(":")
+        if not sep:
+            head, scope = axis, None
+        return tk.startswith(head + ".") and (scope is None or tk in toks_by_scope.get(scope, ()))
     for c in sorted(cx.cmds.values(), key=lambda c: (c.file or "", c.where)):
         if c.kind in ("status", "other") or not c.calls:
             continue
@@ -918,9 +972,8 @@ def check_errors(cx):
                 if cx.reads_member(o, o.members("axis_error_outputs") if o.kind == "status" else o.members("error")):
                     (axis_ev if o.axis == axis else maybe_ev).append("%s (%s) on %s" % (o.inst, o.block, o.axis_name))
         if axis:
-            head = axis.split(":", 1)[-1]
             for tk in cx.axis_member_hit(all_toks, axis, "error"):
-                (axis_ev if tk.startswith(head + ".") else maybe_ev).append(tk)
+                (axis_ev if same_axis(tk, axis) else maybe_ev).append(tk)
         names = "/".join(c.spec.get("error") or [])
         reasoning = ["%s (%s) on %s at %s." % (c.inst, c.block, c.axis_name or "an axis not read", c.where),
                      "Searched every file read for %s of %s, as a read or as an output bound to a variable: none." % (names, c.inst)]
@@ -938,7 +991,8 @@ def check_errors(cx):
                              "under another name is not recognised." % ", ".join(known))
             unsure = None
             if maybe_ev:
-                reasoning.append("Axis-level error used on an axis that may be this axis (the index is not resolved): "
+                reasoning.append("Axis-level error used on an axis that may be this axis (an index that is not resolved, or the "
+                                 "same name in another block): "
                                  "%s. Whether it is the same axis was not established." % ", ".join(sorted(set(maybe_ev))))
                 unsure = ("An axis-level error is used on an axis that may be this one (%s); the index was not "
                           "resolved." % ", ".join(sorted(set(maybe_ev))))
@@ -947,11 +1001,12 @@ def check_errors(cx):
                 if axis else []
             if other:
                 unsure = (unsure + " ") if unsure else ""
-                exact = all(tk.startswith(axis.split(":", 1)[-1] + ".") for tk in other)
+                exact = all(same_axis(tk, axis) for tk in other)
                 reasoning.append("The code reads %s, a member of %s whose name suggests an error; this check "
                                  "does not recognise it, so whether it covers %s was not traced." % (
                                      ", ".join(other), "this axis" if exact else
-                                     "this axis or of an axis that may be this one (the index is not resolved)",
+                                     "this axis or of an axis that may be this one (an index that is not resolved, or the same "
+                                     "name in another block)",
                                      c.inst))
                 unsure += ("An axis member that may carry the axis error (%s) is read, but this check does not recognise "
                           "it; whether it covers this block's errors was not traced." % ", ".join(other))
@@ -1027,6 +1082,11 @@ def analyse(projects, table=None):
     for f in md.unread:
         cx.not_assessed.append({"name": f, "reason": "no program code was read from it (no POU, program or routine "
                                                      "was found); any motion code in it was not looked at"})
+    for path, n, decl, names in md.unread_decls:
+        cx.not_assessed.append({"name": "%s line %d: %s" % (os.path.basename(path), n, decl),
+                                "reason": "this declaration was not read (declarations are read one per line; a comma "
+                                          "list or a declaration on the VAR line is skipped), so %s %s not reviewed" % (
+                                              ", ".join(names), "is" if len(names) == 1 else "are")})
     dup = sorted((n, fs) for n, fs in md.pou_files.items() if len(fs) > 1)
     for n, fs in dup:
         cx.not_assessed.append({"name": "POU %s" % n, "reason": "defined in %d files (%s). If these are separate "
@@ -1050,10 +1110,10 @@ def analyse(projects, table=None):
                        "Where vendors differ or a semantic could not be confirmed, the finding is marked unsure.",
                        EXPERIMENTAL_NOTE,
                        "Real files: an independent review ran these two checks on 8 open-licence Beckhoff TwinCAT and "
-                       "CODESYS projects (second run: ignored_errors 63 findings, 0 wrong; hardcoded_motion_values 24 "
-                       "of 24 right). The later fix for outputs bound to nothing (Error =>,) is tested on authored "
-                       "files only. Siemens and Rockwell code was tested on authored files only. Nothing was run on a "
-                       "machine."]}
+                       "CODESYS projects (third run: ignored_errors 70 findings, 0 wrong; hardcoded_motion_values 24 "
+                       "of 24 right). The later fixes (the same axis name in another block; declarations listed as "
+                       "not read) are tested on authored files only. Siemens and Rockwell code was tested on authored "
+                       "files only. Nothing was run on a machine."]}
 
 
 def cell(s):
