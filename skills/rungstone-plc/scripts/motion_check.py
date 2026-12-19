@@ -690,7 +690,8 @@ def collect(md):
             for k, v in st["named"].items():
                 c.params.setdefault(k, []).append((v, st["where"]))
             for k, v in st["outs"].items():
-                c.outs[k] = v
+                if v:   # Error =>, binds the output to nothing: not a read
+                    c.outs[k] = v
             axis_names = [a.lower() for a in spec.get("axis", ["Axis"])]
             for a in axis_names:
                 if a in st["named"]:
@@ -824,29 +825,35 @@ class Ctx(object):
 
     def reads_member(self, c, members):
         """Places where inst.<member> is read (or bound with =>), for the given member names. For an element of
-        an array of blocks, a read of any element counts (mv[i].Error may read mv[1].Error), which can only hide a
-        finding."""
+        an array of blocks, a read of an element that may be the same one counts (mv[i].Error may read mv[1].Error),
+        which can only hide a finding; mv[1].Error does not count for mv[2]. An output bound to nothing (Error =>,)
+        is not a read."""
         inst = norm(c.inst)
         hits = set()
         for k, v in c.outs.items():
-            if k in members:
+            if k in members and v.strip():
                 hits.add(k)
         idx = r"(?:\s*\[[^\]]*\])?"
         name = (idx + r"\"?\s*\.\s*\"?").join(re.escape(part) for part in inst.split("."))
-        pat = re.compile(r"(?<![\w])(?:THIS\^\.)?#?\"?%s%s\"?\s*\.\s*(%s)\b(?!\s*:=)" % (
+        pat = re.compile(r"(?<![\w])(?:THIS\^\.)?#?\"?(%s%s)\"?\s*\.\s*(%s)\b(?!\s*:=)" % (
             name, idx, "|".join(re.escape(m) for m in members) or "$^"), re.I)
+        me = ident(c.inst)
         for _, txt in self.md.corpus:   # every file: a local instance can be read as POU.instance.Error
             for m in pat.finditer(prep(txt).replace('"', "")):
-                hits.add(m.group(1).lower())
+                if same_elem(ident(m.group(1)), me):   # pw[1].Error is not a read of pw[2]'s error
+                    hits.add(m.group(2).lower())
         return hits
 
-    def axis_member_hit(self, toks, axis, group):
+    def axis_member_hit(self, toks, axis, group=None, pred=None):
+        """Read tokens that name a member of this axis: a recognised member of the group, or any member for which
+        pred(last name) is true."""
         out = []
-        names = self.md.t["_members"][group]
+        names = self.md.t["_members"][group] if group else ()
         head = axis.split(":", 1)[-1]
         for tk in toks:
             parts = tk.split(".")
-            if parts[-1] in names and any(same_elem(".".join(parts[:i]), head) for i in range(1, len(parts))):
+            hit = parts[-1] in names if group else pred(parts[-1])
+            if hit and any(same_elem(".".join(parts[:i]), head) for i in range(1, len(parts))):
                 out.append(tk)
         return out
 
@@ -880,8 +887,21 @@ def live_sites(c):
     return [s for s in c.sites if not s.get("dead")]
 
 
+WRITE_TARGET_RE = re.compile(r'[#"\w.\[\]^]+(\s*:=)')
+BOUND_TARGET_RE = re.compile(r'(=>\s*)[#"\w.\[\]^]+')
+
+
+def read_text(txt):
+    """The text with assignment targets and output-binding targets removed, so the tokens left are reads.
+    (A named input such as Error := x loses its pin name, which is not a read either.)"""
+    return BOUND_TARGET_RE.sub(r"\1", WRITE_TARGET_RE.sub(r"\1", txt))
+
+
+ERRORISH_RE = re.compile(r"err|fault", re.I)
+
+
 def check_errors(cx):
-    all_toks = set(x for _, txt in cx.md.corpus for x in tokens(txt, keep_index=True))
+    all_toks = set(x for _, txt in cx.md.corpus for x in tokens(read_text(txt), keep_index=True))
     for c in sorted(cx.cmds.values(), key=lambda c: (c.file or "", c.where)):
         if c.kind in ("status", "other") or not c.calls:
             continue
@@ -892,19 +912,21 @@ def check_errors(cx):
         if used:
             continue
         axis = c.axis or ""
-        axis_ev = []
+        axis_ev, maybe_ev = [], []   # on this axis by name; on an axis that may be this one (index not resolved)
         for o in cx.on_axis(axis) if axis else []:
             if o is not c and o.kind in ("power", "status"):
                 if cx.reads_member(o, o.members("axis_error_outputs") if o.kind == "status" else o.members("error")):
-                    axis_ev.append("%s (%s)" % (o.inst, o.block))
+                    (axis_ev if o.axis == axis else maybe_ev).append("%s (%s) on %s" % (o.inst, o.block, o.axis_name))
         if axis:
-            axis_ev += cx.axis_member_hit(all_toks, axis, "error")
+            head = axis.split(":", 1)[-1]
+            for tk in cx.axis_member_hit(all_toks, axis, "error"):
+                (axis_ev if tk.startswith(head + ".") else maybe_ev).append(tk)
         names = "/".join(c.spec.get("error") or [])
         reasoning = ["%s (%s) on %s at %s." % (c.inst, c.block, c.axis_name or "an axis not read", c.where),
-                     "Searched every file read for %s of %s, as a read or an output binding: none." % (names, c.inst)]
+                     "Searched every file read for %s of %s, as a read or as an output bound to a variable: none." % (names, c.inst)]
         if axis_ev:
-            reasoning.append("Axis-level error handling is read: %s." % ", ".join(sorted(set(axis_ev))))
-            cx.add("ignored_errors", "low", c, "%s's %s is not used; the axis error is read elsewhere." % (c.inst, names),
+            reasoning.append("Axis-level error used elsewhere (read, or its output bound to a variable): %s." % ", ".join(sorted(set(axis_ev))))
+            cx.add("ignored_errors", "low", c, "%s's %s is not used; an axis-level error is used elsewhere." % (c.inst, names),
                    reasoning, "Whether a rejected command (bad parameter, wrong state) on %s shows up in the axis-level "
                               "error the code reads." % c.inst,
                    unsure="A command error such as an invalid parameter does not always put the axis into an error "
@@ -912,14 +934,32 @@ def check_errors(cx):
         else:
             known = sorted(cx.md.t["axis_members"]["error"])
             reasoning.append("Axis-level error reads this check recognises (the power block's or MC_ReadAxisError's "
-                             "Error, or an axis member named %s) were not found for this axis. An axis error read "
+                             "Error, or an axis member named %s) were not found for this axis by name. An axis error read "
                              "under another name is not recognised." % ", ".join(known))
             unsure = None
+            if maybe_ev:
+                reasoning.append("Axis-level error used on an axis that may be this axis (the index is not resolved): "
+                                 "%s. Whether it is the same axis was not established." % ", ".join(sorted(set(maybe_ev))))
+                unsure = ("An axis-level error is used on an axis that may be this one (%s); the index was not "
+                          "resolved." % ", ".join(sorted(set(maybe_ev))))
+            other = sorted(set(cx.axis_member_hit(
+                all_toks, axis, pred=lambda n: bool(ERRORISH_RE.search(n)) and n not in cx.md.t["_members"]["error"])))\
+                if axis else []
+            if other:
+                unsure = (unsure + " ") if unsure else ""
+                exact = all(tk.startswith(axis.split(":", 1)[-1] + ".") for tk in other)
+                reasoning.append("The code reads %s, a member of %s whose name suggests an error; this check "
+                                 "does not recognise it, so whether it covers %s was not traced." % (
+                                     ", ".join(other), "this axis" if exact else
+                                     "this axis or of an axis that may be this one (the index is not resolved)",
+                                     c.inst))
+                unsure += ("An axis member that may carry the axis error (%s) is read, but this check does not recognise "
+                          "it; whether it covers this block's errors was not traced." % ", ".join(other))
             if c.axis_param:
                 reasoning.append("%s is passed in or held by reference, so the code that owns the axis (the caller) "
                                  "is not traced; it may handle the axis error." % c.axis_name)
-                unsure = ("The axis is passed in or held by reference; whether the caller handles its errors was not "
-                          "traced.")
+                unsure = ((unsure + " ") if unsure else "") + ("The axis is passed in or held by reference; whether "
+                                                               "the caller handles its errors was not traced.")
             cx.add("ignored_errors", "medium", c, "%s's %s is never used." % (c.inst, names), reasoning,
                    "What should happen when %s reports an error: alarm, stop the sequence, reset path. The HMI or "
                    "comms may read it; that can't be seen here." % c.inst, unsure=unsure)
@@ -1009,11 +1049,11 @@ def analyse(projects, table=None):
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Where vendors differ or a semantic could not be confirmed, the finding is marked unsure.",
                        EXPERIMENTAL_NOTE,
-                       "Real files: an independent review ran these two checks on open-licence TwinCAT and CODESYS "
-                       "projects (ignored_errors 19 right and 0 wrong of 21, hardcoded_motion_values 11 of 11), before "
-                       "arrays of motion blocks were recognised; findings on arrays of blocks are tested on authored "
-                       "files only. "
-                       "Siemens and Rockwell code was tested on authored files only. Nothing was run on a machine."]}
+                       "Real files: an independent review ran these two checks on 8 open-licence Beckhoff TwinCAT and "
+                       "CODESYS projects (second run: ignored_errors 63 findings, 0 wrong; hardcoded_motion_values 24 "
+                       "of 24 right). The later fix for outputs bound to nothing (Error =>,) is tested on authored "
+                       "files only. Siemens and Rockwell code was tested on authored files only. Nothing was run on a "
+                       "machine."]}
 
 
 def cell(s):

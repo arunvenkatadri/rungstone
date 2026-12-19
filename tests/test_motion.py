@@ -251,8 +251,8 @@ class RealPatternTests(unittest.TestCase):
         self.assertEqual(res["axes"]["ax[2]"], ["mvB (MC_MOVEABSOLUTE)"])
         f = of(res, "ignored_errors")
         self.assertEqual([(x["instance"], x["axis"]) for x in f], [("mvB", "ax[2]")])
-        # pw[i].Error is read and pw[i] can drive ax[2]: the finding is softened, not dropped.
-        self.assertEqual((f[0]["severity"], f[0]["confidence"]), ("low", "unsure"))
+        # pw[i].Error is read and pw[i] may drive ax[2]; that is not established, so the finding stays medium, unsure.
+        self.assertEqual((f[0]["severity"], f[0]["confidence"]), ("medium", "unsure"))
 
     def test_literal_indices_are_different_axes(self):
         res = review_text("""(* test *)
@@ -308,6 +308,61 @@ END_PROGRAM
         self.assertEqual([x["instance"] for x in f], ["fbVel"])
         self.assertEqual(f[0]["confidence"], "unsure")
         self.assertIn("caller", f[0]["unsure"])
+
+    def test_output_bound_to_nothing_is_not_a_read(self):
+        # Error =>, binds the output to nothing: not a read. It must not hide a finding or soften another one.
+        res = review(("st", "Empty_Binding.st"))
+        f = of(res, "ignored_errors")
+        self.assertEqual(sorted(x["instance"] for x in f), ["McPower[MASTER]", "McPower[SLAVE]"])
+        for x in f:
+            self.assertEqual(x["severity"], "medium")
+            self.assertFalse(any("used elsewhere" in r for r in x["reasoning"]), x["reasoning"])
+
+    def test_reviewer_minimal_empty_binding(self):
+        res = review_text("(* t *)\nPROGRAM E\nVAR\nax : AXIS_REF;\npw : MC_Power;\nmv : MC_MoveAbsolute;\n"
+                          "bOn, bGo : BOOL;\np, v : LREAL;\nEND_VAR\npw(Axis:=ax, Enable:=bOn, Status=>, Error=>, ErrorID=>);\n"
+                          "mv(Axis:=ax, Execute:=bGo, Position:=p, Velocity:=v);\nEND_PROGRAM\n")
+        f = of(res, "ignored_errors")
+        self.assertEqual(sorted(x["instance"] for x in f), ["mv", "pw"])
+        self.assertTrue(all(x["severity"] == "medium" for x in f))
+
+    def test_error_read_on_another_literal_element_does_not_count(self):
+        res = review_text("(* t *)\nPROGRAM L\nVAR\nax : ARRAY[1..2] OF AXIS_REF;\npw : ARRAY[1..2] OF MC_Power;\n"
+                          "bOn, bA : BOOL;\nEND_VAR\npw[1](Axis:=ax[1], Enable:=bOn);\npw[2](Axis:=ax[2], Enable:=bOn);\n"
+                          "bA := pw[1].Error;\nEND_PROGRAM\n")
+        f = of(res, "ignored_errors")
+        self.assertEqual([x["instance"] for x in f], ["pw[2]"])
+
+    def test_softening_names_only_blocks_on_the_same_axis(self):
+        f = of(review(("st", "Array_Blocks.st")), "ignored_errors")
+        line = [r for x in f for r in x["reasoning"] if "used elsewhere" in r]
+        self.assertTrue(line)
+        self.assertNotIn("Power[SLAVE]", " ".join(line))
+
+    def test_axis_that_may_be_the_same_does_not_soften(self):
+        # pw[i] may drive ax[2], but that was not established: say so, keep medium, mark unsure.
+        f = of(review(("st", "Array_Axes.st")), "ignored_errors")
+        self.assertEqual([(x["instance"], x["severity"], x["confidence"]) for x in f], [("mvB", "medium", "unsure")])
+        self.assertFalse(any("used elsewhere" in r for r in f[0]["reasoning"]))
+        self.assertTrue(any("may be this axis" in r for r in f[0]["reasoning"]), f[0]["reasoning"])
+
+    def test_axis_member_that_is_only_written_is_not_a_read(self):
+        res = review_text("(* t *)\nPROGRAM W\nVAR\nax : AXIS_REF;\nmv : MC_MoveAbsolute;\nbGo : BOOL;\np, v : LREAL;\n"
+                          "END_VAR\n"
+                          "mv(Axis:=ax, Execute:=bGo, Position:=p, Velocity:=v);\nax.Status.Error := FALSE;\n"
+                          "END_PROGRAM\n")
+        f = of(res, "ignored_errors")
+        self.assertEqual([x["severity"] for x in f], ["medium"])
+        self.assertFalse(any("used elsewhere" in r for r in f[0]["reasoning"]))
+
+    def test_unrecognised_axis_error_member_is_unsure(self):
+        res = review(("st", "Has_Error.st"))
+        f = of(res, "ignored_errors")
+        self.assertEqual(sorted(x["instance"] for x in f), ["fbMove", "fbPower"])
+        for x in f:
+            self.assertEqual((x["severity"], x["confidence"]), ("medium", "unsure"))
+            self.assertTrue(any("axis1.mctoplc.std.haserror" in r.lower() for r in x["reasoning"]), x["reasoning"])
+            self.assertIn("does not recognise", x["unsure"])
 
     def test_beckhoff_jog_backwards_is_a_trigger(self):
         res = review(("st", "Jog_Backwards.st"))
@@ -391,6 +446,51 @@ END_PROGRAM
 """)
         self.assertEqual(sorted(checks(res)), ["hardcoded_motion_values", "ignored_errors"])
         self.assertTrue(all(f["experimental"] for f in res["findings"]))
+
+
+REMOVED_CHECKS = ("competing_commands", "move_before_ready", "no_stop_path", "no_wait_for_done",
+                  "no_travel_limit_handling", "fault_recovery")
+REMOVED_PHRASES = ("competing command", "stop path", "wait for done", "before power-on", "re-homing",
+                   "travel-limit handling", "motion sequencing")
+
+
+class RemovedChecksTests(unittest.TestCase):
+    """The six checks removed after the real-file review must not come back through help, docs or skill text.
+    The only place allowed to name them is a line that says they were removed (the results table)."""
+
+    def text_files(self):
+        roots = ["skills", "editions", "commands", "docs", "evals", "fixtures/plc/motion", "rungstone", "README.md"]
+        for r in roots:
+            p = os.path.join(ROOT, r)
+            if os.path.isfile(p):
+                yield p
+                continue
+            for d, _, fs in os.walk(p):
+                for f in fs:
+                    if f.endswith((".md", ".json", ".py", ".st", ".scl", ".L5X", ".txt")):
+                        yield os.path.join(d, f)
+
+    def test_removed_check_names_appear_nowhere(self):
+        hits = []
+        for p in self.text_files():
+            with open(p, encoding="utf-8", errors="replace") as f:
+                for n, line in enumerate(f, 1):
+                    if any(c in line for c in REMOVED_CHECKS) and "removed" not in line.lower():
+                        hits.append("%s:%d" % (os.path.relpath(p, ROOT), n))
+        self.assertEqual(hits, [])
+
+    def test_help_and_skill_description_do_not_offer_removed_checks(self):
+        out = subprocess.run([sys.executable, "-m", "rungstone", "motion", "--help"], cwd=ROOT,
+                             capture_output=True, text=True).stdout
+        self.assertIn("hard-coded motion values", out)
+        texts = {"motion --help": out}
+        for p in ("skills/rungstone-plc/SKILL.md", "editions/directory/skills/rungstone-plc/SKILL.md"):
+            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+                texts[p + " description"] = f.read().split("\n---", 1)[0]
+        for name, t in texts.items():
+            low = " ".join(t.lower().split())
+            for w in REMOVED_CHECKS + REMOVED_PHRASES:
+                self.assertNotIn(w, low, "%s offers a removed check: %s" % (name, w))
 
 
 class SafetyTests(unittest.TestCase):

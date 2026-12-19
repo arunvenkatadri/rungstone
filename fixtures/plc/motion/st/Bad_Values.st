@@ -1,5 +1,5 @@
-(* Authored for Rungstone's motion review tests. Expected: hardcoded_motion_values for fbMove and
-   no_travel_limit_handling for AxisV. Acceleration := 0 is not counted (Beckhoff: use the configured value). *)
+(* Authored for Rungstone's motion review tests. Expected: hardcoded_motion_values for fbMove.
+   Acceleration := 0 is not counted (Beckhoff: use the configured value). *)
 PROGRAM Bad_Values
   VAR_INPUT
     bGo : BOOL;

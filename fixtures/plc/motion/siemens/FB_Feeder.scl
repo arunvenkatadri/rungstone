@@ -1,6 +1,6 @@
 // Authored for Rungstone's motion review tests (Siemens S7-1500 technology object instructions, SCL).
-// Expected: move_before_ready (absolute move with no homing), ignored_errors (MoveAbs), hardcoded_motion_values
-// (Position, Velocity; Acceleration := -1.0 means the configured value and is not counted), no_travel_limit_handling.
+// Expected: ignored_errors (MoveAbs), hardcoded_motion_values (Position, Velocity; Acceleration := -1.0 means
+// the configured value and is not counted).
 // The halt uses a global instance DB whose type is read from its name only, so findings on it are unsure.
 FUNCTION_BLOCK "FB_Feeder"
 { S7_Optimized_Access := 'TRUE' }
