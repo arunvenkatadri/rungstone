@@ -16,11 +16,16 @@ Reads (format detected from content):
     experimental.
   * WinCC (Comfort/Advanced/Unified) tag and alarm exports as CSV or XLSX
     (HMI tags, discrete/analog alarms), generic WinCC/Openness XML (scan)
+  * AVEVA InTouch DBDump CSV (access names, alarm groups, every tag type,
+    I/O addresses, alarm limits and priorities) and System Platform Galaxy
+    dump CSV (instances, I/O references, limit and state alarms, object
+    scripts read as text); see _shared/aveva.py
   * generic tag database CSVs (FactoryTalk tag export, etc.)
   * scripts as TEXT ONLY: VBScript/VBA, Python/Jython, JavaScript.  Never run.
 
 Output: {"screens": [...], "tags": [...], "alarms": [...], "scripts": [...],
          "refs": [...aggregated PLC references with readers/writers...],
+         "aveva": [...access names, alarm groups, Galaxy objects per file...],
          "warnings": [...], "gaps": [...everything not read, with the reason...],
          "ignition_projects": [...], "experimental": [...]}
 
@@ -41,6 +46,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
 from _shared import ignition, safe_xml  # noqa: E402
+from _shared import aveva  # noqa: E402
+from _shared import textdecode  # noqa: E402
 
 FT_WRITERS = {
     "momentarypushbutton": "momentary (1 while pressed, 0 on release)",
@@ -510,7 +517,8 @@ def rows_to_records(path, rows, platform_hint, warnings):
               conn=col("connection", "device", "shortcut"),
               dtype=col("datatype", "data type", "type", "tag type", "native type", "hmi datatype"),
               desc=col("comment", "description", "tag description", "documentation", "label"),
-              ro=col("read only", "readonly"), acc=col("access", "access mode", "access method", "accessrights"))
+              ro=col("read only", "readonly"), acc=col("access", "access mode", "access method", "accessrights"),
+              cyc=col("acquisition cycle"))
     for n, r in enumerate(rows[hi + 1:], start=hi + 2):
         if not any(x.strip() for x in r):
             continue
@@ -526,8 +534,48 @@ def rows_to_records(path, rows, platform_hint, warnings):
         ro = (g("ro") or "").lower()
         access = "read" if ro in ("t", "true", "yes", "1", "y") else "read/write" if ro in ("f", "false", "no", "0", "n") else None
         tags.append(hc_compact({"name": g("name") or raw, "plc_ref": plc, "data_type": g("dtype"), "description": g("desc"),
-                                "access": access, "platform": platform_hint, "file": path, "row": n}))
+                                "access": access, "acquisition_cycle": g("cyc"), "platform": platform_hint,
+                                "file": path, "row": n}))
     return kind, tags, alarms
+
+
+def add_aveva(path, text, encoding=None, res=None):
+    """AVEVA InTouch DBDump / System Platform Galaxy dump CSV -> the shared tag, alarm and script records."""
+    av = aveva.read(path, text, encoding)
+
+    def norm(r):
+        return dict(r, norm=hc.norm_path(r["path"])) if r else None
+
+    for t in av["tags"]:
+        if t.get("plc_ref"):
+            t["plc_ref"] = norm(t["plc_ref"])
+        res["tags"].append(t)
+    for a in av["alarms"]:
+        if a.get("plc_ref"):
+            a["plc_ref"] = norm(a["plc_ref"])
+        res["alarms"].append(a)
+    outs, ins = {}, {}
+    for t in av["tags"]:
+        if t.get("attribute"):
+            key = ("%s.%s" % (t["object"], t["attribute"])).lower()
+            (outs if t.get("io") in ("output", "input and output") else {})[key] = t["plc_ref"]
+            if t.get("io") != "output":
+                ins[key] = t["plc_ref"]
+    for sc in av.get("scripts", []):
+        text_ = sc.pop("text", "")
+        sc["lines"] = text_.count("\n") + 1
+        sc["plc_writes"] = [outs[w.lower()] for w in sc["writes"] if w.lower() in outs]
+        sc["plc_reads"] = [ins[r.lower()] for r in sc["reads"] if r.lower() in ins]
+        sc["non_plc_or_unresolved"] = [x for x in sc["reads"] + sc["writes"]
+                                       if x.lower() not in outs and x.lower() not in ins]
+        res["scripts"].append(hc_compact(sc))
+    res["gaps"].extend(dict(g, platform=av["platform"]) for g in av["gaps"])
+    res["aveva"].append(hc_compact({"file": path, "format": av["format"], "platform": av["platform"],
+                                    "mode": av.get("mode"), "sections": av.get("sections"),
+                                    "access_names": av.get("access_names"), "alarm_groups": av.get("alarm_groups"),
+                                    "galaxy": av.get("galaxy"), "templates": av.get("templates"),
+                                    "objects": av.get("objects"), "galaxy_refs": av.get("galaxy_refs")}))
+    return av["format"]
 
 
 def hc_compact(d):
@@ -569,6 +617,7 @@ SCRIPT_EXT = (".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js")
 
 
 def parse_paths(paths):
+    textdecode.reset()  # encoding warnings are per run
     files, projects = [], []
     for p in paths:
         if ignition.is_project(p):
@@ -591,7 +640,7 @@ def parse_paths(paths):
         else:
             files.append(p)
     res = {"tool": "rungstone/parse_hmi", "files": [], "screens": [], "tags": [], "alarms": [], "scripts": [],
-           "warnings": [], "gaps": []}
+           "aveva": [], "warnings": [], "gaps": []}
     tag_map = {}
     deferred_views = []
     for p in projects:
@@ -609,6 +658,8 @@ def parse_paths(paths):
                     kind = "workbook"
                 except RuntimeError as e:
                     res["warnings"].append("%s: %s" % (f, e))
+            elif ext == ".csv" and aveva.detect(hc.read_text(f)):
+                kind = add_aveva(f, *hc.read_text_enc(f), res=res)
             elif ext == ".csv":
                 text = hc.read_text(f)
                 rows, _ = hc.sniff_rows(text[:2000000])
@@ -692,6 +743,8 @@ def parse_paths(paths):
                 if a.get("kind") == "script":
                     a["plc_writes"] = [resolve_ign(x) for x in a.get("writes", []) if resolve_ign(x)]
     for s in res["scripts"]:
+        if s.get("language") == "quickscript":
+            continue  # resolved through the Galaxy's own I/O references in add_aveva()
         for key in ("reads", "writes"):
             plc = []
             for x in s[key]:
@@ -713,6 +766,7 @@ def parse_paths(paths):
             for key in ("plc_reads", "plc_writes"):
                 for r in s.get(key, []):
                     r["status"] = "experimental"
+    res["warnings"] += [w for w in textdecode.not_utf8_warnings(set(files)) if w not in res["warnings"]]
     res["refs"] = aggregate(res)
     res["summary"] = {"files": len(res["files"]), "screens": len(res["screens"]),
                       "objects": sum(len(s["objects"]) for s in res["screens"]), "tags": len(res["tags"]),

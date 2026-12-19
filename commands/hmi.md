@@ -1,5 +1,5 @@
 ---
-description: Understand, retarget, migrate, or verify HMI/SCADA screens, tags, scripts, and alarms (FactoryTalk View, Ignition, WinCC, PanelView)
+description: Understand, retarget, migrate, or verify HMI/SCADA screens, tags, scripts, and alarms (FactoryTalk View, Ignition, WinCC, PanelView, AVEVA InTouch and System Platform)
 argument-hint: "<understand | retarget | migrate | verify | consistency> <files>"
 ---
 Use the **rungstone-hmi-scada** skill on: $ARGUMENTS
