@@ -330,6 +330,17 @@ def collect_gaps(seen, others, listing, git_others, res):
             elif st == "partly read":
                 for w in pr["warnings"]:
                     out.append(gap("partly_read", side, name, w))
+            # what a reader recorded as not read (parse_project.mark_not_read): a whole file, or one object in
+            # it, listed here once with the file's name; never folded into "Never compared"
+            listed = set(g["what"] for g in out if g["side"] == side)
+            for n in pr.get("not_read") or []:
+                item = n.get("item")
+                whole = item in (None, os.path.basename(pr.get("file") or ""))
+                what = name if whole else "%s: %s" % (name, item)
+                # an object in a file already listed (with the reader's warnings) is covered by that entry
+                if what not in listed and name not in listed:
+                    out.append(gap("not_read" if whole else "partly_read", side, what, n.get("reason") or "not read"))
+                    listed.add(what)
             for t in pr.get("third_party") or []:
                 if "protected" in (t.get("evidence") or ""):
                     out.append(gap("partly_read", side, "%s (%s)" % (t.get("name"), name),
@@ -378,7 +389,10 @@ def collect_gaps(seen, others, listing, git_others, res):
     for s in res.get("safety") or []:
         out.append(gap("safety_excluded", "both", s["name"], "%s; %s" % (s.get("reason") or "safety-related",
                                                                           s["change"])))
-    for x in res.get("not_compared") or []:
+    # diff_exports puts one "Not read (old/new version) ..." line per not-read file or object at the front of
+    # not_compared; they are listed above per file, so only the rest is what Rungstone never compares
+    per_file = sum(len(v) for v in (res.get("not_read") or {}).values())
+    for x in (res.get("not_compared") or [])[per_file:]:
         out.append(gap("never_compared", "both", None, x))
     uniq, keys = [], set()
     for g in out:
@@ -509,7 +523,9 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
     after_projects = [pr for pr in seen[1] if pr.get("format") not in de.DROP_FORMATS]
     attention = attention_items(res, questions)
     sm = res["summary"]
-    changes = any(v for k, v in sm.items() if k != "safety_items" and isinstance(v, int) and not isinstance(v, bool)) \
+    # not_read counts files and objects that were not read: they are gaps, not changes
+    changes = any(v for k, v in sm.items() if k not in ("safety_items", "not_read") and isinstance(v, int)
+                  and not isinstance(v, bool)) \
         or bool(sm.get("graph_changes")) or bool(res.get("third_party")) \
         or any(s["change"] in ("added", "removed") or s["change"].startswith("changed") for s in res.get("safety") or [])
     by_kind = dict((k, sum(1 for g in gaps if g["kind"] == k)) for k in

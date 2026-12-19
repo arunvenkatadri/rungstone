@@ -1,0 +1,25 @@
+(*********************************************
+  Import-Export
+  Version   := RSLogix 5000 v15.00
+  Owner     := Rungstone fixture
+**********************************************)
+IE_VER := 2.6;
+
+CONTROLLER Line (ProcessorType := "1756-L61",
+                 MajorRev := 15)
+	TAG
+		Start_PB : BOOL (Description := "Start pushbutton") := 0;
+		Motor_Run : BOOL := 0;
+	END_TAG
+
+	PROGRAM MainProgram (MAIN := "MainRoutine")
+		ROUTINE MainRoutine
+			RC: "Start the motor";
+			N: XIC(Start_PB)OTE(Motor_Run);
+		END_ROUTINE
+	END_PROGRAM
+
+	TASK MainTask (Type := CONTINUOUS)
+		MainProgram;
+	END_TASK
+END_CONTROLLER
