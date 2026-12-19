@@ -57,8 +57,6 @@ LABEL = "traced by reading, not simulated or hardware-tested"
 NOTE = ("This report describes what changed between the two exports. It does not say whether the change is "
         "right: the engineer who owns the change reviews it and decides. Everything in it is %s." % LABEL)
 
-# formats parse_project.py names when it cannot read a file
-NOT_READ_FORMATS = ("unknown", "unknown-xml", "binary-project", "refused-xml")
 SAFETY_FORMATS = ("twinsafe",)
 # Names that read like a stop, an interlock, a permissive, a guard or a bypass, in one table. "part" terms are
 # found anywhere in the name (case and underscores ignored); "word" terms only as a whole word of the name
@@ -299,9 +297,19 @@ def outside_inputs(target, inputs, what):
 
 # ---------------------------------------------------------------- the report
 
+def whole_file_not_read(pr):
+    """The reader's record that it left this file as a whole out (parse_project.mark_not_read with the file's
+    name), or None."""
+    name = os.path.basename(pr.get("file") or "")
+    return next((n for n in pr.get("not_read") or [] if n.get("item") in (None, name)), None)
+
+
 def file_status(pr):
+    """From what the reader reports for the file, not from a list kept here: "not read" when it refused the
+    format or recorded the file as not read and gave nothing from it to analyse, so a format a reader refuses
+    later is listed as not read too."""
     fmt = pr.get("format")
-    if fmt in NOT_READ_FORMATS:
+    if fmt in pp.NOT_READ_FORMATS or (whole_file_not_read(pr) and pp.coverage([pr])["status"] == "none"):
         return "not read"
     if fmt in SAFETY_FORMATS:
         return "safety (excluded)"
@@ -332,14 +340,18 @@ def collect_gaps(seen, others, listing, git_others, res):
                     out.append(gap("partly_read", side, name, w))
             # what a reader recorded as not read (parse_project.mark_not_read): a whole file, or one object in
             # it, listed here once with the file's name; never folded into "Never compared"
+            # a record naming the file while something in it was read (text before the first block header, say)
+            # is a part of the file, not the whole of it
             listed = set(g["what"] for g in out if g["side"] == side)
             for n in pr.get("not_read") or []:
                 item = n.get("item")
-                whole = item in (None, os.path.basename(pr.get("file") or ""))
-                what = name if whole else "%s: %s" % (name, item)
+                whole = item in (None, os.path.basename(pr.get("file") or "")) and st == "not read"
+                what = name if whole else "%s: %s" % (name, "part of the file" if n is whole_file_not_read(pr) else item)
                 # an object in a file already listed (with the reader's warnings) is covered by that entry
                 if what not in listed and name not in listed:
                     out.append(gap("not_read" if whole else "partly_read", side, what, n.get("reason") or "not read"))
+                    if not whole and n is whole_file_not_read(pr):
+                        out[-1]["file"] = name  # nothing else tells whether that part changed: the file's bytes do
                     listed.add(what)
             for t in pr.get("third_party") or []:
                 if "protected" in (t.get("evidence") or ""):
@@ -365,10 +377,14 @@ def collect_gaps(seen, others, listing, git_others, res):
     for c in res["routines"]["changed"]:
         if "content_digest" in (c.get("meta") or {}):
             v = c["meta"]["content_digest"]
+            # one side may have no fingerprint (its body was read as text there)
+            prints = ("fingerprint %s -> %s" % (v["old"], v["new"]) if v["old"] and v["new"] else
+                      "fingerprint %s %s; the %s version has none, as its body was read as text" % (
+                          v["old"] or v["new"], "before" if v["old"] else "after", "after" if v["old"] else "before"))
             out.append(gap("partly_read", "both", c["routine"],
-                           "graphical (%s) content changed (fingerprint %s -> %s) but is not read: open both versions "
+                           "graphical (%s) content changed (%s) but is not read: open both versions "
                            "in the vendor editor, or export the POU as PLCopen XML for an element-by-element "
-                           "comparison" % (de.graphical_label(c.get("language")), v["old"], v["new"])))
+                           "comparison" % (de.graphical_label(c.get("language")), prints)))
         for d in c.get("graph") or []:
             for g in d.get("gaps") or []:
                 out.append(gap("partly_read", "both", "%s %s %s" % (c["routine"], d.get("kind") or "network",
@@ -816,9 +832,10 @@ def note_bytes(report):
     for x in report["inputs"]:
         sides.setdefault(x["path"], {})[x["side"]] = x.get("sha256")
     for g in report["gaps"]:
-        if g["kind"] not in ("not_read", "partly_read", "safety_excluded") or g["what"] not in sides:
+        key = g.get("file") or g["what"]
+        if g["kind"] not in ("not_read", "partly_read", "safety_excluded") or key not in sides:
             continue
-        h = sides[g["what"]]
+        h = sides[key]
         if "before" in h and "after" in h:
             if h["before"] is None or h["after"] is None:
                 g["bytes"] = "unknown"
@@ -847,6 +864,13 @@ def attend_unread(report, own=()):
            and g.get("bytes") in ("differ", "only before", "only after", "unknown") and not own_folder(g["what"], own)]
     if not hit:
         return
+    # a file with a gap on each side is named once
+    seen, one = set(), []
+    for g in hit:
+        if g["what"] not in seen:
+            seen.add(g["what"])
+            one.append(g)
+    hit = one
     names = ", ".join("`%s`%s" % (g["what"], "" if g["bytes"] == "differ" else " (%s)" % g["bytes"]) for g in hit[:12])
     report["attention"].insert(0, {"where": "files not compared", "ref": None, "why": (
         "These files changed, or could not be checked on both sides, and this report did not compare them: %s%s. "
