@@ -1,0 +1,19 @@
+TYPE "UDT_Batch"
+VERSION : 0.1
+   STRUCT
+      BatchNo : DINT;
+      Quantity : REAL;
+   END_STRUCT;
+END_TYPE
+
+DATA_BLOCK "DB_Batches"
+TITLE = 'Batch log'
+VERSION : 1.0
+
+STRUCT
+   Count : INT;
+   Entries : ARRAY [1..20] OF "UDT_Batch";
+END_STRUCT;
+BEGIN
+   Count := 0;
+END_DATA_BLOCK

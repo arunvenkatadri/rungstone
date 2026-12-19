@@ -1,0 +1,38 @@
+TYPE "UDT_FillStep"
+VERSION : 0.1
+   STRUCT
+      "//- section: targets" : Bool;
+      a : DInt;
+      b : Int;
+      "Step (1); main" : Int := 3;
+      limits : Array[1..2] of Int := [10,   // low, the "old" value
+                                      20];  // high
+   END_STRUCT;
+
+END_TYPE
+
+FUNCTION_BLOCK "FB_Filler"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      start : Bool;
+   END_VAR
+   VAR_OUTPUT
+      status : Word;
+   END_VAR
+   VAR CONSTANT
+      "//- error codes" : Word;
+      ERR_A : Word := 16#8011;
+      ERR_B : Word := 16#8002;
+      "(* not a comment" : Word := 16#8003;
+      ERR_C : DWord := 16#8004;   // after a name that looks like a comment
+   END_VAR
+
+BEGIN
+	IF #start THEN
+	    #status := #ERR_A;
+	ELSE
+	    #status := #ERR_C;
+	END_IF;
+END_FUNCTION_BLOCK
+

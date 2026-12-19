@@ -200,6 +200,17 @@ def fixed_nonzero(r):
     return out
 
 
+def used_path(n, body):
+    """True if the variable, or the structure member n (a.b.c), appears in the code: written with an index on any
+    level (a[i].b[j].c), or through a whole structure or element that holds it (a, a[i]) being used."""
+    idx = r"(?:\s*\[[^\]]*\])*"
+    parts = [re.escape(x) for x in n.split(".")]
+    if re.search(r"(?<![\w])#?%s(?![\w])" % (idx + r"\s*\.\s*").join(parts), body, re.I):
+        return True
+    return any(re.search(r"(?<![\w.])#?%s%s(?!\s*[\w.\[])" % ((idx + r"\s*\.\s*").join(parts[:k]), idx), body, re.I)
+               for k in range(1, len(parts)))
+
+
 def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     out = []
     rid = r.get("id") or r.get("name")
@@ -376,7 +387,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
         if not (sec.upper().startswith("VAR") and sec.upper() in ("VAR", "VAR_TEMP", "VAR_STAT", "LOCALVARS", "TEMPVARS")
                 or sec in ("localVars", "tempVars")):
             continue
-        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body, re.I):
+        if not used_path(n, body):
             out.append(finding("unused_variable", "low", rid, "%s : %s" % (display_names(r).get(n, n), t or "?")))
     return out
 

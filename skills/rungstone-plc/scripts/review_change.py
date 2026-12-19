@@ -422,9 +422,44 @@ def review_declared(rv, res):
         for m in d["members"]:
             if m["old"] and m["new"]:
                 rv.ask("type", "type %s" % d["name"], type_question("%s.%s" % (d["name"], m["name"]), m["old"], m["new"]))
+        if d.get("member_order"):
+            rv.ask("type", "type %s" % d["name"], "Members of `%s` are in a new order. Does anything copy it byte for byte, "
+                   "send it over comms, map it to I/O or keep it retained, where the layout change matters?" % d["name"])
         if any(not m["old"] or not m["new"] for m in d["members"]):
             rv.ask("type", "type %s" % d["name"], "Members of `%s` were added or removed. Does anything copy it byte for "
                    "byte, send it over comms or keep it retained, where the layout change matters?" % d["name"])
+        values = d.get("values") or []
+        renumbered = [v for v in values if v["old"] and v["new"]]
+        if renumbered:
+            rv.ask("type", "type %s" % d["name"], "Enum `%s`: %s. Is the number stored, sent over comms, shown on the HMI or "
+                   "kept in recipes or retained data, where the old number now means something else?"
+                   % (d["name"], "; ".join("`%s` %s -> %s" % (v["name"], v["old"], v["new"]) for v in renumbered)))
+        if any(not v["old"] or not v["new"] for v in values):
+            rv.ask("type", "type %s" % d["name"], "Values of enum `%s` were added or removed. Does every CASE on it handle the "
+                   "new values, and does nothing still use a removed one?" % d["name"])
+    for c in res["routines"]["changed"]:
+        members = [i["name"] for i in c["interface"] if i["name"].split(" ")[0] in ("METHOD", "PROPERTY")]
+        if members:
+            rv.ask("parameter", c["routine"], "The methods or properties of interface `%s` changed (%s). Every function "
+                   "block that implements it, and every caller, must change the same way: were they all updated?"
+                   % (c["routine"], ", ".join(members)))
+    for a in (res.get("aois") or {}).get("changed") or []:
+        access = [c["item"].rsplit(" ", 1)[0] for c in a["changes"] if c["item"].endswith(" external_access")]
+        if access:
+            rv.ask("parameter", "AOI %s" % a["name"], "ExternalAccess changed on %s of AOI `%s`. Which HMIs, other "
+                   "controllers or comms can now write, or can no longer read, them, and is that intended?"
+                   % (", ".join(access), a["name"]))
+        modes = [c for c in a["changes"] if c["item"] == "scan modes executed"]
+        if modes:
+            rv.ask("parameter", "AOI %s" % a["name"], "AOI `%s` now runs its routines in these scan modes: %s (was %s). "
+                   "What do its outputs do on first scan, after a mode change, and while EnableIn is false?"
+                   % (a["name"], modes[0]["new"] or "none", modes[0]["old"] or "none"))
+        shape = [c["item"] for c in a["changes"] if c["item"] not in ("revision", "description", "scan modes executed")
+                 and not c["item"].endswith((" external_access", " visible", " description", " radix"))
+                 and not c["item"].startswith("local tag")]
+        if shape:
+            rv.ask("parameter", "AOI %s" % a["name"], "The parameters of AOI `%s` changed (%s). Do all its calls and their "
+                   "tags match the new definition?" % (a["name"], ", ".join(shape)))
 
 
 def merge_tasks(tasks):
@@ -548,7 +583,8 @@ def change_lines(res):
     extra = [("%d tag(s) changed", s.get("tags_added", 0) + s.get("tags_removed", 0) + s.get("tags_changed", 0)),
              ("%d data type change(s)", s.get("data_types_changed", 0)),
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
-             ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0))]
+             ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0)),
+             ("%d AOI definition change(s)", s.get("aoi_changes", 0))]
     out += ["- " + f % n for f, n in extra if n]
     return out or ["- no differences in what Rungstone compares"]
 

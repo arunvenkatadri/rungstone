@@ -14,11 +14,19 @@ setup below.
 | ST code, line by line | yes | yes |
 | Declarations, initial values and comments included | yes | yes |
 | Global variables (name, type, address, RETAIN/PERSISTENT/CONSTANT) | `.TcGVL` | `<globalVars>` |
-| Data types and their members | `.TcDUT` | `<dataType>` |
+| Data types: members and their types, enum values, attribute pragmas | `.TcDUT` | `<dataType>` |
+| Interfaces: each method's parameters and return type, each property's type and accessors (Get, Set) | `.TcIO` | not compared (held in vendor data Rungstone does not read; listed under Not compared) |
 | Tasks: cycle time, priority, called POUs | `.TcTTO` and the `.tsproj` real-time tasks | `<task>` |
 | I/O mapping: which PLC variable is linked to which device channel | `.tsproj` / `.xti` | AT addresses only (the device tree is not in a PLCopen export) |
 | Safety-related POUs | never compared; a fingerprint shows whether they changed | same |
 | Graphical implementations (LD, FBD, SFC, CFC) | native TwinCAT graphical POUs are not read: a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool (export them as PLCopen XML to get a graph diff) | exact graph diff: elements, parameters, steps, transitions and wires added, removed or changed, with side-by-side SVG redrawings (`--svg-dir`) and review questions per change |
+
+IEC ST, SCL and CODESYS `.EXP` source files get the same Declarations comparison: every type a `TYPE` block
+declares (a block may declare several) and each block's declaration part, line by line, so initial values,
+member order and enum base types or defaults that changed show up. Data block start values after `BEGIN` are
+not compared (listed under Not compared).
+A declaration that never reaches its `;` (or leaves a bracket open) is read by name and type only; the parse
+warnings say so, and diff and review list it under Not compared for the version it is in.
 
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 
