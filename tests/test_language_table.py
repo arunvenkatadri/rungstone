@@ -153,6 +153,14 @@ BEGIN
 END_FUNCTION_BLOCK
 """
 
+# SCL function with no declarations: the code follows the block header directly
+SCL_NO_DECL = """FUNCTION "FC1" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+"Motor" := "Start" AND "Ilk";
+END_FUNCTION
+"""
+
 # IEC 61131-3 Instruction List in the form open-source IL tools and the CODESYS / TwinCAT help pages show:
 # the body starts with a label on its own line, and a CAL puts its parameters on separate lines.
 IL_LABEL_FIRST = """PROGRAM Blink
@@ -363,6 +371,8 @@ class LanguageTable(Base):
         ("fb_valve.st", ST_TWINCAT, "iec-st", ["FB_Valve"]),
         ("pump.scl", SCL_TIA, "siemens-scl", ["FB_Pump"]),
         ("fb10.scl", SCL_CLASSIC, "siemens-scl", ["FB10"]),
+        ("fc1.scl", SCL_NO_DECL, "siemens-scl", ["FC1"]),
+        ("fc1.st", SCL_NO_DECL.replace("{ S7_Optimized_Access := 'TRUE' }\nVERSION : 0.1\n", ""), "iec-st", ["FC1"]),
         ("rungs.txt", NEUTRAL, "ladder-text", ["rungs"]),
     ]
     READ_FILES = [

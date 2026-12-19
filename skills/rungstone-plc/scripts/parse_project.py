@@ -213,6 +213,9 @@ def text_digest(text):
     return hashlib.sha256(re.sub(r"\s+", " ", text or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+# block attribute lines between a source block's header and its declarations or code
+HEADER_ATTR_RE = re.compile(r"^\s*(?:\{.*\}|(?:VERSION|AUTHOR|FAMILY|NAME)\s*:.*|TITLE\s*=.*|KNOW_HOW_PROTECT|"
+                            r"NON_RETAIN|UNLINKED|READ_ONLY|CODE_VERSION1|)\s*$", re.I)
 SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STEP / STEP / TRANSITION; experimental "
                      "check, not checked against a document): Rungstone does "
                      "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
@@ -1241,8 +1244,16 @@ def parse_iec_text(path_, text, ctx, fmt):
         else:
             # Positive evidence: the body is analysed only when its statements parse as ST/SCL statements.
             body_text = "\n".join(b["text"] for b in body)
-            known, unknown, samples = textsniff.st_profile(body_text)
-            if not textsniff.is_st_body(body_text):
+            profiled = body_text
+            if body_start == 0:
+                # no declarations, so the body runs from the block header: leave the header and its block
+                # attribute lines out of the statement count
+                rest = [b["text"] for b in body][1:]
+                while rest and HEADER_ATTR_RE.match(rest[0]):
+                    rest = rest[1:]
+                profiled = "\n".join(rest)
+            known, unknown, samples = textsniff.st_profile(profiled)
+            if not textsniff.is_st_body(profiled):
                 lang = entry["language"]
                 entry["language"] = "unrecognised"
                 entry["content_digest"] = text_digest(body_text)
