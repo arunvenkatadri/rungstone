@@ -299,12 +299,14 @@ class EveryCommandTests(unittest.TestCase):
             o, e = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
                 c = cli.main(["check", f])
-            self.assertNotEqual(c, 0)
-            self.assertIn("is not a supported PLC file", e.getvalue())
+            self.assertEqual(c, 3)  # nothing was analysed
+            self.assertIn("nothing was analysed", e.getvalue())
+            self.assertIn(os.path.basename(f), o.getvalue())
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
             c = cli.main(["parse", MNEMONIC, IL_ST])
-        self.assertEqual(c, 0, e.getvalue())
+        self.assertEqual(c, 1, e.getvalue())  # part was not read
+        self.assertIn("Not everything was analysed", o.getvalue())
         self.assertIn("## Not read", o.getvalue())
         self.assertIn("FB_DoseIL", o.getvalue())
         # a folder: the mnemonic list is picked up and listed, not skipped

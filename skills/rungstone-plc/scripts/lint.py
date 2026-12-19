@@ -623,6 +623,7 @@ def analyse(projects):
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
             "not_read": dm.pp.not_read_items(projects),
+            "coverage": dm.pp.coverage(projects),
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
@@ -646,6 +647,7 @@ def to_markdown(res, title):
     s = res["summary"]
     out = ["# Static analysis: %s" % title, "",
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
+    out += dm.pp.coverage_md(res.get("coverage"))
     if res["not_assessed"]:
         out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in res["not_assessed"]), ""]
     out += dm.pp.not_read_md(res.get("not_read"))

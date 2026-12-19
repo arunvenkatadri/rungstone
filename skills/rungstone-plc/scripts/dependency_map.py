@@ -1167,6 +1167,7 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
         "open_questions": questions,
         "excluded_safety": excluded,
         "not_read": not_read,
+        "coverage": pp.coverage(projects),
         "notes": notes,
     }
 
@@ -1180,7 +1181,7 @@ def md_cell(s):
 
 
 def to_markdown(res):
-    L = ["# Dependency map", ""]
+    L = ["# Dependency map", ""] + pp.coverage_md(res.get("coverage"))
     s = res["summary"]
     L.append("%d tags, %d references, %d conflicts (%s), %d open questions. Target: %s." % (
         s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % kv for kv in s["by_type"].items()) or "none",

@@ -165,11 +165,16 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
 
-Some text formats are recognised but not read: Instruction List (IL) bodies and vendor mnemonic lists. Rungstone
-never analyses them as another language. Every command lists them, and any routine or block it could not read,
-under "Not read", so a gap in the input is a visible gap in the output. How each of these is recognised, and the
-documentation it was checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two
-checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
+Some text formats are recognised but not read: S7-200 (Micro/WIN) statement lists, Instruction List (IL)
+bodies, textual SFC, vendor mnemonic lists, and alarm or event logs given as an I/O list CSV (the operations tools
+read those logs). Rungstone never analyses them as another language. A text body is analysed as Structured Text or SCL only on positive evidence: its statements
+must parse as ST/SCL statements (assignments, calls, IF/CASE/FOR/WHILE/REPEAT, RETURN and the like) with at most
+one in ten not recognised; otherwise it is reported as not read, whatever it turns out to be. Ladder text is read
+only when every rung is RSLogix 500 ASCII (`SOR ... EOR`) or Rockwell neutral text. Every command lists what it
+did not read under "Not read" and says at the top of its report when nothing, or not everything, was analysed;
+the command line's exit code says it too (3 for nothing, at least 1 for part). How each of these is recognised,
+and the documentation it was checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md).
+Two checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
 
 ### STL source and L5K
 
@@ -451,7 +456,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
-| `fixtures/plc/not_read` | IL bodies (IEC text and PLCopen) and a mnemonic list, reported as not read | authored for Rungstone |
+| `fixtures/plc/not_read` | IL bodies (IEC text and PLCopen) and a mnemonic list, reported as not read; `tests/test_language_table.py` adds S7-200 STL, IL with labels and multi-line CAL, textual SFC, Omron-style mnemonics and an alarm-log CSV, and the ST, SCL, STL, L5K and ladder forms that must stay read | authored for Rungstone |
 | `fixtures/plc/stl` | STEP 7 Classic STL sources: a conveyor FB with its OB, and two versions of a mixer (UDT, FC, FB, DBs, OB) for diff and review | authored for Rungstone |
 | `fixtures/plc/l5k` | Rockwell L5K: the Fill_Station project of `timers_hmi` transcribed to L5K, a case packer (UDT bit members, ST and FBD routines, an AOI), a GuardLogix controller | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |

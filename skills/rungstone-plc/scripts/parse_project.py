@@ -131,7 +131,7 @@ LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDr
 LOGIX_FORMATS = ("rockwell-l5x", "rockwell-l5k")
 
 NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "rockwell-l5k-unread",
-                    "instruction-list-text", "io-map-xlsx-unread")
+                    "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv")
 
 
 def mark_not_read(project, item, reason):
@@ -166,12 +166,65 @@ def not_read_md(items, heading="## Not read"):
     return out + [""]
 
 
+def coverage(projects):
+    """How much of the input was analysed: {"status": "complete" | "partial" | "none", "files", "files_not_read",
+    "items_not_read"}. "none" when no file gave any logic, tag or type to analyse (every file was not read, or
+    every body in it was); "partial" when something was analysed and something was not read. Every command
+    puts this in its result and says it at the top of its report, and the command line turns it into the exit
+    code (3 for none, at least 1 for partial)."""
+    items = not_read_items(projects)
+    analysed = False
+    whole = 0
+    for pr in projects:
+        if pr.get("format") in NOT_READ_FORMATS:
+            whole += 1
+            continue
+        marked = set(n.get("item") for n in pr.get("not_read") or [])
+        if pr.get("tags") or pr.get("data_types") or pr.get("aois") or any(
+                r.get("id") not in marked and r.get("name") not in marked for r in pr.get("routines") or []):
+            analysed = True
+    status = "none" if not analysed else ("partial" if items else "complete")
+    return {"status": status, "files": len(projects), "files_not_read": whole, "items_not_read": len(items)}
+
+
+def merge_coverage(*covs):
+    """One coverage for a result built from several sets of files (both sides of a diff): none when any side
+    had nothing analysed, since a comparison with an empty side covers nothing."""
+    covs = [c for c in covs if c]
+    if not covs:
+        return None
+    status = "none" if any(c["status"] == "none" for c in covs) else (
+        "partial" if any(c["status"] == "partial" for c in covs) else "complete")
+    return {"status": status, "files": sum(c["files"] for c in covs),
+            "files_not_read": sum(c["files_not_read"] for c in covs),
+            "items_not_read": sum(c["items_not_read"] for c in covs)}
+
+
+def coverage_md(cov):
+    """The line every report starts with when not everything was analysed ([] when everything was)."""
+    if not cov or cov.get("status") == "complete":
+        return []
+    if cov["status"] == "none":
+        return ["**Nothing was analysed.** %d of the %d input file(s) could not be read and nothing else gave any "
+                "logic or tags to analyse, so this report covers nothing: an empty result here does not mean "
+                "there is nothing to find. See Not read below." % (cov["files_not_read"], cov["files"]), ""]
+    return ["**Not everything was analysed.** %d file(s) or object(s) were not read (listed under Not read); "
+            "nothing in this report covers them." % cov["items_not_read"], ""]
+
+
 def text_digest(text):
     """sha256 (first 16 hex) of a text body with whitespace runs collapsed, so a change to a body that is not
     read is still seen by a diff."""
     return hashlib.sha256(re.sub(r"\s+", " ", text or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STEP / STEP / TRANSITION; experimental "
+                     "check, not checked against a document): Rungstone does "
+                     "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
+                     "Export the chart as PLCopen XML, which is read, or check it in the vendor tool.")
+NOT_ST_NOT_READ = ("Body not recognised as %s: %d of its %d statements are not %s statements (for example: %s), so "
+                   "its logic was not read rather than analysed in part. If it is another language, export it in a "
+                   "form Rungstone reads.")
 IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
                "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
@@ -1290,6 +1343,22 @@ def parse_iec_text(path_, text, ctx, fmt):
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
             entry.pop("lines", None)
             mark_not_read(project, name, IL_NOT_READ)
+        elif textsniff.is_sfc_text("\n".join(b["text"] for b in body)):
+            entry["language"] = "SFC"
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, SFC_TEXT_NOT_READ)
+        else:
+            # Positive evidence: the body is analysed only when its statements parse as ST/SCL statements.
+            body_text = "\n".join(b["text"] for b in body)
+            known, unknown, samples = textsniff.st_profile(body_text)
+            if not textsniff.is_st_body(body_text):
+                lang = entry["language"]
+                entry["language"] = "unrecognised"
+                entry["content_digest"] = text_digest(body_text)
+                entry.pop("lines", None)
+                mark_not_read(project, name, NOT_ST_NOT_READ % (lang, unknown, known + unknown, lang,
+                                                                "; ".join("'%s'" % x for x in samples)))
         project["routines"].append(compact(entry))
     return project
 
@@ -1790,9 +1859,15 @@ def parse_neutral_text(path_, text, ctx):
         if pm:
             num = int(pm.group(1) or pm.group(2))
             line = line[pm.end():].strip()
-        if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line):
+        if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line) \
+                and not textsniff.MNEMONIC_RE.match(line):
             pending.append((False, line))
             continue
+        if not textsniff.is_ladder_rung(line):
+            # positive evidence: every rung must be SOR ... EOR or INSTRUCTION(...) text; anything else (a
+            # mnemonic list with function codes, another vendor's text) is not read rather than read in part
+            return not_read_project(path_, "instruction-list-text", MNEMONIC_NOT_READ + " The line %r is not a "
+                                    "ladder rung in either form." % line[:60])
         rungs.append(compact({"number": num if num is not None else len(rungs), "text": line,
                               "comment": " ".join(t for _, t in pending) if pending else None}))
         pending = []
@@ -1823,6 +1898,10 @@ CSV_NAME_COLS = ("tag name", "tagname", "tag", "name", "symbol", "symbol name", 
 CSV_ADDR_COLS = ("address", "plc address", "io address", "i/o address", "logical address", "item", "opc item",
                  "data source", "source", "connection", "alias", "alias for")
 CSV_DESC_COLS = ("description", "desc", "comment", "label", "tag description", "text", "meaning")
+
+
+CSV_TIME_COLS = ("time", "timestamp", "time stamp", "date", "datetime", "date/time", "date time", "eventtime",
+                 "event time", "event timestamp", "occurred", "time of event")
 
 
 def find_header(rows):
@@ -1865,6 +1944,15 @@ def parse_csv_map(path_, text, ctx, rows=None):
                 return header.index(n)
         return None
 
+    time_cols = [c for c in header if c in CSV_TIME_COLS]
+    if time_cols:
+        # positive evidence for an I/O list is a list of signals; a time column makes it a log (alarm or event
+        # history, a trend), where a tag appears once per event: not read rather than read as tags
+        why = ("CSV with a %r column: an alarm, event or trend log, not an I/O list, so nothing in it was read as "
+               "tags. Give an I/O list (one row per signal) instead." % time_cols[0])
+        pr = new_project(path_, "event-log-csv")
+        pr["warnings"].append(why)
+        return mark_not_read(pr, os.path.basename(path_), why)
     ci_name, ci_addr, ci_desc = col(CSV_NAME_COLS), col(CSV_ADDR_COLS), col(CSV_DESC_COLS)
     for row in rows[hi + 1:]:
         if not any(c.strip() for c in row):
@@ -1893,6 +1981,9 @@ def read_text(p):
     return data.decode("latin-1")
 
 
+S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
+                  "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
+                  "it, so nothing in this file was read or analysed (it is not read as SCL or as S7-300/400 STL).")
 MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
                      "documentation). One instruction per line, with no SOR ... EOR rungs and no "
                      "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
@@ -1967,6 +2058,8 @@ def _parse_file(p, ctx):
         return parse_csv_map(p, text, ctx)
     if ext == ".l5k" or textsniff.is_l5k(text):
         return parse_l5k(p, text, ctx)
+    if textsniff.is_s7200_stl(text):
+        return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
     if BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I):
         if textsniff.is_stl_source(text):
             return parse_iec_text(p, text, ctx, "siemens-stl")
@@ -2059,6 +2152,7 @@ def main(argv=None):
     if not out["third_party"]:
         del out["third_party"]
     not_read = not_read_items(projects)
+    out["coverage"] = coverage(projects)
     if not_read:
         out["not_read"] = not_read
         out["note"] += (" Items under not_read were not read (a format or language Rungstone has no reader for, "

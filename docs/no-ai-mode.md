@@ -100,10 +100,10 @@ The same for every command, so scripts and CI jobs can rely on them:
 
 | Code | Meaning |
 |---|---|
-| 0 | Ran; nothing to flag |
-| 1 | Ran; the result needs attention (table below). `--exit-zero` turns this into 0 where offered |
+| 0 | Ran; everything given was analysed and there is nothing to flag |
+| 1 | Ran; the result needs attention (table below), or some of the input was not read. `--exit-zero` turns the first into 0 where offered; it never hides input that was not read |
 | 2 | Usage error: unknown command or option, missing argument |
-| 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty) |
+| 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty). Also: nothing given could be read, so nothing was analysed |
 | 4 | A network call was attempted and refused. This should never happen; please report it |
 | 5 | Internal error (a bug). `--debug` shows the traceback |
 
@@ -118,11 +118,18 @@ When a command returns 1:
 | `simulate compare` | a scenario differs or did not run |
 | `migrate` | a harness comparison differs, or the OpenPLC check finds errors in the output |
 | `git-setup --check` | the repository is not set up |
-| `parse`, `deps`, `lockin`, `tests`, `workbench` | never |
+| `parse`, `deps`, `lockin`, `tests`, `workbench` | only when some input was not read (as every command) |
 
-A file Rungstone recognises but has no reader for (a vendor mnemonic list) is an input error when you name it. In a folder it is skipped by the analysis and listed under
-"Not read" (`not_read` in `--json`), with any routine or block that could not be read, such as an IL body.
-A diff with anything not read on either side returns 1, since a change in it would not be shown.
+A file Rungstone recognises but has no reader for (an S7-200 statement list, a vendor mnemonic list, an
+alarm or event log saved as CSV) and a routine or block it cannot read (an
+IL body, textual SFC, a body that does not parse as Structured Text) are never analysed as something else. Every
+command, named file or folder alike, lists them under "Not read" (`not_read` in `--json`, with `coverage` saying
+`complete`, `partial` or `none`) and says so at the top of its report:
+
+- nothing given could be read, so nothing was analysed: the report starts with **Nothing was analysed** and the
+  exit code is 3, whatever the command found or did not find;
+- some of it was not read: the report starts with **Not everything was analysed** and the exit code is at least
+  1, also with `--exit-zero` or `--fail-on none`. A CI gate never passes green on input it did not analyse.
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.

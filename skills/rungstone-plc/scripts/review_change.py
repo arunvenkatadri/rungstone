@@ -543,6 +543,7 @@ def review(res):
             "diff_summary": res.get("summary"), "questions": items,
             "summary": {"questions": len(items), "by_category": dict((k, v) for k, v in counts.items() if v)},
             "not_read": res.get("not_read"),
+            "coverage": res.get("coverage"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
             "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [
@@ -581,17 +582,21 @@ def change_lines(res):
 
 
 def to_markdown(rv, res):
-    out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), "",
-           "Rungstone read this change and lists what an engineer would usually ask about it. These are questions, "
-           "not findings: nothing here says the change is right or wrong. The engineer who owns the change answers "
-           "them and decides.", "", "## The change", ""]
+    cov = rv.get("coverage") or {}
+    out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
+           ("Rungstone could not read this change, so it asks nothing about it." if cov.get("status") == "none" else
+            "Rungstone read this change and lists what an engineer would usually ask about it.") +
+           " These are questions, not findings: nothing here says the change is right or wrong. The engineer who "
+           "owns the change answers them and decides.", "", "## The change", ""]
     out += change_lines(res) + [""]
     nr = rv.get("not_read") or {}
     if nr.get("old") or nr.get("new"):
         items = [dict(x, file="%s (%s)" % (x["file"], side), item=None if x["item"] == x["file"] else x["item"])
                  for side in ("old", "new") for x in nr.get(side) or []]
         out += pp.not_read_md(items, "## Not read: changes in these are not shown")
-    if not rv["questions"]:
+    if not rv["questions"] and cov.get("status") == "none":
+        out += ["No questions were asked because nothing was analysed: this is not a clean review.", ""]
+    elif not rv["questions"]:
         out += ["No questions came up from the rules Rungstone applies. That says nothing about whether the change "
                 "does what it should; read the diff.", ""]
     for cat, title in CATEGORIES:

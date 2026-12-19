@@ -18,10 +18,22 @@ All the tests use files authored for Rungstone. None was run on real customer or
 | Check | Checked against |
 |---|---|
 | Telling STEP 7 STL source from SCL (so it goes to the STL reader): block keywords, `BEGIN`, `NETWORK`, statements ended by `;`, `//` comments, `.awl` extension, source-file `CALL` form | Siemens, *Programming with STEP 7* V5.4, Edition 03/2006, A5E00706944-01, chapter 13 (STL source files) |
-| STL mnemonics used to tell STL statements from SCL (English and German) | Siemens, *Statement List (STL) for S7-300 and S7-400 Programming*, Edition 03/2003, A5E00706960-01, appendix A: every mnemonic in the set is in its table |
+| STL mnemonics used to tell STL statements from SCL (English and German) | Siemens, *Statement List (STL) for S7-300 and S7-400 Programming*, A5E00706960-01 (title page: Edition 03/2003; imprint: 03/2006), appendix A: every mnemonic in the set is in its table |
 | Telling a Rockwell `.L5K` (so it goes to the L5K reader): `IE_VER := ...;` version line, `CONTROLLER` ... `END_CONTROLLER` | Rockwell, *Logix5000 Controllers Import/Export Reference Manual*, 1756-RM084K-EN-P, May 2005, chapter 2. The copy was hosted by a third party, because Rockwell's site refused automated reads. The newer edition was not read. |
 | IEC Instruction List: operator set (`LD`, `ST`, `S`, `R`, `AND`, `OR`, `JMP`, `CAL`, `RET`, ...) | CODESYS online help and Beckhoff TwinCAT 3 help, "Modifiers and operators in IL". That IL lines do not end with `;` is taken from their examples, since neither page states it. |
+| IEC Instruction List, form: a label on its own line, `CAL fb(` with its parameters on the following lines (`IN := x,`, `Q => y`) | The same CODESYS and Beckhoff help pages (their CAL examples). Every code line must be an IL operator line, a label, or part of an open CAL parameter list. |
+| S7-200 (STEP 7-Micro/WIN) statement list: `Network n // comment` lines, one instruction per line without `;`, operands after a comma (`S Q0.3, 1`, `MOVB 100, SMB34`), mnemonics `LD`, `A`, `O`, `=`, `EU`, `CALL`, `MOVW` ... | Siemens, *S7-200 Programmable Controller System Manual*, Edition 08/2008, A5E00307987-04, the STL examples in the instruction chapters. The `ORGANIZATION_BLOCK` / `SUBROUTINE_BLOCK` framing of a Micro/WIN `.awl` export is not in that manual and is not relied on: the check uses the network and statement form only. |
+| IEC textual SFC: `INITIAL_STEP name:`, `STEP name:`, `TRANSITION ... FROM` | **Experimental.** Not checked against a document (the IEC standard is not public). Taken as SFC whenever a step or transition header appears in a POU body; the output says the check is experimental. Wrongly matching only means a body is not read. |
+| Structured Text and SCL (positive evidence): the statements of a body, after its control keywords, must be assignments (`:=`, `S=`, `R=`, `REF=`), calls `name(...)`, `RETURN`, `EXIT`, `CONTINUE`, a jump or `UNTIL`; at most one in ten may be anything else | Rungstone's own rule, not a vendor document: the statement forms its ST and SCL readers already handle, tested on every ST and SCL file in the repository and on the authored samples. Comments (nested), strings and pragmas are removed first. A body it does not recognise is not read, never read in part. |
+| Ladder text (positive evidence): every rung is RSLogix 500 ASCII `SOR ... EOR`, or only `INSTRUCTION(operands)` with `[ , ]` branches | The forms Rungstone already read; a line such as `MOV(021) #10 D0` (a function code, then operands) is neither, so the file is not read. |
+| Alarm, event or trend log saved as CSV: a `Time`, `Timestamp`, `Date` (or similar) column | Rungstone's own rule, not a vendor document: an I/O list has one row per signal, a log one row per event. Not read as tags. |
 | Vendor mnemonic lists (`LD X0`, `OUT Y0`, ...) | **Experimental.** Not checked against vendor documentation. The output says so. |
 | CODESYS V2.3 graphical bodies (`_LD_BODY` and similar) | **Experimental.** The layout is not publicly documented. The output says so. |
 
-Each check only decides which reader gets a file, or that it is *not read*. None of them reads logic.
+Each check only decides which reader gets a file, or that it is *not read*, except the ST/SCL and ladder rows:
+those decide that a body *is* read, and anything that fails them is reported as not read. None of the checks
+reads logic.
+
+The table of samples in `tests/test_language_table.py` (authored, in the real form of each language) is run in
+both directions: every not-read form is refused, and the ST, SCL, STL, L5K, RSLogix 500 ASCII, neutral text and
+I/O list forms stay read.

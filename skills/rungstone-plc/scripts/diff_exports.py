@@ -424,7 +424,7 @@ def code(lines, sign):
 
 def to_markdown(res, old_name, new_name):
     s = res["summary"]
-    out = ["# Changes: %s -> %s" % (old_name, new_name), "",
+    out = ["# Changes: %s -> %s" % (old_name, new_name), ""] + dm.pp.coverage_md(res.get("coverage")) + [
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
            "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s)."
            % (s["routines_changed"], s["items_changed"], s["routines_added"], s["routines_removed"],
@@ -557,12 +557,15 @@ def expand(paths):
     return out
 
 
-def load_side(files, allow, not_read=None):
+def load_side(files, allow, not_read=None, covs=None):
     """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
-    comparison and, with everything else that was not read, appended to not_read."""
+    comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
+    side's coverage (parse_project.coverage) when the side has files."""
     loaded = dm.load_projects(files, allow)
     if not_read is not None:
         not_read.extend(dm.pp.not_read_items(loaded))
+    if covs is not None and loaded:
+        covs.append(dm.pp.coverage(loaded))
     projects = [pr for pr in loaded if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
@@ -821,12 +824,14 @@ def compact_entry(d):
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
-    nr_old, nr_new = [], []
-    po, oo = load_side(old_files, allow, nr_old)
-    pn, on = load_side(new_files, allow, nr_new)
+    nr_old, nr_new, covs = [], [], []
+    po, oo = load_side(old_files, allow, nr_old, covs)
+    pn, on = load_side(new_files, allow, nr_new, covs)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     add_not_read(res, nr_old, nr_new)
+    res["coverage"] = dm.pp.merge_coverage(*covs) or {"status": "complete", "files": 0, "files_not_read": 0,
+                                                     "items_not_read": 0}
     mark_safety_changes(res, oo, on)
     drawings = res.pop("_drawings", [])
     if svg_dir:
