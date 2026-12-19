@@ -131,7 +131,7 @@ class MisreadTests(unittest.TestCase):
     def test_mnemonic_list_is_not_read_as_ladder(self):
         # was: format ladder-text, "MOV K10 D0" as a Rockwell rung
         pr = project(MNEMONIC)
-        self.assert_not_read(pr, "instruction-list-text", ["mnemonic", "SOR"])
+        self.assert_not_read(pr, "instruction-list-text", ["mnemonic", "SOR", "experimental check"])
 
     def test_st_with_or_continuation_is_not_il(self):
         src = "PROGRAM P\nVAR\n a : BOOL; b : BOOL; q : BOOL;\nEND_VAR\nq := a\n   OR b\n   OR NOT q;\nEND_PROGRAM\n"
@@ -155,6 +155,7 @@ class MisreadTests(unittest.TestCase):
             self.assertEqual(r["language"], "LD")
             self.assertNotIn("lines", r)
             self.assertIn("CODESYS V2.3", pr["not_read"][0]["reason"])
+            self.assertIn("experimental check", pr["not_read"][0]["reason"])
 
     def test_plcopen_unknown_vendor_body_is_listed(self):
         with open(IL_XML, encoding="utf-8") as f:

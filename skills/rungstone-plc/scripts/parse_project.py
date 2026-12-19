@@ -1172,7 +1172,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             entry["language"] = m.group(1).upper()
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
             entry.pop("lines", None)
-            mark_not_read(project, name, "%s body in a CODESYS V2.3 export (a line %s starts it): Rungstone does not "
+            mark_not_read(project, name, "%s body in a CODESYS V2.3 export (experimental check: the line %s is taken as its start; this layout is not publicly documented): Rungstone does not "
                                          "read this layout, so its logic was not read (not analysed as Structured "
                                          "Text). Check it in the vendor tool." % (entry["language"], m.group(0).strip()))
         elif fmt != "siemens-scl" and textsniff.is_il_body([b["text"] for b in body]):
@@ -1788,7 +1788,8 @@ STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader
 L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader yet, so nothing in this file was read "
                 "or analysed (it is not read as Structured Text). In Studio 5000, File > Save As with the .L5X type "
                 "writes the same project as XML, which is read.")
-MNEMONIC_NOT_READ = ("Instruction or mnemonic list (one instruction per line, with no SOR ... EOR rungs and no "
+MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
+                     "documentation). One instruction per line, with no SOR ... EOR rungs and no "
                      "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
                      "only, so nothing in this file was read or analysed.")
 

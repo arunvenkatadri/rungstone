@@ -168,7 +168,9 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), Rockwell `.L5K`,
 Instruction List (IL) bodies, and vendor mnemonic lists. Rungstone never analyses them as another
 language. Every command lists them, and any routine or block it could not read, under "Not read", so a
-gap in the input is a visible gap in the output.
+gap in the input is a visible gap in the output. How each of these is recognised, and the documentation it was checked
+against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two checks are experimental: vendor
+mnemonic lists and CODESYS V2.3 graphical bodies.
 
 ## Install
 
