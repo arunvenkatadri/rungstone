@@ -50,7 +50,7 @@ description, PLC comment), `io_map` (I/O list / module point comment), `inferred
 ## Alarms             | Alarm | Trigger | Condition/limit | Priority old -> new | Message | Notes |
 ## Scripts            | Script | Status: stub only | Port notes |
 ## Screens            "Draft layout descriptions only - not importable." + the names of the DRAFT_screen_* files (Markdown or HTML)
-## Review items       (rebinds needing judgement, type guesses, priority remaps)
+## Review items       (high risk first: alarms not written, values the source did not state, rebinds, type guesses, priority remaps)
 ```
 
 ## 4. Verify bindings
