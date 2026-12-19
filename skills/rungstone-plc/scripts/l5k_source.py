@@ -53,6 +53,9 @@ class L5KError(Exception):
 
 
 REMARK_RE = re.compile(r"[ \t]*REMARK[ \t]*,[^\n]*", re.I)
+ST_START_RE = re.compile(r"[ \t]*ST_ROUTINE\b", re.I)
+END_ST_RE = re.compile(r"[ \t]*END_ST_ROUTINE\b", re.I)
+ST_LINE_RE = re.compile(r"[ \t]*['\u2018]")
 
 
 def strip_comments(text):
@@ -60,7 +63,7 @@ def strip_comments(text):
 
     A record (line) that starts with REMARK and a comma is a comment (RM014E p.50). '(* ... *)' is not documented
     as a comment form in RM014E, but real exports start with such a header, so it is blanked too."""
-    out, i, n, q = [], 0, len(text), None
+    out, i, n, q, in_st = [], 0, len(text), None, False
     while i < n:
         ch = text[i]
         if not q and (i == 0 or text[i - 1] == "\n"):
@@ -68,6 +71,18 @@ def strip_comments(text):
             if m:
                 out.append(" " * (m.end() - i))
                 i = m.end()
+                continue
+            if in_st and END_ST_RE.match(text, i):
+                in_st = False
+            elif not in_st and ST_START_RE.match(text, i):
+                in_st = True
+            elif in_st and ST_LINE_RE.match(text, i):
+                # an ST_ROUTINE line starts with a quote (p.285) that is not a string delimiter: the line is ST
+                # text and is kept exactly as written, comments and quotes included
+                e = text.find("\n", i)
+                e = n if e < 0 else e
+                out.append(text[i:e])
+                i = e
                 continue
         if q:
             out.append(ch)

@@ -17,8 +17,10 @@ Source: Rockwell Automation, *Logix 5000 Controllers Import/Export Reference Man
 gives where each form is described. "Real exports" means two real project exports, each with the `.L5X`
 export of the same project (a 1769-L24ER-QB1B project, version 36, and a 1756-L72 project, version 37). For
 both, the L5K model equals the `.L5X` model in data types, I/O modules, tags (with aliases, descriptions and
-member comments), routines, every rung and ST line (791 of 791) and tasks. The only difference is the
-controller's minor revision, which the L5K does not carry. Every row is also covered by the authored fixtures
+member comments), routines, every rung and ST line (791 of 791) and tasks. There are two differences: the
+controller's minor revision, which the L5K does not carry, and `ExternalAccess` on 30 tags (18 in one project,
+12 in the other), which the L5K leaves out where the `.L5X` writes `Read/Write`. RM014E gives no default
+(p.129), so the L5K model has no value for those tags. Every row is also covered by the authored fixtures
 and tests.
 
 | Part | RM014E | Real exports |

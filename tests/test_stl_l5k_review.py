@@ -320,6 +320,25 @@ class StlTests(unittest.TestCase):
                 self.assertTrue(any("DBD 4" in w and "not determined" in w for w in pr["warnings"]),
                                 pr["warnings"])
 
+    def test_cdb_swaps_the_shared_and_instance_db(self):
+        # Round 3 blocker: a bare CDB returned before its branch, so OPN DB 32; OPN DI 5; CDB; T DBW 2 was a write
+        # to DB32.DBW2. CDB "swaps the data block registers" (A5E41492943-AA, 5.3 p.73): the shared DB is DB5.
+        src = ('FUNCTION FC 5 : VOID\nBEGIN\nNETWORK\nTITLE =\n      OPN   DB 32;\n      OPN   DI 5;\n'
+               '      CDB   ;\n      T     DBW 2;\nNETWORK\nTITLE =\n      T     DBW 8;\n      CDB   ;\n'
+               '      T     DBW 6;\nEND_FUNCTION\n')
+        pr = parse(self.write("fc5.awl", src))["projects"][0]
+        nets = pr["routines"][0]["networks"]
+        refs = [(r["tag"], r["access"]) for n in nets for r in n.get("refs", []) if r["access"] == "write"]
+        self.assertEqual(refs, [("%DB5.DBW2", "write"), ("%DB5.DBW8", "write"), ("%DB32.DBW6", "write")])
+
+    def test_cdb_with_an_unknown_instance_db_leaves_the_db_not_determined(self):
+        src = ('FUNCTION FC 5 : VOID\nBEGIN\nNETWORK\nTITLE =\n      OPN   DB 32;\n      CDB   ;\n'
+               '      T     DBW 2;\nEND_FUNCTION\n')
+        pr = parse(self.write("fc5.awl", src))["projects"][0]
+        refs = [r["tag"] for r in pr["routines"][0]["networks"][0].get("refs", [])]
+        self.assertFalse(any("DBW2" in t for t in refs), refs)
+        self.assertTrue(any("DBW 2" in w and "not determined" in w for w in pr["warnings"]), pr["warnings"])
+
     def test_status_word_bits_are_not_tags(self):
         pr, nets = self.nets()
         tags = [r["tag"] for r in nets[3].get("refs", [])]
@@ -467,6 +486,30 @@ class ManualMinorTests(unittest.TestCase):
         mods = [m for m in pr.get("io_modules", []) if m.get("catalog") == "1769-IQ16/A"]
         self.assertEqual(len(mods), 1)
         self.assertNotIn("name", mods[0])
+
+    def test_st_routine_lines_keep_their_text_and_count(self):
+        """Round 3 major: the quote that starts each ST_ROUTINE line (p.285) was taken as a string delimiter by the
+        comment stripper, so '(*' in one line dropped the next lines and comments vanished on alternate lines."""
+        text = MANUAL_MINORS.replace('''\t\tROUTINE R
+\t\t\tN: XIC(Run)OTE(Fast);
+\t\tEND_ROUTINE''', '''\t\tROUTINE R
+\t\t\tN: XIC(Run)OTE(Fast);
+\t\tEND_ROUTINE
+\t\tST_ROUTINE S
+\t\t\t's := '(*';
+\t\t\t'a := 1; (* first *)
+\t\t\t'b := 2;
+\t\t\t'c := 3; (* second
+\t\t\t'   still the comment *)
+\t\t\t'd := 4;
+\t\tEND_ST_ROUTINE
+REMARK, after an ST routine with an odd number of lines''')
+        pr = self.parsed(text)
+        self.assertEqual(pr["format"], "rockwell-l5k", pr.get("not_read"))
+        st = [r for r in pr["routines"] if r["id"] == "Live/S"][0]
+        self.assertEqual([l["text"] for l in st["lines"]],
+                         ["s := '(*';", "a := 1; (* first *)", "b := 2;", "c := 3; (* second",
+                          "   still the comment *)", "d := 4;"])
 
     def test_use_as_folder_program_is_not_analysed_as_live_p197(self):
         for text, name in ((MANUAL_MINORS, "m.L5K"), (FOLDER_L5X, "m.L5X")):

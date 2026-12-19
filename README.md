@@ -183,7 +183,10 @@ Two checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bo
 The STL reader was tested on files written for Rungstone; its format details were checked against Siemens' own
 manuals (see [fixtures/plc/stl/README.md](fixtures/plc/stl/README.md)). The L5K reader's format details were
 checked against Rockwell's Import/Export manual (1756-RM014E, November 2026), part by part, and on two real
-exports its model equals the `.L5X` export of the same project; [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md)
+exports its model equals the `.L5X` export of the same project, with two differences: the controller's minor
+revision, which an L5K does not carry, and `ExternalAccess` on 30 tags (18 and 12), which those L5K files leave
+out where the `.L5X` writes `Read/Write`; the manual gives no default (p.129), so the L5K model has none for
+them. [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md)
 lists each part with its page, whether real files had it, and the few details the manual does not give (the unit
 of a task `Rate`, kept as written). The `.L5X` export is still the fuller path: FBD, SFC and add-on instructions
 are read from `.L5X` only.
