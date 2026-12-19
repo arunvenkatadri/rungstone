@@ -1,0 +1,239 @@
+{
+  "name": "",
+  "tagType": "Provider",
+  "tags": [
+    {
+      "name": "_types_",
+      "tagType": "Folder",
+      "tags": [
+        {
+          "name": "FillStation",
+          "tagType": "UdtType",
+          "parameters": {
+            "Device": {
+              "dataType": "String",
+              "value": "FILL_PLC"
+            },
+            "Prefix": {
+              "dataType": "String",
+              "value": "Pack"
+            }
+          },
+          "tags": [
+            {
+              "name": "Active",
+              "tagType": "AtomicTag",
+              "valueSource": "opc",
+              "dataType": "Boolean",
+              "readOnly": true,
+              "opcServer": "Ignition OPC UA Server",
+              "opcItemPath": {
+                "bindType": "parameter",
+                "binding": "ns=1;s=[{Device}]{Prefix}_Active"
+              },
+              "documentation": "Fill cycle in progress"
+            },
+            {
+              "name": "TimerPreset",
+              "tagType": "AtomicTag",
+              "valueSource": "opc",
+              "dataType": "Int4",
+              "opcServer": "Ignition OPC UA Server",
+              "opcItemPath": {
+                "bindType": "parameter",
+                "binding": "ns=1;s=[{Device}]{Prefix}_Timer.PRE"
+              },
+              "documentation": "Fill time setpoint, ms",
+              "alarms": [
+                {
+                  "name": "PresetHigh",
+                  "mode": "AboveValue",
+                  "priority": "Medium",
+                  "setpointA": {
+                    "bindType": "Expression",
+                    "value": "{[.]PresetLimit}"
+                  },
+                  "displayPath": {
+                    "bindType": "parameter",
+                    "binding": "{InstanceName} preset"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "PresetLimit",
+              "tagType": "AtomicTag",
+              "valueSource": "memory",
+              "dataType": "Int4",
+              "value": 30000
+            },
+            {
+              "name": "Done",
+              "tagType": "AtomicTag",
+              "valueSource": "opc",
+              "dataType": "Boolean",
+              "readOnly": true,
+              "opcServer": "Ignition OPC UA Server",
+              "opcItemPath": {
+                "bindType": "parameter",
+                "binding": "ns=1;s=[{Device}]Cycle_Done"
+              },
+              "eventScripts": [
+                {
+                  "eventid": "valueChanged",
+                  "script": "\t# reset the batch counter when a cycle ends\n\tif currentValue.value:\n\t\tsystem.tag.writeBlocking([\"[.]../ResetCmd\"], [True])"
+                }
+              ]
+            },
+            {
+              "name": "Station",
+              "tagType": "AtomicTag",
+              "valueSource": "opc",
+              "dataType": "String",
+              "opcServer": "Ignition OPC UA Server",
+              "opcItemPath": {
+                "bindType": "parameter",
+                "binding": "ns=1;s=[{Device}]{StationTag}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Line3",
+      "tagType": "Folder",
+      "tags": [
+        {
+          "name": "Fill",
+          "typeId": "FillStation",
+          "tagType": "UdtInstance",
+          "parameters": {
+            "Prefix": {
+              "dataType": "String",
+              "value": "Fill"
+            }
+          },
+          "tags": []
+        },
+        {
+          "name": "ResetCmd",
+          "tagType": "AtomicTag",
+          "valueSource": "opc",
+          "dataType": "Boolean",
+          "opcServer": "Ignition OPC UA Server",
+          "opcItemPath": "ns=1;s=[FILL_PLC]HMI_Reset_Count",
+          "documentation": "Reset batch counter"
+        },
+        {
+          "name": "BatchCount",
+          "tagType": "AtomicTag",
+          "valueSource": "opc",
+          "dataType": "Int4",
+          "readOnly": true,
+          "opcServer": "Ignition OPC UA Server",
+          "opcItemPath": "ns=1;s=[FILL_PLC]Batch_Count.ACC",
+          "documentation": "Batches completed today"
+        },
+        {
+          "name": "BatchCountRef",
+          "tagType": "AtomicTag",
+          "valueSource": "reference",
+          "sourceTagPath": "[.]BatchCount",
+          "dataType": "Int4",
+          "readOnly": true
+        },
+        {
+          "name": "BatchRate",
+          "tagType": "AtomicTag",
+          "valueSource": "expr",
+          "expression": "{[.]BatchCount} / 8",
+          "dataType": "Float8"
+        },
+        {
+          "name": "LastBatch",
+          "tagType": "AtomicTag",
+          "valueSource": "db",
+          "query": "SELECT max(batch_id) FROM batches",
+          "datasource": "Plant",
+          "dataType": "Int4"
+        },
+        {
+          "name": "Pump",
+          "typeId": "Pumps/Transfer",
+          "tagType": "UdtInstance",
+          "parameters": {
+            "Device": "PUMP_PLC"
+          },
+          "tags": [
+            {
+              "name": "Running",
+              "tagType": "AtomicTag",
+              "valueSource": "opc",
+              "dataType": "Boolean",
+              "opcServer": "Ignition OPC UA Server",
+              "opcItemPath": "ns=1;s=[PUMP_PLC]Pump_Run"
+            }
+          ]
+        },
+        {
+          "name": "Starter",
+          "tagType": "AtomicTag",
+          "valueSource": "derived",
+          "sourceTagPath": "[default]Line4/StarterRaw",
+          "dataType": "Boolean"
+        },
+        {
+          "name": "Overflow",
+          "tagType": "AtomicTag",
+          "valueSource": "opc",
+          "dataType": "Float4",
+          "opcServer": "Ignition OPC UA Server",
+          "opcItemPath": "ns=1;s=[FILL_PLC]Fill_Timer.ACC",
+          "historyEnabled": true,
+          "documentation": "Fill time elapsed, ms",
+          "alarms": [
+            {
+              "name": "OverZero",
+              "mode": "AboveValue",
+              "setpointA": 0,
+              "enabled": false,
+              "priority": "Low"
+            },
+            {
+              "name": "Odd",
+              "mode": "Sideways",
+              "setpointA": 1
+            },
+            {
+              "name": "WhenAllowed",
+              "mode": "Equality",
+              "setpointA": 1,
+              "enabled": {
+                "bindType": "Expression",
+                "value": "{[.]AlarmsOn}"
+              },
+              "ackMode": "Auto"
+            }
+          ]
+        },
+        {
+          "name": "Quiet",
+          "tagType": "AtomicTag",
+          "valueSource": "opc",
+          "dataType": "Boolean",
+          "alarmEvalEnabled": false,
+          "opcServer": "Ignition OPC UA Server",
+          "opcItemPath": "ns=1;s=[FILL_PLC]Start_OS",
+          "alarms": [
+            {
+              "name": "Started",
+              "mode": "Equality",
+              "setpointA": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

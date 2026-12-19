@@ -897,7 +897,7 @@ def build_parser():
             cmd_deps, aliases=("dependencies",),
             desc="Cross-reference every tag and address across PLC code and HMI/SCADA files. Exit 0.")
     p.add_argument("--plc", nargs="+", required=True, help="PLC exports or project folders")
-    p.add_argument("--hmi", nargs="+", default=[], help="HMI/SCADA files: tag CSV (including AVEVA InTouch DBDump and Galaxy dump), display XML, Ignition JSON, scripts")
+    p.add_argument("--hmi", nargs="+", default=[], help="HMI/SCADA files: tag CSV (including AVEVA InTouch DBDump and Galaxy dump), display XML, Ignition JSON or project export (.zip or folder), scripts")
     p.add_argument("--target", choices=["siemens-scl", "iec-st", "rockwell", "openplc", "iec61499"],
                    help="planned translation target")
     p.add_argument("--mapping", help="CSV with old,new columns (address mapping from a translation)")
