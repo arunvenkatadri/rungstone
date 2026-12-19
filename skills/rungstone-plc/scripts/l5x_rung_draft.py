@@ -189,6 +189,19 @@ def rung_text(net):
 # Safety
 # --------------------------------------------------------------------------
 
+def placeholder_rungs(nets):
+    """Numbers of rungs with a ? operand. Logix exports can show ? for an operand that has no tag (for example a
+    timer's preset and accum, written TON(timer,preset,accum) in 1756-RM014E p.221); the manual does not describe ?
+    as neutral text, so a draft containing it may not import as written."""
+    out = []
+    for net in nets:
+        for n in net.get("nodes", []):
+            if any(str(v).strip() == "?" for v in list((n.get("params") or {}).values()) + [n.get("operand")]):
+                out.append(net.get("number"))
+                break
+    return out
+
+
 def refuse_safety(program, routine, nets):
     ctx = pp.Ctx()
     hit = ctx.name_is_suspected(program, routine)
@@ -221,9 +234,11 @@ def l5x_document(controller, program, routine, rungs, software_revision):
         raise DraftError("software revision must look like 33.01, got %r" % software_revision)
     out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
            "<!-- %s -->" % NOTICE.replace("--", "- -"),
+           # Root and Use attributes follow the partial-export example in 1756-RM014E p.117 (ContainsContext="true",
+           # no TargetName, ExportOptions="Context", containers Use="Context", the exported item Use="Target").
+           # TargetType="Rung" and TargetCount are not shown anywhere in that manual: unconfirmed until an import trial.
            '<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision=%s TargetType="Rung" TargetCount="%d" '
-           'ContainsContext="true" ExportDate=%s ExportOptions="NoRawData L5KData DecoratedData Context '
-           'ForceProtectedEncoding AllProjDocTrans">'
+           'ContainsContext="true" ExportDate=%s ExportOptions="Context">'
            % (quoteattr(software_revision), len(rungs), quoteattr(time.strftime("%a %b %d %H:%M:%S %Y"))),
            '<Controller Use="Context" Name=%s>' % quoteattr(controller),
            '<Programs Use="Context">',
@@ -327,7 +342,8 @@ def roundtrip(src, routine_id, out):
     write_new(out, doc)
     same_text = sum(1 for x, y in zip(r["rungs"], rungs) if re.sub(r"\s+", "", x.get("text") or "") == re.sub(r"\s+", "", y["text"]))
     return {"mode": "roundtrip", "written": out, "routine": routine_id, "rungs": len(rungs),
-            "graphs_identical": True, "text_identical_ignoring_spaces": same_text, "notice": NOTICE}
+            "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
+            "rungs_with_placeholder_operands": placeholder_rungs(nets), "notice": NOTICE}
 
 
 def reread_text(doc, out, program, routine):
@@ -403,6 +419,10 @@ def new(model_path, program, routine, software_revision, out, controller=None):
             raise DraftError("only Logix ladder rungs (language RLL, kind rung) can be written")
     nets = [canonical(n, n.get("number", k)) for k, n in enumerate(raw)]
     refuse_safety(program, routine, nets)
+    ph = placeholder_rungs(nets)
+    if ph:
+        raise DraftError("rung(s) %s use ? as an operand; 1756-RM014E gives every operand a value (for example "
+                         "TON(timer,preset,accum), p.221), so give the value in the model" % ", ".join(map(str, ph)))
     rungs = [{"number": net["number"], "text": rung_text(net), "comment": net.get("comment")} for net in nets]
     doc = l5x_document(controller or "Controller", program, routine, rungs, software_revision)
     back = reread_text(doc, out, program, routine)

@@ -507,6 +507,10 @@ def cmd_l5x_rungs(a):
     if res["mode"] == "roundtrip":
         lines.append("- Rung text identical to the export's, ignoring spaces: %d of %d"
                      % (res["text_identical_ignoring_spaces"], res["rungs"]))
+        if res.get("rungs_with_placeholder_operands"):
+            lines.append("- Rungs with a ? operand, written as the export had them (the import/export manual does "
+                         "not describe ? as neutral text; check these first): %s"
+                         % ", ".join(map(str, res["rungs_with_placeholder_operands"])))
     else:
         lines += ["", "```"] + res.get("rung_text", []) + ["```"]
     emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))

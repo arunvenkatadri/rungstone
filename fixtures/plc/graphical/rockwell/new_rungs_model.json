@@ -21,7 +21,7 @@
    "nodes": [
     {"id": "rail", "kind": "left_rail"},
     {"id": "running", "kind": "contact", "operand": "Conveyor_Run"},
-    {"id": "timer", "kind": "block", "type": "TON", "params": {"arg1": "Run_Timer", "arg2": "?", "arg3": "?"}}],
+    {"id": "timer", "kind": "block", "type": "TON", "params": {"arg1": "Run_Timer", "arg2": "5000", "arg3": "0"}}],
    "wires": [
     {"from": ["rail", "out"], "to": ["running", "in"]},
     {"from": ["running", "out"], "to": ["timer", "in"]}]}

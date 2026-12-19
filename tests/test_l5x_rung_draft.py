@@ -81,6 +81,26 @@ class RoundTripTests(Base):
         pr = pp.parse_file(self.out(), pp.Ctx())
         self.assertEqual(pr["format"], "rockwell-l5x")
 
+    def test_root_follows_the_manuals_partial_export_example(self):
+        """1756-RM014E p.117: a partial export has ContainsContext="true", no TargetName, ExportOptions="Context",
+        Use="Context" on the controller and collections, Use="Target" on the exported item."""
+        dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
+        with open(self.out(), encoding="utf-8") as f:
+            text = f.read()
+        root = text[text.index("<RSLogix5000Content"):text.index(">", text.index("<RSLogix5000Content"))]
+        self.assertIn('SchemaRevision="1.0"', root)
+        self.assertIn('ContainsContext="true"', root)
+        self.assertIn('ExportOptions="Context"', root)
+        self.assertNotIn("TargetName", root)
+        for el in ("Controller", "Programs", "Program", "Routines", "Routine"):
+            self.assertIn('<%s Use="Context"' % el, text)
+        self.assertEqual(text.count('Use="Target"'), 7)
+        self.assertTrue(text.startswith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'))
+
+    def test_placeholder_operands_are_reported(self):
+        res = dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
+        self.assertEqual(res["rungs_with_placeholder_operands"], [1, 5])
+
     def test_every_output_says_untested_draft(self):
         res = dr.roundtrip(FILL, "MainProgram/MainRoutine", self.out())
         with open(self.out(), encoding="utf-8") as f:
@@ -142,7 +162,7 @@ class NewRungTests(Base):
         res = dr.new(MODEL, "MainProgram", "Conveyor", "33.01", self.out())
         self.assertEqual(sha(MODEL), before)
         self.assertEqual(res["rung_text"], ["[XIC(Start_PB) ,XIC(Conveyor_Run) ]XIC(Stop_PB)OTE(Conveyor_Run);",
-                                            "XIC(Conveyor_Run)TON(Run_Timer,?,?);"])
+                                            "XIC(Conveyor_Run)TON(Run_Timer,5000,0);"])
         with open(MODEL, encoding="utf-8") as f:
             model = json.load(f)["networks"]
         got = graphs(self.out(), "MainProgram/Conveyor")
@@ -150,6 +170,19 @@ class NewRungTests(Base):
         self.assertEqual(got[0]["comment"], model[0]["comment"])
         with open(self.out(), encoding="utf-8") as f:
             self.assertIn("UNTESTED DRAFT", f.read())
+
+    def test_placeholder_operand_in_a_model_is_refused(self):
+        m = os.path.join(self.tmp, "ph.json")
+        with open(m, "w", encoding="utf-8") as f:
+            json.dump([{"nodes": [{"id": "rail", "kind": "left_rail"},
+                                  {"id": "a", "kind": "contact", "operand": "Ready"},
+                                  {"id": "t", "kind": "block", "type": "TON", "params": {"arg1": "T1", "arg2": "?", "arg3": "?"}}],
+                        "wires": [{"from": ["rail", "out"], "to": ["a", "in"]},
+                                  {"from": ["a", "out"], "to": ["t", "in"]}]}], f)
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.new(m, "MainProgram", "Cell", "33.01", self.out())
+        self.assertIn("?", str(cm.exception))
+        self.assertFalse(os.path.exists(self.out()))
 
     def test_model_with_unknown_kind_is_refused(self):
         bad = os.path.join(self.tmp, "bad.json")
