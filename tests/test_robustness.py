@@ -59,8 +59,8 @@ def cli(*args, rc=0):
     return p
 
 
-def parsed(path):
-    return json.loads(cli("parse", "--json", path).stdout)["projects"][0]
+def parsed(path, rc=0):
+    return json.loads(cli("parse", "--json", path, rc=rc).stdout)["projects"][0]
 
 
 class UnnamedBlocks(unittest.TestCase):
@@ -154,7 +154,7 @@ class DeepXmlAndEncodings(unittest.TestCase):
         p = f.write("Deep.fbt", doc)
         with self.assertRaises(safe_xml.UnsafeXMLError):
             safe_xml.parse_file(p)
-        self.assertEqual(parsed(p)["format"], "refused-xml")   # exit 0, no RecursionError
+        self.assertEqual(parsed(p, rc=3)["format"], "refused-xml")   # exit 3 (nothing analysed), no RecursionError
         ok = doc.replace("<x>" * 3000 + "</x>" * 3000, "<x>" * 200 + "</x>" * 200)
         self.assertEqual(safe_xml.fromstring(ok).tag, "FBType")
         f.tmp.cleanup()
@@ -185,7 +185,7 @@ class CsvNotAnIoList(unittest.TestCase):
     def test_field_over_the_csv_limit_is_a_warning(self):
         f = Files()
         p = f.write("big.csv", 'Name,Comment\nX,"' + "a" * 200000 + '"\n')
-        pr = parsed(p)
+        pr = parsed(p, rc=3)   # 3: nothing in the file could be analysed
         self.assertEqual(pr["format"], "unknown")
         self.assertTrue(any("was not read as an I/O list" in w for w in pr["warnings"]))
         f.tmp.cleanup()
@@ -263,14 +263,14 @@ class SafetyNames(unittest.TestCase):
         self.assertTrue(pr["routines"])
 
     def test_4diac_safety_word_after_f_is_still_excluded(self):
-        pr = json.loads(cli("parse", "--json", self.f.write("F_SafetyDoor.fbt", FBT % (DOCTYPE, "F_SafetyDoor"))).stdout)
+        pr = json.loads(cli("parse", "--json", self.f.write("F_SafetyDoor.fbt", FBT % (DOCTYPE, "F_SafetyDoor")), rc=3).stdout)
         self.assertEqual([e["name"] for e in pr["excluded_safety"]], ["F_SafetyDoor"])
 
     def test_german_safety_names_are_excluded(self):
         for name in ("FB_NotAus_Kreis", "Nothalt_Linie", "FC_Tuerverriegelung", "Schutztuer_1", "Lichtgitter_Ein",
                      "Zweihand_Bedienung", "Sicherheit_Ueberwachung"):
             scl = 'FUNCTION_BLOCK "%s"\nVAR_INPUT\n  a : Bool;\nEND_VAR\nBEGIN\n  #a := NOT #a;\nEND_FUNCTION_BLOCK\n' % name
-            res = json.loads(cli("parse", "--json", self.f.write(name + ".scl", scl)).stdout)
+            res = json.loads(cli("parse", "--json", self.f.write(name + ".scl", scl), rc=3).stdout)   # 3: all of it excluded
             self.assertEqual([e["name"] for e in res["excluded_safety"]], [name], name)
 
     def test_other_german_names_are_not_safety(self):

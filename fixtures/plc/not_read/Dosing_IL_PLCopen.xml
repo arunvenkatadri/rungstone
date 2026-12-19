@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="" productName="CODESYS" productVersion="CODESYS V3.5 SP19" creationDateTime="2026-12-18T09:00:00" />
+  <contentHeader name="Dosing.project" modificationDateTime="2026-12-18T09:00:00">
+    <coordinateInfo><fbd><scaling x="1" y="1" /></fbd><ld><scaling x="1" y="1" /></ld><sfc><scaling x="1" y="1" /></sfc></coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="FB_DoseIL" pouType="functionBlock">
+        <interface>
+          <inputVars>
+            <variable name="Request"><type><BOOL /></type></variable>
+            <variable name="Full"><type><BOOL /></type></variable>
+          </inputVars>
+          <outputVars>
+            <variable name="Valve"><type><BOOL /></type></variable>
+          </outputVars>
+        </interface>
+        <body>
+          <IL>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml">LD   Request
+ANDN Full
+ST   Valve</xhtml>
+          </IL>
+        </body>
+      </pou>
+      <pou name="PLC_PRG" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="Dose"><type><derived name="FB_DoseIL" /></type></variable>
+            <variable name="Request_PB" address="%IX0.0"><type><BOOL /></type></variable>
+            <variable name="Tank_Full" address="%IX0.1"><type><BOOL /></type></variable>
+            <variable name="Dose_Valve" address="%QX0.0"><type><BOOL /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <ST>
+            <xhtml xmlns="http://www.w3.org/1999/xhtml">Dose(Request := Request_PB, Full := Tank_Full, Valve =&gt; Dose_Valve);</xhtml>
+          </ST>
+        </body>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations>
+      <configuration name="Device">
+        <resource name="Application">
+          <task name="MainTask" interval="PT0.02S" priority="1"><pouInstance name="PLC_PRG" typeName="PLC_PRG" /></task>
+        </resource>
+      </configuration>
+    </configurations>
+  </instances>
+</project>

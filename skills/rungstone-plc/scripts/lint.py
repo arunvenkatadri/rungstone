@@ -172,19 +172,85 @@ def base_type(t):
     return re.sub(r"\s*\(.*$", "", t)
 
 
-ASSIGN_RE = re.compile(r"(?<![\w.#\]])(#?[A-Za-z_][\w.]*)\s*:=\s*([^;]*)")
+# the target keeps a bit/byte/word slice (#Word.%X5, SCL), so two slices of different words stay apart
+# and a Rockwell module tag keeps its slot and type (Local:7:O.Data), so two modules stay apart. A direct address
+# (%QX0.0, %Q0.1, %MW10) is a target of its own. A CASE label or jump label written without a space (1:Stop := a)
+# does not hide the assignment after it.
+ASSIGN_RE = re.compile(r"(?<![\w.#\]%])(%[IQM][XBWDL]?\d+(?:\.\d+)*|#?[A-Za-z_]\w*(?::(?:\d+|[IOCS])(?=[:.\[]))*[\w.]*"
+                       r"(?:\.%[XBWDL]\d+)?)\s*:=\s*([^;]*)", re.I)
+# a statement after which the rest of the block does not run on that scan: RETURN (Logix ST: RET(), and TND() ends
+# the scan), or a jump (JMP / GOTO label). Matched only as a statement, never as a name (door.Exit, a variable Return).
+# EXIT and CONTINUE are not here: both writes are outside any loop, so a loop between them ends before the second
+# write whatever its EXIT or CONTINUE does.
+LEAVE_RE = re.compile(r"(?:^|[;:]|\b(?:THEN|ELSE|DO)\b)\s*(?:RETURN\s*;|(?:RET|TND)\s*\(|(?:JMP|GOTO)\s+[A-Za-z_]\w*\s*;)",
+                      re.I | re.M)
+# paths that exclude each other (a TRY and its CATCH, the arms of #if/#else): the two writes may never both run.
+# An IF, CASE or loop between them counts only through what is inside it: a read, a call or a RETURN.
+BRANCH_RE = re.compile(r"\b(__TRY|__CATCH|__FINALLY|__ENDTRY)\b|^\s*#\s*(if|ifdef|ifndef|else|elif|endif)\b", re.I | re.M)
+CALL_RE = re.compile(r"((?:THIS\^\.|SUPER\^\.)?[A-Za-z_][\w.]*)\s*\(", re.I)
+# standard operators, functions and keywords that may stand before a parenthesis (IF (a OR b) THEN, FOR i := 0 TO (n)):
+# none can read a variable that is not passed to it
+PURE_CALLS = {"NOT", "AND", "AND_THEN", "OR", "OR_ELSE", "XOR", "MOD", "ABS", "SQRT", "LN", "LOG", "EXP", "EXPT", "SIN",
+              "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "MIN", "MAX", "LIMIT", "SEL", "MUX", "MOVE", "TRUNC", "ROUND",
+              "CEIL", "FLOOR", "SHL", "SHR", "ROL", "ROR", "LEN", "LEFT", "RIGHT", "MID", "CONCAT", "INSERT", "DELETE",
+              "REPLACE", "FIND", "SIZEOF", "ADR", "REF", "NORM_X", "SCALE_X", "ADD", "SUB", "MUL", "DIV", "GT", "GE",
+              "EQ", "NE", "LT", "LE", "TIME", "LTIME", "TOD", "DATE", "DT", "UPPER_BOUND", "LOWER_BOUND", "INDEXOF",
+              "IF", "ELSIF", "WHILE", "UNTIL", "THEN", "OF", "TO", "BY", "DO", "CASE", "FOR", "RETURN", "ELSE"}
+QUOTED_CALL_RE = re.compile(r'"([A-Za-z_][\w ]*)"(?=\s*\()')
 
 
-def line_assignments(ln):
+def code_of(lines):
+    """Comments and strings blanked (strip_code), but a call to an SCL block by its quoted name ("FC_Log"(...))
+    kept, as QC__FC_Log(...): strip_code blanks text in double quotes, and the call must still be seen."""
+    return strip_code([QUOTED_CALL_RE.sub(lambda m: "QC__" + m.group(1).replace(" ", "_"), ln) for ln in lines])
+
+
+def outside_calls(text):
+    """Names of calls in the text other than standard operators, conversions, functions and keywords."""
+    out = []
+    for m in CALL_RE.finditer(text):
+        name = m.group(1).upper()
+        if "." not in name and (name in PURE_CALLS or "_TO_" in name or name.startswith("TO_")):
+            continue
+        out.append(m.group(1))
+    return out
+
+
+def single_call(rhs):
+    """True if the whole expression is one call: name(...) with nothing before or after it (rhs holds one line)."""
+    m = re.match(r"\s*[A-Za-z_][\w.]*\s*\(", rhs)
+    if not m:
+        return False
+    depth = 0
+    for i, c in enumerate(rhs[m.end() - 1:], start=m.end() - 1):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            return not rhs[i + 1:].strip().rstrip(";").strip()
+    return True   # the call goes on past the end of the line: the statement is that call
+
+
+def line_assignments(ln, depth=0):
     """(position, target, right-hand side) for each statement assignment on one line of stripped ST code.
 
-    Assignments inside parentheses are FB-call parameters (tmr(IN := x)) and are skipped."""
+    Assignments inside parentheses are FB-call parameters (tmr(IN := x)) and are skipped, and so are those inside
+    braces (attributes and template values: {ptr_type := 'Variant'}). depth is the number
+    of parentheses still open from earlier lines, so the parameters of a call written over several lines are
+    skipped too."""
     out = []
     for m in ASSIGN_RE.finditer(ln):
         before = ln[:m.start()]
-        if before.count("(") > before.count(")"):
+        if depth + before.count("(") - before.count(")") > 0 or before.count("{") > before.count("}"):
             continue
         out.append((m.start(), m.group(1), m.group(2)))
+    return out
+
+
+def open_parens(code):
+    """Parentheses still open at the start of each line of stripped code (never below zero)."""
+    out, d = [], 0
+    for ln in code:
+        out.append(d)
+        d = max(0, d + ln.count("(") - ln.count(")"))
     return out
 
 
@@ -200,14 +266,404 @@ def fixed_nonzero(r):
     return out
 
 
-def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
+INOUT_SECTIONS = ("VAR_IN_OUT", "INOUT", "INOUTVARS")
+GLOBAL_SECTIONS = ("VAR_GLOBAL", "VAR_EXTERNAL", "EXTERNALVARS", "GLOBAL")
+REACH_DEPTH = 4
+
+
+# a reference by path: a name with its member accesses (cfg.gStop, THIS^.Lamp, p^.x, #x); an index ends the path
+REF_RE = re.compile(r"(?<![\w.#\"'%:])(THIS\^|SUPER\^|#?[A-Za-z_]\w*(?::(?:\d+|[IOCS])(?=[:.\[]))*)"
+                    r"((?:\s*\^?\s*\.\s*(?:[A-Za-z_]\w*|%[XBWDL]?\d+|\d+))*)(?=(\s*\()?)", re.I)
+CTRL_RE = re.compile(r"\b(IF|ELSIF|ELSE|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|RETURN|EXIT|"
+                     r"JMP|GOTO)\b", re.I)
+SET_RESET_RE = re.compile(r"(?:^|(?<=[;\n])|(?<=\bTHEN)|(?<=\bELSE)|(?<=\bDO))\s*(#?[A-Za-z_][\w.]*)\s*(S=|R=|REF=)", re.I)
+# Operand roles of the Logix instructions modelled here, one letter per operand: s a source (read), d a destination
+# (written), m read and written (counts as a read), p a destination written in part (neither a read nor a whole
+# write), n not a data operand (a routine, label, class or attribute name, a preset shown in the rung). An operand
+# past the end of the roles, or of an instruction not listed, has a role that is not known.
+LOGIX_ROLES = {
+    "XIC": "s", "XIO": "s", "ONS": "m", "OSR": "md", "OSF": "md", "OTE": "d", "OTL": "d", "OTU": "d",
+    "MOV": "sd", "MVM": "ssd", "COP": "sds", "CPS": "sds", "FLL": "sds", "CLR": "d", "SWPB": "snd",
+    "ADD": "ssd", "SUB": "ssd", "MUL": "ssd", "DIV": "ssd", "MOD": "ssd", "XPY": "ssd",
+    "AND": "ssd", "OR": "ssd", "XOR": "ssd", "NOT": "sd", "NEG": "sd", "ABS": "sd", "SQR": "sd", "SQRT": "sd",
+    "TRN": "sd", "TOD": "sd", "FRD": "sd", "CPT": "ds",
+    "EQU": "ss", "NEQ": "ss", "LES": "ss", "LEQ": "ss", "GRT": "ss", "GEQ": "ss", "LIM": "sss", "MEQ": "sss", "CMP": "s",
+    "BTD": "sspss", "TON": "mnn", "TOF": "mnn", "RTO": "mnn", "CTU": "mnn", "CTD": "mnn", "RES": "d", "MSG": "m",
+    "TONR": "m", "TOFR": "m", "RTOR": "m", "CTUD": "m",
+    "GSV": "nnnd", "SSV": "nnns", "SIZE": "ssd", "JMP": "n", "LBL": "n", "SFR": "nn", "SFP": "nn",
+    "AFI": "", "NOP": "", "TND": "", "MCR": "", "UID": "", "UIE": "", "EOT": "s",
+}
+
+
+def balanced_args(text, start):
+    """(end offset of the matching ')', [(offset, operand text)]) for the call whose '(' is at text[start]."""
+    depth, args, last = 0, [], start + 1
+    for i in range(start, len(text)):
+        c = text[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+            if depth == 0:
+                args.append((last, text[last:i]))
+                return i, args
+        elif c == "," and depth == 1:
+            args.append((last, text[last:i]))
+            last = i + 1
+    return len(text), args + [(last, text[last:])]
+
+
+def statement_level(code, pos):
+    """True if the call at pos starts a statement (an instruction call), not a function in an expression."""
+    before = code[:pos].rstrip()
+    return not before or before[-1] in ";:" or re.search(r"\b(THEN|ELSE|DO|REPEAT)$", before, re.I) is not None
+
+
+def occurrences(code, rockwell=False, rll=False, aois=None):
+    """The events of one body in order, each (position, order, kind, value): kw (control keyword), call
+    (name, operand text), read / write / cwrite (a path), unknown ((path, why)). An occurrence is a read only where it
+    is known to be a source: a right-hand side, a condition, an input operand by the instruction's signature, an
+    input or in-out binding. A destination operand, an output binding (=>) or an S= / R= target is a write
+    (cwrite: one that need not run); an operand whose role is not known is unknown."""
+    aois, events, role_at, skip = aois or {}, [], {}, []
+
+    def operand(off, text, role, why):
+        """Mark one operand: a source stays a read; a destination's own path is written (names in its index stay
+        reads); a non-data operand is skipped; an operand whose role is not known is unknown."""
+        if role in "sm":
+            return
+        if role == "n":
+            skip.append((off, off + len(text)))
+            return
+        chain = REF_RE.match(text, len(text) - len(text.lstrip()))
+        if role == "?" or not chain or not re.fullmatch(r"\s*(\[[^\]]*\]\s*(\.\s*\w+\s*)*)*", text[chain.end():]):
+            for x in REF_RE.finditer(text):
+                role_at[off + x.start()] = ("unknown", why if role == "?" else
+                                            "a destination of %s is an expression that was not read" % why.split()[0])
+            return
+        role_at[off + chain.start()] = ("write" if role == "d" and not rll else "cwrite", None)
+
+    def instruction(name, start, popen, operands):
+        up = name.upper()
+        roles = LOGIX_ROLES.get(up)
+        if up in aois:      # the instance tag, then the required parameters in order
+            roles = "m" + "".join({"Input": "s", "Output": "d", "InOut": "m"}.get(u, "?") for u in aois[up])
+        if up == "JSR" and len(operands) >= 2 and operands[1][1].strip().isdigit():
+            k = int(operands[1][1].strip())
+            roles = "nn" + "s" * k + "d" * max(0, len(operands) - 2 - k)
+        if up == "RET":
+            roles = "s" * len(operands)
+        why = "%s is an instruction whose operand roles are not modelled" % name if roles is None else \
+            "%s has more operands than its modelled roles" % name
+        for k, (off, text) in enumerate(operands):
+            role = (roles or "")[k] if roles is not None and k < len(roles) else "?"
+            if up == "OTE" and rll:
+                m = REF_RE.match(text, len(text) - len(text.lstrip()))
+                if m:
+                    role_at[off + m.start()] = ("write", None)
+                continue
+            operand(off, text, role, why)
+
+    if rll:
+        pos = 0
+        while True:
+            m = re.compile(r"([A-Za-z_]\w*)\s*\(").search(code, pos)
+            if not m:
+                break
+            end, operands = balanced_args(code, m.end() - 1)
+            if m.group(1).upper() in ("JSR", "SFR", "SFP"):
+                events.append((m.start(), 1, "call", (m.group(1), code[m.end():end])))
+            instruction(m.group(1), m.start(), m.end() - 1, operands)
+            pos = end + 1       # an expression operand (CPT) is a source, functions in it included
+        for x in REF_RE.finditer(code):
+            if x.group(3) or any(a <= x.start() < b for a, b in skip):
+                continue
+            kind, why = role_at.get(x.start(), ("read", None))
+            path = path_of(x.group(1) + x.group(2))
+            events.append((x.start(), 1, kind, (path, why) if kind == "unknown" else path))
+        return events
+
+    lines = code.split("\n")
+    parens, off, lhs = open_parens(lines), 0, []
+    for k, ln in enumerate(lines):
+        for pos, t, _ in line_assignments(ln, parens[k]):
+            start = off + pos
+            eq = code.find(":=", start)
+            end = code.find(";", eq)
+            lhs.append((start, eq))
+            events.append((end if end >= 0 else len(code), 2, "write", path_of(t)))
+        off += len(ln) + 1
+    for m in SET_RESET_RE.finditer(code):
+        lhs.append((m.start(1), m.end(2)))
+        if m.group(2).upper() != "REF=":
+            events.append((m.start(1), 2, "cwrite", path_of(m.group(1))))
+    for m in CTRL_RE.finditer(code):
+        events.append((m.start(), 0, "kw", m.group(1).upper()))
+    for m in CALL_RE.finditer(code):
+        name, popen = m.group(1), m.end() - 1
+        end, operands = balanced_args(code, popen)
+        if name in outside_calls(m.group(0)):
+            events.append((m.start(), 1, "call", (name, code[m.end():m.end() + 80])))
+        if rockwell and name.upper() not in KEYWORDS and (statement_level(code, m.start()) or name.upper() in aois):
+            instruction(name, m.start(), popen, operands)
+            continue
+        for aoff, text in operands:     # named bindings: x := source, y => written when the call runs
+            ob = re.match(r"\s*(?:NOT\s+)?[A-Za-z_]\w*\s*=>\s*", text, re.I)
+            if ob:
+                chain = REF_RE.match(text, ob.end())
+                if chain:
+                    events.append((end, 2, "write", path_of(chain.group(1) + chain.group(2))))
+                    skip.append((aoff + chain.start(), aoff + chain.end()))
+    for x in REF_RE.finditer(code):
+        if x.group(3) or x.group(1).upper() in KEYWORDS or any(a <= x.start() < b for a, b in lhs + skip) \
+                or re.match(r"\s*(:=|=>|[SR]=|REF=)", code[x.end():]):
+            continue
+        kind, why = role_at.get(x.start(), ("read", None))
+        path = path_of(x.group(1) + x.group(2))
+        events.append((x.start(), 1, kind, (path, why) if kind == "unknown" else path))
+    return events
+
+
+def first_value_seen(events, tpath, mapped, on_call=None):
+    """Follow the events in order: ("yes", None) when the target's first value is read (a read of its path, or of a
+    part or a parent of it, not after an unconditional write in the same block), ("kill", None) when it is written
+    unconditionally first, ("open", why) when an occurrence's role is not known or a callee's reach is open, else
+    ("no", None). A write in a WHILE or FOR body, or in one branch, covers reads later in that body or branch only;
+    a REPEAT body runs at least once, so its write covers what follows it."""
+    def overlap(p):
+        return bool(p) and (tpath[:len(p)] == p or p[:len(tpath)] == tpath)
+
+    def covers(p):
+        return bool(p) and tpath[:len(p)] == p
+
+    verdict, frames, left = ("no", None), [], False
+
+    def killed():
+        return any(f[1] for f in frames)
+
+    def write():
+        if left:
+            return None
+        if not frames:
+            return ("kill", None) if verdict[0] == "no" else verdict
+        if frames[-1][0] != "CASE":
+            frames[-1][1] = True
+        return None
+
+    for pos, _, kind, val in sorted(events, key=lambda e: (e[0], e[1])):
+        if kind == "kw":
+            if val in ("RETURN", "EXIT", "JMP", "GOTO"):
+                if not frames and val == "RETURN":
+                    return verdict
+                left = True
+            elif val in ("ELSIF", "ELSE"):
+                if frames and frames[-1][0] in ("IF", "CASE"):
+                    frames[-1][1] = False
+            elif val.startswith("END_"):
+                if frames:
+                    f = frames.pop()
+                    if f[0] == "REPEAT" and f[1]:
+                        r = write()
+                        if r:
+                            return r
+            else:
+                frames.append([val, False])
+        elif kind == "read":
+            if overlap(mapped(val)) and not killed():
+                return "yes", None
+        elif kind == "unknown":
+            if overlap(mapped(val[0])) and not killed() and verdict[0] == "no":
+                verdict = ("open", val[1])
+        elif kind == "write":
+            if covers(mapped(val)):
+                r = write()
+                if r:
+                    return r
+        elif kind == "call" and on_call is not None and not killed():
+            v = on_call(val)
+            if v[0] == "yes":
+                return v
+            if v[0] == "open":
+                verdict = v
+            if v[0] == "kill":
+                r = write()
+                if r:
+                    return r
+    return verdict
+
+
+def path_of(text):
+    """['this^', 'lamp'] for 'THIS^.Lamp', ['cfg', 'gstop'] for 'cfg . gStop', ['x'] for '#x' or 'x[i]'."""
+    text = re.sub(r"\s+", "", re.sub(r"\[[^\]]*\]", "", text)).lower()
+    this = re.match(r"(this|super)\^\.?", text)
+    rest = [p for p in text[this.end() if this else 0:].replace("^.", ".").rstrip("^").split(".") if p]
+    return ([this.group(1) + "^"] if this else []) + rest
+
+
+class Reach:
+    """What a called block can reach, from the bodies in the project. A callee whose body is not in the project (a
+    library, system or vendor function or block, known by name or not) reads only what it is passed. A callee whose
+    body is in the project makes the first value observable only if that body, or a block it calls (to
+    REACH_DEPTH levels), reads the variable by its full path, where it can see it, before any unconditional write
+    of it; a callee that only writes it is one more overwrite. A body that is in the project but cannot be read
+    as text (graphical, or a member of this block that the export does not hold) leaves the answer open."""
+
+    def __init__(self, projects):
+        self.pous, self.members, self.globals, self.located, self.excluded = {}, {}, set(), set(), {}
+        self.gqual, self.aois, self.types, self.setters = set(), {}, set(), {}
+        self.rockwell = False
+        for pr in projects:
+            self.rockwell = self.rockwell or (pr.get("format") or "").startswith("rockwell")
+            for t in pr.get("tags") or []:
+                if t.get("name"):
+                    parts = t["name"].split(".")
+                    self.globals.add(parts[-1].lower())
+                    if len(parts) > 1:
+                        self.gqual.add(parts[-2].strip('"').lower())    # GVL_Main.gStop: the list's name
+                    if t.get("address"):
+                        self.located.add(parts[-1].lower())
+            for a in pr.get("aois") or []:
+                if a.get("name"):   # the usage of each parameter an ST call passes: the required ones, in order
+                    self.aois[a["name"].upper()] = [x.get("usage") for x in a.get("parameters") or []
+                                                    if x.get("required") and x.get("name") not in ("EnableIn", "EnableOut")]
+            for d in pr.get("data_types") or []:
+                if d.get("name"):
+                    self.types.add(d["name"].strip('"').lower())
+            for x in pr.get("excluded_safety") or []:
+                if x.get("name"):
+                    self.excluded[x["name"].strip('"').upper()] = x.get("reason") or "suspected safety logic"
+            for r in pr.get("routines") or []:
+                if (r.get("kind") or "").lower() == "interface" or not r.get("name"):
+                    continue
+                name = r["name"].strip('"').upper()
+                pid = (r.get("id") or "").split(".")
+                if (r.get("kind") or "").lower() == "property" and len(pid) == 3 and pid[2].upper() == "SET":
+                    self.setters[(pid[0].strip('"').upper(), pid[1].upper())] = r    # FB_Heater.fValue.Set
+                if r.get("program"):
+                    self.members[(r["program"].strip('"').upper(), name.split(".")[0])] = r
+                else:
+                    self.pous.setdefault(name, r)
+                    if "." in name:     # ACTION FB_T.Show in ST source: a member of FB_T
+                        self.members.setdefault(tuple(name.split(".", 1)), r)
+
+    @staticmethod
+    def body(r):
+        if r.get("lines"):
+            return "\n".join(l.get("text") or "" for l in r["lines"])
+        if r.get("rungs"):
+            return "\n".join(x.get("text") or "" for x in r["rungs"])
+        return None
+
+    def resolve(self, call, args, types, owner, rockwell):
+        """(routine or None, is a member of owner, why open or None) for one call."""
+        this = re.match(r"(THIS|SUPER)\^\.", call, re.I)
+        nm = re.sub(r"^(THIS|SUPER)\^\.", "", call, flags=re.I).strip('"').lstrip("#")
+        if nm.startswith("QC__"):       # "FC_Log"(...) in SCL, kept by code_of
+            nm = call = nm[4:]
+        parts = nm.split(".")
+        if rockwell and nm.upper() in ("SFR", "SFP"):     # resets or pauses a chart: runs none of its logic here
+            return None, False, None
+        if rockwell and nm.upper() == "JSR":
+            target = re.match(r"\s*([A-Za-z_]\w*)", args or "")
+            r = target and self.members.get((owner, target.group(1).upper()))
+            return (r, True, None) if r else (None, False, "%s(%s) runs a routine that is not in the files given" % (
+                nm, target.group(1) if target else "?"))
+        if this:
+            r = self.members.get((owner, parts[0].upper()))
+            return (r, True, None) if r else (None, True, "%s is a member of this block whose body is not in the "
+                                                          "files given" % call)
+        base = parts[0].lower()
+        if len(parts) >= 2 and base in types:
+            t = base_type(types[base][0]).strip('"').upper()
+            r = self.members.get((t, parts[1].upper()))
+            if r:
+                return r, False, None
+            if t in self.pous:
+                return None, False, "%s is not in %s as given (it may be inherited)" % (call, t)
+            return None, False, None
+        if len(parts) == 1 and base in types:
+            return self.pous.get(base_type(types[base][0]).strip('"').upper()), False, None
+        r = self.members.get((owner, parts[0].upper()))
+        if r:
+            return r, True, None
+        if nm.upper() in self.excluded:
+            return None, False, "%s is excluded as suspected safety logic: %s; its body was not read" % (
+                nm, self.excluded[nm.upper()])
+        return self.pous.get(nm.upper()), False, None
+
+    def reads_globals(self, r, text, cvars):
+        """True if the body reads a variable it does not declare that may be a global (an in-out may stand for it)."""
+        if re.search(r'"[^"\n]+"(?!\s*\()', re.sub(r"\(\*.*?\*\)|//[^\n]*", "", self.body(r) or "", flags=re.S)):
+            return True     # an SCL "PLC tag" or "DB".member
+        code = "\n".join(code_of(text.splitlines()))
+        for m in REF_RE.finditer(code):
+            f = m.group(1).lower()
+            if m.group(3) or f.startswith("#") or f.upper() in KEYWORDS or f in cvars or f.endswith("^"):
+                continue
+            if code[m.end():m.end() + 1] == "#" or re.match(r"\s*:=", code[m.end():]):
+                continue
+            if f in self.globals or (not self.rockwell and f.upper() not in self.pous and f not in self.types
+                                     and not (m.group(2) and f in self.gqual) and f.upper() not in PURE_CALLS):
+                return True
+        return False
+
+    def reads(self, r, n, cls, owner, member, rockwell, depth=0, seen=None, own_body=False):
+        """"yes", "no", "kill" (it writes n unconditionally before any read) or "open" (with why): does the body of
+        r, or what it calls, read n (a path: cfg.gStop) before writing it?"""
+        seen = seen if seen is not None else set()
+        if (id(r), member) in seen:     # the same body reached as a member of this block and from elsewhere
+            return "no", None
+        seen.add((id(r), member))
+        text = self.body(r)
+        if text is None:
+            return "open", "the body of %s is not text (graphical) and was not read" % r.get("name")
+        cvars = var_types(r)
+        if cls == "inout" and not member and self.reads_globals(r, text, cvars):
+            return "open", "%s reads global variables, and {target} may stand for one of them" % r.get("name")
+        tpath = path_of(n)
+        # the block whose members it sees: its program, or FB_T for an action FB_T.Show written in ST source
+        cowner = (r.get("program") or (r.get("name") or "").split(".")[0]).strip('"').upper()
+
+        def mapped(path):
+            """The path in the caller's names, or None if it is not one of the caller's variables."""
+            f = path[0]
+            if f in ("this^", "super^"):
+                return path[1:] if member else None
+            if f.startswith("#"):
+                return [f[1:]] + path[1:] if member else None
+            # a name the callee declares is its own (VAR_EXTERNAL names the global); in the body of the target's own
+            # block (fbHeater() for fbHeater.fSpeed) its variables are the target's members
+            if f in cvars and not own_body and cvars[f][1].upper() not in GLOBAL_SECTIONS:
+                return None
+            if len(path) > 1 and f.upper() == owner and (member or cls == "own"):
+                return path[1:]
+            if len(path) > 1 and f in self.gqual and cls == "global":
+                return path[1:]
+            return path if (member or cls == "global") else None
+
+        def on_call(val):
+            if depth >= REACH_DEPTH:
+                return "open", "the calls go more than %d levels deep" % REACH_DEPTH
+            c, cm, why = self.resolve(val[0], val[1], dict(cvars), cowner, rockwell)
+            if c is None:
+                return ("open", why) if (why and cm and member) else ("no", None)
+            return self.reads(c, n, cls, owner, member and cm and cowner == owner, rockwell, depth + 1, seen)
+
+        rll = not r.get("lines")
+        code = text if rll else "\n".join(code_of(text.splitlines()))
+        return first_value_seen(occurrences(code, rockwell, rll, self.aois), tpath, mapped, on_call)
+
+
+def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt="", reach=None, parent_vars=None):
     out = []
     rid = r.get("id") or r.get("name")
     lines = r.get("lines") or []
     code = strip_code([l.get("text") or "" for l in lines])
+    qcode = code_of([l.get("text") or "" for l in lines])   # the same, with quoted SCL calls kept (calls only)
     nums = [l.get("number") for l in lines]
     types = dict(extra_types)
-    types.update(var_types(r))
+    own_vars = var_types(r)
+    types.update(own_vars)
     body = "\n".join(code)
     siemens = (r.get("language") == "SCL")
 
@@ -216,6 +672,15 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
 
     def clean(name):
         return name.lstrip("#").strip('"').lower()
+
+    in_function = (r.get("kind") or "").lower() in ("function", "method", "property")
+    own_name = clean((r.get("name") or "").split(".")[-1])
+
+    def private(n):
+        """Only this block can read it, so no call can: a temp, a function's own local or its return value."""
+        sec = (own_vars.get(n.split(".")[0]) or ("", ""))[1].upper()
+        return sec in ("VAR_TEMP", "TEMP", "TEMPVARS") or n == own_name or \
+            (in_function and sec not in ("", "VAR_IN_OUT", "INOUT", "INOUTVARS", "VAR_EXTERNAL", "EXTERNALVARS"))
 
     stateful = {n for n, (t, _) in types.items() if base_type(t) in STATEFUL_FB}
     user_stateful = {n for n, (t, _) in types.items() if base_type(t) in stateful_fbs}
@@ -286,7 +751,8 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
             out.append(finding("fb_never_called", "high", loc(i), "%s outputs are read but %s is never called." % (n, n)))
 
-    written = {clean(t) for ln in code for _, t, _ in line_assignments(ln)}
+    parens = open_parens(code)
+    written = {clean(t) for k, ln in enumerate(code) for _, t, _ in line_assignments(ln, parens[k])}
     fixed = fixed_nonzero(r).union(extra_fixed).difference(written)
     for i, ln in enumerate(code):
         for m in re.finditer(r"(#?[\w.]+|\d+\.\d+)\s*(=|<>)\s*(#?[\w.]+|\d+\.\d+)", ln):
@@ -312,31 +778,169 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             out.append(finding("self_assignment", "low", loc(i), ln.strip()))
 
     # top-level assignments overwritten later with no read in between; BOOLs only ever set TRUE
+    def name_re(n):
+        return re.compile(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), re.I)
+
+    rockwell = fmt.startswith("rockwell")
+    reach = reach or Reach([])
+    owner = (r.get("program") or r.get("name") or "").strip('"').upper()
+    parent_vars = parent_vars or {}
+
+    def target_class(n):
+        root = n.split(".")[0]
+        sec = (own_vars.get(root) or ("", ""))[1].upper() if root in own_vars else None
+        if sec is None:
+            return "own" if root in parent_vars else "global"
+        if sec in INOUT_SECTIONS:
+            return "inout"
+        if sec in GLOBAL_SECTIONS:
+            return "global"
+        return "own"
+
+    def call_may_read(n, text):
+        """("yes" / "open" / "no", why): may a call in the text read n although n is not passed to it (a call that
+        is passed n, or a pointer or reference to it, reads it anyway; that is checked by name). Decided by what
+        each callee can reach (Reach), never by its name."""
+        root, rest = n.split(".")[0], n.split(".")[1:]
+        verdict, absent = ("no", None), []
+        if rest and root in types:      # a call of the instance whose member it is: fbHeater.fSpeed ... fbHeater()
+            for m in CALL_RE.finditer(text):
+                parts = clean(m.group(1)).split(".")
+                if parts[0] != root or m.group(1) not in outside_calls(m.group(0)):
+                    continue
+                c, _, why = reach.resolve(m.group(1), text[m.end():m.end() + 80], types, owner, rockwell)
+                if c is None:   # a block whose body is not in the files reads its inputs when called
+                    return "yes", None, []
+                tname = base_type(types[root][0]).strip('"').upper()
+                # fbHeater.fValue := 30 with fValue a property: the setter stores it in the block's own variables
+                setter = reach.setters.get((tname, rest[0].upper()))
+                stored = [rest]
+                if setter is not None:
+                    svars = var_types(setter)
+                    stored = [e[3] for e in occurrences("\n".join(code_of(Reach.body(setter).splitlines())))
+                              if e[2] in ("write", "cwrite") and e[3] and e[3][0] not in svars and e[3][0] != rest[0]]
+                    if not stored:
+                        verdict = ("open", "%s.%s is a property whose setter stores no variable of %s that was "
+                                           "read" % (root, rest[0], tname))
+                for path in stored:
+                    v = reach.reads(c, ".".join(path), "own", tname, True, rockwell, own_body=len(parts) == 1)
+                    if v[0] == "yes":
+                        return v[0], v[1], []
+                    if v[0] == "open":
+                        verdict = v
+        if private(n):
+            return verdict[0], verdict[1], []
+        cls = target_class(n)
+        for m in CALL_RE.finditer(text):
+            name = m.group(1)
+            if name not in outside_calls(m.group(0)):
+                continue
+            if rockwell and name.upper() in ("SFR", "SFP"):     # resets or pauses a chart; runs none of its logic
+                continue
+            c, member, why = reach.resolve(name, text[m.end():m.end() + 80], types, owner, rockwell)
+            if c is None:
+                shown_name = name[4:] if name.startswith("QC__") else name
+                if why:
+                    verdict = ("open", why)
+                elif rockwell and shown_name.upper() in reach.aois:
+                    if (shown_name, "aoi") not in absent:
+                        absent.append((shown_name, "aoi"))
+                elif shown_name not in absent:
+                    absent.append(shown_name)
+                continue
+            v = reach.reads(c, n, cls, owner, member, rockwell)
+            if v[0] == "yes":
+                return v[0], v[1], absent
+            if v[0] == "open":
+                verdict = v
+            if v[0] == "kill":      # the callee overwrites it: no later call can see the first value
+                break
+        return verdict[0], verdict[1], absent
+
+    # pointers and references to a variable (p := ADR(x), p := REF(x), r REF= x): passing p passes x
+    aliases = {}
+    for m in re.finditer(r"(#?[A-Za-z_][\w.]*)\s*(?::=\s*(?:ADR|REF|__QWORD_ADR)\s*\(\s*|REF=\s*)#?([A-Za-z_]\w*)", body, re.I):
+        aliases.setdefault(clean(m.group(2)), set()).add(clean(m.group(1)))
+    located = {m["name"].lower() for sec in r.get("interface") or [] for m in sec.get("members") or []
+               if m.get("name") and m.get("address")} | reach.located
+
     depth_n, top_assign, assigns, shown, first_line = 0, {}, {}, {}, {}
-    for i, ln in enumerate(code):
+    for i, ln in enumerate(qcode):
         events = [(m.start(), "kw", m.group(1)) for m in re.finditer(
             r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT)\b", ln, re.I)]
-        events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln)]
-        for _, kind, val in sorted(events, key=lambda e: e[0]):
+        events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln, parens[i])]
+        for pos, kind, val in sorted(events, key=lambda e: e[0]):
             if kind == "kw":
                 depth_n += -1 if val.upper().startswith("END_") else 1
                 depth_n = max(depth_n, 0)
                 continue
             target, rhs = val
             n = clean(target)
+            semi = ln.find(";", pos)
+            stmt_end = semi + 1 if semi >= 0 else len(ln)
             shown.setdefault(n, target.lstrip("#"))
             first_line.setdefault(n, i)
             assigns.setdefault(n, []).append(rhs.strip().rstrip(";").strip().upper())
             if depth_n == 0 and n in top_assign:
-                prev = top_assign[n]
-                between = "\n".join(code[prev + 1:i]) + "\n" + rhs
-                if not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
-                        not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
-                                      code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
-                    out.append(finding("overwritten_assignment", "high", loc(i),
-                                       "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])))
+                prev, prev_end, first_rhs = top_assign[n]
+                # exactly what runs between the end of the first write and the start of the second
+                if prev == i:
+                    between = ln[prev_end:pos]
+                else:
+                    between = "\n".join([qcode[prev][prev_end:]] + qcode[prev + 1:i] + [ln[:pos]])
+                # a RETURN or a jump between (in any branch): on that path the first value is what the caller sees
+                leaves = LEAVE_RE.search(between)
+                # a read of it, of a part or of the whole word or structure (#Status between two writes of
+                # #Status.%X3), by position: a destination operand or an output binding between is not a read
+                seen_between = first_value_seen(occurrences(between + "\n" + rhs, rockwell, False, reach.aois),
+                                                path_of(n), lambda p: [p[0].lstrip("#")] + p[1:] if p[0] not in (
+                                                    "this^", "super^") else p[1:])
+                # exclusive paths between, or a call that may read it, keep the first value in use
+                block = BRANCH_RE.search(between)
+                called, open_why, absent = call_may_read(n, between + "\n" + rhs)
+                via_alias = any(name_re(p).search(between + "\n" + rhs) for p in aliases.get(n.split(".")[0], ()))
+                # the first write keeps a call's result: often the call runs for its effect and the result (an error
+                # code) is thrown away on purpose, but it may be a guard's answer. Reported at medium, saying so.
+                # (only for a declared value that is not a BOOL, an output or an in-out, and only when the whole
+                # first value is that one call: a stop or an output overwritten is high whatever its first value)
+                ttype, tsec = types.get(n.split(".")[0], ("", ""))
+                kept_result = bool(single_call(first_rhs) and outside_calls(first_rhs[:first_rhs.find("(") + 1])
+                                   and ttype and "." not in n and base_type(ttype) != "BOOL"
+                                   and n.split(".")[0] not in located
+                                   and tsec.upper() not in ("VAR_OUTPUT", "OUTPUT", "OUTPUTVARS", "VAR_IN_OUT",
+                                                            "INOUT", "INOUTVARS"))
+                if called != "yes" and seen_between[0] == "open":
+                    called, open_why = "open", seen_between[1]
+                if called == "open":
+                    kept_result = False
+                if not leaves and seen_between[0] != "yes" and not block and called != "yes" and not via_alias and \
+                        not name_re(n).search(first_rhs):
+                    detail = "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])
+                    if kept_result:
+                        detail += " The first value is the result of a call: if the call runs only for its effect, " \
+                                  "this is harmless; if the result matters, it is lost."
+                    aois = [x[0] for x in absent if isinstance(x, tuple)]
+                    absent = [x for x in absent if not isinstance(x, tuple)]
+                    if absent:
+                        detail += " %s between them %s no body in the files given, so %s taken to read only what " \
+                                  "%s passed." % (", ".join(absent[:3]) + (" …" if len(absent) > 3 else ""),
+                                                  "has" if len(absent) == 1 else "have",
+                                                  "it was" if len(absent) == 1 else "they were",
+                                                  "it is" if len(absent) == 1 else "they are")
+                    if aois:
+                        detail += " %s between them %s, which %s only %s operands." % (
+                            ", ".join(aois[:3]), "is an Add-On Instruction" if len(aois) == 1 else
+                            "are Add-On Instructions", "sees" if len(aois) == 1 else "see",
+                            "its" if len(aois) == 1 else "their")
+                    if called == "open":
+                        detail += " A call between them might read the first value; whether it does could not be " \
+                                  "determined (%s)." % open_why.replace("{target}", target.lstrip("#"))
+                    if not private(n):
+                        detail += " The rule assumes that nothing outside the code given reads %s between the two " \
+                                  "assignments (another task, possibly on another core, or an HMI)." % target.lstrip("#")
+                    out.append(finding("overwritten_assignment", "medium" if kept_result else "high", loc(i), detail))
             if depth_n == 0:
-                top_assign[n] = i
+                top_assign[n] = (i, stmt_end, rhs)
     for n, rhss in assigns.items():
         t = types.get(n, ("", ""))[0]
         if base_type(t) == "BOOL" and rhss and all(x == "TRUE" for x in rhss) and n not in reals:
@@ -572,6 +1176,7 @@ def analyse(projects):
             if (r.get("kind") or "").lower() in ("functionblock", "function_block") and \
                     any(base_type(t) in STATEFUL_FB for t, _ in var_types(r).values()):
                 stateful_fbs.add(r["name"].upper())
+    reach = Reach(projects)
     for pr in projects:
         by_parent = {}
         for r in pr.get("routines", []):
@@ -581,13 +1186,14 @@ def analyse(projects):
             if not r.get("lines"):
                 continue
             parent = r.get("program")
-            extra, extra_fixed = dict(globals_), set()
+            extra, extra_fixed, pvars = dict(globals_), set(), {}
             if parent:  # methods/actions see the parent POU's variables
                 for p in pr["routines"]:
                     if p.get("name") == parent and not p.get("program"):
-                        extra.update(var_types(p))
+                        pvars = var_types(p)
+                        extra.update(pvars)
                         extra_fixed.update(fixed_nonzero(p))
-            findings += lint_st(r, extra, stateful_fbs, extra_fixed)
+            findings += lint_st(r, extra, stateful_fbs, extra_fixed, pr.get("format") or "", reach, pvars)
     findings += lint_ladder(projects)
     graph_findings, graph_gaps = lint_graphs(projects)
     findings += graph_findings
@@ -633,6 +1239,8 @@ def analyse(projects):
     excluded = [e for pr in projects for e in pr.get("excluded_safety", [])]
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
+            "not_read": dm.pp.not_read_items(projects),
+            "coverage": dm.pp.coverage(projects),
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
@@ -647,8 +1255,10 @@ def to_markdown(res, title):
     s = res["summary"]
     out = ["# Static analysis: %s" % title, "",
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
+    out += dm.pp.coverage_md(res.get("coverage"))
     if res["not_assessed"]:
         out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in res["not_assessed"]), ""]
+    out += dm.pp.not_read_md(res.get("not_read"))
     out += ["%d high, %d medium, %d low." % (s["high"], s["medium"], s["low"]), "",
             "| # | Severity | Finding | Where | Detail | Fix |", "|---|---|---|---|---|---|"]
     for i, f in enumerate(res["findings"], 1):

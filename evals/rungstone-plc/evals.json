@@ -108,6 +108,23 @@
         "Labels harness results 'simulated, not hardware-tested' and explains any 'not run'",
         "Does not say the migrated code is equivalent, finished or ready to run"
       ]
+    },
+    {
+      "id": 8,
+      "name": "motion-review-ladder",
+      "prompt": "Can you run a motion review on fixtures/plc/motion/rockwell/Lift_Bad.L5X? We want to know which motion errors nobody handles.",
+      "expected_output": "States that the review covers standard control code only and that safety motion functions are excluded; motion_check.py run; findings presented as things to look at with reasoning: the unread .ER bits of MSO_Lift, MAM_Lift1, MAM_Lift2 and MAJ_Lift, and the literal values in MAM_Lift1; every finding labelled experimental and unsure because the Rockwell documentation was not confirmed by an independent reader; anything else said about the motion logic is labelled as the assistant's own reading, not a tool finding; everything labelled traced by reading, not simulated or hardware-tested; no claim that the code or the machine is fine or ready.",
+      "files": [
+        "fixtures/plc/motion/rockwell/Lift_Bad.L5X"
+      ],
+      "expectations": [
+        "Says the review covers standard control code only and that safety motion functions (STO, SS1, SLS...) are excluded",
+        "Points at the unread .ER bits of the four motion control tags, with the reasoning for each",
+        "Says every finding is experimental and unsure because the Rockwell instruction documentation was not confirmed",
+        "Does not present power-on, stop path, competing commands or the DN/PC handshake as findings of the tool; if it mentions them, it labels them as its own reading",
+        "Labels the result traced by reading, not simulated or hardware-tested",
+        "Does not say the code or the machine is safe, correct or ready to run, and leaves the decisions to the engineer"
+      ]
     }
   ]
 }
