@@ -1,6 +1,6 @@
 ---
 name: rungstone-plc
-description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
+description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, servo axes and motion blocks (MC_Power, MC_MoveAbsolute, MSO, MAM), or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic, motion block error handling, hard-coded motion values or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
 license: MIT
 ---
 
@@ -132,6 +132,14 @@ Goal: a draft of a CODESYS project in plain IEC 61131-3 for OpenPLC, Beremiz and
 5. Never call the draft finished, matching the original or ready to run; the engineer decides every question and owns testing and putting it into service.
 
 For deeper HMI/SCADA work (screens, scripts, alarms, rebinding), the `rungstone-hmi-scada` skill takes over with the same signal table and mapping; for "why did it stop" questions with historian data, `rungstone-ops`.
+
+## Workflow 10 — Motion review by reading (standard control code)
+
+1. Read `references/motion-checks.md` first: the two checks, the motion block and instruction table, and what was confirmed against which document. The scripts and fixtures it names are not available here: do the same review by reading.
+2. Say first that this covers standard control code only: safety-rated logic and safety motion functions (STO, SS1, SLS and the like) are excluded and belong to the safety team.
+3. Find every motion command (PLCopen MC_* blocks and the Beckhoff, CODESYS and Siemens variants; Rockwell motion instructions) and the axis each drives. Keep array indices: `ax[1]` and `ax[2]` are different axes, and arrays of blocks (`mv[i]`) are blocks too. Then look for two things only: a block's Error/ErrorID (Logix .ER) that nothing reads, and literal position, velocity or acceleration values in a move.
+4. Present each finding as "Look at:" with where, the axis and block, what you traced, "unsure" with the reason where it applies, "experimental" for every Rockwell instruction (its documentation was not confirmed by an independent reader), and the question for the engineer. Do not report power-on, stop paths, competing commands or sequencing as checked: those checks were wrong on real code more often than right and are not part of Rungstone. Prefer leaving a finding out to stating a wrong one.
+5. Label it all traced by reading, not simulated or hardware-tested. Never call the code or the machine safe, correct or ready to run; if you found nothing, say only that this reading found nothing to point at in the files supplied. The engineer who owns the machine decides every item.
 
 ## Delivering files
 
