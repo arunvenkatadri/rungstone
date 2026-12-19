@@ -173,29 +173,42 @@ def base_type(t):
 
 
 # the target keeps a bit/byte/word slice (#Word.%X5, SCL), so two slices of different words stay apart
-# and a Rockwell module tag keeps its slot and type (Local:7:O.Data), so two modules stay apart
-ASSIGN_RE = re.compile(r"(?<![\w.#\]%:])(#?[A-Za-z_]\w*(?::(?:\d+|[IOCS])(?=[:.\[]))*[\w.]*(?:\.%[XBWDL]\d+)?)\s*:=\s*([^;]*)",
-                       re.I)
-# a statement after which the rest of the code may not run on that scan, or a jump into it
-EXIT_RE = re.compile(r"\b(RETURN|EXIT|CONTINUE|JMP|GOTO)\b", re.I)
+# and a Rockwell module tag keeps its slot and type (Local:7:O.Data), so two modules stay apart. A direct address
+# (%QX0.0, %Q0.1, %MW10) is a target of its own. A CASE label or jump label written without a space (1:Stop := a)
+# does not hide the assignment after it.
+ASSIGN_RE = re.compile(r"(?<![\w.#\]%])(%[IQM][XBWDL]?\d+(?:\.\d+)*|#?[A-Za-z_]\w*(?::(?:\d+|[IOCS])(?=[:.\[]))*[\w.]*"
+                       r"(?:\.%[XBWDL]\d+)?)\s*:=\s*([^;]*)", re.I)
+# a statement after which the rest of the block does not run on that scan: RETURN (Logix ST: RET(), and TND() ends
+# the scan), or a jump (JMP / GOTO label). Matched only as a statement, never as a name (door.Exit, a variable Return).
+# EXIT and CONTINUE are not here: both writes are outside any loop, so a loop between them ends before the second
+# write whatever its EXIT or CONTINUE does.
+LEAVE_RE = re.compile(r"(?:^|[;:]|\b(?:THEN|ELSE|DO)\b)\s*(?:RETURN\s*;|(?:RET|TND)\s*\(|(?:JMP|GOTO)\s+[A-Za-z_]\w*\s*;)",
+                      re.I | re.M)
 # paths that exclude each other (a TRY and its CATCH, the arms of #if/#else): the two writes may never both run.
-# An IF, CASE or loop between them counts only through what is inside it: a read, a call or an exit.
+# An IF, CASE or loop between them counts only through what is inside it: a read, a call or a RETURN.
 BRANCH_RE = re.compile(r"\b(__TRY|__CATCH|__FINALLY|__ENDTRY)\b|^\s*#\s*(if|ifdef|ifndef|else|elif|endif)\b", re.I | re.M)
-CALL_RE = re.compile(r"([A-Za-z_][\w.]*)\s*\(")
-# standard operators and functions that cannot read a variable that is not passed to them, and keywords that may
-# stand before a parenthesis (IF (a OR b) THEN)
-PURE_CALLS = {"NOT", "AND", "OR", "XOR", "MOD", "ABS", "SQRT", "LN", "LOG", "EXP", "EXPT", "SIN", "COS", "TAN", "ASIN",
-              "ACOS", "ATAN", "MIN", "MAX", "LIMIT", "SEL", "MUX", "MOVE", "TRUNC", "ROUND", "CEIL", "FLOOR", "SHL", "SHR",
-              "ROL", "ROR", "LEN", "LEFT", "RIGHT", "MID", "CONCAT", "INSERT", "DELETE", "REPLACE", "FIND", "SIZEOF",
-              "ADR", "NORM_X", "SCALE_X", "IF", "ELSIF", "WHILE", "UNTIL", "THEN", "OF"}
+CALL_RE = re.compile(r"((?:THIS\^\.|SUPER\^\.)?[A-Za-z_][\w.]*)\s*\(", re.I)
+# standard operators, functions and keywords that may stand before a parenthesis (IF (a OR b) THEN, FOR i := 0 TO (n)):
+# none can read a variable that is not passed to it
+PURE_CALLS = {"NOT", "AND", "AND_THEN", "OR", "OR_ELSE", "XOR", "MOD", "ABS", "SQRT", "LN", "LOG", "EXP", "EXPT", "SIN",
+              "COS", "TAN", "ASIN", "ACOS", "ATAN", "ATAN2", "MIN", "MAX", "LIMIT", "SEL", "MUX", "MOVE", "TRUNC", "ROUND",
+              "CEIL", "FLOOR", "SHL", "SHR", "ROL", "ROR", "LEN", "LEFT", "RIGHT", "MID", "CONCAT", "INSERT", "DELETE",
+              "REPLACE", "FIND", "SIZEOF", "ADR", "REF", "NORM_X", "SCALE_X", "ADD", "SUB", "MUL", "DIV", "GT", "GE",
+              "EQ", "NE", "LT", "LE", "TIME", "LTIME", "TOD", "DATE", "DT", "UPPER_BOUND", "LOWER_BOUND", "INDEXOF",
+              "IF", "ELSIF", "WHILE", "UNTIL", "THEN", "OF", "TO", "BY", "DO", "CASE", "FOR", "RETURN", "ELSE"}
+# timers, counters, edges and other library blocks and instructions: they read only what is passed to them
+STD_BLOCKS = STATEFUL_FB | {"TONR", "TOFR", "RTOR", "CTUD", "OSRI", "OSFI", "FBD_TIMER", "FBD_COUNTER", "FBD_ONESHOT",
+                            "R_TRIG", "F_TRIG", "TP_LTIME", "CTU_INT", "CTD_INT", "CTUD_INT", "CTU_DINT",
+                            "CTD_DINT", "CTUD_DINT", "CTU_UDINT", "IEC_COUNTER", "IEC_LTIMER", "BLINK", "LTON",
+                            "LTOF", "LTP", "TOF_LTIME", "TP_TIME"}
 
 
 def outside_calls(text):
-    """Names of calls in the text other than standard operators, conversions and functions."""
+    """Names of calls in the text other than standard operators, conversions, functions and keywords."""
     out = []
     for m in CALL_RE.finditer(text):
         name = m.group(1).upper()
-        if "." not in name and (name in PURE_CALLS or "_TO_" in name or name.startswith("TO_")):
+        if "." not in name and (name in PURE_CALLS or name in STD_BLOCKS or "_TO_" in name or name.startswith("TO_")):
             continue
         out.append(m.group(1))
     return out
@@ -361,46 +374,72 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             out.append(finding("self_assignment", "low", loc(i), ln.strip()))
 
     # top-level assignments overwritten later with no read in between; BOOLs only ever set TRUE
+    def name_re(n):
+        return re.compile(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), re.I)
+
+    def call_may_read(n, text):
+        """True if a call in the text may read n although n is not passed to it. Standard functions, timers,
+        counters, edges and instructions read only their arguments. Another block's instance (inst(...),
+        inst.Method()) cannot see this block's own variables; an action or method of this block (Act(), THIS^.M())
+        can, and any user block may read a global, an in-out or an external."""
+        if private(n):
+            return False
+        sec = (own_vars.get(n.split(".")[0]) or ("", ""))[1].upper()
+        shared = sec in ("", "VAR_IN_OUT", "INOUT", "INOUTVARS", "VAR_EXTERNAL", "EXTERNALVARS", "VAR_GLOBAL")
+        for name in outside_calls(text):
+            base = clean(re.sub(r"^(THIS|SUPER)\^\.", "", name, flags=re.I).split(".")[0])
+            if base in types and base_type(types[base][0]).upper() in STD_BLOCKS:
+                continue
+            if shared or re.match(r"(THIS|SUPER)\^\.", name, re.I) or base not in types:
+                return True
+        return False
+
     depth_n, top_assign, assigns, shown, first_line = 0, {}, {}, {}, {}
     for i, ln in enumerate(code):
         events = [(m.start(), "kw", m.group(1)) for m in re.finditer(
             r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT)\b", ln, re.I)]
         events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln, parens[i])]
-        for _, kind, val in sorted(events, key=lambda e: e[0]):
+        for pos, kind, val in sorted(events, key=lambda e: e[0]):
             if kind == "kw":
                 depth_n += -1 if val.upper().startswith("END_") else 1
                 depth_n = max(depth_n, 0)
                 continue
             target, rhs = val
             n = clean(target)
+            semi = ln.find(";", pos)
+            stmt_end = semi + 1 if semi >= 0 else len(ln)
             shown.setdefault(n, target.lstrip("#"))
             first_line.setdefault(n, i)
             assigns.setdefault(n, []).append(rhs.strip().rstrip(";").strip().upper())
             if depth_n == 0 and n in top_assign:
-                prev = top_assign[n]
-                between = "\n".join(code[prev + 1:i]) + "\n" + rhs
-                # RETURN, EXIT, CONTINUE or a jump between the two (in any branch): on that path the first value is
-                # what the rest of the scan, or the caller, sees
-                exits = EXIT_RE.search("\n".join(code[prev:i + 1]))
+                prev, prev_end, first_rhs = top_assign[n]
+                # exactly what runs between the end of the first write and the start of the second
+                if prev == i:
+                    between = ln[prev_end:pos]
+                else:
+                    between = "\n".join([code[prev][prev_end:]] + code[prev + 1:i] + [ln[:pos]])
+                # a RETURN or a jump between (in any branch): on that path the first value is what the caller sees
+                leaves = LEAVE_RE.search(between)
                 # a read of the whole word or structure (#Status between two writes of #Status.%X3) reads it too
                 parts = n.split(".")
-                parent_read = any(re.search(r"(?<![\w.])#?%s(?![\w.])" % re.escape(".".join(parts[:k])), between, re.I)
-                                  for k in range(1, len(parts)))
-                # exclusive paths between, or a call that may read it (a member or a global), keep the first value in use
-                block = BRANCH_RE.search("\n".join(code[prev + 1:i + 1]))
-                called = not private(n) and outside_calls("\n".join(code[prev + 1:i]))
-                # the first write keeps a call's result: the call runs for its effect and the result is thrown away
-                first_rhs = code[prev].split(":=", 1)[1] if ":=" in code[prev] else ""
-                kept_result = re.match(r"\s*[A-Za-z_][\w.]*\s*\(", first_rhs) and \
-                    outside_calls(first_rhs[:first_rhs.find("(") + 1])
-                if not exits and not parent_read and not block and not called and not kept_result and \
-                        not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
-                        not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
-                                      code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
-                    out.append(finding("overwritten_assignment", "high", loc(i),
-                                       "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])))
+                parent_read = any(re.search(r"(?<![\w.])#?%s(?![\w.])" % re.escape(".".join(parts[:k])), between + "\n" + rhs,
+                                            re.I) for k in range(1, len(parts)))
+                # exclusive paths between, or a call that may read it, keep the first value in use
+                block = BRANCH_RE.search(between)
+                called = call_may_read(n, between + "\n" + rhs)
+                # the first write keeps a call's result: often the call runs for its effect and the result (an error
+                # code) is thrown away on purpose, but it may be a guard's answer. Reported at medium, saying so.
+                kept_result = bool(re.match(r"\s*[A-Za-z_][\w.]*\s*\(", first_rhs) and
+                                   outside_calls(first_rhs[:first_rhs.find("(") + 1]))
+                if not leaves and not parent_read and not block and not called and \
+                        not name_re(n).search(between + "\n" + rhs) and not name_re(n).search(first_rhs):
+                    detail = "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])
+                    if kept_result:
+                        detail += " The first value is the result of a call: if the call runs only for its effect, " \
+                                  "this is harmless; if the result matters, it is lost."
+                    out.append(finding("overwritten_assignment", "medium" if kept_result else "high", loc(i), detail))
             if depth_n == 0:
-                top_assign[n] = i
+                top_assign[n] = (i, stmt_end, rhs)
     for n, rhss in assigns.items():
         t = types.get(n, ("", ""))[0]
         if base_type(t) == "BOOL" and rhss and all(x == "TRUE" for x in rhss) and n not in reals:

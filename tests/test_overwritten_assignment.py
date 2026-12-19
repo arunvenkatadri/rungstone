@@ -66,8 +66,8 @@ class LeavingTheBlock(unittest.TestCase):
         body = "n := 1;\nIF a THEN RETURN; END_IF;\nn := 2;"
         self.assertEqual(overwritten(prog(body)), [])
 
-    def test_exit_and_jump(self):
-        for stmt in ("EXIT;", "JMP lbl;"):
+    def test_return_and_jump(self):
+        for stmt in ("RETURN;", "JMP lbl;", "GOTO lbl;"):
             body = "n := 1;\nIF a THEN %s END_IF;\nn := 2;" % stmt
             self.assertEqual(overwritten(prog(body)), [], stmt)
 
@@ -126,6 +126,68 @@ class TargetKeys(unittest.TestCase):
     def test_rockwell_module_tags_stay_apart(self):
         keys = [t for _, t, _ in lint.line_assignments("Local:7:O.Ch0Data := x; Local:9:O.Ch0Data := y;")]
         self.assertEqual(keys, ["Local:7:O.Ch0Data", "Local:9:O.Ch0Data"])
+
+
+class ControlFlowNotHidingRealOverwrites(unittest.TestCase):
+    """Real overwrites of outputs and stops that a keyword match or a blanket "a call may read it" used to hide."""
+
+    # one name per declaration: a list (Lamp, Halt : BOOL) is not read as a declaration yet, so its names count as
+    # possibly global, and any user call between may read them
+    VARS = ("  StartPB : BOOL;\n  StopOK : BOOL;\n  Door : BOOL;\n  Fill : BOOL;\n  Lamp : BOOL;\n  Halt : BOOL;\n"
+            "  k : INT;\n  lim : INT;\n  buf : ARRAY[1..8] OF INT;\n")
+
+    def found(self, body, extra=""):
+        return overwritten(prog(body, self.VARS + extra))
+
+    def test_timer_edge_and_counter_calls_do_not_read(self):
+        for decl, call in (("  dly : TON;\n", "dly(IN := Door, PT := T#3S);"), ("  edge : R_TRIG;\n", "edge(CLK := Door);"),
+                           ("  cnt : CTU;\n", "cnt(CU := Door, PV := 5);"), ("  dly : TOF;\n", "dly(IN := Door,\n    PT := T#1S);")):
+            self.assertEqual(len(self.found("Lamp := StartPB;\n%s\nLamp := FALSE;" % call, decl)), 1, call)
+
+    def test_instance_of_another_block_cannot_see_this_blocks_variables(self):
+        self.assertEqual(len(self.found("Lamp := StartPB;\nlogger.Add(nCode := 3);\nLamp := Fill;", "  logger : FB_EventLog;\n")), 1)
+
+    def test_action_of_this_block_may_read(self):
+        self.assertEqual(self.found("Lamp := StartPB;\nCheckLamps();\nLamp := Fill;"), [])
+        self.assertEqual(self.found("Lamp := StartPB;\nTHIS^.CheckLamps();\nLamp := Fill;"), [])
+
+    def test_exit_or_continue_in_a_loop_between(self):
+        for stmt in ("EXIT;", "CONTINUE;"):
+            body = ("Halt := StopOK;\nFOR k := 1 TO 8 DO\n  IF buf[k] = 0 THEN %s END_IF;\nEND_FOR;\nHalt := Door;" % stmt)
+            self.assertEqual(len(self.found(body)), 1, stmt)
+
+    def test_names_that_look_like_statements(self):
+        self.assertEqual(len(self.found("Halt := StopOK;\nlim := sensor.Exit;\nHalt := Door;", "  sensor : ST_Gate;\n")), 1)
+        self.assertEqual(len(self.found("Halt := StopOK;\nReturn := Door;\nHalt := Door;", "  Return : BOOL;\n")), 1)
+
+    def test_return_after_the_second_write(self):
+        self.assertEqual(len(self.found("Halt := StopOK;\nHalt := Door; RETURN;")), 1)
+        self.assertEqual(len(self.found("Halt := StopOK;\nHalt := Door;\nIF Door THEN RETURN; END_IF;")), 1)
+
+    def test_keywords_and_standard_functions_before_a_parenthesis(self):
+        for between in ("FOR k := 0 TO (lim - 1) DO\n  buf[1] := k;\nEND_FOR;", "CASE (lim) OF\n  1: k := 2;\nEND_CASE;",
+                        "Fill := GT(k, lim);", "k := ADD(k, 1);", "k := UPPER_BOUND(buf, 1);"):
+            self.assertEqual(len(self.found("Halt := StopOK;\n%s\nHalt := Door;" % between)), 1, between)
+
+    def test_direct_addresses(self):
+        self.assertEqual(len(self.found("%QX0.3 := StartPB;\n%QX0.3 := Door;")), 1)
+        self.assertEqual(len(overwritten(
+            'FUNCTION "FC_Out" : Void\nVAR_INPUT\n   x : Bool;\nEND_VAR\nBEGIN\n   %Q4.0 := #x;\n   %Q4.0 := NOT #x;\n'
+            'END_FUNCTION\n', "fc_out.scl")), 1)
+
+    def test_case_label_without_a_space(self):
+        body = "CASE k OF\n2:Halt := StopOK;\nEND_CASE;\nHalt := StopOK;\nHalt := Door;"
+        self.assertEqual(len(self.found(body)), 1)
+
+    def test_kept_call_result_is_shown_at_medium(self):
+        found = [f for f in lint_text(prog("Halt := GuardCheck(Door);\nHalt := StopOK;", self.VARS))
+                 if f["rule"] == "overwritten_assignment"]
+        self.assertEqual([f["severity"] for f in found], ["medium"])
+        self.assertIn("result of a call", found[0]["detail"])
+
+    def test_same_line_call_then_write(self):
+        body = "dly(IN := Door, PT := T#1S); Lamp := Door;\nLamp := Fill; dly(IN := StartPB, PT := T#1S);"
+        self.assertEqual(len(self.found(body, "  dly : TON;\n")), 1)
 
 
 if __name__ == "__main__":
