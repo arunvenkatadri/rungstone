@@ -2002,7 +2002,7 @@ def _parse_file(p, ctx):
         return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
     # a POU source: a block header and its END_xxx, or (a declarations-only export) a header and a VAR section
     if BLOCK_START_RE.search(text) and (
-            re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I)
+            re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD)\b", text, re.I)
             or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M)):
         if textsniff.is_stl_source(text):
             return not_read_project(p, "siemens-stl-source", STL_NOT_READ)

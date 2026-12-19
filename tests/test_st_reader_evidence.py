@@ -290,6 +290,21 @@ END_VAR
 END_PROGRAM
 """
 
+# A file of actions only, as B&R Automation Studio keeps a program's actions (actions.st)
+ST_ACTIONS_FILE = """ACTION TEST_CASE_1_SETUP :
+    IF vTestCases[0].state = ut_SETUP THEN
+    	(*Setup the test case information*)
+    	vTestCases[0].id := 1;
+    	vTestCases[0].desc[0] := '';
+    END_IF
+END_ACTION
+ACTION TEST_CASE_1_EXEC :
+    IF vTestCases[0].state = ut_RUNNING THEN
+    		vTestCases[0].state := ut_FAILED;
+    END_IF
+END_ACTION
+"""
+
 # Forms the old pattern check accepted that the reader reads too: pointers, references, set/reset assignment,
 # a TwinCAT try block, a typed enumeration value and a time-of-day literal.
 ST_TWINCAT_MORE = """FUNCTION_BLOCK FB_Buffer
@@ -494,6 +509,12 @@ class ReadByTheReader(Base):
         pr = self.parse(self.write("traffic.st", ST_ACTIONS))
         self.assertNotIn("not_read", pr)
         self.assertEqual([r["name"] for r in pr["routines"] if r.get("lines")], ["STANDSTILL", "BLINK"])
+
+    def test_a_file_of_actions_is_read(self):
+        pr = self.parse(self.write("actions.st", ST_ACTIONS_FILE))
+        self.assertNotIn("not_read", pr)
+        self.assertEqual([r["name"] for r in pr["routines"] if r.get("lines")],
+                         ["TEST_CASE_1_SETUP", "TEST_CASE_1_EXEC"])
 
     def test_configuration_only_file_is_read(self):
         pr = self.parse(self.write("config.st", ST_CONFIG_ONLY))
