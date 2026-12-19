@@ -344,6 +344,39 @@ def cmd_review(a):
     return covered(ATTENTION if res.get("questions") and not a.exit_zero else OK, res)
 
 
+def report_has_findings(res):
+    """A what-changed report needs a person when anything changed, anything needs attention, or anything could
+    not be read or compared."""
+    sm = res.get("summary", {})
+    g = sm.get("gaps", {})
+    return bool(sm.get("changed") or sm.get("attention") or g.get("not_read") or g.get("partly_read")
+                or g.get("safety_excluded"))
+
+
+def cmd_what_changed(a):
+    argv = diff_inputs(a, a._error)
+    inputs = [a.repo] if a.git else [a.old, a.new]
+    cr = _module("change_report")
+    svg = a.svg_dir
+    if not svg and a.output:
+        svg = os.path.splitext(a.output)[0] + "-drawings"
+    try:
+        for what, p in (("-o", a.output), ("--svg-dir", svg)):
+            if p:
+                cr.outside_inputs(p, inputs, what)
+    except SystemExit as e:
+        raise CliError(INPUT, str(e.code))
+    if svg:
+        argv += ["--svg-dir", svg]
+    link_base = os.path.dirname(os.path.abspath(a.output)) if a.output else os.getcwd()
+    with Scratch() as s:
+        call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json"),
+                                      "--md", s.path("report.md"), "--link-base", link_base])
+        res, md = s.read("report.json", True), s.read("report.md")
+    emit(a, md, res)
+    return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
+
+
 def cmd_deps(a):
     need_files(a.hmi + ([a.mapping] if a.mapping else []))
     argv = ["--plc"] + plc_files(a.plc, json_ok=True)
@@ -589,6 +622,49 @@ def cmd_l5x_rungs(a):
 FIX = os.path.join(ROOT, "fixtures", "plc")
 
 
+def _printable(text):
+    """Names in a report come from the export: control and format characters are written as escapes."""
+    import unicodedata
+    return "".join(ch if ch in "\n\t" or not unicodedata.category(ch).startswith("C")
+                   else ch.encode("unicode_escape").decode("ascii") for ch in text)
+
+
+PLCOPEN_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into any PLC editor (CODESYS, "
+                   "OpenPLC Editor, Beremiz or another) and no editor or compiler has checked it. For an engineer to "
+                   "review; the engineer owns every decision about it.")
+
+
+def cmd_plcopen(a):
+    guard_report(a, a.export, a.out, a.schema)
+    need_files([a.export], dirs_ok=False)
+    name, argv = "plcopen", [a.export, "--pou", a.pou, "--out", a.out]
+    if a.schema:
+        need_files([a.schema], dirs_ok=False)
+        argv += ["--schema", a.schema]
+    _, out, _ = call_experimental(name, argv)
+    res = json.loads(out)
+    lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
+             "**%s**" % PLCOPEN_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
+             "- POU: `%s`, %d elements, %d wires" % (res["pou"], res["elements"], res["wires"]),
+             "- Re-read from the written file, the body gives the same graph: %s"
+             % ("yes" if res.get("graph_identical") else "no"),
+             "- Schema check: %s" % res["schema_check"]]
+    copied = res.get("copied") or {}
+    if any(copied.values()):
+        lines.append("- Copied unchanged from the source export: %s" % "; ".join(
+            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in copied.items() if v))
+    lines += ["", res["notice"]]
+    if res.get("draft_marker"):
+        lines.append("The POU's documentation opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the logic is unchanged. Copied data types and POUs carry no marker. Delete the "
+                     "line once the POU has been reviewed." % res["draft_marker"])
+    emit(a, _printable("\n".join(lines)), dict(res, warning=PLCOPEN_WARNING))
+    return OK
+
+
 def self_tests():
     """(name, argv) pairs: one run of every command on the repository's fixtures."""
     f = lambda *p: os.path.join(FIX, *p)  # noqa: E731
@@ -604,6 +680,9 @@ def self_tests():
                                    "--svg-dir", "{tmp}/svg", "--exit-zero"]),
         ("review", ["review", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
                     "--exit-zero"]),
+        ("what-changed (mixed, with gaps)", ["what-changed", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
+                                             os.path.join(ROOT, "fixtures", "plc", "ai_change", "after"),
+                                             "--svg-dir", "{tmp}/what-changed", "--exit-zero"]),
         ("deps", ["deps", "--plc", f("timers_hmi", "Fill_Station.L5X"), "--hmi", f("timers_hmi", "FTView_Fill_tags.csv")]),
         ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "sim", "Fill_Station.st"),
                           "--scenarios", f("timers_hmi", "sim", "scenarios.json")]),
@@ -617,6 +696,8 @@ def self_tests():
         ("experimental-l5x-rungs", ["experimental-l5x-rungs", "roundtrip", f("timers_hmi", "Fill_Station.L5X"),
                                     "--routine", "MainProgram/MainRoutine", "--out", "{tmp}/draft_rungs.L5X"]),
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
+        ("experimental-plcopen", ["experimental-plcopen", "roundtrip", f("graphical", "plcopen", "Batch_v1.xml"),
+                                  "--pou", "LD_Motor", "--out", "{tmp}/draft_pou.xml"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
 
@@ -794,6 +875,24 @@ def build_parser():
     _exit_zero(p, "there are questions")
     _out_flags(p)
 
+    p = add("what-changed", "one report of what changed between a before and an after export, for review",
+            cmd_what_changed, aliases=("change-report",),
+            desc="One review report for a change (by an AI assistant, a colleague or yourself) between two exports, "
+                 "two project folders or two git revisions: what needs the engineer's attention first (interlocks, "
+                 "permissives, stops, guards, safety-related items), textual and graphical logic changes with "
+                 "before/after drawings, tags, types, declarations, tasks and I/O, what else the change can reach, "
+                 "the review questions, and every file or part that could not be read or compared. It describes "
+                 "the change and never says it is right. Inputs are only read; with -o and no --svg-dir, drawings "
+                 "go to a folder next to the output. Exit 1 when anything changed, needs attention or could not be "
+                 "read or compared.")
+    _diff_inputs(p)
+    p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side before/after SVG of each changed graphical "
+                                                    "network here (default with -o: <output name>-drawings)")
+    p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
+    _suspected_flag(p)
+    _exit_zero(p, "something changed, needs attention or could not be read")
+    _out_flags(p)
+
     p = add("deps", "dependency map: readers, writers and conflicts for every tag across PLC and HMI files",
             cmd_deps, aliases=("dependencies",),
             desc="Cross-reference every tag and address across PLC code and HMI/SCADA files. Exit 0.")
@@ -885,6 +984,30 @@ def build_parser():
     _exit_zero(p, "a harness differs or the OpenPLC check finds errors")
     _out_flags(p)
 
+    p = add("experimental-plcopen", "EXPERIMENTAL: write a ladder or function block POU as a PLCopen TC6 2.01 XML "
+                                    "draft (untested in any editor)", cmd_plcopen,
+            desc="EXPERIMENTAL. Write one LD or FBD POU into a new PLCopen TC6 2.01 XML file, as an untested draft for "
+                 "an engineer to review: it has not been imported into any PLC editor. 'roundtrip' reads a POU from a "
+                 "PLCopen export and writes it back. The written POU is re-read and compared with what it was written from, or nothing is "
+                 "written. --schema checks the draft against a TC6 schema file you supply, with xmllint. "
+                 "Safety-related logic is refused. Input files are only read; no file is ever overwritten, "
+                 "including the -o report. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read one LD/FBD POU from a PLCopen export and write it back", epilog=EPILOG,
+                      description="Read one LD or FBD POU from a PLCopen XML export as a graph and write it back as an "
+                                  "untested TC6 2.01 draft, with its interface and the data types and POUs it uses.")
+    r.add_argument("export", help="PLCopen XML export (only read)")
+    r.add_argument("--pou", required=True, metavar="NAME")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .xml file (never overwritten)")
+    r.add_argument("--schema", metavar="XSD", help="TC6 schema file you supply (e.g. tc6_xml_v201.xsd); needs xmllint")
+    _draft_out_flags(r)
+    r.set_defaults(_error=r.error)
+    _more_commands(add)
+    return ap
+
+
+def _more_commands(add):
     p = add("git-setup", "make plain `git diff` show TwinCAT and CODESYS files as readable text", cmd_git_setup,
             aliases=("git-diff",),
             desc="Plan (default), make (--write), check (--check) or undo (--remove [--write]) a git textconv filter "
@@ -910,7 +1033,6 @@ def build_parser():
             desc="Check this copy: Python version, scripts present, the workbench binds to 127.0.0.1 only, and every "
                  "command runs on the repository's fixtures with all network calls refused. Exit 0 when all pass.")
     _out_flags(p)
-    return ap
 
 
 def run(argv):

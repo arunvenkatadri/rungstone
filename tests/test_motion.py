@@ -362,9 +362,13 @@ END_PROGRAM
         self.assertIn("line 5", na[0]["name"])
         self.assertIn("not read", na[0]["reason"])
 
-    def test_one_line_var_declaration_is_reported_as_not_read(self):
-        res = review_text("(* t *)\nPROGRAM P\nVAR pw : MC_Power; END_VAR\npw(Axis:=ax, Enable:=TRUE);\nEND_PROGRAM\n")
-        self.assertEqual(len([x for x in res["not_assessed"] if "pw : MC_Power" in x["name"]]), 1, res["not_assessed"])
+    def test_one_line_var_declaration_is_read_and_reviewed(self):
+        # Until PR #38 the shared parser skipped a declaration on the VAR line, and this was listed under Not
+        # assessed. It now reads one-line declaration blocks, so the block is typed and reviewed like any other.
+        for decl in ("VAR pw : MC_Power; END_VAR\n", "VAR\nbOn : BOOL; pw : MC_Power;\nEND_VAR\n"):
+            res = review_text("(* t *)\nPROGRAM P\n" + decl + "pw(Axis:=ax, Enable:=TRUE);\nEND_PROGRAM\n")
+            self.assertEqual([x for x in res["not_assessed"] if "pw : MC_Power" in x["name"]], [], decl)
+            self.assertEqual([x["instance"] for x in of(res, "ignored_errors")], ["pw"], decl)
 
     def test_declarations_that_were_read_are_not_reported(self):
         for p in ("Array_Axes.st", "Array_Blocks.st", "Empty_Binding.st", "Bad_Errors.st"):
