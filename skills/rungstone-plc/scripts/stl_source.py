@@ -15,11 +15,13 @@ Sources the format details were checked against:
 
 What this does not do: it does not follow indirect addressing ("A I [MD 2]", "L DBW [AR1,P#0.0]") or the
 address registers, so an operand reached that way gives a warning and no reference. The open data block is
-followed only within a block, from an "OPN DB n" (or "OPN "symbol"") to the next call, label, CDB or fully
-qualified DB access (DB11.DBD 0, "DB_Motor".x; the reference manual A5E41492943-AA, 04/2017, documents OPN in
-5.2 on p.72 but not what such an access does to the DB register, so the open DB is then not determined): a
-DBX/DBB/DBW/DBD access there is a tag of that DB ("%DB10.DBX0.0"); anywhere else, and for every DIX/DIB/DIW/DID
-access, which DB it reaches is not known, so it gives a warning and no reference.
+followed only within a block, from an "OPN DB n" (or "OPN "symbol"") to the next call, label or fully qualified
+DB access (DB11.DBD 0, "DB_Motor".x). The reference manual A5E41492943-AA, 04/2017, documents OPN (5.2, p.72)
+but not what a fully qualified access does to the DB register, so after one the open DB is not determined. CDB
+swaps the shared DB with the instance DB opened by "OPN DI n" (5.3, p.73); with no known instance DB, the open
+DB is not determined after it. A DBX/DBB/DBW/DBD access while the DB is known is a tag of that DB
+("%DB10.DBX0.0"); anywhere else, and for every DIX/DIB/DIW/DID access, which DB it reaches is not known, so it
+gives a warning and no reference.
 It never runs or simulates the code.
 """
 
@@ -200,20 +202,25 @@ def statement_refs(stmt, interfaces, local_names, problems, where, state=None):
     """(refs, call or None) for one statement (label already removed).
 
     state: {"db": open shared DB or None}, carried from statement to statement of a block and updated here
-    (OPN DB sets it; OPN with an indirect or unknown DB, CDB, a call and a jump label clear it). With no state,
-    a DB-relative access gives no reference."""
+    (OPN DB sets it; OPN with an indirect or unknown DB, a call and a jump label clear it), and "di": the open
+    instance DB (OPN DI sets it). CDB swaps the two (A5E41492943-AA, 5.3 p.73). With no state, a DB-relative
+    access gives no reference."""
     if state is None:
-        state = {"db": None}
+        state = {"db": None, "di": None}
     if not stmt:
         return [], None
     up = stmt.upper()
     if up.startswith("CALL") and (len(up) == 4 or not up[4].isalnum()):
         res = call_refs(stmt, interfaces, local_names, problems, where, state.get("db"))
-        state["db"] = None   # the called block may open another DB
+        state["db"] = state["di"] = None   # the called block may open other DBs
         return res
     parts = stmt.split(None, 1)
     op = parts[0].upper()
     rest = parts[1] if len(parts) > 1 else ""
+    if op in ("CDB", "TDB"):
+        # "The instruction swaps the data block registers" (A5E41492943-AA, 5.3 p.73); TDB is the German mnemonic
+        state["db"], state["di"] = state.get("di"), state.get("db")
+        return [], None
     if op.endswith("(") or op in (")", ")MCR") or not rest:
         return [], None
     if op in ("L", "T") and rest.strip().upper() in ("STW", "DBNO", "DBLG", "DINO", "DILG"):
@@ -222,26 +229,25 @@ def statement_refs(stmt, interfaces, local_names, problems, where, state=None):
         return [], None
     if op in OPEN_OPS:
         if "[" in rest:
-            state["db"] = None
+            state["db"] = state["di"] = None
             problems.append("%s: %s %s opens a data block that is not known from the file." % (where, op, rest.strip()))
             return [], None
         blk = norm_block(rest)
-        if not re.match(r"^DI\d+$", blk):   # OPN DI opens the instance DB; the shared DB stays as it was
+        if re.match(r"^DI\d+$", blk):   # OPN DI opens the instance DB; the shared DB stays as it was
+            state["di"] = "DB" + blk[2:]
+        else:
             state["db"] = blk if re.match(r"^DB\d+$", blk) or SYMBOL_RE.match(blk) else None
         return [{"tag": blk, "access": "read", "instr": op}], None
-    if op in ("CDB", "TDB"):
-        state["db"] = None
-        return [], None
     if op in CALL_OPS:
-        state["db"] = None
+        state["db"] = state["di"] = None
         return [], {"block": norm_block(rest), "interface_known": False}
     if rest.strip().upper() in STATUS_BITS and op in READ_OPS:
         return [], None
     tok, kind = operand(rest, local_names, state.get("db"))
     if kind == "db-unknown":
         problems.append("%s: %s %s: the open data block is not determined here (not known: no OPN DB before it in "
-                        "this block, or a call, a label or a fully qualified DB access in between), so it gives no "
-                        "reference." % (where, op, tok))
+                        "this block, or a call, a label, a fully qualified DB access or a CDB with no known instance DB in "
+                        "between), so it gives no reference." % (where, op, tok))
         return [], None
     if kind == "indirect":
         problems.append("%s: %s %s uses indirect addressing; its target is not known." % (where, op, tok))
@@ -269,7 +275,7 @@ def networks(lines, interfaces, local_names, rid):
     files. local_names: upper-case names the block declares. Returns (networks, problems)."""
     nets, problems = [], []
     cur = None
-    state = {"db": None}
+    state = {"db": None, "di": None}
     buf, buf_line = "", None
 
     def new(number):
@@ -288,7 +294,7 @@ def networks(lines, interfaces, local_names, rid):
             m = LABEL_RE.match(s)
             if m and not s.upper().startswith(("CALL",)):
                 label, s = m.group(1), s[m.end():].strip()
-                state["db"] = None   # a jump target: which DB is open depends on the path taken
+                state["db"] = state["di"] = None   # a jump target: which DBs are open depends on the path taken
             where = "%s network %d" % (rid, cur["number"])
             refs, call = statement_refs(s, interfaces, local_names, problems, where, state)
             idx = len(cur["statements"])
