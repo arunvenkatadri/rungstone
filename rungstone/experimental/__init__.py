@@ -1,5 +1,6 @@
 """Experimental draft writers, reached only through the command line:
 
+  python3 -m rungstone experimental-l5x-rungs roundtrip ...
   python3 -m rungstone experimental-plcopen roundtrip ...
 
 They live here, outside skills/, so that no packaged skill edition (the plugin's skills, the .skill files, the
