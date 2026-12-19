@@ -207,9 +207,14 @@ the cases below count the first value as possibly read, so a real overwrite ther
 ## What the changes reach   | Tag | Changed in | Also read by |
 ## Logic changes      (per POU/routine: ```diff blocks with the old and new rung/line)
 ## Tags and global variables / Data types / Tasks / I/O mapping
-## Declarations       (```diff blocks per POU, GVL and DUT: initial values, comments, pragmas)
+                      (data types: members and types, member order, enum values (implicit ones numbered), pragmas)
+## Add-On Instruction definitions   (L5X: revision, description, scan modes executed, parameter order; each
+                      parameter's type, usage, Required, Visible, ExternalAccess, Dimensions, Constant, Radix and
+                      description; local tags. The AOI's logic is under Logic changes)
+## Declarations       (```diff blocks per POU, GVL, DUT and TYPE, also for ST / SCL / .EXP source: initial
+                      values, member order, enum base types and defaults, comments, pragmas)
 ## Library code
-## Not compared
+## Not compared       (also each declaration read by name and type only, per version and file)
 ```
 
 For git revisions, name the files that changed (added, removed, renamed, changed) under the title.
