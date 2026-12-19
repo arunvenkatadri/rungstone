@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V17" />
+  <SW.Blocks.OB ID="0">
+    <AttributeList>
+      <Name>OB_Cell</Name>
+      <Number>1</Number>
+      <ProgrammingLanguage>LAD</ProgrammingLanguage>
+    </AttributeList>
+    <ObjectList>
+      <SW.Blocks.CompileUnit ID="3" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v4">
+  <Parts>
+    <Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="CellData" /><Component Name="Counters" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="22"><Symbol><Component Name="CellData" /><Component Name="Mode" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="23"><Symbol><Component Name="PartsDone" /></Symbol></Access>
+    <Call UId="24">
+      <CallInfo Name="FC_CountParts" BlockType="FC">
+        <Parameter Name="Mode" Section="Input" Type="Int" />
+        <Parameter Name="Done" Section="Output" Type="Int" />
+        <Parameter Name="Counters" Section="InOut" Type="&quot;UDT_Counters&quot;" />
+      </CallInfo>
+    </Call>
+  </Parts>
+  <Wires>
+    <Wire UId="25"><Powerrail /><NameCon UId="24" Name="en" /></Wire>
+    <Wire UId="26"><IdentCon UId="22" /><NameCon UId="24" Name="Mode" /></Wire>
+    <Wire UId="27"><IdentCon UId="21" /><NameCon UId="24" Name="Counters" /></Wire>
+    <Wire UId="28"><NameCon UId="24" Name="Done" /><IdentCon UId="23" /></Wire>
+  </Wires>
+</FlgNet></NetworkSource>
+          <ProgrammingLanguage>LAD</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+      <SW.Blocks.CompileUnit ID="4" CompositionName="CompileUnits">
+        <AttributeList>
+          <NetworkSource><FlgNet xmlns="http://www.siemens.com/automation/Openness/SW/NetworkSource/FlgNet/v4">
+  <Parts>
+    <Access Scope="GlobalVariable" UId="21"><Symbol><Component Name="Speed" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="22"><Symbol><Component Name="Offset" /></Symbol></Access>
+    <Access Scope="GlobalVariable" UId="23"><Symbol><Component Name="Setpoint" /></Symbol></Access>
+    <Part Name="Add" UId="24" DisabledENO="true">
+      <TemplateValue Name="Card" Type="Cardinality">2</TemplateValue>
+      <AutomaticTyped Name="SrcType" />
+    </Part>
+  </Parts>
+  <Wires>
+    <Wire UId="25"><Powerrail /><NameCon UId="24" Name="en" /></Wire>
+    <Wire UId="26"><IdentCon UId="21" /><NameCon UId="24" Name="in1" /></Wire>
+    <Wire UId="27"><IdentCon UId="22" /><NameCon UId="24" Name="in2" /></Wire>
+    <Wire UId="28"><NameCon UId="24" Name="out" /><IdentCon UId="23" /></Wire>
+  </Wires>
+</FlgNet></NetworkSource>
+          <ProgrammingLanguage>LAD</ProgrammingLanguage>
+        </AttributeList>
+      </SW.Blocks.CompileUnit>
+    </ObjectList>
+  </SW.Blocks.OB>
+</Document>
