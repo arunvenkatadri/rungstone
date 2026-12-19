@@ -228,6 +228,20 @@ def cmd_check(a):
     return ATTENTION if any(res.get("summary", {}).get(l, 0) for l in levels) else OK
 
 
+def cmd_motion(a):
+    files = plc_files(a.files)
+    with Scratch() as s:
+        call("motion_check", files + ["-o", s.path("motion.json"), "--md", s.path("motion.md")] +
+             ["--title", a.title or ", ".join(os.path.basename(os.path.normpath(x)) for x in a.files)] +
+             suspected(a))
+        res, md = s.read("motion.json", True), s.read("motion.md")
+    emit(a, md, res)
+    if a.fail_on == "none":
+        return OK
+    levels = SEVERITIES[:SEVERITIES.index(a.fail_on) + 1]
+    return ATTENTION if any(res.get("summary", {}).get(l, 0) for l in levels) else OK
+
+
 def diff_has_changes(res):
     sm = res.get("summary", {})
     if any(v for k, v in sm.items() if k != "safety_items" and isinstance(v, int) and not isinstance(v, bool)):
@@ -489,6 +503,8 @@ def self_tests():
     return [
         ("parse", ["parse", f("estop", "Conveyor_Cell.L5X")]),
         ("check", ["check", pal, "--fail-on", "none"]),
+        ("motion", ["motion", f("motion", "st", "Axis_Good.st"), f("motion", "rockwell", "Lift_Bad.L5X"),
+                    "--fail-on", "none"]),
         ("diff", ["diff", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
                   "--exit-zero"]),
         ("diff (graphical, SVG)", ["diff", f("graphical", "plcopen", "Batch_v1.xml"), f("graphical", "plcopen", "Batch_v2.xml"),
@@ -625,6 +641,19 @@ def build_parser():
 
     p = add("check", "static analysis: likely bugs and risky patterns, with where, why and a fix", cmd_check,
             desc="Static analysis of PLC code. Exit 1 when a finding at or above --fail-on is found.")
+    p.add_argument("files", nargs="+", help="exports or project folders")
+    p.add_argument("--fail-on", choices=SEVERITIES + ("none",), default="high",
+                   help="lowest severity that makes the exit code 1 (default: high)")
+    p.add_argument("--title", help="report title")
+    _suspected_flag(p)
+    _out_flags(p)
+
+    p = add("motion", "motion review: things to look at in code that commands servo axes", cmd_motion,
+            desc="Motion review of standard control code (PLCopen MC_* blocks and vendor variants, Rockwell motion "
+                 "instructions): moves before power-on or homing, unread motion errors, sequences that don't wait "
+                 "for Done, no stop path, competing commands, hard-coded motion values, no travel-limit handling, "
+                 "reset without re-homing. Traced by reading, not simulated or hardware-tested; safety motion "
+                 "functions are excluded. Exit 1 when a finding at or above --fail-on is found.")
     p.add_argument("files", nargs="+", help="exports or project folders")
     p.add_argument("--fail-on", choices=SEVERITIES + ("none",), default="high",
                    help="lowest severity that makes the exit code 1 (default: high)")

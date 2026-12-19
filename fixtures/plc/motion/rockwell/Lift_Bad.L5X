@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Lift_Bad" TargetType="Controller" ContainsContext="false" ExportDate="Fri Dec 18 10:00:00 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Target" Name="Lift_Bad" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Description><![CDATA[Authored for Rungstone's motion review tests. Expected findings are listed in the fixture README.]]></Description>
+<DataTypes/>
+<Modules/>
+<AddOnInstructionDefinitions/>
+<Tags>
+<Tag Name="Axis_Lift" TagType="Base" DataType="AXIS_CIP_DRIVE" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MSO_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAM_Lift1" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAM_Lift2" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="MAJ_Lift" TagType="Base" DataType="MOTION_INSTRUCTION" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Step" TagType="Base" DataType="DINT" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Start_PB" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Jog_Fwd" TagType="Base" DataType="BOOL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Dist" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Speed" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Lift_Accel" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+<Tag Name="Jog_Speed" TagType="Base" DataType="REAL" Constant="false" ExternalAccess="Read/Write"/>
+</Tags>
+<Programs>
+<Program Name="LiftProgram" TestEdits="false" MainRoutineName="Lift" Disabled="false" UseAsFolder="false">
+<Tags/>
+<Routines>
+<Routine Name="Lift" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N"><Comment><![CDATA[Enable]]></Comment><Text><![CDATA[XIC(Start_PB)MSO(Axis_Lift,MSO_Lift);]]></Text></Rung>
+<Rung Number="1" Type="N"><Comment><![CDATA[Step 10: absolute move with literal values and no homing]]></Comment><Text><![CDATA[EQU(Lift_Step,10)MAM(Axis_Lift,MAM_Lift1,0,500,100,Units per sec,1000,Units per sec2,1000,Units per sec2,Trapezoidal,0,0,Units per sec3,Disabled,Programmed,0,None,0,0);]]></Text></Rung>
+<Rung Number="2" Type="N"><Comment><![CDATA[Moves on when the move is accepted (DN), not when it is complete (PC)]]></Comment><Text><![CDATA[EQU(Lift_Step,10)XIC(MAM_Lift1.DN)MOV(20,Lift_Step);]]></Text></Rung>
+<Rung Number="3" Type="N"><Comment><![CDATA[Step 20: incremental move]]></Comment><Text><![CDATA[EQU(Lift_Step,20)MAM(Axis_Lift,MAM_Lift2,1,Lift_Dist,Lift_Speed,Units per sec,Lift_Accel,Units per sec2,Lift_Accel,Units per sec2,Trapezoidal,0,0,Units per sec3,Disabled,Programmed,0,None,0,0);]]></Text></Rung>
+<Rung Number="4" Type="N"><Text><![CDATA[EQU(Lift_Step,20)XIC(MAM_Lift2.PC)MOV(0,Lift_Step);]]></Text></Rung>
+<Rung Number="5" Type="N"><Comment><![CDATA[Jog from a button, any time]]></Comment><Text><![CDATA[XIC(Jog_Fwd)MAJ(Axis_Lift,MAJ_Lift,Forward,Jog_Speed,Units per sec,Lift_Accel,Units per sec2,Lift_Accel,Units per sec2,Trapezoidal,0,0,Units per sec3,Disabled,Programmed,0,None);]]></Text></Rung>
+</RLLContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+<Tasks>
+<Task Name="MainTask" Type="CONTINUOUS" Priority="10" Watchdog="500" DisableUpdateOutputs="false" InhibitTask="false">
+<ScheduledPrograms><ScheduledProgram Name="LiftProgram"/></ScheduledPrograms>
+</Task>
+</Tasks>
+</Controller>
+</RSLogix5000Content>

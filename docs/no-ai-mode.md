@@ -65,6 +65,7 @@ instead, and `-o FILE` writes either to a file.
 |---|---|---|
 | `parse FILES` | What an export contains: format, controller, counts of routines, rungs, ST lines, networks, tags and data types, and what was excluded as safety-related. `--json` is the full parse, without tag data values | `parse_project.py` |
 | `check FILES` | Static analysis: likely bugs and risky patterns (timers called conditionally, double writers, unguarded division, latches never cleared...) with where, why and a fix | `lint.py` |
+| `motion FILES` | Motion review of standard control code that commands servo axes: moves before power-on or homing, unread motion errors, sequences that don't wait for Done, no stop path, competing commands on one axis, hard-coded motion values, no travel-limit handling, reset without re-homing. Each is a thing to look at with its reasoning, traced by reading, not simulated or hardware-tested; safety motion functions are excluded, and no findings does not mean the code is free of motion problems | `motion_check.py` |
 | `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
@@ -85,6 +86,7 @@ Examples:
 
 ```
 python3 -m rungstone check plc/Line3.L5X --fail-on medium
+python3 -m rungstone motion plc/Line3.L5X --fail-on medium -o out/motion.md
 python3 -m rungstone diff --git main HEAD --path plc --svg-dir out/svg -o out/diff.md
 python3 -m rungstone review --git main HEAD --path plc --json -o out/review.json
 python3 -m rungstone deps --plc plc/Line3.L5X --hmi hmi/tags.csv

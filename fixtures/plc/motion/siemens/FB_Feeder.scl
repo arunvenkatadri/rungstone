@@ -1,0 +1,28 @@
+// Authored for Rungstone's motion review tests (Siemens S7-1500 technology object instructions, SCL).
+// Expected: move_before_ready (absolute move with no homing), ignored_errors (MoveAbs), hardcoded_motion_values
+// (Position, Velocity; Acceleration := -1.0 means the configured value and is not counted), no_travel_limit_handling.
+// The halt uses a global instance DB whose type is read from its name only, so findings on it are unsure.
+FUNCTION_BLOCK "FB_Feeder"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      Start : Bool;
+      StopReq : Bool;
+   END_VAR
+   VAR_OUTPUT
+      Alarm : Bool;
+      AtPos : Bool;
+   END_VAR
+   VAR
+      Power : MC_POWER;
+      MoveAbs : MC_MOVEABSOLUTE;
+   END_VAR
+
+BEGIN
+   #Power(Axis := "Axis_Feeder", Enable := TRUE, StartMode := 1, StopMode := 0);
+   #MoveAbs(Axis := "Axis_Feeder", Execute := #Start AND #Power.Status, Position := 500.0, Velocity := 100.0,
+            Acceleration := -1.0);
+   "MC_Halt_DB"(Axis := "Axis_Feeder", Execute := #StopReq);
+   #AtPos := #MoveAbs.Done;
+   #Alarm := #Power.Error OR "MC_Halt_DB".Error;
+END_FUNCTION_BLOCK
