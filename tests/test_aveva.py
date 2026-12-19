@@ -813,5 +813,94 @@ class ReviewItemBudget(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def placed_alarms(out, to):
+    """[(tag, alarm, enabled)] as written in a migration draft; a repeated alarm appears more than once."""
+    if to == "ignition-json":
+        found = []
+
+        def walk(o, path):
+            here = path + [o.get("name")] if o.get("name") else path
+            for a in o.get("alarms", []):
+                found.append(("/".join(here), a["name"], a.get("enabled", True)))
+            for c in o.get("tags", []):
+                walk(c, here)
+        walk(load(os.path.join(out, "DRAFT_tags_ignition.json")), [])
+        return found
+    if to == "wincc-csv":
+        return [(r[4], r[1], True) for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:]]
+    return [(r[1], r[0], True) for r in read_csv_rows(os.path.join(out, "DRAFT_alarms_factorytalk.csv"), ",")[1:]]
+
+
+# two InTouch tags reading one PLC item, each with its own alarm; DoorShown's alarm is disabled in the source
+SHARED_ADDRESS = (":IOAccess,Application,Topic\r\nP1,DASABCIP,T1\r\n"
+                  ":IODisc,Group,AccessName,ItemName,AlarmState,AlarmPri,DSCAlarmDisable,Comment\r\n"
+                  "DoorOpen,$System,P1,Door,On,10,0,Door open\r\n"
+                  "DoorShown,$System,P1,Door,Off,20,1,Door indicator\r\n")
+
+
+class AlarmTagMatching(unittest.TestCase):
+    """Re-review of PR #36: tags reading one PLC address got each other's alarms (on main and at 380f8e8), which
+    put live alarms on tags whose own alarms are disabled. Each test failed on 380f8e8."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="rungstone-alarm-match-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_two_tags_one_address(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        src = os.path.join(d, "door.csv")
+        with open(src, "w", newline="") as f:
+            f.write(SHARED_ADDRESS)
+        for to in TARGETS:
+            out, rep = migrate_paths([src], to, self.tmp)
+            got = sorted(placed_alarms(out, to))
+            if to == "ignition-json":
+                self.assertEqual(got, [("DoorOpen", "DoorOpen.Discrete", True),
+                                       ("DoorShown", "DoorShown.Discrete", False)], to)
+            else:  # the CSV drafts have no enabled column: the disabled alarm is left out
+                self.assertEqual([(t, a) for t, a, _ in got], [("DoorOpen", "DoorOpen.Discrete")], to)
+            self.assertFalse([r for r in rep["review"] if r.get("issue") == "matched by address"], to)
+
+    def test_aveva_fixture(self):
+        want = {"ignition-json": 14, "wincc-csv": 7, "factorytalk-csv": 7}
+        for to in TARGETS:
+            out, rep = migrate_paths([FIX], to, self.tmp)
+            got = placed_alarms(out, to)
+            names = [a for _, a, _ in got]
+            self.assertEqual(len(got), want[to], (to, got))
+            self.assertEqual(len(names), len(set(names)), (to, names))
+            for tag, alarm, enabled in got:
+                # each alarm sits on the tag it names: InTouch TankLevel.Hi on TankLevel, Galaxy
+                # FillTank3.Level.Lo on FillTank3.Level (written FillTank3_Level in Ignition)
+                stem = tag.replace("_", ".").replace("/", ".")
+                self.assertTrue(alarm.startswith(stem + ".") or alarm == stem, (to, tag, alarm))
+            if to == "ignition-json":
+                self.assertFalse([a for t, a, e in got if t == "FillTank3_Level" and e is not False], got)
+
+    def test_address_fallback(self):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "tags.csv"), "w", newline="") as f:
+            f.write("Name,PLC tag,Data type\r\nTankLevel,[PLC1]Tank_Level,Real\r\n"
+                    "PumpRun,[PLC1]Pump_Run,Bool\r\nPumpRunCopy,[PLC1]Pump_Run,Bool\r\n")
+        with open(os.path.join(d, "alarms.csv"), "w", newline="") as f:
+            f.write("Name,Alarm text,Trigger tag,Limit,Condition,Priority\r\n"
+                    "LevelHi,Level high,[PLC1]Tank_Level,90,AboveValue,High\r\n"
+                    "PumpOn,Pump on,[PLC1]Pump_Run,1,Equality,Low\r\n")
+        for to in TARGETS:
+            out, rep = migrate_paths([os.path.join(d, "tags.csv"), os.path.join(d, "alarms.csv")], to, self.tmp)
+            got = placed_alarms(out, to)
+            issues = issues_of(rep)
+            # the only tag reading the alarm's address: matched, and the inference is a review item
+            self.assertIn(("TankLevel", "LevelHi"), [(t, a) for t, a, _ in got], to)
+            self.assertIn(("LevelHi", "matched by address"), issues, to)
+            # two tags read the address: the alarm goes on neither, and the item says why
+            self.assertFalse([t for t, a, _ in got if a == "PumpOn" and t in ("PumpRun", "PumpRunCopy")], (to, got))
+            self.assertIn(("PumpOn", "not matched"), issues, to)
+
+
 if __name__ == "__main__":
     unittest.main()

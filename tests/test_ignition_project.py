@@ -622,6 +622,30 @@ class ReviewFixesPR36Round2(unittest.TestCase):
         self.assertEqual(per_tag["Area1/Skid8/Speed"], ["HiSpeed", "LoSpeed"])
         self.assertEqual(per_tag["Area1/Skid9/Speed"], ["HiSpeed", "LoSpeed"])
 
+    # Round 3: two Ignition tags on one address keep their own alarms, in every target; the disabled one stays off
+    def test_shared_address_alarms(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        import test_aveva
+        doc = {"name": "", "tagType": "Provider", "tags": [{"name": "Area", "tagType": "Folder", "tags": [
+            {"name": "Level", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4",
+             "opcServer": "Ignition OPC UA Server", "opcItemPath": "ns=1;s=[PLC1]Tank.Level",
+             "alarms": [{"name": "HiLevel", "mode": "AboveValue", "setpointA": 90, "priority": "High"}]},
+            {"name": "LevelDisplay", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4",
+             "opcServer": "Ignition OPC UA Server", "opcItemPath": "ns=1;s=[PLC1]Tank.Level",
+             "alarms": [{"name": "LoLevel", "mode": "BelowValue", "setpointA": 10, "priority": "Low",
+                         "enabled": False}]}]}]}
+        tmp = tempfile.mkdtemp()
+        src = os.path.join(tmp, "shared.json")
+        with open(src, "w") as f:
+            json.dump(doc, f)
+        for to in test_aveva.TARGETS:
+            out, rep = test_aveva.migrate_paths([src], to, tmp)
+            got = sorted(test_aveva.placed_alarms(out, to))
+            if to == "ignition-json":
+                self.assertEqual(got, [("Area/Level", "HiLevel", True), ("Area/LevelDisplay", "LoLevel", False)], to)
+            else:
+                self.assertEqual([(t.replace(".", "/").replace("_", "/"), a) for t, a, _ in got], [("Area/Level", "HiLevel")], to)
+
     # Minor: a plain-text {Param} OPC path gives no PLC address
     def test_plain_text_param_gives_no_address(self):
         doc = {"tags": [{"name": "_types_", "tagType": "Folder", "tags": [

@@ -170,3 +170,7 @@ tag types are mapped from AVEVA's documented types (Discrete, Integer 32 bit, Re
 limit alarm whose `LimitAlarmed` is not in the dump is treated like one with no `Alarmed`: written disabled in
 Ignition, left out of the CSV drafts, with a review item each. A WinCC discrete alarm (trigger tag and trigger
 bit) is written as a bit alarm (Ignition `Bit` mode with `bitPosition`).
+Each alarm is written on the tag it names, never on another tag that reads the same PLC address (an InTouch and
+a Galaxy dump of one plant share addresses). Only when the named tag is not in the files is the address used, and
+only when exactly one tag reads it: that match is an inference, with a high review item. When several tags read
+the address the alarm is put on none of them, with a high review item.
