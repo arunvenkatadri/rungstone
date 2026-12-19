@@ -1,7 +1,7 @@
 # Rungstone with a local model: how to repeat the December 2026 tests
 
 This branch, `local-models`, holds the exact setup behind the local-model tests published in
-[Rungstone with a local model](https://extelligence.ai/research/rungstone-local-model-tests/) (Extelligence
+[Running Rungstone on a local model: three rounds of tests](https://extelligence.ai/research/rungstone-local-model-tests/) (Extelligence
 research, December 2026), and scripts to run the same rounds again on your own machine.
 
 **It is experimental and unsupported.** Rungstone does not offer local models as a feature, and this branch does
