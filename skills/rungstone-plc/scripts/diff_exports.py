@@ -428,9 +428,15 @@ def to_markdown(res, old_name, new_name):
         for a in res["affects"]:
             out.append("| %s | %s | %s |" % (a["tag"], "; ".join(a["changed_in"]), "; ".join(a["read_by"]) or "nothing else"))
         out.append("")
-    if res["routines"]["changed"]:
-        out += ["## Logic changes", ""]
-        for c in res["routines"]["changed"]:
+    changed = res["routines"]["changed"]
+    comment_only = [c for c in changed if c["hunks"] and all(h["op"] == "comment" for h in c["hunks"])
+                    and not (c.get("graph") or c.get("graph_gaps") or c["meta"] or c["interface"])]
+    for heading, group in (("## Logic changes", [c for c in changed if c not in comment_only]),
+                           ("## Comment-only changes (no logic changed)", comment_only)):
+        if not group:
+            continue
+        out += [heading, ""]
+        for c in group:
             out.append("### %s" % c["routine"])
             if c.get("graph"):
                 out.append("Graph changes (element by element, wire by wire):")
