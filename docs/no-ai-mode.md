@@ -74,6 +74,7 @@ instead, and `-o FILE` writes either to a file.
 | `tests` | Generate unit tests for a function block: CfUnit, TcUnit `.TcPOU` or plain IEC ST, with expected values from the simulator | `make_tests.py` |
 | `lockin FILES` | Lock-in report: what ties a project to its platform and what moving costs, per target | `portability.py` |
 | `migrate FILES --out DIR` | Draft a CODESYS PLCopen XML project as plain IEC 61131-3 in a new folder, with a report, TODO markers and simulator harnesses | `migrate_codesys.py` |
+| `experimental-l5x-rungs roundtrip EXPORT --routine P/R --out FILE`, `experimental-l5x-rungs new MODEL.json ... --out FILE` | EXPERIMENTAL. Write Logix ladder rungs into a new rung-level `.L5X` file: read back from an export, or from a rungstone/graph@1 model. Each rung is re-read from the written text and must give the same graph, or nothing is written. The file is an untested draft for an engineer to review: it has not been imported into Studio 5000 Logix Designer, and the tags it uses are not in it. Safety-related logic is refused; an existing file is never overwritten | `l5x_rung_draft.py` |
 | `git-setup` | Plan, make (`--write`), check (`--check`) or undo (`--remove`) a git textconv filter so plain `git diff` shows TwinCAT and CODESYS files as readable text | `git_setup.py` |
 | `workbench [FOLDER]` | Serve the review workbench for a project folder on 127.0.0.1 and print its URL (`--init` creates `.rungstone/`; `--static FILE` writes a single page instead) | `server.py` |
 | `doctor` | Self-check, as above | |
@@ -118,7 +119,7 @@ When a command returns 1:
 | `simulate compare` | a scenario differs or did not run |
 | `migrate` | a harness comparison differs, or the OpenPLC check finds errors in the output |
 | `git-setup --check` | the repository is not set up |
-| `parse`, `deps`, `lockin`, `tests`, `workbench` | never |
+| `parse`, `deps`, `lockin`, `tests`, `workbench`, `experimental-l5x-rungs` | never |
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.

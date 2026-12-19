@@ -482,6 +482,37 @@ def cmd_workbench(a):
 FIX = os.path.join(ROOT, "fixtures", "plc")
 
 
+DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been imported into Studio 5000 Logix Designer and "
+                 "Logix Designer has not checked it. The tags the rungs use are not in the file. For an engineer to "
+                 "review; the engineer owns every decision about it.")
+
+
+def cmd_l5x_rungs(a):
+    if a.mode == "roundtrip":
+        need_files([a.export], dirs_ok=False)
+        argv = ["roundtrip", a.export, "--routine", a.routine, "-o", a.out]
+    else:
+        need_files([a.model], dirs_ok=False)
+        argv = ["new", a.model, "--program", a.program, "--routine", a.routine,
+                "--software-revision", a.software_revision, "-o", a.out]
+        if a.controller:
+            argv += ["--controller", a.controller]
+    _, out, _ = call("l5x_rung_draft", argv)
+    res = json.loads(out)
+    lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
+             "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Routine: `%s`, %d rungs" % (res["routine"], res["rungs"]),
+             "- Each rung's graph, re-read from the written file, is identical to the graph written: %s"
+             % ("yes" if res.get("graphs_identical") else "no")]
+    if res["mode"] == "roundtrip":
+        lines.append("- Rung text identical to the export's, ignoring spaces: %d of %d"
+                     % (res["text_identical_ignoring_spaces"], res["rungs"]))
+    else:
+        lines += ["", "```"] + res.get("rung_text", []) + ["```"]
+    emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))
+    return OK
+
+
 def self_tests():
     """(name, argv) pairs: one run of every command on the repository's fixtures."""
     f = lambda *p: os.path.join(FIX, *p)  # noqa: E731
@@ -506,6 +537,8 @@ def self_tests():
                    "--out", "{tmp}/tests"]),
         ("lockin", ["lockin", pal]),
         ("migrate", ["migrate", pal, "--out", "{tmp}/migrated", "--exit-zero"]),
+        ("experimental-l5x-rungs", ["experimental-l5x-rungs", "roundtrip", f("timers_hmi", "Fill_Station.L5X"),
+                                    "--routine", "MainProgram/MainRoutine", "--out", "{tmp}/draft_rungs.L5X"]),
     ] + ([("git-setup --check", ["git-setup", "--check", "--repo", ROOT])]
          if os.path.exists(os.path.join(ROOT, ".git")) and shutil.which("git") else [])
 
@@ -723,6 +756,35 @@ def build_parser():
     _suspected_flag(p)
     _exit_zero(p, "a harness differs or the OpenPLC check finds errors")
     _out_flags(p)
+
+    p = add("experimental-l5x-rungs", "EXPERIMENTAL: write ladder rungs as a rung-level .L5X draft (untested in "
+                                      "Studio 5000)", cmd_l5x_rungs,
+            desc="EXPERIMENTAL. Write Logix ladder rungs into a new rung-level .L5X file, as an untested draft for an "
+                 "engineer to review: it has not been imported into Studio 5000 Logix Designer. 'roundtrip' reads a "
+                 "routine's rungs from an export and writes them back; 'new' writes rungs from a rungstone/graph@1 "
+                 "model. Every rung is re-read from the written text and must give the same graph, or nothing is "
+                 "written. Safety-related logic is refused. Input files are only read; an existing file is never "
+                 "overwritten. Exit 0, or 3 when refused.")
+    ls = p.add_subparsers(dest="mode", metavar="MODE")
+    ls.required = True
+    r = ls.add_parser("roundtrip", help="read a routine's rungs from an .L5X export and write them back", epilog=EPILOG,
+                      description="Read PROGRAM/ROUTINE's rungs from an .L5X export as graphs and write them back as "
+                                  "an untested rung-level .L5X draft.")
+    r.add_argument("export", help=".L5X export (only read)")
+    r.add_argument("--routine", required=True, metavar="PROGRAM/ROUTINE")
+    r.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _out_flags(r)
+    r.set_defaults(_error=r.error)
+    n = ls.add_parser("new", help="write rungs from a graph model (JSON)", epilog=EPILOG,
+                      description="Write rungs from a rungstone/graph@1 RLL model as an untested rung-level .L5X draft.")
+    n.add_argument("model", help="JSON: a list of rung networks, or {\"networks\": [...]}")
+    n.add_argument("--program", required=True)
+    n.add_argument("--routine", required=True)
+    n.add_argument("--software-revision", required=True, help="Logix Designer version of the target project, e.g. 33.01")
+    n.add_argument("--controller", help="controller name for the context element")
+    n.add_argument("--out", required=True, metavar="FILE", help="new .L5X file (never overwritten)")
+    _out_flags(n)
+    n.set_defaults(_error=n.error)
 
     p = add("git-setup", "make plain `git diff` show TwinCAT and CODESYS files as readable text", cmd_git_setup,
             aliases=("git-diff",),

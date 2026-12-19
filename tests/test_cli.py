@@ -322,6 +322,7 @@ class UsageTests(CliBase):
     def test_help_everywhere(self):
         for argv in ([], ["parse"], ["check"], ["diff"], ["review"], ["deps"], ["simulate"], ["simulate", "run"],
                      ["simulate", "compare"], ["tests"], ["lockin"], ["migrate"], ["git-setup"], ["workbench"],
+                     ["experimental-l5x-rungs"], ["experimental-l5x-rungs", "roundtrip"], ["experimental-l5x-rungs", "new"],
                      ["doctor"]):
             out, _ = self.ok(*(argv + ["--help"]))
             self.assertIn("usage: rungstone", out)
@@ -357,7 +358,7 @@ class DoctorTests(CliBase):
         self.assertEqual(res["network_attempts"], [])
         names = [c["check"] for c in res["checks"]]
         for want in ("parse", "check", "diff", "review", "deps", "simulate run", "simulate compare", "tests",
-                     "lockin", "migrate"):
+                     "lockin", "migrate", "experimental-l5x-rungs"):
             self.assertIn("Self-test: %s" % want, names)
         self.assertIn("Workbench binds to 127.0.0.1 only", names)
 
