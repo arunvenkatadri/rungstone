@@ -53,6 +53,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import dependency_map as dm  # noqa: E402
+from st_reader import (REAL_TYPES, NotRun, Tok, KEYWORDS, tokenize, Parser, parse_st, parse_expr,  # noqa: E402,F401
+                       parse_number, parse_time_literal)
 from _shared import safe_xml  # noqa: E402
 
 LABEL = "simulated, not hardware-tested"
@@ -76,18 +78,10 @@ INT_RANGES = {"SINT": (-128, 127), "INT": (-32768, 32767), "DINT": (-2 ** 31, 2 
               "USINT": (0, 255), "BYTE": (0, 255), "UINT": (0, 65535), "WORD": (0, 65535), "UDINT": (0, 2 ** 32 - 1),
               "DWORD": (0, 2 ** 32 - 1), "ULINT": (0, 2 ** 64 - 1), "LWORD": (0, 2 ** 64 - 1),
               "TIME": (-2 ** 31, 2 ** 31 - 1)}
-REAL_TYPES = {"REAL", "LREAL"}
 TIMER_MEMBERS = {"pre": "DINT", "acc": "DINT", "en": "BOOL", "tt": "BOOL", "dn": "BOOL"}
 COUNTER_MEMBERS = {"pre": "DINT", "acc": "DINT", "cu": "BOOL", "cd": "BOOL", "dn": "BOOL", "ov": "BOOL", "un": "BOOL"}
 IEC_FB_MEMBERS = {"in": "BOOL", "q": "BOOL", "pt": "TIME", "et": "TIME", "clk": "BOOL", "cu": "BOOL", "cd": "BOOL",
                   "r": "BOOL", "ld": "BOOL", "qu": "BOOL", "qd": "BOOL", "pv": "INT", "cv": "INT"}
-
-
-class NotRun(Exception):
-    def __init__(self, reason, where=None):
-        Exception.__init__(self, reason)
-        self.reason = reason
-        self.where = where
 
 
 # --------------------------------------------------------------------------
@@ -153,404 +147,6 @@ def coerce(v, t):
             v = round_even(v)
         return wrap(int(v), t)
     return v
-
-
-def parse_time_literal(s):
-    body = s.split("#", 1)[1].replace("_", "").lower()
-    neg = body.startswith("-")
-    body = body.lstrip("+-")
-    total = 0.0
-    for num, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|us|ns|d|h|m|s)", body):
-        n = float(num)
-        total += n * {"d": 86400000, "h": 3600000, "m": 60000, "s": 1000, "ms": 1, "us": 0.001, "ns": 1e-6}[unit]
-    v = int(round(total))
-    return -v if neg else v
-
-
-def parse_number(s):
-    s = s.replace("_", "")
-    m = re.match(r"^(?:([A-Za-z_]+)#)?(?:(16|8|2)#([0-9A-Fa-f]+)|([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?))$", s)
-    if not m:
-        return None
-    typ, base, digits, dec = m.groups()
-    if base:
-        v = int(digits, int(base))
-    elif dec is not None:
-        if typ and typ.upper() == "BOOL":
-            return bool(int(float(dec)))
-        v = float(dec) if ("." in dec or "e" in dec.lower()) else int(dec)
-        if typ and typ.upper() in REAL_TYPES:
-            v = float(v)
-    else:
-        return None
-    return v
-
-
-# --------------------------------------------------------------------------
-# Tokenizer and parser for ST / SCL / CPT expressions
-# --------------------------------------------------------------------------
-
-KEYWORDS = {"IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE", "FOR", "TO", "BY", "DO", "END_FOR",
-            "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN", "EXIT", "CONTINUE", "AND", "OR", "XOR",
-            "NOT", "MOD", "TRUE", "FALSE", "AND_THEN", "OR_ELSE"}
-
-_TOK_RE_ST = re.compile(r"""
- (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
-|(?P<time>(?i:(?:LTIME|TIME|LT|T)\#[-+]?[0-9a-z_.]+))
-|(?P<based>(?i:(?:[A-Z_]+\#)?(?:16\#[0-9A-F_]+|8\#[0-7_]+|2\#[01_]+)))
-|(?P<typed>(?i:[A-Z_]+\#[-+]?[0-9][0-9._eE+-]*))
-|(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<str>'(?:[^'$]|\$.)*')
-|(?P<qsym>"[^"]+")
-|(?P<ident>\#?[A-Za-z_]\w*)
-|(?P<op>:=|=>|<>|<=|>=|\*\*|\.\.|[()\[\],;:.+\-*/=<>&])
-""", re.X | re.S)
-
-_TOK_RE_LOGIX = re.compile(r"""
- (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
-|(?P<slc>(?:ST|MG|PD|[IOSBTCRNFLAD])\d{0,3}:\d+(?:\.\d+)?(?:/\d+)?(?:[./](?:ACC|PRE|DN|EN|TT|CU|CD|OV|UN|LEN|POS))?)
-|(?P<based>(?:16\#[0-9A-Fa-f_]+|8\#[0-7_]+|2\#[01_]+))
-|(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<str>'(?:[^'$]|\$.)*')
-|(?P<ident>\\?[A-Za-z_]\w*(?::\d+)?(?::[IOCS])?)
-|(?P<op>:=|<>|<=|>=|\*\*|[()\[\],;:.+\-*/=<>&])
-""", re.X | re.S)
-
-
-class Tok(object):
-    __slots__ = ("kind", "val", "line")
-
-    def __init__(self, kind, val, line):
-        self.kind, self.val, self.line = kind, val, line
-
-    def __repr__(self):
-        return "%s:%r" % (self.kind, self.val)
-
-
-def tokenize(text, logix=False):
-    rx = _TOK_RE_LOGIX if logix else _TOK_RE_ST
-    out = []
-    pos, line = 0, 0
-    n = len(text)
-    while pos < n:
-        m = rx.match(text, pos)
-        if not m:
-            raise NotRun("cannot tokenize near %r" % text[pos:pos + 20], line)
-        kind = m.lastgroup
-        val = m.group(0)
-        if kind not in ("ws", "comment"):
-            if kind == "ident" and val.upper() in KEYWORDS:
-                kind = "kw"
-                val = val.upper()
-            out.append(Tok(kind, val, line))
-        line += val.count("\n")
-        pos = m.end()
-    out.append(Tok("eof", None, line))
-    return out
-
-
-class Parser(object):
-    def __init__(self, toks):
-        self.t = toks
-        self.i = 0
-
-    def peek(self, k=0):
-        return self.t[min(self.i + k, len(self.t) - 1)]
-
-    def next(self):
-        tk = self.t[self.i]
-        self.i += 1
-        return tk
-
-    def at(self, kind, val=None, k=0):
-        tk = self.peek(k)
-        return tk.kind == kind and (val is None or tk.val == val)
-
-    def accept(self, kind, val=None):
-        if self.at(kind, val):
-            return self.next()
-        return None
-
-    def expect(self, kind, val=None):
-        tk = self.next()
-        if tk.kind != kind or (val is not None and tk.val != val):
-            raise NotRun("parse error: expected %s %s, found %r" % (kind, val or "", tk.val), tk.line)
-        return tk
-
-    # ---- statements ----
-    def stmts(self, stop):
-        out = []
-        while True:
-            tk = self.peek()
-            if tk.kind == "eof" or (tk.kind == "kw" and tk.val in stop):
-                return out
-            if "CASELABEL" in stop and self.is_case_label():
-                return out
-            s = self.stmt()
-            if s is not None:
-                out.append(s)
-
-    def is_case_label(self):
-        k = 0
-        seen = False
-        while True:
-            tk = self.peek(k)
-            if tk.kind in ("num", "based", "typed", "ident", "qsym") or (tk.kind == "op" and tk.val in ("..", ",", "-", "+", ".")):
-                seen = True
-                k += 1
-                continue
-            return seen and tk.kind == "op" and tk.val == ":"
-
-    def stmt(self):
-        tk = self.peek()
-        line = tk.line
-        if tk.kind == "op" and tk.val == ";":
-            self.next()
-            return None
-        if tk.kind == "kw":
-            v = tk.val
-            if v == "IF":
-                self.next()
-                arms = []
-                cond = self.expr()
-                self.expect("kw", "THEN")
-                body = self.stmts({"ELSIF", "ELSE", "END_IF"})
-                arms.append((cond, body))
-                els = []
-                while True:
-                    if self.accept("kw", "ELSIF"):
-                        c = self.expr()
-                        self.expect("kw", "THEN")
-                        arms.append((c, self.stmts({"ELSIF", "ELSE", "END_IF"})))
-                    elif self.accept("kw", "ELSE"):
-                        els = self.stmts({"END_IF"})
-                    else:
-                        break
-                self.expect("kw", "END_IF")
-                self.accept("op", ";")
-                return ("if", line, arms, els)
-            if v == "CASE":
-                self.next()
-                sel = self.expr()
-                self.expect("kw", "OF")
-                arms, els = [], []
-                while True:
-                    if self.accept("kw", "ELSE"):
-                        els = self.stmts({"END_CASE"})
-                        continue
-                    if self.at("kw", "END_CASE"):
-                        break
-                    labels = []
-                    while True:
-                        lo = self.expr()
-                        hi = None
-                        if self.accept("op", ".."):
-                            hi = self.expr()
-                        labels.append((lo, hi))
-                        if not self.accept("op", ","):
-                            break
-                    self.expect("op", ":")
-                    arms.append((labels, self.stmts({"END_CASE", "ELSE", "CASELABEL"})))
-                self.expect("kw", "END_CASE")
-                self.accept("op", ";")
-                return ("case", line, sel, arms, els)
-            if v == "FOR":
-                self.next()
-                var = self.lvalue()
-                self.expect("op", ":=")
-                a = self.expr()
-                self.expect("kw", "TO")
-                b = self.expr()
-                step = None
-                if self.accept("kw", "BY"):
-                    step = self.expr()
-                self.expect("kw", "DO")
-                body = self.stmts({"END_FOR"})
-                self.expect("kw", "END_FOR")
-                self.accept("op", ";")
-                return ("for", line, var, a, b, step, body)
-            if v == "WHILE":
-                self.next()
-                c = self.expr()
-                self.expect("kw", "DO")
-                body = self.stmts({"END_WHILE"})
-                self.expect("kw", "END_WHILE")
-                self.accept("op", ";")
-                return ("while", line, c, body)
-            if v == "REPEAT":
-                self.next()
-                body = self.stmts({"UNTIL"})
-                self.expect("kw", "UNTIL")
-                c = self.expr()
-                self.expect("kw", "END_REPEAT")
-                self.accept("op", ";")
-                return ("repeat", line, body, c)
-            if v in ("RETURN", "EXIT", "CONTINUE"):
-                self.next()
-                self.accept("op", ";")
-                return (v.lower(), line)
-            raise NotRun("unsupported statement %s" % v, line)
-        lv = self.lvalue()
-        if self.accept("op", ":="):
-            e = self.expr()
-            self.accept("op", ";")
-            return ("assign", line, lv, e)
-        if self.at("op", "("):
-            args = self.args()
-            self.accept("op", ";")
-            return ("call", line, lv, args)
-        raise NotRun("unsupported statement near %r" % self.peek().val, line)
-
-    def lvalue(self):
-        tk = self.next()
-        if tk.kind not in ("ident", "qsym", "slc"):
-            raise NotRun("parse error: expected a variable, found %r" % tk.val, tk.line)
-        parts = [("n", tk.val)]
-        while True:
-            if self.at("op", ".") and self.peek(1).kind in ("ident", "qsym", "num", "kw"):
-                self.next()
-                parts.append(("n", self.next().val))
-            elif self.at("op", "["):
-                self.next()
-                idx = [self.expr()]
-                while self.accept("op", ","):
-                    idx.append(self.expr())
-                self.expect("op", "]")
-                parts.append(("i", idx))
-            else:
-                return ("var", parts, tk.line)
-
-    def args(self):
-        self.expect("op", "(")
-        out = []
-        if self.accept("op", ")"):
-            return out
-        while True:
-            if self.peek().kind == "ident" and self.peek(1).kind == "op" and self.peek(1).val in (":=", "=>"):
-                name = self.next().val
-                op = self.next().val
-                if op == ":=":
-                    out.append(("named", name.lstrip("#").lower(), self.expr()))
-                else:
-                    out.append(("out", name.lstrip("#").lower(), self.lvalue()))
-            else:
-                out.append(("pos", self.expr()))
-            if self.accept("op", ")"):
-                return out
-            self.expect("op", ",")
-
-    # ---- expressions ----
-    def expr(self):
-        e = self.xor_()
-        while self.at("kw", "OR") or self.at("kw", "OR_ELSE"):
-            self.next()
-            e = ("bin", "OR", e, self.xor_())
-        return e
-
-    def xor_(self):
-        e = self.and_()
-        while self.accept("kw", "XOR"):
-            e = ("bin", "XOR", e, self.and_())
-        return e
-
-    def and_(self):
-        e = self.cmp_()
-        while self.at("kw", "AND") or self.at("kw", "AND_THEN") or self.at("op", "&"):
-            self.next()
-            e = ("bin", "AND", e, self.cmp_())
-        return e
-
-    def cmp_(self):
-        e = self.rel_()
-        while self.at("op", "=") or self.at("op", "<>"):
-            op = self.next().val
-            e = ("bin", op, e, self.rel_())
-        return e
-
-    def rel_(self):
-        e = self.add_()
-        while self.peek().kind == "op" and self.peek().val in ("<", ">", "<=", ">="):
-            op = self.next().val
-            e = ("bin", op, e, self.add_())
-        return e
-
-    def add_(self):
-        e = self.mul_()
-        while self.peek().kind == "op" and self.peek().val in ("+", "-"):
-            op = self.next().val
-            e = ("bin", op, e, self.mul_())
-        return e
-
-    def mul_(self):
-        e = self.pow_()
-        while (self.peek().kind == "op" and self.peek().val in ("*", "/")) or self.at("kw", "MOD"):
-            op = self.next().val
-            e = ("bin", op, e, self.pow_())
-        return e
-
-    def pow_(self):
-        e = self.unary()
-        while self.accept("op", "**"):
-            e = ("bin", "**", e, self.unary())
-        return e
-
-    def unary(self):
-        if self.accept("kw", "NOT"):
-            return ("not", self.unary())
-        if self.accept("op", "-"):
-            return ("neg", self.unary())
-        if self.accept("op", "+"):
-            return self.unary()
-        return self.primary()
-
-    def primary(self):
-        tk = self.peek()
-        if tk.kind == "op" and tk.val == "(":
-            self.next()
-            e = self.expr()
-            self.expect("op", ")")
-            return e
-        if tk.kind == "kw" and tk.val in ("TRUE", "FALSE"):
-            self.next()
-            return ("lit", tk.val == "TRUE")
-        if tk.kind == "time":
-            self.next()
-            return ("lit", parse_time_literal(tk.val))
-        if tk.kind in ("num", "based", "typed"):
-            self.next()
-            v = parse_number(tk.val)
-            if v is None:
-                raise NotRun("unsupported literal %s" % tk.val, tk.line)
-            return ("lit", v)
-        if tk.kind == "str":
-            self.next()
-            return ("lit", tk.val[1:-1])
-        if tk.kind in ("ident", "qsym", "slc"):
-            if tk.kind == "ident" and self.peek(1).kind == "op" and self.peek(1).val == "(":
-                self.next()
-                return ("call", tk.val.lstrip("#").upper(), self.args(), tk.line)
-            return self.lvalue()
-        raise NotRun("parse error near %r" % tk.val, tk.line)
-
-
-def parse_st(text, logix=False):
-    # REGION / END_REGION carry free text; drop those lines
-    text = re.sub(r"(?im)^[ \t]*(END_)?REGION\b[^\n]*$", "", text)
-    p = Parser(tokenize(text, logix))
-    body = p.stmts(set())
-    if not p.at("eof"):
-        raise NotRun("parse error near %r" % p.peek().val, p.peek().line)
-    return body
-
-
-def parse_expr(text, logix=True):
-    p = Parser(tokenize(text, logix))
-    e = p.expr()
-    if not p.at("eof"):
-        raise NotRun("cannot parse expression %r" % text)
-    return e
 
 
 # --------------------------------------------------------------------------
@@ -706,6 +302,14 @@ class Program(object):
         except NotRun as e:
             self.entries, self.startup = [], []
             self.load_error = e
+        not_read = pp.not_read_items([pr])
+        if not_read:
+            # a scan that skipped logic which was never read would look like a result; refuse instead. This
+            # comes before any entry-point error, which would hide the reason.
+            self.entries, self.startup = [], []
+            self.load_error = NotRun("not simulated: %s was not read (%s)" % (
+                "this file" if fmt in pp.NOT_READ_FORMATS else "part of this program", "; ".join(
+                    "%s: %s" % (x["item"], x["reason"]) for x in not_read)))
         self.read_initial_values()
         for k, t in list(self.types.items()):
             if "." not in k and t.lower() in self.user_fbs:
@@ -1498,6 +1102,14 @@ class Sim(object):
         for kind, v in lv[1]:
             if kind == "n":
                 parts.append("." + norm(v) if parts else norm(v))
+            elif kind == "addr":
+                raise NotRun("absolute address %s is not simulated" % v, self.where)
+            elif kind == "slice":
+                raise NotRun("bit or byte slice .%s is not simulated" % v, self.where)
+            elif kind == "deref":
+                raise NotRun("pointer dereference (^) is not simulated", self.where)
+            elif kind == "result":
+                raise NotRun("a member of a function result is not simulated", self.where)
             else:
                 parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
         if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
@@ -1626,6 +1238,10 @@ class Sim(object):
             k = s[0]
             if k == "assign":
                 self.assign(s[2], self.evaluate(s[3]))
+            elif k == "assign_chain":
+                v = self.evaluate(s[3])
+                for lv in s[2]:
+                    self.assign(lv, v)
             elif k == "if":
                 for cond, blk in s[2]:
                     if self.evaluate(cond):
@@ -1685,6 +1301,16 @@ class Sim(object):
                 raise Exit()
             elif k == "continue":
                 raise NotRun("CONTINUE is not simulated", self.where)
+            elif k == "latch":
+                raise NotRun("%s= assignment is not simulated" % s[2], self.where)
+            elif k == "refassign":
+                raise NotRun("REF= assignment is not simulated", self.where)
+            elif k == "try":
+                raise NotRun("__TRY blocks are not simulated", self.where)
+            elif k in ("jmp", "label"):
+                raise NotRun("jumps and labels are not simulated", self.where)
+            else:
+                raise NotRun("statement %s is not simulated" % k, self.where)
 
     def call_user_fb(self, inst, fb, args):
         """Run a user FB body on instance inst: inputs copied in, the body run in the instance's scope, outputs out."""
@@ -1983,7 +1609,8 @@ def compress(trace, scan_ms):
 def cmd_run(args):
     prog = Program(args.program, args.entry)
     res = {"tool": "rungstone/simulate", "label": LABEL, "program": os.path.basename(args.program),
-           "format": prog.fmt, "approximations": APPROXIMATIONS, "scenarios": []}
+           "format": prog.fmt, "approximations": APPROXIMATIONS, "scenarios": [],
+           "coverage": pp.coverage([prog.pr]), "not_read": pp.not_read_items([prog.pr])}
     for sc in load_scenarios(args.scenarios):
         trace, err = run_scenario(prog, sc)
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
@@ -2059,7 +1686,9 @@ def cmd_compare(args):
            "source": os.path.basename(args.source), "target": os.path.basename(args.target),
            "mapping": os.path.basename(args.mapping), "tolerance": args.tolerance}
     res.update(head)
-    res.update(approximations=APPROXIMATIONS, runs=[])
+    res.update(approximations=APPROXIMATIONS, runs=[],
+               coverage=pp.merge_coverage(pp.coverage([src.pr]), pp.coverage([tgt.pr])),
+               not_read=pp.not_read_items([src.pr, tgt.pr]))
     for sc in load_scenarios(args.scenarios):
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
         names = set(sc.get("observe", [])).union(sc.get("initial", {})).union(
