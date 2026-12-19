@@ -503,9 +503,9 @@ def rows_to_records(path, rows, platform_hint, warnings):
     return kind, tags, alarms
 
 
-def add_aveva(path, text, res):
+def add_aveva(path, text, encoding=None, res=None):
     """AVEVA InTouch DBDump / System Platform Galaxy dump CSV -> the shared tag, alarm and script records."""
-    av = aveva.read(path, text)
+    av = aveva.read(path, text, encoding)
 
     def norm(r):
         return dict(r, norm=hc.norm_path(r["path"])) if r else None
@@ -608,7 +608,7 @@ def parse_paths(paths):
                 except RuntimeError as e:
                     res["warnings"].append("%s: %s" % (f, e))
             elif ext == ".csv" and aveva.detect(hc.read_text(f)):
-                kind = add_aveva(f, hc.read_text(f), res)
+                kind = add_aveva(f, *hc.read_text_enc(f), res=res)
             elif ext == ".csv":
                 text = hc.read_text(f)
                 rows, _ = hc.sniff_rows(text[:2000000])

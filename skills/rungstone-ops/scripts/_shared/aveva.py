@@ -1,7 +1,7 @@
 """aveva.py - read AVEVA InTouch DBDump CSV files and System Platform Galaxy dump CSV files as text.
 
 Both are the vendor's own CSV export formats. Everything here follows AVEVA's public documentation
-(docs.aveva.com); where that documentation is silent, the reader reports a gap instead of guessing.
+(AVEVA's documentation site); where that documentation is silent, the reader reports a gap instead of guessing.
 Nothing is executed and the files are never written.
 
 InTouch DBDump (InTouch HMI > Maintain > Export and import InTouch components > Tagname dictionary
@@ -24,9 +24,15 @@ About the CSV file structure, About quotation marks and carriage returns, I/O au
   * carriage returns in scripts are written as `\\n` (and a literal backslash-n as `\\\\n`);
   * I/O references are `DIObject.ScanGroup.Item`; `---Auto---` and `<IODevice>.` mean I/O auto
     assignment that the file does not resolve.
-  Attribute names used: `<attr>.InputSource`, `<attr>.OutputDest`, alarm `.Priority`, `.DescAttrName`,
-  `.Category`, `.Alarmed`, `.Limit`, `.ActiveAlarmState`, script `<script>.ExecuteText` (and
-  StartupText, OnScanText, OffScanText, ShutdownText, DeclarationsText), `.Expression`, `.TriggerType`.
+  Attribute names used: `<attr>.InputSource`, `<attr>.OutputDest` (also written `.Output.Dest` on AVEVA's
+  pages), alarm `.Priority`, `.DescAttrName`, `.Category`, `.Alarmed`, `.Limit`, `.ActiveAlarmState`,
+  `.AlarmSourceAttr`, `<attr>.LimitAlarmed`, `.LimitAlarm.ValueDeadband`, `.LimitAlarm.TimeDeadband`,
+  `.BooleanAlarm.TimeDeadband`, script `<script>.ExecuteText` (and StartupText, OnScanText, OffScanText,
+  ShutdownText, DeclarationsText), `.Expression`, `.TriggerType`, `.TriggerPeriod`.  Every other column is
+  reported as not read.
+
+Alarms are never reported more enabled than the file says: a disabled alarm keeps `disabled: true`, and a
+value that is not documented makes the alarm "possibly disabled" (`disabled_state`).
 
 Output records use the same tag, alarm and script shapes as the other HMI/SCADA readers
 (parse_hmi.py), with PLC references as {"device", "path"}; callers add their own normalised key.
@@ -109,7 +115,7 @@ def detect(text):
         if first.startswith(":template="):
             return "galaxy-dump"
         if first == ":tagname":
-            return "galaxy-dump"
+            return None  # a Galaxy dump starts each template with :TEMPLATE= before its :Tagname row
         if first.startswith(":mode=") or first[1:] in IT_SECTIONS:
             return "intouch-dbdump"
         if seen > 40:
@@ -146,6 +152,43 @@ IT_LIMITS = (("LoLo", "LoLo", "LoLoAlarmDisable"), ("Lo", "Lo", "LoAlarmDisable"
 DDE_PROTOCOL = {"no": "SuiteLink", "yes": "DDE", "mx": "Message Exchange"}
 PRIORITY_SCALE = "1 (most severe) to 999"
 
+# Attributes AVEVA documents for each keyword (InTouch HMI: ":<keyword> keyword attributes" pages, page number first).
+IT_ATTRS = {
+    "ioaccess": ("315615", "adviseactive application ddeprotocol dfoflag failbackdeadband failoverdeadband failoverexpression fbdflag secadviseactive secapplication secddeprotocol sectopic topic"),
+    "alarmgroup": ("315616", "comment dscalarmdisable dscalarminhibitor eventlogged eventloggingpriority group hialarmdisable hialarminhibitor hihialarmdisable hihialarminhibitor loalarmdisable loalarminhibitor loloalarmdisable loloalarminhibititor majdevalarmdisable majdevalarminhibitor mindevalarmdisable mindevalarminhibitor rocalarmdisable rocalarminhibitor"),
+    "memorydisc": ("315619", "alarmackmodel alarmcomment alarmpri alarmstate comment dscalarmdisable dscalarminhibitor eventlogged eventloggingpriority group initialdisc logged offmsg onmsg retentivevalue symbolicname"),
+    "iodisc": ("315620", "accessname alarmackmodel alarmcomment alarmpri alarmstate comment conversion dscalarmdisable dscalarminhibitor eventlogged eventloggingpriority group initialdisc itemname itemusetagname logged offmsg onmsg readonly retentivevalue symbolicname"),
+    "memoryint": ("315621", "alarmackmodel alarmcomment alarmdevdeadband alarmvaluedeadband comment deadband devtarget engunits eventlogged eventloggingpriority group hialarmdisable hialarminhibitor hialarmpri hialarmstate hialarmvalue hihialarmdisable hihialarminhibitor hihialarmpri hihialarmstate hihialarmvalue initialvalue loalarmdisable loalarminhibitor loalarmpri loalarmstate loalarmvalue logdeadband logged loloalarmdisable loloalarminhibitor loloalarmpri loloalarmstate loloalarmvalue majdevalarmdisable majdevalarminhibitor majordevalarmpri majordevalarmstate majordevalarmvalue maxvalue mindevalarmdisable mindevalarminhibitor minordevalarmpri minordevalarmstate minordevalarmvalue minvalue retentivealarmparameters retentivevalue rocalarmdisable rocalarminhibitor rocalarmpri rocalarmstate rocalarmvalue roctimebase symbolicname"),
+    "ioint": ("315622", "accessname alarmackmodel alarmcomment alarmdevdeadband alarmvaluedeadband comment conversion deadband devtarget engunits eventlogged eventloggingpriority group hialarmdisable hialarminhibitor hialarmpri hialarmstate hialarmvalue hihialarmdisable hihialarminhibitor hihialarmpri hihialarmstate hihialarmvalue initialvalue itemname itemusetagname loalarmdisable loalarminhibitor loalarmpri loalarmstate loalarmvalue logdeadband logged loloalarmdisable loloalarminhibitor loloalarmpri loloalarmstate loloalarmvalue majdevalarmdisable majdevalarminhibitor majordevalarmpri majordevalarmstate majordevalarmvalue maxeu maxraw mindevalarmdisable mindevalarminhibitor mineu minordevalarmpri minordevalarmstate minordevalarmvalue minraw readonly retentivealarmparameters retentivevalue rocalarmdisable rocalarminhibitor rocalarmpri rocalarmstate rocalarmvalue roctimebase symbolicname"),
+    "memoryreal": ("315623", "alarmackmodel alarmcomment alarmdevdeadband alarmvaluedeadband comment deadband devtarget engunits eventlogged eventloggingpriority group hialarmdisable hialarminhibitor hialarmpri hialarmstate hialarmvalue hihialarmdisable hihialarminhibitor hihialarmpri hihialarmstate hihialarmvalue initialvalue loalarmdisable loalarminhibitor loalarmpri loalarmstate loalarmvalue logdeadband logged loloalarmdisable loloalarminhibitor loloalarmpri loloalarmstate loloalarmvalue majdevalarmdisable majdevalarminhibitor majordevalarmpri majordevalarmstate majordevalarmvalue maxvalue mindevalarmdisable mindevalarminhibitor minordevalarmpri minordevalarmstate minordevalarmvalue minvalue retentivealarmparameters retentivevalue rocalarmdisable rocalarminhibitor rocalarmpri rocalarmstate rocalarmvalue roctimebase symbolicname"),
+    "ioreal": ("315624", "accessname alarmackmodel alarmcomment alarmdevdeadband alarmvaluedeadband comment conversion deadband devtarget engunits eventlogged eventloggingpriority group hialarmdisable hialarminhibitor hialarmpri hialarmstate hialarmvalue hihialarmdisable hihialarminhibitor hihialarmpri hihialarmstate hihialarmvalue initialvalue itemname itemusetagname loalarmdisable loalarminhibitor loalarmpri loalarmstate loalarmvalue logdeadband logged loloalarmdisable loloalarminhibitor loloalarmpri loloalarmstate loloalarmvalue majdevalarmdisable majdevalarminhibitor majordevalarmpri majordevalarmstate majordevalarmvalue maxeu maxraw mindevalarmdisable mindevalarminhibitor mineu minordevalarmpri minordevalarmstate minordevalarmvalue minraw readonly retentivealarmparameters retentivevalue rocalarmdisable rocalarminhibitor rocalarmpri rocalarmstate rocalarmvalue roctimebase symbolicname"),
+    "memorymsg": ("315625", "alarmcomment comment eventlogged eventloggingpriority group initialmessage logged maxlength retentivevalue symbolicname"),
+    "iomsg": ("315626", "accessname alarmcomment comment eventlogged eventloggingpriority group initialmessage itemname itemusetagname logged maxlength readonly retentivevalue symbolicname"),
+    "groupvar": ("315627", "comment group symbolicname"),
+    "historytrend": ("315628", "comment group symbolicname"),
+    "tagid": ("315629", "comment group"),
+    "indirectdisc": ("315630", "comment eventlogging eventloggingpriority group retentivevalue symbolicname"),
+    "indirectanalog": ("315631", "comment eventlogging eventloggingpriority group retentivevalue symbolicname"),
+    "indirectmsg": ("315632", "comment eventlogging eventloggingpriority group retentivevalue symbolicname"),
+}
+# Spellings in AVEVA's own example rows (Tagname dictionary import file format, 315605/315617) and its attribute
+# table (315618), read as the attribute they name.
+IT_ALIASES = {"initialdis": "initialdisc", "dconversion": "conversion", "loloalarminhibititor": "loloalarminhibitor"}
+# Documented attributes Rungstone does not use (logging, retention, initial values, display ranges, failover).
+IT_UNUSED = set("logged eventlogged eventlogging eventloggingpriority retentivevalue retentivealarmparameters initialdisc "
+                "initialvalue initialmessage deadband logdeadband maxlength symbolicname adviseactive secadviseactive "
+                "failoverdeadband dfoflag fbdflag failbackdeadband alarmackmodel".split())
+# Default values from the Tag keyword attributes table (315618), used when a field is empty and no :KEYWORD=value
+# default is in force.
+IT_DEFAULTS = {"alarmpri": 1, "devtarget": 0}
+for _l in ("lolo", "lo", "hi", "hihi"):
+    IT_DEFAULTS[_l + "alarmpri"] = 1
+    IT_DEFAULTS[_l + "alarmvalue"] = 0
+for _l in ("minordev", "majordev", "roc"):
+    IT_DEFAULTS[_l + "alarmpri"] = 1
+    IT_DEFAULTS[_l + "alarmvalue"] = 0
+ON_OFF = ("yes", "on", "no", "off")
+
 
 def _it_logical_lines(text):
     """(line number, text) with `\\` continuations joined and comments dropped."""
@@ -173,6 +216,8 @@ def read_intouch(path, text):
            "alarm_groups": [], "tags": [], "alarms": [], "gaps": [], "sections": {}}
     section, attrs, defaults = None, [], {}
     skipped = {}
+    unused = set()
+    seen = {}
     for ln, line in _it_logical_lines(text):
         cells = split_cells(line)
         first = cells[0][0].strip()
@@ -184,14 +229,23 @@ def read_intouch(path, text):
                 if name.strip().lower() == "mode":
                     res["mode"] = value.strip()
                 else:
-                    defaults[name.strip().lower()] = value.strip().strip('"')
+                    defaults[IT_ALIASES.get(name.strip().lower(), name.strip().lower())] = value.strip().strip('"')
                 continue
             if low == "reset":
                 defaults = {}
                 continue
             if low in IT_SECTIONS:
                 section = low
-                attrs = [v.strip().lower() for v, _ in cells[1:]]
+                attrs = [IT_ALIASES.get(v.strip().lower(), v.strip().lower()) for v, _ in cells[1:]]
+                page, known = IT_ATTRS[low]
+                known = set(IT_ALIASES.get(k, k) for k in known.split())
+                bad = [cells[i + 1][0].strip() for i, a in enumerate(attrs) if a and a not in known]
+                if bad:
+                    res["gaps"].append({"where": "%s line %d" % (path, ln),
+                                        "what": "the :%s keyword row names attribute(s) AVEVA does not document for "
+                                                ":%s (InTouch page %s): %s; their values were not read"
+                                                % (key, _section_label(low), page, ", ".join(bad))})
+                unused.update(a for a in attrs if a in IT_UNUSED)
                 continue
             section, attrs = "?" + key, []
             res["gaps"].append({"where": "%s line %d" % (path, ln),
@@ -212,6 +266,11 @@ def read_intouch(path, text):
                 v, quoted = cells[i]
                 if v == "" and not quoted and a in defaults:
                     v = defaults[a]
+                if v.startswith(";") and not quoted:
+                    res["gaps"].append({"where": "%s line %d" % (path, ln),
+                                        "what": "value %r for %s of %s starts with ';'; AVEVA documents ';' comment "
+                                                "lines but not comments after a record, so the value was read as "
+                                                "written" % (v, a, first)})
             else:
                 v = defaults.get(a, "")
             rec[a] = v
@@ -220,14 +279,28 @@ def read_intouch(path, text):
                                 "what": "record %s has more values than its keyword row names; the extra "
                                         "values were not read" % first})
         res["sections"][":" + _section_label(section)] = res["sections"].get(":" + _section_label(section), 0) + 1
+        kind = "access" if section == "ioaccess" else "group" if section == "alarmgroup" else "tag"
+        k = (kind, first.lower())
+        if k in seen:
+            res["gaps"].append({"where": "%s line %d" % (path, ln),
+                                "what": "%s %s is defined again (first at line %d); both records are kept and each "
+                                        "alarm is linked to its own row; the import would keep only one"
+                                        % ({"access": "access name", "group": "alarm group"}.get(kind, "tag"), first,
+                                           seen[k])})
+        else:
+            seen[k] = ln
         if section == "ioaccess":
-            res["access_names"].append(_it_access(rec, path))
+            res["access_names"].append(_it_access(rec, path, res))
         elif section == "alarmgroup":
-            res["alarm_groups"].append(_it_group(rec, path))
+            res["alarm_groups"].append(_it_group(rec, path, res))
         else:
             _it_tag(section, rec, path, res)
     for sec, n in sorted(skipped.items()):
         res["gaps"].append({"where": path, "what": "%d record(s) under :%s not read" % (n, sec[1:])})
+    if unused:
+        res["gaps"].append({"where": path, "what": "documented attributes Rungstone does not use were read but not "
+                                                   "reported: %s (logging, retention, initial values, value deadbands, "
+                                                   "failover tuning and acknowledgement model)" % ", ".join(sorted(unused))})
     res["sections"] = dict((k, v) for k, v in res["sections"].items() if v)
     _it_link(res)
     return res
@@ -244,42 +317,92 @@ def _section_label(sec):
     return SECTION_NAMES.get(sec, sec)
 
 
-def _it_access(rec, path):
-    proto = DDE_PROTOCOL.get((rec.get("ddeprotocol") or "").strip().lower(), rec.get("ddeprotocol") or None)
-    sec_proto = DDE_PROTOCOL.get((rec.get("secddeprotocol") or "").strip().lower(), rec.get("secddeprotocol") or None)
+def _bad(res, rec, attr, value, allowed, effect):
+    res["gaps"].append({"where": "%s line %d" % (res["file"], rec["_line"]),
+                        "what": "%s of %s is %r, which is not a documented value (%s); %s"
+                                % (attr, rec["_name"], value, allowed, effect)})
+
+
+def _it_access(rec, path, res):
+    def proto(attr):
+        v = (rec.get(attr) or "").strip()
+        if not v:
+            return None
+        if v.lower() not in DDE_PROTOCOL:
+            _bad(res, rec, {"ddeprotocol": "DDEProtocol", "secddeprotocol": "SecDDEProtocol"}[attr], v,
+                 "No, Yes or MX", "the protocol is reported as written")
+            return v
+        return DDE_PROTOCOL[v.lower()]
+    p, sp = proto("ddeprotocol"), proto("secddeprotocol")
     return compact({"name": rec["_name"], "application": rec.get("application"), "topic": rec.get("topic"),
-                    "protocol": proto, "advise_active_only": rec.get("adviseactive"),
+                    "protocol": p, "advise_active_only": rec.get("adviseactive"),
                     "secondary_application": rec.get("secapplication"), "secondary_topic": rec.get("sectopic"),
-                    "secondary_protocol": sec_proto if rec.get("secapplication") or rec.get("sectopic") else None,
+                    "secondary_protocol": sp if rec.get("secapplication") or rec.get("sectopic") else None,
                     "failover_expression": rec.get("failoverexpression"), "file": path, "line": rec["_line"]})
 
 
+IT_LABELS = {"loloalarmdisable": "LoLoAlarmDisable", "loalarmdisable": "LoAlarmDisable", "hialarmdisable": "HiAlarmDisable",
+             "hihialarmdisable": "HiHiAlarmDisable", "mindevalarmdisable": "MinDevAlarmDisable",
+             "majdevalarmdisable": "MajDevAlarmDisable", "rocalarmdisable": "RocAlarmDisable",
+             "dscalarmdisable": "DSCAlarmDisable"}
 GROUP_DISABLES = (("loloalarmdisable", "LoLo"), ("loalarmdisable", "Lo"), ("hialarmdisable", "Hi"),
                   ("hihialarmdisable", "HiHi"), ("mindevalarmdisable", "MinorDev"), ("majdevalarmdisable", "MajorDev"),
                   ("rocalarmdisable", "ROC"), ("dscalarmdisable", "Discrete"))
 
 
-def _it_group(rec, path):
+def _flag01(res, rec, attr):
+    """An ...AlarmDisable value: True (1), False (0 or empty: AVEVA default 0) or 'unknown' for anything else."""
+    v = (rec.get(attr) or "").strip()
+    if v in ("", "0"):
+        return False
+    if v == "1":
+        return True
+    _bad(res, rec, IT_LABELS.get(attr, attr), v, "0 enabled, 1 disabled", "the alarm is treated as possibly disabled")
+    return "unknown"
+
+
+def _it_group(rec, path, res):
+    flags = dict((k, _flag01(res, rec, a)) for a, k in GROUP_DISABLES)
     return compact({"name": rec["_name"], "parent": rec.get("group"), "comment": rec.get("comment"),
-                    "disabled": [k for a, k in GROUP_DISABLES if yes(rec.get(a))], "file": path, "line": rec["_line"]})
+                    "disabled": [k for k, v in flags.items() if v is True],
+                    "disabled_unknown": [k for k, v in flags.items() if v == "unknown"], "file": path,
+                    "line": rec["_line"]})
+
+
+def _yes_no(res, rec, attr, allowed=("yes", "no", "true", "false", "on", "off"), default=False, label=None):
+    v = (rec.get(attr) or "").strip()
+    if not v:
+        return default
+    if v.lower() not in allowed:
+        _bad(res, rec, label or attr, v, "/".join(a.capitalize() for a in allowed), "read as %s" % ("Yes" if default else "No"))
+        return default
+    return v.lower() in ("yes", "true", "on")
+
+
+def _value(rec, attr, notes, label):
+    """A numeric attribute; an empty field takes AVEVA's documented default and says so."""
+    v = rec.get(attr)
+    if v in (None, "") and attr in IT_DEFAULTS:
+        notes.append("%s: empty, AVEVA default %s applied" % (label, IT_DEFAULTS[attr]))
+        return IT_DEFAULTS[attr]
+    return _num(v)
 
 
 def _it_tag(section, rec, path, res):
     name = rec["_name"]
     kind = IT_SECTIONS[section]
     io = section in IT_IO
-    ro = yes(rec.get("readonly"))
+    ro = _yes_no(res, rec, "readonly", ("yes", "no"), label="ReadOnly")
     tag = {"name": name, "platform": PLATFORM_IT, "file": path, "row": rec["_line"], "data_type": kind,
            "description": rec.get("comment"), "alarm_group": rec.get("group"),
            "eng_units": rec.get("engunits"), "min_eu": _num(rec.get("mineu")), "max_eu": _num(rec.get("maxeu")),
            "min_raw": _num(rec.get("minraw")), "max_raw": _num(rec.get("maxraw")),
            "min_value": _num(rec.get("minvalue")), "max_value": _num(rec.get("maxvalue")),
-           "conversion": rec.get("conversion") or rec.get("dconversion"),
-           "on_msg": rec.get("onmsg"), "off_msg": rec.get("offmsg")}
+           "conversion": rec.get("conversion"), "on_msg": rec.get("onmsg"), "off_msg": rec.get("offmsg")}
     if io:
         acc = rec.get("accessname")
         item = rec.get("itemname")
-        use_tag = yes(rec.get("itemusetagname"))
+        use_tag = _yes_no(res, rec, "itemusetagname", ("yes", "no", "true", "false"), label="ItemUseTagname")
         if use_tag:
             item, tag["item_basis"] = name, "ItemUseTagname=Yes: the item is the tag name"
         tag["access"] = "read" if ro else "read/write"
@@ -294,43 +417,64 @@ def _it_tag(section, rec, path, res):
         tag["value_source"] = "memory" if section.startswith("memory") else section
         tag["access"] = "read/write"
     res["tags"].append(compact(tag))
-    msg = rec.get("alarmcomment") or rec.get("comment") or None
+    msg = rec.get("alarmcomment") or None
     base = {"tag": name, "platform": PLATFORM_IT, "file": path, "row": rec["_line"], "group": rec.get("group"),
             "priority_scale": PRIORITY_SCALE, "ack_model": rec.get("alarmackmodel")}
+
+    def add(alarm_name, cond, setpoint, pri_attr, dis_attr, inhibitor, notes, **extra):
+        dis = _flag01(res, rec, dis_attr)
+        a = dict(base, name=alarm_name, condition=cond, setpoint=setpoint,
+                 priority=_value(rec, pri_attr, notes, "priority"), message=msg,
+                 disabled=True if dis is True else None,
+                 disabled_state="unknown: %s is %r" % (IT_LABELS.get(dis_attr, dis_attr), rec.get(dis_attr))
+                 if dis == "unknown" else None,
+                 inhibitor=inhibitor, defaults_applied=notes or None, **extra)
+        res["alarms"].append(compact(a))
+
     if section in IT_DISCRETE:
         state = (rec.get("alarmstate") or "").strip()
         if state.lower() in ("on", "off"):
-            res["alarms"].append(compact(dict(base, name="%s.Discrete" % name, condition="discrete: alarm when %s" % state,
-                                              setpoint=1 if state.lower() == "on" else 0,
-                                              priority=_num(rec.get("alarmpri")), message=msg,
-                                              disabled=True if yes(rec.get("dscalarmdisable")) else None,
-                                              inhibitor=rec.get("dscalarminhibitor"))))
+            add("%s.Discrete" % name, "discrete: alarm when %s" % state, 1 if state.lower() == "on" else 0,
+                "alarmpri", "dscalarmdisable", rec.get("dscalarminhibitor"), [])
+        elif state and state.lower() != "none":
+            _bad(res, rec, "AlarmState", state, "On, Off or None", "the discrete alarm was not read")
     if section in IT_ANALOG:
         for lim, cond, dis in IT_LIMITS:
-            if yes(rec.get(lim.lower() + "alarmstate")):
-                res["alarms"].append(compact(dict(base, name="%s.%s" % (name, lim), condition=cond,
-                                                  setpoint=_num(rec.get(lim.lower() + "alarmvalue")),
-                                                  priority=_num(rec.get(lim.lower() + "alarmpri")), message=msg,
-                                                  deadband=_num(rec.get("alarmvaluedeadband")),
-                                                  disabled=True if yes(rec.get(dis.lower())) else None,
-                                                  inhibitor=rec.get(lim.lower() + "alarminhibitor"))))
+            st_attr = lim.lower() + "alarmstate"
+            st = (rec.get(st_attr) or "").strip()
+            if st and st.lower() not in ON_OFF:
+                _bad(res, rec, lim + "AlarmState", st, "Yes/On or No/Off", "the %s alarm was not read" % lim)
+                continue
+            if st.lower() in ("yes", "on"):
+                notes = []
+                add("%s.%s" % (name, lim), cond, _value(rec, lim.lower() + "alarmvalue", notes, "limit"),
+                    lim.lower() + "alarmpri", dis.lower(), rec.get(lim.lower() + "alarminhibitor"), notes,
+                    deadband=_num(rec.get("alarmvaluedeadband")))
         for lim, short in (("Minor", "MinDev"), ("Major", "MajDev")):
-            if yes(rec.get(lim.lower() + "devalarmstate")):
-                res["alarms"].append(compact(dict(base, name="%s.%sDev" % (name, lim),
-                                                  condition="%s deviation (percent) from target" % lim.lower(),
-                                                  setpoint=_num(rec.get(lim.lower() + "devalarmvalue")),
-                                                  target=_num(rec.get("devtarget")),
-                                                  priority=_num(rec.get(lim.lower() + "devalarmpri")), message=msg,
-                                                  deadband=_num(rec.get("alarmdevdeadband")),
-                                                  disabled=True if yes(rec.get(short.lower() + "alarmdisable")) else None,
-                                                  inhibitor=rec.get(short.lower() + "alarminhibitor"))))
-        if yes(rec.get("rocalarmstate")):
-            res["alarms"].append(compact(dict(base, name="%s.ROC" % name,
-                                              condition="rate of change (percent per %s)" % (rec.get("roctimebase") or "Min"),
-                                              setpoint=_num(rec.get("rocalarmvalue")),
-                                              priority=_num(rec.get("rocalarmpri")), message=msg,
-                                              disabled=True if yes(rec.get("rocalarmdisable")) else None,
-                                              inhibitor=rec.get("rocalarminhibitor"))))
+            st = (rec.get(lim.lower() + "devalarmstate") or "").strip()
+            if st and st.lower() not in ON_OFF:
+                _bad(res, rec, lim + "DevAlarmState", st, "Yes/On or No/Off", "the %s deviation alarm was not read" % lim)
+                continue
+            if st.lower() in ("yes", "on"):
+                notes = []
+                add("%s.%sDev" % (name, lim), "%s deviation (percent) from target" % lim.lower(),
+                    _value(rec, lim.lower() + "devalarmvalue", notes, "deviation percent"),
+                    lim.lower() + "devalarmpri", short.lower() + "alarmdisable",
+                    rec.get(short.lower() + "alarminhibitor"), notes,
+                    target=_value(rec, "devtarget", notes, "target"), deadband=_num(rec.get("alarmdevdeadband")))
+        st = (rec.get("rocalarmstate") or "").strip()
+        if st and st.lower() not in ON_OFF:
+            _bad(res, rec, "ROCAlarmState", st, "Yes/On or No/Off", "the rate-of-change alarm was not read")
+        elif st.lower() in ("yes", "on"):
+            notes = []
+            tb = rec.get("roctimebase") or ""
+            if tb and tb.lower() not in ("sec", "min", "hr"):
+                _bad(res, rec, "ROCTimeBase", tb, "Sec, Min or Hr", "the time base is reported as written")
+            if not tb:
+                notes.append("time base: empty, AVEVA default Min applied")
+            add("%s.ROC" % name, "rate of change (percent per %s)" % (tb or "Min"),
+                _value(rec, "rocalarmvalue", notes, "rate"), "rocalarmpri", "rocalarmdisable",
+                rec.get("rocalarminhibitor"), notes)
 
 
 def _it_link(res):
@@ -353,17 +497,18 @@ def _it_link(res):
         res["gaps"].append({"where": res["file"], "what": "access name %s (used by %s) is not defined under :IOAccess "
                                                           "in this file; its application and topic are unknown"
                                                           % (name, ", ".join(tags[:5]) + (" ..." if len(tags) > 5 else ""))})
-    by_tag = dict((t["name"].lower(), t) for t in res["tags"])
+    by_row = dict(((t["name"].lower(), t["row"]), t) for t in res["tags"])
     for a in res["alarms"]:
-        t = by_tag.get(a["tag"].lower())
+        t = by_row.get((a["tag"].lower(), a["row"]))
         if t and t.get("plc_ref"):
             a["plc_ref"] = dict(t["plc_ref"])
         g = groups.get((a.get("group") or "").lower())
         kind = a["name"].rsplit(".", 1)[-1]
-        if g and kind in (g.get("disabled") or []):
+        if g and (kind in (g.get("disabled") or []) or kind in (g.get("disabled_unknown") or [])):
             a["group_disable"] = {"group": g["name"], "status": "experimental",
-                                  "note": "the alarm group's own %s disable flag is set; AVEVA's documentation lists the "
-                                          "flag but does not say how it applies to the tags in the group" % kind}
+                                  "note": "the alarm group's own %s disable flag is %s; AVEVA's documentation lists the "
+                                          "flag but does not say how it applies to the tags in the group"
+                                          % (kind, "set" if kind in (g.get("disabled") or []) else "not a documented value")}
 
 
 # --------------------------------------------------------------------------------------------- Galaxy dump
@@ -371,10 +516,18 @@ def _it_link(res):
 GR_GENERAL = ("area", "securitygroup", "container", "containedname", "aliasname", "iodevice", "shortdesc", "host",
               "executionrelatedobject", "executionrelativeorder")
 GR_SCRIPT_TEXT = ("ExecuteText", "StartupText", "OnScanText", "OffScanText", "ShutdownText", "DeclarationsText")
+GR_SCRIPT_OTHER = ("Expression", "TriggerType", "TriggerPeriod")
 GR_LIMITS = ("HiHi", "Hi", "Lo", "LoLo")
-GR_ALARM_FIELDS = ("Priority", "DescAttrName", "Category", "Alarmed", "Limit", "ActiveAlarmState")
+# Alarm field attributes (System Platform OMI: Limit Alarms 266783, State alarm attributes 264919, Alarm field
+# attributes 267698). Two-part suffixes first.
+GR_ALARM_SUFFIX2 = {"LimitAlarm.ValueDeadband": "value_deadband", "LimitAlarm.TimeDeadband": "time_deadband",
+                    "BooleanAlarm.TimeDeadband": "time_deadband"}
+GR_ALARM_FIELDS = ("Priority", "DescAttrName", "Category", "Alarmed", "Limit", "ActiveAlarmState", "AlarmSourceAttr",
+                   "LimitAlarmed")
 AUTO = "---auto---"
 WIZARD_MARKS = ("∞", "¥")  # infinity sign; yen sign is how the same byte shows in some code pages
+FALLBACK_MSG = ("AVEVA's pages differ on the message shown when no alarm message attribute is set: the object's "
+                "ShortDesc (Alarm field attributes, 267698) or the attribute description (Limit Alarms, 266783)")
 
 
 def unescape_script(s):
@@ -410,12 +563,16 @@ def io_ref(value):
     return "galaxy", {"raw": v}
 
 
-def _attr_of(col, suffix):
-    base = col[: -len(suffix) - 1]
-    for strip in (".Input", ".Output"):
-        if base.endswith(strip):
-            return base[: -len(strip)]
-    return base
+def _io_col(c):
+    """(attribute, 'in'|'out', column spelling) for an I/O column, else None.
+
+    AVEVA's pages write the output column both as <attribute>.OutputDest and <attribute>.Output.Dest (I/O auto
+    assignment, 248991); both are read."""
+    for suffix, d in ((".InputSource", "in"), (".Input.InputSource", "in"), (".OutputDest", "out"),
+                      (".Output.OutputDest", "out"), (".Output.Dest", "out")):
+        if c.endswith(suffix) and len(c) > len(suffix):
+            return c[: -len(suffix)], d, suffix[1:]
+    return None
 
 
 def read_galaxy(path, text):
@@ -425,6 +582,9 @@ def read_galaxy(path, text):
            "tags": [], "alarms": [], "scripts": [], "galaxy_refs": [], "gaps": [], "templates": {}}
     template, cols = None, None
     blob_cols = set()
+    unread = {}
+    seen = {}
+    rows = []
     for ln, raw in enumerate(_lines(text), 1):
         line = raw.lstrip("﻿") if ln == 1 else raw
         s = line.strip()
@@ -464,12 +624,35 @@ def read_galaxy(path, text):
                                         "were not read" % first})
         if template is not None:
             res["templates"][template] = res["templates"].get(template, 0) + 1
-        _gr_instance(first, template, row, path, ln, res, blob_cols)
+        if first.lower() in seen:
+            res["gaps"].append({"where": "%s line %d" % (path, ln),
+                                "what": "instance %s appears again (first at line %d); both rows are kept and each "
+                                        "row's alarms are linked to that row's own I/O" % (first, seen[first.lower()])})
+        else:
+            seen[first.lower()] = ln
+        rows.append((first, template, row, ln))
+    devices = set()
+    for _, _, row, _ in rows:
+        for c, v in row.items():
+            if _io_col(c):
+                k, r = io_ref(v)
+                if k == "plc":
+                    devices.add(r["device"].lower())
+    for first, template, row, ln in rows:
+        _gr_instance(first, template, row, path, ln, res, blob_cols, unread)
+    res["_devices"] = devices
     for c in sorted(blob_cols):
         res["gaps"].append({"where": path, "what": "column %s holds an XML description whose layout AVEVA does not "
                                                    "document publicly; not read (user-defined attributes, extensions "
                                                    "or commands defined there are known only through their own "
                                                    "columns)" % c})
+    for tpl in sorted(unread, key=lambda t: t or ""):
+        cs = sorted(unread[tpl]["cols"] - unread[tpl]["used"])
+        if not cs:
+            continue
+        res["gaps"].append({"where": path, "what": "template %s: %d column(s) not read (Rungstone reads I/O, alarm "
+                                                   "and script attributes and the general columns): %s"
+                                                   % (tpl, len(cs), ", ".join(cs))})
     res["gaps"].append({"where": path, "what": "attributes locked in a template are not in a Galaxy dump (AVEVA: only "
                                                "unlocked, configuration-time-writeable attributes are exported); I/O, "
                                                "alarm and script settings locked in a template were not read"})
@@ -477,10 +660,11 @@ def read_galaxy(path, text):
     return res
 
 
-def _gr_instance(name, template, row, path, ln, res, blob_cols):
+def _gr_instance(name, template, row, path, ln, res, blob_cols, unread):
     general = {}
     attrs = {}
     wizard = {}
+    used = set()
     for c, v in row.items():
         key = c.lower().replace(" ", "")
         if c[:1] in WIZARD_MARKS:
@@ -489,9 +673,11 @@ def _gr_instance(name, template, row, path, ln, res, blob_cols):
             continue
         if key in GR_GENERAL:
             general[key] = v
+            used.add(c)
             continue
         if v.lstrip().startswith("<") and v.rstrip().endswith(">") and not v.lower().startswith("<iodevice>"):
             blob_cols.add(c)
+            used.add(c)
             continue
         attrs[c] = v
     obj = compact({"name": name, "template": template, "area": general.get("area"),
@@ -504,11 +690,11 @@ def _gr_instance(name, template, row, path, ln, res, blob_cols):
     # I/O references
     io = {}
     for c, v in attrs.items():
-        last = c.rsplit(".", 1)[-1]
-        if last == "InputSource" and "." in c:
-            io.setdefault(_attr_of(c, "InputSource"), {})["in"] = (c, v)
-        elif last == "OutputDest" and "." in c:
-            io.setdefault(_attr_of(c, "OutputDest"), {})["out"] = (c, v)
+        ic = _io_col(c)
+        if ic:
+            attr, d, spelling = ic
+            io.setdefault(attr, {})[d] = (c, v, spelling)
+            used.add(c)
     for attr in sorted(io):
         full = "%s.%s" % (name, attr)
         ins, outs = io[attr].get("in"), io[attr].get("out")
@@ -527,65 +713,114 @@ def _gr_instance(name, template, row, path, ln, res, blob_cols):
         base = {"platform": PLATFORM_GR, "file": path, "row": ln, "object_description": desc, "object": name,
                 "attribute": attr, "template": template}
         if ik == "plc":
-            res["tags"].append(compact(dict(base, name=full, plc_ref=_plc(ir), access="read/write" if same else "read",
-                                            io="input and output" if same else "input")))
+            t = dict(base, name=full, plc_ref=_plc(ir), access="read/write" if same else "read",
+                     io="input and output" if same else "input")
+            if not outs:
+                t["output"] = ("no output column in the file; an OutputDest locked in the template is not exported, "
+                               "so a PLC write, if any, is not known")
+            res["tags"].append(compact(t))
         if ok == "plc" and not same:
-            res["tags"].append(compact(dict(base, name=full + " (output)", plc_ref=_plc(orf), access="read/write",
-                                            io="output")))
-    # alarms: group columns by prefix
-    groups = {}
+            t = dict(base, name=full + " (output)", plc_ref=_plc(orf), access="read/write", io="output")
+            if outs[2] != "OutputDest":
+                t["column_basis"] = "read from a %s column; AVEVA's pages write both OutputDest and Output.Dest" % outs[2]
+            res["tags"].append(compact(t))
+    # alarms: group columns by the attribute prefix
+    groups, limit_feature = {}, {}
     for c, v in attrs.items():
-        if "." not in c:
+        if c in used or "." not in c:
+            continue
+        hit = None
+        for suf, field in GR_ALARM_SUFFIX2.items():
+            if c.endswith("." + suf):
+                hit = (c[: -len(suf) - 1], field, suf)
+                break
+        if hit:
+            pre, field, suf = hit
+            if suf.startswith("LimitAlarm."):
+                limit_feature.setdefault(pre, {})[field] = v
+            else:
+                groups.setdefault(pre, {})[field] = v
+            used.add(c)
             continue
         pre, last = c.rsplit(".", 1)
-        if last in GR_ALARM_FIELDS:
+        if last == "LimitAlarmed":
+            limit_feature.setdefault(pre, {})["LimitAlarmed"] = v
+            used.add(c)
+        elif last in GR_ALARM_FIELDS:
             groups.setdefault(pre, {})[last] = v
+            used.add(c)
     for pre in sorted(groups):
         g = groups[pre]
-        if not any((g.get(k) or "").strip() for k in ("Priority", "Limit", "Alarmed", "ActiveAlarmState")):
+        if not any((g.get(k) or "").strip() for k in ("Priority", "Limit", "Alarmed", "ActiveAlarmState",
+                                                       "AlarmSourceAttr", "DescAttrName")):
             continue
         segs = pre.split(".")
-        if segs[-1] in GR_LIMITS:
-            attr, cond = ".".join(segs[:-1]) or segs[-1], segs[-1]
-            setpoint = _num(g.get("Limit"))
+        rec = {"object": name, "platform": PLATFORM_GR, "file": path, "row": ln, "name": "%s.%s" % (name, pre),
+               "priority_scale": PRIORITY_SCALE, "category": g.get("Category"), "priority": _num(g.get("Priority"))}
+        disabled_by = []
+        if segs[-1] in GR_LIMITS and len(segs) > 1:
+            attr, cond = ".".join(segs[:-1]), segs[-1]
+            rec["setpoint"] = _num(g.get("Limit"))
+            lf = limit_feature.get(attr, {})
+            la = (lf.get("LimitAlarmed") or "").strip()
+            if la and no(la):
+                disabled_by.append("%s.LimitAlarmed is %s" % (attr, la))
+            elif la and not yes(la):
+                rec["disabled_state"] = "unknown: %s.LimitAlarmed is %r" % (attr, la)
+            if lf.get("value_deadband"):
+                rec["deadband"] = _num(lf["value_deadband"])
+            if lf.get("time_deadband"):
+                rec["time_deadband_s"] = _num(lf["time_deadband"])
         else:
             attr = pre
             st = g.get("ActiveAlarmState")
             cond = "state alarm when %s" % st if st else "alarm condition of %s (type not stated in the file)" % pre
-            setpoint = _num(st) if st else None
+            rec["setpoint"] = _num(st) if st else None
             if st and st.strip().lower() in ("true", "false"):
-                setpoint = 1 if st.strip().lower() == "true" else 0
-        alarmed = (g.get("Alarmed") or "").strip() or None
-        if alarmed is not None and no(alarmed):
-            continue
+                rec["setpoint"] = 1 if st.strip().lower() == "true" else 0
+            if g.get("time_deadband"):
+                rec["time_deadband_s"] = _num(g["time_deadband"])
+            src = (g.get("AlarmSourceAttr") or "").strip()
+            if src:
+                rec["alarm_source"] = src
+        alarmed = (g.get("Alarmed") or "").strip()
+        if alarmed and no(alarmed):
+            disabled_by.append("%s.Alarmed is %s" % (pre, alarmed))
+        elif alarmed and not yes(alarmed):
+            rec["disabled_state"] = "unknown: %s.Alarmed is %r" % (pre, alarmed)
+        if disabled_by:
+            rec["disabled"] = True
+            rec["disabled_basis"] = "; ".join(disabled_by)
+        elif not alarmed and "disabled_state" not in rec:
+            rec["enabled"] = "not stated in the file (locked in the template or left at its default)"
         msg = g.get("DescAttrName") or None
-        msg_basis = None
         if msg and msg.lower().startswith("me."):
             target = msg[3:]
             if attrs.get(target):
-                msg, msg_basis = attrs[target], "from %s.%s" % (name, target)
+                rec["message"], rec["message_basis"] = attrs[target], "from %s.%s" % (name, target)
+                used.add(target)
             else:
-                msg_basis = "reference %s; its text is not in the file" % msg
-        runtime_msg = None
-        if not msg and desc:
-            runtime_msg = "%s (the object's ShortDesc, which AVEVA shows when no alarm message is set)" % desc
-        res["alarms"].append(compact({
-            "name": "%s.%s" % (name, pre), "tag": "%s.%s" % (name, attr), "object": name, "platform": PLATFORM_GR,
-            "file": path, "row": ln, "condition": cond, "setpoint": setpoint, "priority": _num(g.get("Priority")),
-            "priority_scale": PRIORITY_SCALE, "category": g.get("Category"), "message": msg,
-            "message_basis": msg_basis, "runtime_message": runtime_msg,
-            "enabled": None if alarmed is not None else "not stated in the file (locked in the template or left at its "
-                                                        "default)"}))
+                rec["message_basis"] = "reference %s; its text is not in the file" % msg
+        elif msg:
+            rec["message"] = msg
+        if not rec.get("message") and desc:
+            rec["runtime_message"] = "%s (the object's ShortDesc; %s)" % (desc, FALLBACK_MSG)
+        rec.update({"tag": "%s.%s" % (name, attr), "condition": cond})
+        res["alarms"].append(compact(rec))
     # scripts
     scripts = {}
     for c, v in attrs.items():
-        if "." not in c:
+        if c in used or "." not in c:
             continue
         pre, last = c.rsplit(".", 1)
-        if last in GR_SCRIPT_TEXT and v.strip():
-            scripts.setdefault(pre, {})[last] = unescape_script(v)
-        elif last in ("Expression", "TriggerType", "TriggerPeriod") and v.strip():
-            scripts.setdefault(pre, {})[last] = v
+        if last in GR_SCRIPT_TEXT:
+            used.add(c)
+            if v.strip():
+                scripts.setdefault(pre, {})[last] = unescape_script(v)
+        elif last in GR_SCRIPT_OTHER:
+            used.add(c)
+            if v.strip():
+                scripts.setdefault(pre, {})[last] = v
     for pre in sorted(scripts):
         sc = scripts[pre]
         for part in GR_SCRIPT_TEXT:
@@ -594,6 +829,9 @@ def _gr_instance(name, template, row, path, ln, res, blob_cols):
                                                "part": part, "language": "quickscript", "text": sc[part],
                                                "trigger": sc.get("TriggerType"), "expression": sc.get("Expression"),
                                                "file": path, "line": ln}))
+    u = unread.setdefault(template, {"cols": set(), "used": set()})
+    u["cols"].update(c for c in row if c[:1] not in WIZARD_MARKS)
+    u["used"].update(used)
 
 
 def _plc(ref):
@@ -601,18 +839,44 @@ def _plc(ref):
 
 
 def _gr_link(res):
-    by_attr = {}
+    by_attr, by_name = {}, {}
     for t in res["tags"]:
         key = ("%s.%s" % (t["object"], t["attribute"])).lower()
-        by_attr.setdefault(key, []).append(t)
+        by_attr.setdefault((key, t["row"]), []).append(t)
+        by_name.setdefault(key, []).append(t)
+    devices = res.pop("_devices", set())
     for a in res["alarms"]:
-        ts = by_attr.get(a["tag"].lower()) or []
+        ts = by_attr.get((a["tag"].lower(), a["row"])) or []
         inp = [t for t in ts if t.get("io") != "output"]
         if inp:
             a["plc_ref"] = dict(inp[0]["plc_ref"])
-    objs = dict((o["name"], o) for o in res["objects"])
+        src = a.get("alarm_source")
+        if not src:
+            continue
+        if src.lower().startswith("me."):
+            target = by_attr.get((("%s.%s" % (a["object"], src[3:])).lower(), a["row"])) or []
+        else:
+            target = by_name.get(src.lower()) or []
+        tin = [t for t in target if t.get("io") != "output"]
+        parts = src.split(".")
+        if tin and len(set(t["plc_ref"]["path"] for t in tin)) == 1:
+            a["plc_ref"] = dict(tin[0]["plc_ref"])
+            a["alarm_source_basis"] = "AlarmSourceAttr names %s, whose InputSource is in this file" % src
+        elif len(parts) >= 3 and parts[0].lower() in devices:
+            a["plc_ref"] = {"device": parts[0], "scan_group": parts[1], "path": ".".join(parts[2:])}
+            a["alarm_source_basis"] = ("AlarmSourceAttr %s read as DIObject.ScanGroup.Item because %s is a DI object "
+                                       "used by I/O references in this file" % (src, parts[0]))
+        else:
+            a.pop("plc_ref", None)
+            res["galaxy_refs"].append({"object": a["object"], "attribute": a["tag"].split(".", 1)[-1],
+                                       "direction": "alarm source", "reference": src, "file": a["file"],
+                                       "row": a["row"]})
+            res["gaps"].append({"where": "%s line %d" % (a["file"], a["row"]),
+                                "what": "alarm %s takes its state from AlarmSourceAttr %s, which this file does not "
+                                        "resolve to a PLC address" % (a["name"], src)})
+    objs = dict(((o["name"], o["row"]), o) for o in res["objects"])
     for s in res["scripts"]:
-        o = objs.get(s["object"], {})
+        o = objs.get((s["object"], s["line"]), {})
         s.update(quickscript_summary(s["text"], s["object"], o.get("container"), o.get("area")))
 
 
@@ -710,13 +974,22 @@ def _rel(ref, ctx, rel):
 
 # --------------------------------------------------------------------------------------------- common
 
-def read(path, text):
+def read(path, text, encoding=None):
+    """Read either format; `encoding` is how the caller decoded the bytes (reported, since AVEVA does not say)."""
     kind = detect(text)
     if kind == "intouch-dbdump":
-        return read_intouch(path, text)
-    if kind == "galaxy-dump":
-        return read_galaxy(path, text)
-    return None
+        res = read_intouch(path, text)
+    elif kind == "galaxy-dump":
+        res = read_galaxy(path, text)
+    else:
+        return None
+    if encoding:
+        res["encoding"] = encoding
+        if not encoding.startswith("utf-8"):
+            res["gaps"].append({"where": path, "what": "decoded as %s; AVEVA does not state the encoding of this "
+                                                       "export, so check names with accented or non-Latin characters"
+                                                       % encoding})
+    return res
 
 
 def plc_refs(res):

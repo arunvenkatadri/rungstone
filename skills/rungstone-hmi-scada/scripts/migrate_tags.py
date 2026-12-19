@@ -91,19 +91,68 @@ def numeric_priority_review(a, report, target_prio):
 
 
 LIMIT_MODES = {"lolo": "BelowValue", "lo": "BelowValue", "hi": "AboveValue", "hihi": "AboveValue"}
+DIRECTION = {"BelowValue": "below", "AboveValue": "above", "Equality": "equal to"}
 
 
-def ign_mode(a):
-    """Ignition alarm mode for an alarm record, or None when Ignition has no direct equivalent."""
+def num_text(v):
+    """A setpoint as written in a CSV cell: 0 stays 0, only a missing value is blank."""
+    return "" if v is None else v
+
+
+def alarm_plan(a, target, report):
+    """Whether and how an alarm is written for the target; None when it is not written (a review item says why).
+
+    An alarm never comes out more enabled than it went in, and never with a different limit: a disabled alarm,
+    or one whose enabled state the source does not settle, is written disabled (Ignition, whose alarms have an
+    enabled property) or not written (the CSV drafts, which have no such column); a limit alarm without a
+    numeric setpoint is not written."""
+    name = a.get("name")
     c = (a.get("condition") or "").strip().lower()
-    if c in LIMIT_MODES:
-        return LIMIT_MODES[c]
-    if c.startswith(("discrete:", "state alarm when")):
-        return "Equality"
-    if "deviation" in c or "rate of change" in c:
-        return None
     sp = a.get("setpoint")
-    return "Equality" if sp in (None, 1, 1.0, "1") else "AboveValue"
+
+    def review(risk, issue, detail):
+        report["review"].append({"alarm": name, "risk": risk, "issue": issue, "detail": detail})
+
+    if "deviation" in c or "rate of change" in c:
+        review("high", "no direct equivalent", "%s alarm not written: the draft %s output has no matching alarm "
+                                               "type; configure it by hand" % (a.get("condition"), target))
+        return None
+    numeric = sp is not None and re.match(r"^-?\d+(\.\d+)?$", str(sp).strip()) is not None
+    if c in LIMIT_MODES:
+        mode = LIMIT_MODES[c]
+        if not numeric:
+            review("high", "setpoint missing", "%s limit alarm not written: the source gives no numeric limit (%r)"
+                   % (a.get("condition"), sp))
+            return None
+    elif c.startswith(("discrete:", "state alarm when")):
+        mode = "Equality"
+        if not numeric:
+            review("high", "setpoint missing", "%s alarm not written: the alarm state %r is not 0/1" % (a.get("condition"), sp))
+            return None
+    else:
+        mode = "Equality" if sp in (None, 1, 1.0, "1") else "AboveValue"
+        review("medium", "condition assumed", "the source does not name the alarm direction (%r); the draft uses %s "
+                                              "%s" % (a.get("condition"), DIRECTION[mode], "1" if sp is None else sp))
+        if sp is None:
+            sp = 1
+    why = None
+    if a.get("disabled") is True:
+        why = "disabled in the source (%s)" % (a.get("disabled_basis") or "disable flag set")
+    elif a.get("disabled_state"):
+        why = "enabled state not settled in the source (%s)" % a["disabled_state"]
+    elif a.get("group_disable"):
+        why = "its alarm group's disable flag is set (experimental: how the flag applies is not documented)"
+    elif isinstance(a.get("enabled"), str):
+        why = "enabled state %s" % a["enabled"]
+    if why and target != "ignition-json":
+        review("high", "disabled or possibly disabled", "alarm not written: %s, and the draft %s output has no "
+                                                        "enabled column; add it by hand in the state the site wants"
+               % (why, target))
+        return None
+    if why:
+        review("high", "disabled or possibly disabled", "written with enabled = false: %s; enable it only after "
+                                                        "checking the source" % why)
+    return {"mode": mode, "direction": DIRECTION[mode], "setpoint": sp, "enabled": not why}
 
 
 def ign_safe(name):
@@ -189,18 +238,16 @@ def main(argv=None):
             if t["alarms"]:
                 tag["alarms"] = []
                 for a in t["alarms"]:
-                    sp = a.get("setpoint")
-                    mode = ign_mode(a)
-                    if mode is None:
-                        report["review"].append({"alarm": a.get("name"), "risk": "high", "issue": "no direct equivalent",
-                                                 "detail": "%s alarm not written: Ignition has no matching alarm mode; "
-                                                           "configure it by hand" % a.get("condition")})
+                    plan = alarm_plan(a, args.to, report)
+                    if plan is None:
                         continue
-                    tag["alarms"].append({"name": a.get("name") or "Alarm", "mode": mode,
-                                          "setpointA": float(sp) if sp not in (None, "") and re.match(r"^-?[\d.]+$", str(sp)) else 1.0,
-                                          "priority": PRIO[args.to][prio_bucket(a.get("priority"))],
-                                          "label": a.get("message") or a.get("name"), "notes": a.get("notes") or ""})
-                    report["alarms"].append({"alarm": a.get("name"), "tag": t["name"]})
+                    al = {"name": a.get("name") or "Alarm", "mode": plan["mode"], "setpointA": float(plan["setpoint"]),
+                          "priority": PRIO[args.to][prio_bucket(a.get("priority"))],
+                          "label": a.get("message") or a.get("name"), "notes": a.get("notes") or ""}
+                    if not plan["enabled"]:
+                        al["enabled"] = False
+                    tag["alarms"].append(al)
+                    report["alarms"].append({"alarm": a.get("name"), "tag": t["name"], "enabled": plan["enabled"]})
             parent["tags"].append(tag)
         p = os.path.join(args.out, "DRAFT_tags_ignition.json")
         json.dump(root, open(p, "w", encoding="utf-8"), indent=2)
@@ -222,18 +269,23 @@ def main(argv=None):
             w = csv.writer(f, delimiter=";")
             w.writerow(["ID", "Name", "Alarm text", "Alarm class", "Trigger tag", "Trigger bit / limit", "Info text", "Rungstone note"])
             n = 0
-            for t in tags:
-                for a in t["alarms"]:
-                    n += 1
-                    w.writerow([n, a.get("name"), a.get("message"), PRIO[args.to][prio_bucket(a.get("priority"))],
-                                re.sub(r"[\\/]", "_", t["name"]), a.get("trigger_bit") or a.get("setpoint") or "",
-                                a.get("notes") or "", "BOOL trigger: WinCC discrete alarms need a Word/Int trigger tag + bit - pack in PLC or use analog alarm"])
-                    report["alarms"].append({"alarm": a.get("name"), "tag": t["name"]})
-            for a in orphan_alarms:
+            rows = [(a, re.sub(r"[\\/]", "_", t["name"]), t["name"], None) for t in tags for a in t["alarms"]]
+            rows += [(a, a.get("tag") or "", a.get("tag"), "trigger tag not in tag database") for a in orphan_alarms]
+            for a, trig, tname, extra in rows:
+                plan = alarm_plan(a, args.to, report)
+                if plan is None:
+                    continue
                 n += 1
-                w.writerow([n, a.get("name"), a.get("message"), PRIO[args.to][prio_bucket(a.get("priority"))], a.get("tag") or "",
-                            a.get("trigger_bit") or a.get("setpoint") or "", a.get("notes") or "", "trigger tag not in tag database"])
-                report["alarms"].append({"alarm": a.get("name"), "tag": a.get("tag")})
+                if plan["mode"] == "Equality":
+                    note = ("alarm when the trigger equals %s; BOOL trigger: WinCC discrete alarms need a Word/Int "
+                            "trigger tag + bit - pack in PLC or use analog alarm" % plan["setpoint"])
+                else:
+                    note = ("analog alarm when the value is %s the limit (%s): set the limit mode to match"
+                            % (plan["direction"], a.get("condition")))
+                w.writerow([n, a.get("name"), a.get("message"), PRIO[args.to][prio_bucket(a.get("priority"))], trig,
+                            a.get("trigger_bit") if a.get("trigger_bit") not in (None, "") else num_text(plan["setpoint"]),
+                            a.get("notes") or "", note + ("; " + extra if extra else "")])
+                report["alarms"].append({"alarm": a.get("name"), "tag": tname, "enabled": plan["enabled"]})
         report["files"].append(p)
     else:
         p = os.path.join(args.out, "DRAFT_tags_factorytalk.csv")
@@ -250,14 +302,17 @@ def main(argv=None):
         with open(p, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["Alarm", "Tag", "Condition", "Setpoint", "Severity", "Message", "Notes"])
-            for t in tags:
-                for a in t["alarms"]:
-                    w.writerow([a.get("name"), t["name"], a.get("condition") or "", a.get("setpoint") or "",
-                                PRIO[args.to][prio_bucket(a.get("priority"))], a.get("message") or "", a.get("notes") or ""])
-                    report["alarms"].append({"alarm": a.get("name"), "tag": t["name"]})
-            for a in orphan_alarms:
-                w.writerow([a.get("name"), a.get("tag") or "", a.get("condition") or "", a.get("setpoint") or "",
-                            PRIO[args.to][prio_bucket(a.get("priority"))], a.get("message") or "", "trigger tag not in tag database"])
+            rows = [(a, t["name"], a.get("notes") or "") for t in tags for a in t["alarms"]]
+            rows += [(a, a.get("tag") or "", "trigger tag not in tag database") for a in orphan_alarms]
+            for a, tname, notes in rows:
+                plan = alarm_plan(a, args.to, report)
+                if plan is None:
+                    continue
+                cond = "%s (alarm when %s %s)" % (a.get("condition") or plan["mode"], plan["direction"],
+                                                 num_text(plan["setpoint"]))
+                w.writerow([a.get("name"), tname, cond, num_text(plan["setpoint"]),
+                            PRIO[args.to][prio_bucket(a.get("priority"))], a.get("message") or "", notes])
+                report["alarms"].append({"alarm": a.get("name"), "tag": tname, "enabled": plan["enabled"]})
         report["files"].append(p)
 
     # scripts: stubs only

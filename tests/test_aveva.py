@@ -124,9 +124,12 @@ class InTouchDBDump(unittest.TestCase):
         self.assertIn("rate of change", a["TankLevel.ROC"]["condition"])
 
     def test_undefined_access_name_is_a_gap(self):
-        gaps = [g["what"] for g in self.r["gaps"]]
+        gaps = [g["what"] for g in self.r["gaps"] if "access name" in g["what"]]
         self.assertEqual(len(gaps), 1)
         self.assertIn("access name AIR_PLC", gaps[0])
+        other = [g["what"] for g in self.r["gaps"] if "access name" not in g["what"]]
+        self.assertEqual(len(other), 1)
+        self.assertIn("documented attributes Rungstone does not use", other[0])
 
     def test_attributes_read_by_name_not_position(self):
         doc = (":IOAccess,Topic,Application\nPLC1,T1,DASABCIP\n"
@@ -189,8 +192,10 @@ class GalaxyDump(unittest.TestCase):
     def test_alarms(self):
         a = self.alarms
         self.assertEqual(sorted(a), ["FillTank3.HighSwitch", "FillTank3.Level.Hi", "FillTank3.Level.HiHi",
-                                     "FillTank3.Level.LoLo", "FillTank4.HighSwitch", "FillTank4.Level.HiHi",
-                                     "Pump3.Running"])  # FillTank3.Level.Lo has Alarmed=false
+                                     "FillTank3.Level.Lo", "FillTank3.Level.LoLo", "FillTank4.HighSwitch",
+                                     "FillTank4.Level.HiHi", "Pump3.Running"])
+        self.assertTrue(a["FillTank3.Level.Lo"]["disabled"])  # Alarmed=false: kept, and marked disabled
+        self.assertEqual(a["FillTank3.Level.Lo"]["disabled_basis"], "Level.Lo.Alarmed is false")
         hh = a["FillTank3.Level.HiHi"]
         self.assertEqual((hh["condition"], hh["setpoint"], hh["priority"]), ("HiHi", 95.0, 50))
         self.assertEqual(hh["message"], "Tank 3 level high high")
@@ -278,7 +283,7 @@ class CommandsOnAveva(unittest.TestCase):
         kinds = dict((os.path.basename(f["file"]), f["kind"]) for f in self.inv["files"])
         self.assertEqual(kinds, {"FillLine3_DBDump.csv": "intouch-dbdump", "FillPlant_GalaxyDump.csv": "galaxy-dump"})
         sm = self.inv["summary"]
-        self.assertEqual((sm["tags"], sm["alarms"], sm["scripts"], sm["gaps"]), (19, 17, 1, 8))
+        self.assertEqual((sm["tags"], sm["alarms"], sm["scripts"], sm["gaps"]), (19, 18, 1, 9))
         sc = self.inv["scripts"][0]
         self.assertNotIn("text", sc)
         self.assertEqual([r["path"] for r in sc["plc_writes"]], ["Fill_Valve"])
@@ -318,10 +323,13 @@ class CommandsOnAveva(unittest.TestCase):
         tags = load(os.path.join(self.mig, "DRAFT_tags_ignition.json"))
         modes = {}
 
+        enabled = {}
+
         def walk(o):
             for t in o.get("tags", []):
                 for a in t.get("alarms", []):
                     modes[a["name"]] = (a["mode"], a["setpointA"], a["priority"])
+                    enabled[a["name"]] = a.get("enabled", True)
                 walk(t)
 
         walk(tags)
@@ -333,6 +341,10 @@ class CommandsOnAveva(unittest.TestCase):
         issues = set((r.get("alarm"), r.get("issue")) for r in self.mig_report["review"])
         self.assertIn(("TankLevel.ROC", "no direct equivalent"), issues)
         self.assertIn(("TankLevel.LoLo", "priority remap"), issues)
+        self.assertIs(enabled["FillTank3.Level.Lo"], False)  # Alarmed=false: written disabled
+        self.assertIs(enabled["Pump3.Running"], False)  # Alarmed not in the file: possibly disabled
+        self.assertIs(enabled["TankLevel.Lo"], True)
+        self.assertIn(("AirPressure.Lo", "disabled or possibly disabled"), issues)
 
     def test_no_ai_command_line(self):
         p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "rungstone"), "deps", "--plc", FILL_L5X, "--hmi", DBDUMP, GALAXY,
@@ -340,6 +352,205 @@ class CommandsOnAveva(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)  # deps always exits 0 when it ran
         data = json.loads(p.stdout)
         self.assertTrue(any(c["type"] == "competing_writers" and c["tag"] == "Fill_Valve" for c in data["conflicts"]))
+
+
+def migrate(doc, to, tmp, name="in.csv", encoding="utf-8"):
+    src = os.path.join(tmp, name)
+    with open(src, "w", encoding=encoding, newline="") as f:
+        f.write(doc)
+    out = os.path.join(tmp, "out-" + to)
+    rep = os.path.join(tmp, "rep-%s.json" % to)
+    run(os.path.join(HMI, "migrate_tags.py"), "--hmi", src, "--to", to, "--out", out, "-o", rep)
+    return out, load(rep)
+
+
+def read_csv_rows(p, delim):
+    import csv
+    with open(p, encoding="utf-8", newline="") as f:
+        return [r for r in csv.reader(f, delimiter=delim) if r and not r[0].startswith(";")]
+
+
+REVIEW_DOC = (":IOAccess,Application,Topic\r\nP1,DASABCIP,T1\r\n"
+              ":AlarmGroup,Group,LoAlarmDisable\r\nG1,$System,1\r\n"
+              ":IODisc,Group,AccessName,ItemName,AlarmState,AlarmPri,DSCAlarmDisable,Comment\r\n"
+              "DoorOpen,$System,P1,Door,On,10,1,Door open\r\n"
+              "PumpRun,$System,P1,Run,Off,20,0,Pump running\r\n"
+              ":IOReal,Group,AccessName,ItemName,LoLoAlarmState,LoLoAlarmValue,LoLoAlarmPri,LoAlarmState,LoAlarmValue,"
+              "LoAlarmPri,LoAlarmDisable,MinorDevAlarmState,MinorDevAlarmValue,DevTarget,HiAlarmState,HiAlarmValue,"
+              "HiAlarmPri,HiAlarmDisable\r\n"
+              "Press,$System,P1,PT1,Yes,0,5,Yes,4.5,100,1,Yes,10,6,No,,,\r\n"
+              "Temp,G1,P1,TT1,No,,,Yes,2,300,0,No,,,Yes,90,200,2\r\n")
+
+
+class ReviewFixes(unittest.TestCase):
+    """One test per finding of the PR #32 review; each failed on the reviewed head (d9990c2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="rungstone-aveva-review-")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    # M1: disabled alarms are never migrated as live alarms
+    def test_disabled_alarms_written_disabled_in_ignition(self):
+        out, rep = migrate(REVIEW_DOC, "ignition-json", self.tmp)
+        alarms = {}
+
+        def walk(o):
+            for t in o.get("tags", []):
+                for a in t.get("alarms", []):
+                    alarms[a["name"]] = a
+                walk(t)
+
+        walk(load(os.path.join(out, "DRAFT_tags_ignition.json")))
+        self.assertIs(alarms["DoorOpen.Discrete"]["enabled"], False)
+        self.assertIs(alarms["Press.Lo"]["enabled"], False)
+        self.assertIs(alarms["Temp.Lo"]["enabled"], False)  # its group's Lo flag (experimental)
+        self.assertIs(alarms["Temp.Hi"]["enabled"], False)  # HiAlarmDisable=2 is not a documented value
+        self.assertNotIn("enabled", alarms["PumpRun.Discrete"])
+        issues = set((r["alarm"], r["issue"]) for r in rep["review"])
+        for n in ("DoorOpen.Discrete", "Press.Lo", "Temp.Lo", "Temp.Hi"):
+            self.assertIn((n, "disabled or possibly disabled"), issues)
+
+    def test_disabled_alarms_not_written_to_csv_targets(self):
+        for to, fn, delim in (("wincc-csv", "DRAFT_Alarms.csv", ";"), ("factorytalk-csv", "DRAFT_alarms_factorytalk.csv", ",")):
+            out, rep = migrate(REVIEW_DOC, to, self.tmp)
+            names = [r[1] if to == "wincc-csv" else r[0] for r in read_csv_rows(os.path.join(out, fn), delim)[1:]]
+            for n in ("DoorOpen.Discrete", "Press.Lo", "Temp.Lo", "Temp.Hi"):
+                self.assertNotIn(n, names, to)
+            self.assertIn("PumpRun.Discrete", names, to)
+
+    # M2: direction, deviation and rate of change on every target
+    def test_direction_and_no_equivalent_on_every_target(self):
+        out, rep = migrate(REVIEW_DOC, "wincc-csv", self.tmp)
+        rows = dict((r[1], r) for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:])
+        self.assertNotIn("Press.MinorDev", rows)
+        self.assertIn("below the limit", rows["Press.LoLo"][7])
+        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r["alarm"], r["issue"]) for r in rep["review"]))
+        out, rep = migrate(REVIEW_DOC, "factorytalk-csv", self.tmp)
+        rows = dict((r[0], r) for r in read_csv_rows(os.path.join(out, "DRAFT_alarms_factorytalk.csv"), ",")[1:])
+        self.assertNotIn("Press.MinorDev", rows)
+        self.assertEqual(rows["Press.LoLo"][2], "LoLo (alarm when below 0)")
+        self.assertIn(("Press.MinorDev", "no direct equivalent"), set((r["alarm"], r["issue"]) for r in rep["review"]))
+
+    # M3: a setpoint of 0 is written as 0
+    def test_zero_setpoint_kept(self):
+        out, _ = migrate(REVIEW_DOC, "wincc-csv", self.tmp)
+        rows = dict((r[1], r) for r in read_csv_rows(os.path.join(out, "DRAFT_Alarms.csv"), ";")[1:])
+        self.assertEqual(rows["PumpRun.Discrete"][5], "0")
+        self.assertEqual(rows["Press.LoLo"][5], "0")
+        out, _ = migrate(REVIEW_DOC, "factorytalk-csv", self.tmp)
+        rows = dict((r[0], r) for r in read_csv_rows(os.path.join(out, "DRAFT_alarms_factorytalk.csv"), ",")[1:])
+        self.assertEqual(rows["PumpRun.Discrete"][3], "0")
+        self.assertEqual(rows["Press.LoLo"][3], "0")
+
+    # M4: documented Galaxy alarm fields are read, unknown columns are named
+    def test_galaxy_limit_feature_deadbands_and_alarm_source(self):
+        doc = (":TEMPLATE=$T\n:Tagname,PV.InputSource,PV.LimitAlarmed,PV.Hi.Alarmed,PV.Hi.Limit,PV.Hi.Priority,"
+               "PV.LimitAlarm.ValueDeadband,PV.LimitAlarm.TimeDeadband,Sw.Alarmed,Sw.ActiveAlarmState,Sw.AlarmSourceAttr,"
+               "Sw.BooleanAlarm.TimeDeadband,Bit.InputSource,Sw2.Alarmed,Sw2.AlarmSourceAttr,Sw3.Alarmed,"
+               "Sw3.AlarmSourceAttr,PV.EngUnits\n"
+               "O1,D.S.PV,false,true,90,100,5,2,true,true,me.Bit,3,D.S.AlarmBit,true,D.S.Other,true,Elsewhere.X,%\n")
+        r = aveva.read("g.csv", doc)
+        a = dict((x["name"], x) for x in r["alarms"])
+        hi = a["O1.PV.Hi"]
+        self.assertTrue(hi["disabled"])
+        self.assertEqual(hi["disabled_basis"], "PV.LimitAlarmed is false")
+        self.assertEqual((hi["deadband"], hi["time_deadband_s"]), (5, 2))
+        self.assertEqual(a["O1.Sw"]["plc_ref"]["path"], "AlarmBit")
+        self.assertEqual(a["O1.Sw"]["time_deadband_s"], 3)
+        self.assertEqual(a["O1.Sw2"]["plc_ref"]["path"], "Other")  # D is a DI object used in this file
+        self.assertNotIn("plc_ref", a["O1.Sw3"])
+        whats = " | ".join(g["what"] for g in r["gaps"])
+        self.assertIn("AlarmSourceAttr Elsewhere.X", whats)
+        self.assertIn("column(s) not read", whats)
+        self.assertIn("PV.EngUnits", whats)
+
+    # M5: .Output.Dest is read as an output
+    def test_output_dot_dest(self):
+        r = aveva.read("g.csv", ":TEMPLATE=$T\n:Tagname,Cmd.Output.Dest\nO1,D.S.CmdItem\n")
+        t = r["tags"][0]
+        self.assertEqual((t["name"], t["io"], t["plc_ref"]["path"]), ("O1.Cmd (output)", "output", "CmdItem"))
+        self.assertIn("Output.Dest", t["column_basis"])
+
+    # M6: cp1252 files are read whatever their length; UTF-16 without a BOM is recognised
+    def test_encodings(self):
+        base = ":IODisc,ItemName,AccessName,Comment\r\nFuelltank,F1,P,F\u00fclltank %s\r\n"
+        for pad in ("", "x"):
+            p = os.path.join(self.tmp, "cp%s.csv" % pad)
+            with open(p, "wb") as f:
+                f.write((base % pad).encode("cp1252"))
+            inv = json.loads(run(os.path.join(HMI, "parse_hmi.py"), p))
+            self.assertEqual(inv["summary"]["tags"], 1, pad)
+            self.assertTrue(inv["tags"][0]["description"].startswith("F\u00fclltank"))
+            self.assertTrue(any("cp1252" in json.dumps(g) for g in inv["gaps"]))
+        p = os.path.join(self.tmp, "be.csv")
+        with open(p, "wb") as f:
+            f.write((base % "").encode("utf-16-be"))
+        self.assertEqual(json.loads(run(os.path.join(HMI, "parse_hmi.py"), p))["summary"]["tags"], 1)
+
+    # M7: unknown attribute names and values are reported
+    def test_unknown_attributes_and_values(self):
+        r = aveva.read("t.csv", ":IOReal,ItemName,AccessName,LoAlarmZustand,LoAlarmValue\nA,I,P,Yes,3\n"
+                                ":IODisc,ItemName,AccessName,AlarmState\nD1,I2,P,Bogus\n"
+                                ":IOInt,ItemName,AccessName,HiAlarmState,HiAlarmValue\nN1,I3,P,Maybe,4\n"
+                                ":IOAccess,Application,DDEProtocol\nP,X,Telnet\n")
+        whats = " | ".join(g["what"] for g in r["gaps"])
+        self.assertIn("LoAlarmZustand", whats)
+        self.assertIn("AlarmState of D1 is 'Bogus'", whats)
+        self.assertIn("HiAlarmState of N1 is 'Maybe'", whats)
+        self.assertIn("DDEProtocol of P is 'Telnet'", whats)
+
+    # m1: duplicate tag names link each alarm to its own row
+    def test_duplicates(self):
+        r = aveva.read("t.csv", ":IOReal,ItemName,AccessName,LoAlarmState,LoAlarmValue\nT1,I1,P,Yes,1\nT1,I2,P,Yes,2\n")
+        paths = [(a["setpoint"], a["plc_ref"]["path"]) for a in r["alarms"]]
+        self.assertEqual(paths, [(1, "I1"), (2, "I2")])
+        self.assertTrue(any("defined again" in g["what"] for g in r["gaps"]))
+
+    # m2: a :Tagname line alone is not a Galaxy dump
+    def test_tagname_alone_not_detected(self):
+        self.assertIsNone(aveva.detect(":Tagname,Type,Address\nA,B,C\n"))
+
+    # m3: AVEVA's documented defaults for empty fields, said in the output
+    def test_documented_defaults(self):
+        r = aveva.read("t.csv", ":IOReal,ItemName,AccessName,LoAlarmState,LoAlarmValue,LoAlarmPri\nT,I,P,Yes,,\n"
+                                ":IODisc,ItemName,AccessName,AlarmState,AlarmPri\nD,I,P,On,\n")
+        lo, d = r["alarms"]
+        self.assertEqual((lo["setpoint"], lo["priority"]), (0, 1))
+        self.assertIn("limit: empty, AVEVA default 0 applied", lo["defaults_applied"])
+        self.assertEqual(d["priority"], 1)
+        self.assertIn("priority: empty, AVEVA default 1 applied", d["defaults_applied"])
+
+    # m4: no alarm message is invented from the tag comment
+    def test_no_comment_fallback(self):
+        r = aveva.read("t.csv", ":IODisc,ItemName,AccessName,AlarmState,Comment\nD,I,P,On,Tag comment\n")
+        self.assertNotIn("message", r["alarms"][0])
+
+    # m5 and m6: the fallback message and a missing output are stated honestly
+    def test_galaxy_message_and_output_notes(self):
+        r = aveva.read("g.csv", ":TEMPLATE=$T\n:Tagname,ShortDesc,PV.InputSource,PV.Hi.Alarmed,PV.Hi.Limit\n"
+                                "O1,Tank one,D.S.PV,true,9\n")
+        self.assertIn("267698", r["alarms"][0]["runtime_message"])
+        self.assertIn("266783", r["alarms"][0]["runtime_message"])
+        self.assertIn("not known", r["tags"][0]["output"])
+
+    # m7: tag-level disables and quoted blanks
+    def test_tag_level_disable_and_quoted_blank(self):
+        r = aveva.read("t.csv", ":Group=Line1\n:IOReal,Group,ItemName,AccessName,LoAlarmState,LoAlarmValue,"
+                                "LoAlarmDisable\nA,,I,P,Yes,1,1\nB,\"\",I,P,Yes,1,0\n")
+        a = dict((x["tag"], x) for x in r["alarms"])
+        self.assertTrue(a["A"]["disabled"])
+        self.assertNotIn("disabled", a["B"])
+        g = dict((t["name"], t.get("alarm_group")) for t in r["tags"])
+        self.assertEqual(g, {"A": "Line1", "B": None})
+
+    # m8: a value that looks like a trailing comment is reported
+    def test_trailing_semicolon_value(self):
+        r = aveva.read("t.csv", ":MemoryDisc,Comment\nA,; note\n")
+        self.assertTrue(any("starts with ';'" in g["what"] for g in r["gaps"]))
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ import sys
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 
 # --------------------------------------------------------------------------
@@ -1702,14 +1702,13 @@ def parse_csv_map(path_, text, ctx, rows=None):
 # --------------------------------------------------------------------------
 
 def read_text(p):
-    with open(p, "rb") as f:
-        data = f.read()
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("latin-1")
+    """File text; see _shared/textdecode.py for the encoding order (UTF-16 only with a BOM or its byte pattern)."""
+    return textdecode.read_text(p)
+
+
+def read_text_enc(p):
+    """(text, encoding used)."""
+    return textdecode.read_text_enc(p)
 
 
 def parse_file(p, ctx):

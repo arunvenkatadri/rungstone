@@ -794,9 +794,9 @@ def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
     for f in files:
-        text = pp.read_text(f)
+        text, enc = pp.read_text_enc(f)
         ext = os.path.splitext(f)[1].lower()
-        av = aveva.read(f, text) if ext == ".csv" and aveva.detect(text) else None
+        av = aveva.read(f, text, enc) if ext == ".csv" and aveva.detect(text) else None
         if av:
             got = aveva.plc_refs(av)
             errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])

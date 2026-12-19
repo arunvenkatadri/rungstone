@@ -31,7 +31,9 @@ FILL_PLC,DASABCIP,FILL_PLC,Yes,No,...
   Read attributes **by the name in the keyword row**, never by position: AVEVA allows any order.
 - Sections: `:IOAccess` (access names), `:AlarmGroup`, `:MemoryDisc :IODisc :MemoryInt :IOInt :MemoryReal
   :IOReal :MemoryMsg :IOMsg :GroupVar :HistoryTrend :TagID :IndirectDisc :IndirectAnalog :IndirectMsg`. Any
-  other keyword is a gap: list it and say its records were not read.
+  other keyword is a gap: list it and say its records were not read. An attribute name that AVEVA does not
+  document for that keyword (pages 315615-315632) is also a gap: its values are not read. AVEVA's own
+  spellings `InitialDis`, `DConversion` and `LoLoAlarmInhibititor` are read as the attributes they name.
 - `;` starts a comment line, `\` at the end of a line continues it on the next line. `:mode=` is the import
   mode. `:KEYWORD=value` sets a default for that attribute's **empty** fields in later records, `:RESET` clears
   all defaults. `""` is a deliberate blank string and does not take the default.
@@ -44,8 +46,13 @@ FILL_PLC,DASABCIP,FILL_PLC,Yes,No,...
 - **Alarms.** Discrete tags: `AlarmState` On or Off is the state that alarms (None = no alarm), `AlarmPri`.
   Analog tags: `LoLo/Lo/Hi/HiHi` each with `...AlarmState` (Yes/On = configured), `...AlarmValue` (limit),
   `...AlarmPri`; `MinorDev/MajorDev` deviation (percent from `DevTarget`); `ROC` rate of change (percent per
-  `ROCTimeBase`); `AlarmValueDeadband`; `AlarmComment` is the alarm text. A tag's `...AlarmDisable` = 1
-  disables that limit. An alarm group row has its own `...AlarmDisable` flags; AVEVA lists them but does not
+  `ROCTimeBase`); `AlarmValueDeadband`; `AlarmComment` is the alarm text (an empty `AlarmComment` leaves the
+  message empty: the tag's `Comment` is not used in its place). Lo and LoLo alarm when the value is **below**
+  the limit, Hi and HiHi when it is above (Configure value alarms, 321253). An empty priority or limit takes
+  AVEVA's documented default (priority 1, limit 0) and the alarm says so in `defaults_applied`. A tag's
+  `...AlarmDisable` = 1 disables that limit; the alarm is kept, marked `disabled`. A value that is not one AVEVA
+  documents (an `AlarmState` of `Bogus`, a disable flag of `2`) is a gap: an unknown state drops that alarm
+  with the reason, an unknown disable flag marks the alarm possibly disabled (`disabled_state`). An alarm group row has its own `...AlarmDisable` flags; AVEVA lists them but does not
   say how they apply to the tags in the group, so a group flag on a tag's alarm is **experimental**: report
   that the group's flag is set, not that the alarm is disabled.
 - **Priorities** run 1 to 999 with **1 the most severe**. AVEVA's documentation shows four ranges only as an
@@ -55,6 +62,10 @@ FILL_PLC,DASABCIP,FILL_PLC,Yes,No,...
 AVEVA's own attribute lists disagree in small places (the `:IOInt` table lists `AlarmComment` twice; the
 `:IODisc` example row writes `InitialDis` and `DConversion` where the table says `InitialDisc` and
 `Conversion`). Read whatever names the file's keyword row uses.
+
+A tag, access name or alarm group defined twice is a gap; both records are kept and each alarm is linked to its
+own row. A value starting with `;` after a record is kept as written and reported: AVEVA documents `;` comment
+lines, not comments after a record.
 
 ## System Platform Galaxy dump CSV
 
@@ -73,23 +84,37 @@ FillTank3,Line3,Default,,,,,Fill tank 3,...,FILL_DI.Fast.Tank_Level,95.0,...
 - Only **unlocked, configuration-time-writeable** attributes are exported. Anything locked in the template
   (often I/O references, alarm limits and scripts) is not in the file: say so, and ask for the template's
   settings if they matter.
-- **I/O.** `<attribute>.InputSource` (read) and `<attribute>.OutputDest` (write) hold
+- **I/O.** `<attribute>.InputSource` (read) and `<attribute>.OutputDest` (write; AVEVA's pages also write it
+  `<attribute>.Output.Dest`, which is read the same way) hold
   `DIObject.ScanGroup.Item`: the device integration object, its scan group, then the PLC item. Both set to the
   same item = read/write. `---Auto---` or a reference starting `<IODevice>` is I/O auto assignment: the DI
   object and scan group are assigned in the IDE and are not in the file, so the PLC address is a gap. A
-  two-part `Object.Attribute` value is a reference to another Galaxy object, not to a PLC.
-- **Limit alarms**: `<attribute>.HiHi|Hi|Lo|LoLo.Alarmed`, `.Limit`, `.Priority`, `.DescAttrName` (the
-  message, or `me.<attribute>` naming a string attribute that holds it). **State alarms**: `<attribute>.Priority`,
-  `.ActiveAlarmState` (the alarming state), `.DescAttrName`, `.Category`. Priority 1 to 999, 1 most urgent. With
-  no alarm message set, AVEVA shows the object's `ShortDesc`.
+  two-part `Object.Attribute` value is a reference to another Galaxy object, not to a PLC. An attribute with
+  an input and no output column is read-only in the file; its output may be locked in the template, so the
+  tag says a PLC write, if any, is not known.
+- **Limit alarms**: `<attribute>.LimitAlarmed` (the whole feature), `<attribute>.HiHi|Hi|Lo|LoLo.Alarmed`,
+  `.Limit`, `.Priority`, `.DescAttrName` (the message, or `me.<attribute>` naming a string attribute that holds
+  it), `<attribute>.LimitAlarm.ValueDeadband` and `.LimitAlarm.TimeDeadband`. **State alarms**:
+  `<attribute>.Alarmed`, `.ActiveAlarmState` (the alarming state), `.AlarmSourceAttr` (an attribute that reads
+  the PLC's own alarm bit), `.BooleanAlarm.TimeDeadband`, `.Priority`, `.DescAttrName`, `.Category`. Priority 1 to
+  999, 1 most urgent. An alarm whose `Alarmed` or `LimitAlarmed` is false is kept and marked `disabled`; with
+  no `Alarmed` column its enabled state is not in the file. With no alarm message set, AVEVA's pages differ on
+  what is shown (the object's `ShortDesc` on one page, the attribute description on another); the output says so.
+- An `AlarmSourceAttr` of `me.<attribute>` takes the PLC address of that attribute's input; a value whose first
+  part is a DI object used by I/O references in the same file is read as `DIObject.ScanGroup.Item`; anything
+  else is a gap (the alarm's PLC source is not known).
+- Every column Rungstone does not read is named in a gap, per template.
 - **Object scripts** (QuickScript .NET): `<script>.ExecuteText` (and `StartupText`, `OnScanText`,
-  `OffScanText`, `ShutdownText`, `DeclarationsText`), `<script>.Expression`, `<script>.TriggerType`. Line
+  `OffScanText`, `ShutdownText`, `DeclarationsText`), `<script>.Expression`, `<script>.TriggerType`,
+  `<script>.TriggerPeriod`. Line
   breaks are written as `\n` (a literal backslash-n as `\\n`). In the script, `;` ends a statement, `=`
   assigns and `==` compares, a line starting with `'` and anything inside `{ }` is a comment. `Me` is the
   owning object; `MyContainer` and `MyArea` are the instance's Container and Area columns when the row gives
-  them; `MyPlatform`, `MyEngine` and `MyHost` resolve at run time: report them as written. Script library
-  code is not exported. Reads and writes are found by pattern, not by a full QuickScript parser: check any
-  script that matters by reading it.
+  them; `MyPlatform`, `MyEngine` and `MyHost` resolve at run time: report them as written. `IF ... THEN`,
+  `ELSEIF ... THEN` and `ELSE` before a statement are passed over to find its assignment. Script library
+  code is not exported. Reads and writes are found by pattern, not by a full QuickScript parser: a write made
+  through a method call or on the line of a `WHILE` or `FOR` header is not found, so the writes list is a lower
+  bound. Check any script that matters by reading it.
 - Columns whose cells hold XML (`<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>`) have no public layout: list
   them as not read.
 
@@ -101,20 +126,25 @@ writing an item that the PLC logic also writes is a competing writer, exactly as
 
 Every part was checked against AVEVA's own documentation (InTouch HMI and System Platform pages on AVEVA's
 documentation site, page numbers in brackets) and tested only on files written for Rungstone from it. None was
-checked against a real InTouch application or Galaxy.
+checked against a real InTouch application or Galaxy, and no real export was found in public.
 
 | Part | Checked against |
 |---|---|
-| DBDump keywords, keyword rows, record name in the keyword column, `:mode`, defaults, `:RESET`, comments, continuation, blank strings | AVEVA documentation [315603, 315605-315607, 315617, 315633, 315634, figures 316004 315973 315987 316005]; authored files |
-| Access names, item names, `ItemUseTagname`, `ReadOnly`, tag types | AVEVA documentation [315615, 315618-315632]; authored files |
-| Alarm states, limits, priorities (1 most severe), deviation, rate of change, deadbands, tag-level disables | AVEVA documentation [315618, 319323, 319341, 321256]; authored files |
-| Alarm group disable flags applied to a tag's alarms | **Experimental**: the flags are documented [315616], how they apply to the tags in the group is not |
+| DBDump keywords, keyword rows, record name in the keyword column, `:mode`, defaults, `:RESET`, `;` comment lines, continuation, blank strings | AVEVA documentation [315603, 315605-315607, 315617, 315633, 315634, figures 316004 315973 315987 316005]; authored files |
+| Attribute names per keyword, unknown names reported | AVEVA documentation [315615, 315616, 315619-315632]; authored files |
+| Access names, item names, `ItemUseTagname`, `ReadOnly`, tag types, accepted values and defaults | AVEVA documentation [315615, 315618]; authored files |
+| Alarm states, limits, Lo/LoLo below and Hi/HiHi above, priorities (1 most severe), deviation, rate of change, deadband, tag-level disables | AVEVA documentation [315618, 319323, 319331, 321253, 319341, 321256]; authored files |
+| Alarm group disable flags applied to a tag's alarms | **Experimental**: the flags are documented [315616], how they apply to the tags in the group is not; migration writes such alarms disabled or not at all |
+| A value starting with `;` after a record | Not documented: kept as written and reported |
 | Galaxy dump layout: comments, `:TEMPLATE=`, `:Tagname` header, one column per attribute, Object Wizard columns, `\n` in scripts, quoting | AVEVA documentation [248985, 248987, 248989, figure 249466, 661621]; authored files |
-| I/O references `.InputSource` / `.OutputDest`, `DIObject.ScanGroup.Item`, auto assignment | AVEVA documentation [248608, 248612, 248623, 248991]; authored files. AVEVA's pages also write `.Output.Dest` once: only `.OutputDest` is read |
-| Alarm and script column names (`.Limit`, `.Priority`, `.Alarmed`, `.DescAttrName`, `.ActiveAlarmState`, `.Category`, `.ExecuteText` ...) | AVEVA attribute documentation [266783, 264919, 267698, Object Scripts tab]; that the dump's headers use these names follows from "one column per attribute", but no public page shows a full header with them |
-| QuickScript statements, comments, `Me` and relative references | AVEVA documentation [247154, 247043, 248888]; read by pattern, not a full parser; authored files |
-| Migration to Ignition alarm modes (`Equality`, `AboveValue`, `BelowValue`) | Ignition 8.1 Tag Properties (alarm `mode`); priority ranges are AVEVA's example [319323] and every remap is a review item |
-| File encoding | Not documented by AVEVA: read as UTF-8, then UTF-16, then cp1252 |
+| I/O references `.InputSource`, `.OutputDest` and `.Output.Dest`, `DIObject.ScanGroup.Item`, auto assignment | AVEVA documentation [248608, 248612, 248623, 248991]; authored files |
+| Alarm and script column names (`.LimitAlarmed`, `.Limit`, `.Priority`, `.Alarmed`, `.DescAttrName`, `.ActiveAlarmState`, `.AlarmSourceAttr`, `.Category`, `LimitAlarm.ValueDeadband`, `LimitAlarm.TimeDeadband`, `BooleanAlarm.TimeDeadband`, `.ExecuteText` ...) | AVEVA attribute documentation [266783, 264919, 267698, Object Scripts tab]; that the dump's headers use these names follows from "one column per attribute", but no public page shows a full header with them |
+| Galaxy Lo/LoLo below the limit | AVEVA [266783]: the limit rows say the value "must exceed" the limit, the deadband row says Lo and LoLo clear when the value increases above the limit; read as below, the same as InTouch [321253] |
+| `AlarmSourceAttr` read as a PLC address through a DI object named elsewhere in the file | Inferred from the file, said in `alarm_source_basis`; otherwise a gap |
+| General columns (`Area`, `Container`, `ShortDesc`, `IODevice` ...) as header names | AVEVA [248987] says general columns such as these come first; the exact header spellings are not shown |
+| QuickScript: `;` ends a statement, `'` line comments, `{ }` comments, `=` assigns and `==` compares, `IF ... THEN ... ELSEIF ... ELSE ... ENDIF`, `Me` and relative references | AVEVA documentation [247043, 247154, 247147, 247148, 248888]; read by pattern, not a full parser (writes list is a lower bound); authored files |
+| Migration of alarms: direction, disabled alarms, deviation and rate of change, setpoint 0 | Ignition 8.1 Tag Alarm Properties (`mode`, `enabled`); the WinCC and FactoryTalk drafts are Rungstone's own simplified CSV layouts. Disabled or possibly disabled alarms are written disabled (Ignition) or not written (CSV drafts), each with a review item; deviation and rate of change are never written; priority ranges are AVEVA's example [319323] and every remap is a review item |
+| File encoding | Not documented by AVEVA: a byte order mark decides; UTF-16 without one only when the bytes show its pattern; then UTF-8, then cp1252. Anything but UTF-8 is reported as a gap |
 | `<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>` cells | Not documented: not read, listed as gaps |
 
 ## Scripts in Rungstone
@@ -122,6 +152,10 @@ checked against a real InTouch application or Galaxy.
 `parse_hmi.py` detects both formats by content and returns them as the same tag, alarm and script records
 the other platforms use, plus the access names, alarm groups and Galaxy objects, and a `gaps` list of
 everything it did not read. `verify_bindings.py` and `dependency_map.py` (as HMI/SCADA inputs) take the CSV files directly.
-`migrate_tags.py` turns AVEVA Lo/LoLo limits into Ignition BelowValue alarms, Hi/HiHi into AboveValue,
-writes no alarm where the target has no matching mode (deviation, rate of change: a review item each), and
-makes every numeric priority remap a review item.
+`migrate_tags.py`, for every target (Ignition JSON, WinCC CSV, FactoryTalk CSV): Lo/LoLo limits alarm below
+the limit and Hi/HiHi above it (Ignition BelowValue/AboveValue; a note or condition text in the CSV drafts);
+deviation and rate-of-change alarms are not written (a review item each); a setpoint of 0 is written as 0; a
+disabled alarm, or one whose enabled state the file does not settle, is written with `enabled` false in
+Ignition and left out of the CSV drafts (which have no enabled column), with a review item each; every numeric
+priority remap is a review item. An alarm never comes out more enabled, or with a different limit, than it
+went in.
