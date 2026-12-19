@@ -6,7 +6,8 @@ PLC inputs (--plc): anything parse_project.py reads (.L5X, SimaticML .xml,
   .scl, .st, PLCopen .xml, .TcPOU/.TcGVL, ladder text, I/O-map .csv) or a JSON
   file previously written by parse_project.py.
 HMI/SCADA inputs (--hmi): tag exports (.csv, e.g. FactoryTalk View, WinCC,
-  Ignition CSV), display/screen/project XML, Ignition .json (tags, views),
+  Ignition CSV, AVEVA InTouch DBDump and System Platform Galaxy dump),
+  display/screen/project XML, Ignition .json (tags, views),
   scripts (.vbs .vba .bas .js .py .cs .txt ...).
 
 Conflicts reported:
@@ -43,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
 from _shared import safe_xml  # noqa: E402
+from _shared import aveva  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Instruction knowledge (Logix 5000 and SLC/PLC-5)
@@ -801,9 +803,13 @@ def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
     for f in files:
-        text = pp.read_text(f)
+        text, enc = pp.read_text_enc(f)
         ext = os.path.splitext(f)[1].lower()
-        if ext == ".csv":
+        av = aveva.read(f, text, enc) if ext == ".csv" and aveva.detect(text) else None
+        if av:
+            got = aveva.plc_refs(av)
+            errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])
+        elif ext == ".csv":
             got = scan_csv(f, text)
         elif ext == ".json":
             got = scan_json(f, text, ign_map)
@@ -1256,6 +1262,7 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="write JSON here (default stdout)")
     ap.add_argument("--md", help="also write a Markdown report here")
     args = ap.parse_args(argv)
+    pp.textdecode.reset()  # encoding warnings are per run
 
     projects = load_projects(args.plc, args.allow_suspected)
     idx = build_index(projects)
@@ -1268,6 +1275,9 @@ def main(argv=None):
         res["warnings"] = errors
     for pr in projects:
         for w in pr.get("warnings", []):
+            res.setdefault("warnings", []).append(w)
+    for w in pp.textdecode.not_utf8_warnings():
+        if w not in res.get("warnings", []):
             res.setdefault("warnings", []).append(w)
     s = json.dumps(res, indent=2, ensure_ascii=False)
     if args.output:
