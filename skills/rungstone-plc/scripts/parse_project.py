@@ -1101,38 +1101,46 @@ def parse_decls(text):
     out = []
     section = None
     struct_stack = []
-    pending = []
-    queue = [(raw.strip(), True) for raw in text.splitlines()]
-    queue.reverse()
-    while queue:
-        line, may_open = queue.pop()
+    pending, pending_at = [], 0
+
+    def unclosed(where):
+        """A declaration that never reached its ;: keep its name and type, with a gap the parse warnings show."""
+        hm = DECL_HEAD_RE.match(pending[0])
+        rest = mask_code(pending[0], names=True)[hm.end():]
+        cut = min([i for i in (rest.find(":="), rest.find(";")) if i >= 0] or [len(rest)])
+        out.append((section, compact({"name": ".".join(struct_stack + [hm.group(1)]),
+                                      "data_type": pending[0][hm.end():hm.end() + cut].strip(),
+                                      "gap": "declaration not closed by ';' before %s; only its name and type are "
+                                             "read" % where})))
+
+    lines_in = [raw.strip() for raw in text.splitlines()]
+    k = 0
+    while k < len(lines_in):
+        line = lines_in[k]
+        k += 1
         if not line:
             continue
-        if pending:   # a declaration whose initial value runs over several lines: join until its ;
-            if re.match(r"^END_(VAR|STRUCT)\b", line, re.I) or len(pending) > 200:
-                # never closed: keep the declaration from its first line, say so, and read the rest again
-                hm = DECL_HEAD_RE.match(pending[0])
-                rest = mask_code(pending[0], names=True)[hm.end():]
-                cut = min([i for i in (rest.find(":="), rest.find(";")) if i >= 0] or [len(rest)])
-                where = line.split()[0].rstrip(";").upper() if len(pending) <= 200 else "200 lines"
-                out.append((section, compact({"name": ".".join(struct_stack + [hm.group(1)]),
-                                              "data_type": pending[0][hm.end():hm.end() + cut].strip(),
-                                              "gap": "initial value not closed before %s; only the name and type "
-                                                     "are read" % where})))
-                queue.append((line, True))
-                queue.extend((x, False) for x in reversed(pending[1:]))
+        if pending:   # a declaration that runs over several lines: join until its ;
+            end_kw = re.match(r"^END_(VAR|STRUCT)\b", line, re.I)
+            if end_kw or len(pending) >= 2000 or (DECL_HEAD_RE.match(line) and decl_scan("\n".join(pending))[1] <= 0):
+                # never closed: a new declaration, the end of the section, or too long
+                unclosed("the end of its section" if end_kw else "the next declaration" if len(pending) < 2000
+                         else "2000 lines")
                 pending = []
+                k = pending_at + 1      # read every line after its first again, on its own
                 continue
             pending.append(line)
+            if ";" not in line:
+                continue
             joined = "\n".join(pending)
-            end = decl_end(joined)
+            end = decl_scan(joined)[0]
             if end < 0:
                 continue
             # comments inside the value go; a comment after the ; stays as the description
-            line, pending = " ".join(strip_comments(joined, end, pragmas=False).split("\n")), []
-        elif may_open and section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
+            line, pending = " ".join(x.strip() for x in strip_comments(joined, end, pragmas=False).split("\n")), []
+        elif section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
                 and not re.search(r":\s*(ARRAY\s*\[[^\]]*\]\s*OF\s*)?(STRUCT|UNION)\b", mask_code(line), re.I):
-            pending = [line]
+            pending, pending_at = [line], k - 1
             continue
         m = VAR_START_RE.match(line)
         if m and section is None:
@@ -1172,8 +1180,9 @@ def parse_decls(text):
 DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
 
 
-def decl_end(text):
-    """Offset of the ; that ends a declaration (outside comments, strings, quoted names and brackets), or -1."""
+def decl_scan(text):
+    """(offset of the ; that ends a declaration, or -1; bracket depth at that point or at the end), outside
+    comments, strings and quoted names."""
     depth = 0
     for i, c in enumerate(mask_code(text, names=True)):
         if c in "([":
@@ -1181,13 +1190,13 @@ def decl_end(text):
         elif c in ")]":
             depth -= 1
         elif c == ";" and depth <= 0:
-            return i
-    return -1
+            return i, depth
+    return -1, depth
 
 
 def decl_open(text):
     """True while a declaration has not reached its ;."""
-    return decl_end(text) < 0
+    return decl_scan(text)[0] < 0
 
 
 def nonzero_literal_init(line):

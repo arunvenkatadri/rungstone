@@ -249,7 +249,27 @@ class UnclosedInitialValue(unittest.TestCase):
             pr = pp.parse_file(p, pp.Ctx([]))
         t = pr["data_types"][0]
         self.assertEqual([(m["name"], m["data_type"]) for m in t["members"]], [("Motor", "BOOL"), ("Lamp", "BOOL")])
-        self.assertTrue(any("Motor" in w and "not closed" in w for w in pr["warnings"]), pr["warnings"])
+        self.assertEqual(pr["warnings"], ["type ST_H Motor: declaration not closed by ';' before the end of its section; only its name and "
+                                          "type are read"])
+
+    def test_every_unclosed_declaration_is_kept_and_a_long_initial_value_is_read(self):
+        import tempfile
+        rows = ",\n".join("        (Month := %d, Day := %d)" % (i % 12 + 1, i) for i in range(300))
+        text = ("PROGRAM P\nVAR\n    Halt : BOOL := FALSE\n    Speed : INT := 0\n    Gain : REAL;\nEND_VAR\n"
+                "VAR\n    aTable : ARRAY[0..299] OF ST_Day := [\n%s];\n    Fwd : ARRAY [1..3] OF // counts\n"
+                "        INT;\nEND_VAR\nEND_PROGRAM\n" % rows)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "Gaps.st")
+            with open(p, "w") as f:
+                f.write(text)
+            pr = pp.parse_file(p, pp.Ctx([]))
+        members = [m for s in pr["routines"][0]["interface"] for m in s["members"]]
+        self.assertEqual([(m["name"], m["data_type"], bool(m.get("gap"))) for m in members],
+                         [("Halt", "BOOL", True), ("Speed", "INT", True), ("Gain", "REAL", False),
+                          ("aTable", "ARRAY[0..299] OF ST_Day", False), ("Fwd", "ARRAY [1..3] OF INT", False)])
+        self.assertEqual(len(pr["warnings"]), 2)
+        self.assertEqual([w.split(": ", 1)[1] for w in pr["warnings"]],
+                         ["declaration not closed by ';' before the next declaration; only its name and type are read"] * 2)
 
 
 if __name__ == "__main__":
