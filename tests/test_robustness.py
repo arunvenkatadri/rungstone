@@ -279,6 +279,38 @@ class SafetyNames(unittest.TestCase):
         self.assertEqual(res.get("excluded_safety", []), [])
 
 
+class GermanSafetyWords(unittest.TestCase):
+    """German safety terms are matched as words of a name (split at _ - . digits and case changes), so the
+    established terms are excluded in every spelling and ordinary words that only contain them are not."""
+
+    SAFETY = ("Not_Halt", "Not-Halt", "NOT_HALT", "NotHalt", "Nothalt_Linie", "FB_NotAus_Kreis", "NOTAUS_KREIS",
+              "NotAusTaster", "Notaus", "Not_Stopp", "NotStop", "Zwei_Hand", "ZweiHand", "Zweihandbedienung",
+              "Zweihand_Bedienung", "FC_Tuerverriegelung", "Tür_Verriegelung", "Schutztuer_1", "SchutzTür",
+              "Schutzgitter", "Lichtgitter_Ein", "LichtVorhang", "Zuhaltung_Tor1", "Sicherheit_Ueberwachung",
+              "SicherheitsTuer", "FB_Sicherheitsabschaltung")
+    ORDINARY = ("Datensicherheit", "Kontaktsicherheit", "Notausgang", "AnnotAusgabe", "KnotAusgang", "Schutzturm",
+                "not_ausgefuehrt", "IsNot_Austausch", "FB_Foerderband", "NotizAusgabe", "Turmsteuerung")
+
+    def test_safety_terms_in_every_spelling(self):
+        import parse_project as pp
+        for n in self.SAFETY:
+            self.assertTrue(pp.SAFETY_NAME_RE.search(n), n)
+            self.assertTrue(pp.SAFETY_NAME_NO_F_RE.search(n), n)
+
+    def test_ordinary_words_that_contain_them(self):
+        import parse_project as pp
+        for n in self.ORDINARY:
+            self.assertFalse(pp.SAFETY_NAME_RE.search(n), n)
+
+    def test_english_terms_and_f_prefix_unchanged(self):
+        import parse_project as pp
+        for n in ("FB_EStop", "SafetyDoor", "F_Door", "F_TRIG_SAFE", "LightCurtain1"):
+            self.assertTrue(pp.SAFETY_NAME_RE.search(n), n)
+        for n in ("F_TRIG", "F_TRIG_1", "FB_Conveyor"):
+            self.assertFalse(pp.SAFETY_NAME_RE.search(n), n)
+        self.assertFalse(pp.SAFETY_NAME_NO_F_RE.search("F_Door"))
+
+
 class SclRegionTitles(unittest.TestCase):
     def test_region_title_words_are_not_tags(self):
         f = Files()
@@ -339,3 +371,27 @@ class MisnamedAoiElement(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefusedHmiFile(unittest.TestCase):
+    """deps --hmi with an HMI file that is refused as a whole: listed under Not read, and the exit code says
+    that not everything was analysed (1), as for a PLC file (written for this test)."""
+
+    def test_doctype_hmi_file_is_not_read_and_exit_1(self):
+        f = Files()
+        hmi = f.write("tags.xml", '<?xml version="1.0"?>\n<!DOCTYPE Tags [<!ENTITY x "y">]>\n'
+                                  '<Tags><Tag name="Motor_Run"/></Tags>\n')
+        plc = os.path.join(ROOT, "fixtures", "plc", "timers_hmi", "Fill_Station.L5X")
+        p = cli("deps", "--json", "--plc", plc, "--hmi", hmi, rc=None)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual([x["file"] for x in res["not_read"]], [os.path.basename(hmi)])
+        self.assertEqual(res["coverage"]["status"], "partial")
+        md = cli("deps", "--plc", plc, "--hmi", hmi, rc=None).stdout
+        self.assertIn("Not read", md.split("## ")[1] if "## " in md else md)
+        f.tmp.cleanup()
+
+    def test_readable_hmi_file_keeps_exit_0(self):
+        plc = os.path.join(ROOT, "fixtures", "plc", "timers_hmi", "Fill_Station.L5X")
+        hmi = os.path.join(ROOT, "fixtures", "plc", "timers_hmi", "FTView_Fill_tags.csv")
+        self.assertEqual(cli("deps", "--json", "--plc", plc, "--hmi", hmi, rc=None).returncode, 0)
