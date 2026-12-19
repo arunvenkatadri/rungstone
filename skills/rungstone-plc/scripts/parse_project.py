@@ -1210,12 +1210,60 @@ def struct_as_var(text):
     return text[:m.start()] + "VAR" + text[m.end():e.start()] + "END_VAR" + text[e.end():]
 
 
+# comments, pragmas, 'strings' and "quoted names": blanked (same length) before looking for ; and keywords
+DECL_MASK_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"", re.S)
+DECL_CUT_RE = re.compile(r"^\s*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
+                         r"(?:\s+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*|;|\bEND_(?:VAR|STRUCT)\b\s*;?|:\s*STRUCT\b",
+                         re.I)
+
+
+def mask_decl(text):
+    return DECL_MASK_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def decl_lines(text):
+    """The lines of a declaration part with each VAR header, declaration (up to its ;) and END_VAR / END_STRUCT on
+    a line of its own, so a block written on one line (VAR a : BOOL; b : INT; END_VAR) reads exactly like the
+    same block written over several. A comment after a ; stays with its declaration; lines that hold one thing
+    are returned as they are."""
+    masked = mask_decl(text)
+    out = []
+    for raw, m in zip(text.split("\n"), masked.split("\n")):
+        cuts, pos = [], 0
+        while True:
+            c = DECL_CUT_RE.search(m, pos)
+            if not c:
+                break
+            if c.group(0).lstrip().upper().startswith("END_"):
+                cuts.append(c.start())          # END_VAR on a line of its own
+            rest = re.search(r"\S", m[c.end():])
+            header = not c.group(0).lstrip().upper().startswith(("END_", ";", ":"))
+            if header and rest and ":" not in m[c.end():].split(";")[0]:
+                rest = None                     # VAR DB_SPECIFIC: a word of the header, not a declaration
+            if rest:                            # more code after it: that code starts the next line, and a
+                cuts.append(c.end() + rest.start())   # comment just after the ; stays with its declaration
+            pos = max(c.end(), pos + 1)   # a VAR header matches only at the start of the line (^)
+        pieces, last = [], 0
+        for k in sorted(set(x for x in cuts if 0 < x < len(raw))):
+            pieces.append(raw[last:k])
+            last = k
+        pieces.append(raw[last:])
+        for piece in pieces:
+            piece = piece.strip()
+            lead = re.match(r"(?:\(\*.*?\*\)\s*)+(?=\S)", piece)
+            if lead and not mask_decl(piece[lead.end():]).strip() == "":
+                piece = piece[lead.end():]
+            if piece or len(pieces) == 1:
+                out.append(piece)
+    return out
+
+
 def parse_decls(text):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text."""
     out = []
     section = None
     struct_stack = []
-    for raw in text.splitlines():
+    for raw in decl_lines(text):
         line = raw.strip()
         if not line:
             continue
@@ -1350,12 +1398,13 @@ def parse_iec_text(path_, text, ctx, fmt):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
+        masked_lines = mask_decl(chunk).splitlines()
         body_start = 0
         for i, ln in enumerate(lines):
             if re.match(r"^\s*BEGIN\b", ln, re.I):
                 body_start = i + 1
                 break
-            if re.match(r"^\s*END_VAR\b", ln, re.I):
+            if re.search(r"\bEND_VAR\b", masked_lines[i] if i < len(masked_lines) else ln, re.I):   # also VAR ... END_VAR on one line
                 body_start = i + 1
         body = []
         for i, ln in enumerate(lines[body_start:], start=body_start):
