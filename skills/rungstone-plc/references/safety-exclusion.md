@@ -34,6 +34,9 @@ excluded (`excluded_safety`) and never reproduce the logic.
 **Suspected (excluded by default; releasable only after the engineer confirms):**
 - Program/routine/POU/block/AOI names matching e-stop, emergency, safety, guard door/switch/
   lock, light curtain, two-hand, muting, safe torque/stop, STO, safety relay, F-runtime.
+- In Siemens code, block names starting `F_` or `F-` (fail-safe blocks). In TwinCAT, CODESYS
+  (PLCopen XML) and IEC text, `F_` is the ordinary prefix for functions and is not taken as a
+  safety name; the other names above still apply there.
 - Standard (non-rated) logic that implements a stop circuit: an MCR zone controlled by an
   e-stop chain, a "master control relay" rung fed by e-stop inputs, hardwired e-stop
   monitoring in an SLC/PLC-5 — treat as safety-related even though it is not rated. Old
