@@ -189,6 +189,9 @@ Summary line: n high, n medium, n low.
 ## What the changes reach   | Tag | Changed in | Also read by |
 ## Logic changes      (per POU/routine: ```diff blocks with the old and new rung/line)
 ## Tags and global variables / Data types / Tasks / I/O mapping
+                      (data types: members and types, enum values, pragmas)
+## Add-On Instruction definitions   (L5X: revision; each parameter's type, usage, Required, Visible and
+                      ExternalAccess; local tags. The AOI's logic is under Logic changes)
 ## Declarations       (```diff blocks per POU, GVL and DUT: initial values, comments, pragmas)
 ## Library code
 ## Not compared

@@ -362,8 +362,10 @@ def l5x_aoi(project, aoi, ctx):
         params.append(compact({"name": p.attrib.get("Name"), "data_type": p.attrib.get("DataType"),
                                "usage": p.attrib.get("Usage"), "required": p.attrib.get("Required") == "true",
                                "visible": p.attrib.get("Visible") == "true",
+                               "external_access": p.attrib.get("ExternalAccess"),
                                "description": l5x_description(p)}))
     local = [compact({"name": t.attrib.get("Name"), "data_type": t.attrib.get("DataType"),
+                      "external_access": t.attrib.get("ExternalAccess"),
                       "description": l5x_description(t)}) for t in descendants(aoi, "LocalTag")]
     entry = compact({"name": name, "revision": aoi.attrib.get("Revision"), "description": l5x_description(aoi),
                      "parameters": params, "local_tags": local})
@@ -941,6 +943,44 @@ def type_kind(text):
     return "alias"
 
 
+def enum_values(text):
+    """[name, value or None] for each value of an enum TYPE (TYPE E : (a := 0, b := SHL(1, 2)) INT; END_TYPE),
+    in order. Values may hold parentheses; only commas outside them separate values."""
+    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
+    m = re.search(r":\s*\(", body)
+    if not m:
+        return []
+    parts, cur, depth = [], [], 0
+    for ch in body[m.end():]:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append("".join(cur))
+    out = []
+    for part in parts:
+        name, _, value = part.strip().partition(":=")
+        if name.strip():
+            out.append([name.strip(), " ".join(value.split()) or None])
+    return out
+
+
+def type_entry(name, text):
+    """A data_types entry for a TYPE / DUT declaration: struct and union members, enum values."""
+    kind = type_kind(text)
+    return compact({"name": name, "kind": kind,
+                    "members": [d for _, d in parse_decls(struct_as_var(text))] if kind in ("struct", "union") else [],
+                    "values": enum_values(text) if kind == "enum" else None,
+                    "pragmas": decl_meta(text).get("pragmas")})
+
+
 def struct_as_var(text):
     """A TYPE ... STRUCT / UNION ... END_TYPE text with the outer STRUCT/UNION read as a VAR block, so
     parse_decls() lists its members (nested STRUCTs stay nested)."""
@@ -1064,16 +1104,20 @@ def parse_iec_text(path_, text, ctx, fmt):
         starts_text = []
         for i, m in enumerate(starts):
             end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[m.start():end], text.count("\n", 0, m.start()) + 1))
+            chunk = text[m.start():end]
+            if m.group(1).upper() == "TYPE":   # {attribute ...} lines just above a TYPE belong to it
+                lead = re.search(r"(?:^[ \t]*\{[^{}\n]*\}[ \t]*\r?\n)+\Z", text[:m.start()], re.M)
+                chunk = (lead.group(0) if lead else "") + chunk
+            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, m.start()) + 1))
     for kind, name, chunk, first_line in starts_text:
         decls = parse_decls(chunk)
         if kind == "TYPE":
-            project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
-                                                  "members": [d for _, d in decls],
-                                                  "pragmas": decl_meta(chunk).get("pragmas")}))
+            project["data_types"].append(type_entry(name, chunk))
             continue
         if kind == "DATA_BLOCK":
-            for _, d in decls:
+            # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
+            head = re.split(r"^\s*BEGIN\b", chunk, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
+            for _, d in decls or parse_decls(struct_as_var(head)):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])
                 t["scope"] = "db:" + name
@@ -1257,7 +1301,10 @@ def parse_plcopen(path_, root, ctx):
                 members.append(compact({"name": v.attrib.get("name"), "data_type": po_type(v), "description": po_doc(v)}))
         bk = lname(list(bt)[0]) if bt is not None and len(bt) else None
         bk = {"struct": "struct", "union": "union", "enum": "enum"}.get(bk, "alias" if bk else None)
+        values = [[v.attrib.get("name"), v.attrib.get("value")] for v in descendants(list(bt)[0], "value")
+                  if v.attrib.get("name")] if bk == "enum" else None
         project["data_types"].append(compact({"name": dt.attrib.get("name"), "kind": bk, "members": members,
+                                              "values": values,
                                               "description": po_doc(dt), "pragmas": po_attributes(dt)}))
 
     for pou in descendants(root, "pou"):
@@ -1421,6 +1468,29 @@ def parse_61499(path_, root, ctx):
 # Beckhoff TwinCAT native (.TcPOU / .TcGVL / .TcDUT)
 # --------------------------------------------------------------------------
 
+def member_signature(decl):
+    """One line for a METHOD or PROPERTY declaration: its header and its parameters, comments left out."""
+    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", decl or "", flags=re.S)
+    head = next((" ".join(l.split()) for l in body.splitlines() if l.strip()), "")
+    params = ["%s %s : %s" % (sec, d.get("name"), d.get("data_type")) for sec, d in parse_decls(body)]
+    return head + (" (%s)" % "; ".join(params) if params else "")
+
+
+def twincat_itf_members(obj):
+    """'METHOD name' / 'PROPERTY name' -> signature for the methods and properties of a TwinCAT interface. A
+    property also records which accessors (Get, Set) it has."""
+    out = {}
+    for m in kids(obj, "Method"):
+        if m.attrib.get("Name"):
+            out["METHOD " + m.attrib["Name"]] = member_signature(text_of(kid(m, "Declaration")))
+    for p in kids(obj, "Property"):
+        if p.attrib.get("Name"):
+            acc = [a for a in ("Get", "Set") if kid(p, a) is not None]
+            out["PROPERTY " + p.attrib["Name"]] = member_signature(text_of(kid(p, "Declaration"))) + \
+                (" [%s]" % ", ".join(acc) if acc else "")
+    return out
+
+
 def parse_twincat(path_, root, ctx):
     project = new_project(path_, "beckhoff-twincat")
     for obj in list(root):
@@ -1434,15 +1504,14 @@ def parse_twincat(path_, root, ctx):
                 project["tags"].append(t)
             continue
         if kind == "DUT":
-            project["data_types"].append(compact({"name": name, "kind": type_kind(decl),
-                                                  "members": [d for _, d in parse_decls(struct_as_var(decl))],
-                                                  "pragmas": decl_meta(decl).get("pragmas")}))
+            project["data_types"].append(type_entry(name, decl))
             continue
         if kind == "Itf":
             meta = decl_meta(decl)
             methods = sorted(m.attrib.get("Name") for m in kids(obj, "Method") if m.attrib.get("Name"))
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": "interface",
-                                                "methods": methods, "extends": meta.get("extends")}))
+                                                "methods": methods, "extends": meta.get("extends"),
+                                                "members_sig": twincat_itf_members(obj)}))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
