@@ -139,7 +139,7 @@ MEMBER_RULES = {
 STOPWORDS = {"the", "a", "an", "of", "to", "for", "and", "or", "in", "on", "at", "is", "pb", "no", "normally", "closed", "open", "-", "1", "2"}
 
 ST_KEYWORDS = set("""IF THEN ELSE ELSIF END_IF CASE OF END_CASE FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL
-END_REPEAT AND OR XOR NOT MOD TRUE FALSE RETURN EXIT CONTINUE REGION END_REGION GOTO JMP BEGIN VAR END_VAR
+END_REPEAT AND OR XOR NOT MOD DIV TRUE FALSE RETURN EXIT CONTINUE REGION END_REGION GOTO JMP BEGIN VAR END_VAR
 AND_THEN OR_ELSE THIS SUPER NULL""".split())
 ST_FUNCS = set("""ABS SQRT SQR LN LOG EXP SIN COS TAN ASIN ACOS ATAN EXPT MIN MAX LIMIT SEL MUX MOVE SHL SHR ROL ROR
 LEN LEFT RIGHT MID CONCAT INSERT DELETE REPLACE FIND TRUNC ROUND CEIL FLOOR NORM_X SCALE_X SIZEOF ADR REF
@@ -163,6 +163,11 @@ def norm_slc(addr):
         a = "%s:%s/%s" % m.groups()
     a = re.sub(r"/(ACC|PRE|DN|EN|TT|CU|CD|OV|UN|UA|LEN|POS|ER|EU|EM|FD|IN|UL|RN|FN|SP|PV|CV)$", r".\1", a)
     return a
+
+
+# Siemens absolute addresses (as the SimaticML and STL readers write them): %I0.1, %QW64, %MD10, %T2, %DB1.DBX0.0
+SIEMENS_ABS_RE = re.compile(r"%(?:p?[iqeam]|m|l)[xbwd]?\d+(?:\.\d+)?|%[tcz]\d+|%d[bi]\d*\.d[bi][xbwd]\d+(?:\.\d+)?",
+                            re.I)
 
 
 def norm_path(s):
@@ -203,6 +208,8 @@ class Index(object):
 
     def resolve(self, path, prefixes):
         """Return (base_key, member) for a normalised path, trying scope prefixes."""
+        if SIEMENS_ABS_RE.fullmatch(path):
+            return path, ""   # %I0.1 is input bit 1 of byte 0, not member "1" of a tag %I0
         if SLC_RE.fullmatch(path.upper()) or path.upper().startswith(("I:", "O:", "S:")):
             base = re.split(r"[./]", path, 1)[0] if re.match(r"^[TCR]\d*:\d+[./]", path.upper()) else path
             if re.match(r"^(N|F|L|B|ST|A|D)\d*:\d+/\d+$", path.upper()):
@@ -536,7 +543,7 @@ def code_refs(projects):
         siemens = fmt.startswith("siemens")
         for r in pr.get("routines", []):
             rid = r["id"]
-            if fmt == "rockwell-l5x":
+            if fmt in pp.LOGIX_FORMATS:
                 prog = r.get("program") or ""
                 prefixes = ["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []
                 prefixes += ["program:%s." % prog.lower(), ""]
