@@ -314,6 +314,84 @@ def review_logic(rv, res, outputs):
                         "every mode (auto, manual, fault, restart)?" % (outputs[t], t)
                 rv.ask("output", w, q, ev)
             review_timers(rv, w, h, ev)
+            if h.get("kind") == "line":
+                review_st_conditions(rv, w, h, ev)
+
+
+ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\")[^\"]*\"|'[^']*'|(:=|[()&;,]|<>|<=|>=|[<>=+\-*/])|"
+                         r"(#?[A-Za-z_][\w]*(?:\.[A-Za-z_#\"][\w\"]*)*(?:\[[^\]]*\])?)")
+BOOL_OPS = {"AND", "AND_THEN", "&", "OR", "OR_ELSE", "XOR"}
+CONST_WRITE_RE = re.compile(r"(?i)^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=\s*(TRUE|FALSE|1|0)\s*;")
+
+
+def operand_forms(lines):
+    """{identifier: set of (negated, joining operator)} for each identifier a run of structured-text lines reads.
+    The joining operator is the AND/OR/XOR on its left, else the one on its right, else '' (an operand on its own)."""
+    out = {}
+    for x in lines:
+        text = re.sub(r"//.*$|\(\*.*?\*\)", "", x.get("text") or "")
+        text = TIME_RE.sub(" ", text)
+        m = re.match(r"^\s*[A-Za-z_#\"][\w.\[\]#\"]*\s*:=", text)
+        if m:
+            text = text[m.end():]
+        toks = []
+        for t in ST_TOKEN_RE.finditer(text):
+            word, op, ident = t.group(1), t.group(3), t.group(4)
+            toks.append(("op", word.upper()) if word else ("op", op) if op else ("id", ident) if ident else ("lit", t.group(0)))
+        for i, (k, v) in enumerate(toks):
+            if k != "id" or v.upper() in ST_KEYWORDS or (i + 1 < len(toks) and toks[i + 1] == ("op", "(")):
+                continue
+            j = i - 1
+            negated = False
+            while j >= 0 and toks[j] == ("op", "NOT"):
+                negated = not negated
+                j -= 1
+            if j >= 0 and toks[j] == ("op", "(") and j > 0 and toks[j - 1] == ("op", "NOT"):
+                negated, j = not negated, j - 2
+            join = toks[j][1] if j >= 0 and toks[j][0] == "op" and toks[j][1] in BOOL_OPS else ""
+            if not join and i + 1 < len(toks) and toks[i + 1][0] == "op" and toks[i + 1][1] in BOOL_OPS:
+                join = toks[i + 1][1]
+            out.setdefault(v, set()).add((negated, {"AND_THEN": "AND", "&": "AND", "OR_ELSE": "OR"}.get(join, join)))
+    return out
+
+
+def review_st_conditions(rv, w, h, ev):
+    """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped, an
+    AND that became an OR, a target the new version assigns again (overriding an earlier write), and a write of
+    a constant TRUE/FALSE. Rule based: a change written another way can still pass without a question."""
+    targets = sorted(set(h.get("writes") or [])) or ["the logic here"]
+    tname = ", ".join("`%s`" % t for t in targets) if targets[0] != "the logic here" else targets[0]
+    if h["op"] == "changed":
+        a, b = operand_forms(h.get("old") or []), operand_forms(h.get("new") or [])
+        joins = {}
+        for n in sorted(set(a).intersection(b)):
+            if a[n] == b[n] or len(a[n]) != 1 or len(b[n]) != 1:
+                continue
+            (na, oa), (nb, ob) = list(a[n])[0], list(b[n])[0]
+            if na != nb:
+                rv.ask("interlock", w, "`%s` is now read %s in the logic that writes %s (it was read %s). Is the "
+                       "inverted condition intended, and what does %s do now when `%s` is in its normal state?"
+                       % (n, "inverted (NOT)" if nb else "without NOT", tname, "inverted (NOT)" if na else "without NOT",
+                          tname, n), ev)
+            if oa != ob and oa and ob:
+                joins.setdefault((oa, ob), []).append(n)
+        for (oa, ob), ns in sorted(joins.items()):
+            names = ", ".join("`%s`" % n for n in ns)
+            extra = " With OR, %s can now be TRUE without every one of them." % tname if ob == "OR" else ""
+            rv.ask("interlock", w, "%s %s now joined with %s instead of %s in the logic that writes %s.%s Was that "
+                   "intended?" % (names, "is" if len(ns) == 1 else "are", ob, oa, tname, extra), ev)
+    for t in h.get("assigned_again") or []:
+        rv.ask("interlock", w, "`%s` is now assigned on more than one line of this POU. Unless the assignments sit in "
+               "different branches, the later one overrides the earlier one every scan, and the conditions in the "
+               "earlier one stop having any effect. Which assignment is meant to win?" % t, ev)
+    if h["op"] in ("added", "changed"):
+        old_const = set(m.group(1) for m in (CONST_WRITE_RE.match(x.get("text") or "") for x in h.get("old") or []) if m)
+        for x in h.get("new") or []:
+            m = CONST_WRITE_RE.match(x.get("text") or "")
+            if m and m.group(1) not in old_const:
+                rv.ask("interlock", w, "`%s` is now set to the constant %s here. Everything that reads `%s` sees %s "
+                       "from this point of the scan, whatever its own conditions say. Was that intended?"
+                       % (m.group(1), m.group(2).upper(), m.group(1), m.group(2).upper()), ev)
 
 
 ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")

@@ -226,7 +226,9 @@ Never write a verdict: no "looks good", "fine", "correct", "acceptable" or "read
  owns the change decides; traced by reading, not simulated or hardware-tested)
 (counts of: needs attention, could not read or compare, logic, data, review questions)
 ## Needs the engineer's attention   (numbered: changes touching interlocks, permissives, stops, guards,
-                                     bypasses or safety-related items, each with where and its Q<n>)
+                                     bypasses, safety-related items, I/O, tasks, time values, and files
+                                     that changed but were not compared, each with where and its Q<n>;
+                                     found by names and rules, and says it can miss a change)
 ## Could not read or compare        (### Not read / ### Read in part / ### Safety-related logic (excluded on
                                      purpose) / ### Never compared: every item, with whether its bytes differ)
 ## Textual logic changes            (per POU/routine: ```diff blocks)
@@ -242,7 +244,7 @@ Never write a verdict: no "looks good", "fine", "correct", "acceptable" or "read
 
 Keep the order: attention first, then the gaps, then the changes. Never shorten or drop a gap: a file that
 was not read is a part of the change nobody reviewed. If nothing needs attention, say only that the rules
-found nothing to flag. Never write a verdict.
+found nothing to flag; the list comes from names and rules and can miss a change. Never write a verdict.
 
 ## 8. Unit tests
 

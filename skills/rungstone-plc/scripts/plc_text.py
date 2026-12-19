@@ -285,6 +285,93 @@ def objects(path_, ctx=None):
     return fmt, objs
 
 
+TEXT_KINDS = {"PROGRAM": "POU", "FUNCTION_BLOCK": "POU", "FUNCTION": "POU", "ORGANIZATION_BLOCK": "POU",
+              "TYPE": "DUT", "DATA_BLOCK": "DB", "INTERFACE": "INTERFACE", "METHOD": "METHOD", "ACTION": "ACTION",
+              "PROPERTY": "PROPERTY", "CONFIGURATION": "CONFIGURATION"}
+TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|'
+                           r'ACTION|PROPERTY|CONFIGURATION)\b\s*(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
+                           r'("[^"]+"|[A-Za-z_][\w.]*)?', re.I)
+TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
+TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
+
+
+def text_objects(path_, ctx=None):
+    """Objects of an IEC 61131-3 ST or SCL source file, in the same shape as objects(): per POU, type, DB,
+    configuration and global variable block, its declaration lines (header, VAR ... END_VAR sections with
+    initial values, CONSTANT and RETAIN; a TYPE or CONFIGURATION entirely; a DATA_BLOCK's start values) and
+    its code. Returns None for files that are not ST or SCL source. Safety-related blocks lose their content
+    and keep a fingerprint, as in objects()."""
+    text = pp.read_text(path_)
+    if text.lstrip().startswith("<"):
+        return None
+    parsed = pp.parse_file(path_, ctx or pp.Ctx())
+    if parsed.get("format") not in ("iec-st", "siemens-scl"):
+        return None
+    objs, stack, globals_n = [], [], 0
+    in_var = False
+    for line in clean(text):
+        m = TEXT_START_RE.match(line)
+        if m and not in_var:
+            kw = m.group(1).upper()
+            name = (m.group(2) or kw).strip('"')
+            parent = stack[-1]["name"] if stack else None
+            o = obj(TEXT_KINDS[kw], "%s.%s" % (parent, name) if parent and kw in ("METHOD", "ACTION", "PROPERTY")
+                    else name, parent=parent if kw in ("METHOD", "ACTION", "PROPERTY") else None)
+            o["_end"] = re.compile(r"^\s*END_%s\b" % kw, re.I)
+            o["_all_decl"] = kw in ("TYPE", "CONFIGURATION", "DATA_BLOCK")
+            o["declaration"].append(line)
+            objs.append(o)
+            stack.append(o)
+            continue
+        if not stack:
+            # global variable blocks outside any POU
+            if TEXT_VAR_RE.match(line) and not in_var:
+                globals_n += 1
+                stem = os.path.splitext(os.path.basename(path_))[0]
+                o = obj("GVL", stem if globals_n == 1 else "%s (%d)" % (stem, globals_n))
+                o["_end"], o["_all_decl"] = TEXT_END_VAR_RE, True
+                o["declaration"].append(line)
+                objs.append(o)
+                stack.append(o)
+                in_var = True
+            continue
+        cur = stack[-1]
+        if cur["_end"].match(line) and not in_var:
+            cur["declaration"].append(line)
+            stack.pop()
+            continue
+        if cur["kind"] == "GVL" and TEXT_END_VAR_RE.match(line):
+            cur["declaration"].append(line)
+            stack.pop()
+            in_var = False
+            continue
+        if cur["_all_decl"]:
+            cur["declaration"].append(line)
+            continue
+        if TEXT_VAR_RE.match(line) and not in_var:
+            in_var = True
+            cur["declaration"].append(line)
+            continue
+        if in_var:
+            cur["declaration"].append(line)
+            if TEXT_END_VAR_RE.match(line):
+                in_var = False
+            continue
+        cur["body"].append(line)
+    excluded = {}
+    for e in parsed.get("excluded_safety", []):
+        excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
+    for o in objs:
+        o.pop("_end", None)
+        o.pop("_all_decl", None)
+        reason = excluded.get(o["parent"] or o["name"])
+        if reason:
+            o["fingerprint"] = fingerprint(o)
+            o["excluded"] = reason
+            o["declaration"], o["body"] = [], []
+    return objs
+
+
 def render(objs):
     out = []
     for o in objs:

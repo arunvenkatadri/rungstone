@@ -127,8 +127,28 @@ def flag_third_party(project, kind, name, evidence):
         project["third_party"].append({"kind": kind, "name": name, "evidence": "; ".join(evidence)})
 
 
-def exclude(project, kind, name, reason, confidence, program=None, size=None):
+def safety_fp(content):
+    """A short fingerprint of excluded content (an element, a body of text, a file's bytes): it changes whenever
+    the content changes (GUIDs, line ids, timestamps and whitespace aside), and says nothing else about it. The
+    content itself is never kept."""
+    if content is None:
+        return None
+    if ET.iselement(content):
+        # the same digest graphical content gets: GUIDs, line-id tables and timestamps change on every save
+        return content_digest(content)
+    if not isinstance(content, (bytes, str)):
+        content = json.dumps(content, sort_keys=True, default=str)
+    if isinstance(content, str):
+        # whitespace is folded, as in the logic comparison; a file's bytes are taken as they are
+        content = " ".join(content.split()).encode("utf-8", "replace")
+    return hashlib.sha256(content).hexdigest()[:16]
+
+
+def exclude(project, kind, name, reason, confidence, program=None, size=None, content=None):
     entry = {"kind": kind, "name": name, "reason": reason, "confidence": confidence}
+    fp = safety_fp(content)
+    if fp:
+        entry["fingerprint"] = fp
     if program:
         entry["program"] = program
     if size is not None:
@@ -233,11 +253,12 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         return
 
     if safety_program:
-        exclude(project, "routine", rid, safety_program, "vendor-flagged", program=program)
+        exclude(project, "routine", rid, safety_program, "vendor-flagged", program=program, content=rt)
         return
     hit = ctx.name_is_suspected(name)
     if hit:
-        exclude(project, "routine", rid, "name suggests a safety function (%s)" % hit, "suspected", program=program)
+        exclude(project, "routine", rid, "name suggests a safety function (%s)" % hit, "suspected", program=program,
+                content=rt)
         return
 
     if rtype == "RLL":
@@ -249,7 +270,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             m = ROCKWELL_SAFETY_RE.search(txt)
             if m:
                 exclude(project, "rung", "%s rung %d" % (rid, num),
-                        "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program)
+                        "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program, content=txt)
                 rungs.append({"number": num, "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True})
                 continue
             rungs.append(compact({"number": num, "text": txt, "comment": text_of(kid(r, "Comment")),
@@ -263,7 +284,8 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         body = "\n".join(l["text"] for l in lines)
         m = ROCKWELL_SAFETY_RE.search(body)
         if m:
-            exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program)
+            exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program,
+                    content=body)
             return
         out["lines"] = lines
     elif rtype == "FBD":
@@ -310,7 +332,8 @@ def graph_networks(project, nets, rid, program, safety_types, label, safety_re=N
                     break
         where = "%s %s %s" % (rid, label if net.get("kind") != "condition" else "network", net.get("number"))
         if hit:
-            exclude(project, "network", where, "contains safety instruction %s" % hit[0], "vendor-flagged", program=program)
+            exclude(project, "network", where, "contains safety instruction %s" % hit[0], "vendor-flagged", program=program,
+                    content=net)
             out.append({"number": net.get("number"), "text": "[withheld: safety instruction %s]" % hit[0], "withheld": True})
             continue
         text, refs = gm.describe(nets, net)
@@ -347,7 +370,8 @@ def sfc_bodies(project, chart, program, routine, safety_re, logix=False):
                 rid, prog, name = "%s.%s" % (routine, sub), routine, sub
             m = safety_re.search(body)
             if m:
-                exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=prog)
+                exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=prog,
+                        content=body)
                 continue
             project["routines"].append({"id": rid, "program": prog, "name": name, "kind": kind, "language": "ST",
                                         "lines": [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(body.splitlines())]})
@@ -368,11 +392,11 @@ def l5x_aoi(project, aoi, ctx):
     entry = compact({"name": name, "revision": aoi.attrib.get("Revision"), "description": l5x_description(aoi),
                      "parameters": params, "local_tags": local})
     if aoi.attrib.get("Class") == "Safety":
-        exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged")
+        exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged", content=aoi)
         return
     hit = ctx.name_is_suspected(name)
     if hit:
-        exclude(project, "aoi", name, "name suggests a safety function (%s)" % hit, "suspected")
+        exclude(project, "aoi", name, "name suggests a safety function (%s)" % hit, "suspected", content=aoi)
         return
     project["aois"].append(entry)
     ev = []
@@ -481,13 +505,13 @@ def parse_l5x(path_, root, ctx):
             project["tags"].append(tg)
         if reason:
             n_rt = len(descendants(p, "Routine"))
-            exclude(project, "program", pname, reason, "vendor-flagged", size="%d routines" % n_rt)
+            exclude(project, "program", pname, reason, "vendor-flagged", size="%d routines" % n_rt, content=p)
             continue
         hit = ctx.name_is_suspected(pname)
         if hit:
             n_rt = len(descendants(p, "Routine"))
             exclude(project, "program", pname, "name suggests a safety function (%s)" % hit, "suspected",
-                    size="%d routines" % n_rt)
+                    size="%d routines" % n_rt, content=p)
             continue
         routines = kid(p, "Routines")
         for rt in kids(routines, "Routine") if routines is not None else []:
@@ -793,11 +817,11 @@ def parse_simaticml(path_, root, ctx):
 
         fail = (lang or "").upper().startswith("F_")
         if fail:
-            exclude(project, "block", name, "F-block (fail-safe, language %s)" % lang, "vendor-flagged")
+            exclude(project, "block", name, "F-block (fail-safe, language %s)" % lang, "vendor-flagged", content=blk)
             continue
         hit = ctx.name_is_suspected(name)
         if hit:
-            exclude(project, "block", name, "name suggests a safety function (%s)" % hit, "suspected")
+            exclude(project, "block", name, "name suggests a safety function (%s)" % hit, "suspected", content=blk)
             continue
 
         if kind.startswith("SW.Blocks.") and al is not None:
@@ -876,7 +900,7 @@ def parse_simaticml(path_, root, ctx):
                 m = SIEMENS_SAFETY_RE.search(e.get("text") or "")
                 if m:
                     exclude(project, "network", "%s network %s" % (name, e["number"]), "calls safety instruction %s" % m.group(1),
-                            "vendor-flagged")
+                            "vendor-flagged", content=e.get("text"))
                     e = {"number": e["number"], "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True}
                 final.append(compact(e))
         entry["networks"] = final
@@ -1008,15 +1032,17 @@ def nonzero_literal_init(line):
         return False
 
 
-def text_block_safety(project, ctx, kind, name, body):
-    """Return True if this textual block must be excluded."""
+def text_block_safety(project, ctx, kind, name, body, element=None):
+    """Return True if this textual block must be excluded. The fingerprint is taken from element when given (an
+    XML object, digested without its GUIDs and line ids), else from body."""
+    fp_of = body if element is None else element
     m = PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
     if m:
-        exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged")
+        exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged", content=fp_of)
         return True
     hit = ctx.name_is_suspected(name)
     if hit:
-        exclude(project, kind, name, "name suggests a safety function (%s)" % hit, "suspected")
+        exclude(project, kind, name, "name suggests a safety function (%s)" % hit, "suspected", content=fp_of)
         return True
     return False
 
@@ -1057,6 +1083,16 @@ def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     text = parse_configuration(project, text)
     starts = list(BLOCK_START_RE.finditer(text))
+    # a global variable list exported as text (VAR_GLOBAL ... END_VAR outside any POU, as CODESYS writes a GVL):
+    # its variables are global tags, named after the file
+    pre = text[:starts[0].start()] if starts else text
+    globals_ = [d for sec, d in parse_decls(pre) if sec.startswith("VAR_GLOBAL")]
+    for d in globals_:
+        t = dict(d)
+        t["scope"] = "global:" + os.path.splitext(os.path.basename(path_))[0]
+        project["tags"].append(t)
+    if not starts and globals_:
+        return project
     if not starts:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
@@ -1265,7 +1301,7 @@ def parse_plcopen(path_, root, ctx):
         ptype = pou.attrib.get("pouType")
         iface = kid(pou, "interface")
         raw = ET.tostring(pou, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw):
+        if text_block_safety(project, ctx, "pou", name, raw, element=pou):
             continue
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
@@ -1450,7 +1486,7 @@ def parse_twincat(path_, root, ctx):
         if kind != "POU":
             continue
         raw = ET.tostring(obj, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw):
+        if text_block_safety(project, ctx, "pou", name, raw, element=obj):
             continue
 
         def add(el, rid, sub_kind):
@@ -1618,11 +1654,12 @@ def parse_neutral_text(path_, text, ctx):
         pending = []
     body = "\n".join(r["text"] for r in rungs)
     if ctx.name_is_suspected(routine):
-        exclude(project, "routine", routine, "name suggests a safety function", "suspected")
+        exclude(project, "routine", routine, "name suggests a safety function", "suspected", content=body)
         return project
     m = ROCKWELL_SAFETY_RE.search(body)
     if m:
-        exclude(project, "routine", routine, "contains safety instruction %s" % m.group(1), "vendor-flagged")
+        exclude(project, "routine", routine, "contains safety instruction %s" % m.group(1), "vendor-flagged",
+                content=body)
         return project
     project["routines"].append(compact({"id": routine, "program": None, "name": routine, "language": "RLL",
                                         "kind": "routine", "description": " ".join(header) or None, "rungs": rungs}))
@@ -1704,7 +1741,13 @@ def parse_csv_map(path_, text, ctx, rows=None):
 def read_text(p):
     with open(p, "rb") as f:
         data = f.read()
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
+    # UTF-16 only with a byte-order mark or the NUL bytes every ASCII character carries in it: any even-length
+    # byte string decodes as UTF-16, so trying it blindly turns a Windows-1252 or Latin-1 file into noise
+    head = data[:400]
+    encs = ["utf-8-sig"]
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or (head and head.count(b"\x00") * 4 >= len(head)):
+        encs.append("utf-16")
+    for enc in encs + ["cp1252"]:
         try:
             return data.decode(enc)
         except UnicodeDecodeError:
@@ -1716,7 +1759,12 @@ def parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
     if ext in (".sal", ".splcproj", ".tsc"):
         pr = new_project(p, "twinsafe")
-        exclude(pr, "file", os.path.basename(p), "TwinSAFE safety project file", "vendor-flagged")
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            data = None
+        exclude(pr, "file", os.path.basename(p), "TwinSAFE safety project file", "vendor-flagged", content=data)
         return pr
     if ext in (".acd", ".rss", ".ap17", ".ap18", ".ap19", ".ap20", ".zap17", ".zap18", ".project", ".s7p"):
         pr = new_project(p, "binary-project")
@@ -1768,7 +1816,8 @@ def parse_file(p, ctx):
         return pr
     if ext == ".csv":
         return parse_csv_map(p, text, ctx)
-    if BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I):
+    if (BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I)) \
+            or re.search(r"^\s*VAR_GLOBAL\b(?:.|\n)*?^\s*END_VAR\b", text, re.I | re.M):
         fmt = "siemens-scl" if ext in (".scl", ".db", ".udt") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
     if LADDER_HINT_RE.search(text):

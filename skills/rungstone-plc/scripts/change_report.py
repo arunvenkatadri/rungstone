@@ -6,7 +6,8 @@ vendor editor, by a colleague, or by themselves), and this script puts everythin
 difference into one report:
 
 - what needs the engineer's attention first: changes that touch interlocks, permissives, stops, guards or
-  safety-related items, and review questions about conditions that no longer gate an output;
+  safety-related items, review questions about conditions that no longer gate an output, I/O, tasks and time
+  values, and files that changed but were not compared (found by names and rules, so it can miss a change);
 - textual logic that changed (Structured Text, SCL, ladder text), line by line;
 - graphical logic that changed (LD, FBD, CFC, SFC, GRAPH): elements, parameters and wires, with a
   side-by-side before and after drawing per changed network when --svg-dir is given;
@@ -16,7 +17,8 @@ difference into one report:
 - the review questions from review_change.py;
 - a separate list of everything that could not be read or compared (files in formats Rungstone does not read,
   parts of files read only in part, graphical content compared by fingerprint only, safety-related logic,
-  and what Rungstone never compares), so no gap is silent.
+  and what Rungstone never compares). Every file in the inputs is either compared or listed there with whether
+  its bytes changed.
 
 It composes diff_exports.py, graph_diff.py, review_change.py and dependency_map.py and adds no analysis of
 its own beyond sorting their results. It is read-only: the inputs are only read (their sha256 is recorded
@@ -59,10 +61,14 @@ NOTE = ("This report describes what changed between the two exports. It does not
 NOT_READ_FORMATS = ("unknown", "unknown-xml", "binary-project", "refused-xml")
 SAFETY_FORMATS = ("twinsafe",)
 # names that read like a stop, an interlock, a permissive, a guard or a safety-related signal
-ATTENTION_RE = re.compile(r"(?i)(stop|halt|abort|interlock|permissive|perm_|_perm\b|guard|e_?stop|emerg|"
-                          r"light_?curtain|lockout|door|safe|trip|reset|bypass|override|inhibit|jog|manual|"
-                          r"mute|muting)")
-ATTENTION_CATEGORIES = ("safety", "interlock")
+# names that read like a stop, an interlock, a permissive, a guard or a bypass, including the short forms
+# programmers use (ILK, EStp, Stp, Permit, Byp_): a name written another way is not matched
+ATTENTION_RE = re.compile(r"(?i)(stop|stp|halt|abort|interlock|ilk|permissive|permit|perm_|_perm\b|guard|e_?stop|"
+                          r"emerg|light_?curtain|lockout|door|safe|trip|reset|bypass|byp_|override|"
+                          r"inhibit|jog|manual|mute|muting)")
+# question categories that go to the attention list: conditions that no longer gate something, safety-related
+# items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
+ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer")
 GRAPHICAL_LANGS = ("LD", "LAD", "FBD", "CFC", "SFC", "GRAPH", "NWL", "RLL")
 
 
@@ -74,35 +80,105 @@ def sha256(path):
     return h.hexdigest()
 
 
+def try_sha256(path):
+    """(sha256, None), or (None, why) for a file that cannot be opened."""
+    try:
+        return sha256(path), None
+    except OSError as e:
+        return None, "could not be opened (%s)" % (e.strerror or e)
+
+
+# folders summarised as one entry each: their files are not PLC exports (git's object store, Rungstone's own
+# state), so they are listed, with whether their content differs, but not file by file
+SUMMARY_DIRS = (".git", ".rungstone")
+FOLDER_HASH_CAP = 64 * 1024 * 1024
+
+
+def folder_digest(folder):
+    """A digest of a folder's file names and contents (names and sizes only past FOLDER_HASH_CAP bytes), and
+    how many files it holds."""
+    h, total, n, by_size = hashlib.sha256(), 0, 0, False
+    for dp, dns, fns in os.walk(folder):
+        dns.sort()
+        for f in sorted(fns):
+            p = os.path.join(dp, f)
+            rel_ = os.path.relpath(p, folder).replace("\\", "/")
+            n += 1
+            try:
+                size = os.path.getsize(p)
+                total += size
+                if total > FOLDER_HASH_CAP or os.path.islink(p):
+                    by_size = True
+                    h.update(("%s\0%d\n" % (rel_, size)).encode("utf-8", "replace"))
+                else:
+                    h.update(("%s\0%s\n" % (rel_, sha256(p))).encode("utf-8", "replace"))
+            except OSError:
+                h.update(("%s\0unreadable\n" % rel_).encode("utf-8", "replace"))
+    return h.hexdigest(), n, by_size
+
+
 # ---------------------------------------------------------------- inputs
 
 def walk(paths):
-    """(PLC files the diff reads, other files found in the folders) for one side. Skipped folders (.git,
-    .rungstone, TwinCAT build output) are left out of both lists, as in diff_exports.py."""
-    plc, other = [], []
+    """(PLC files the diff compares, every other file, folders summarised or not followed) for one side.
+    Nothing in the inputs is skipped without a trace: hidden files and folders are compared like any other;
+    files in build-output and library folders (_Boot, _CompileInfo, _Libraries, ...) and files that are not
+    PLC exports go into the second list, to be listed as not compared with whether their bytes changed;
+    .git and .rungstone are summarised as one entry each, and links to folders are listed as not followed."""
+    plc, other, folders = [], [], []
     for p in paths:
-        if os.path.isdir(p):
-            for dp, dns, fns in os.walk(p):
-                dns[:] = sorted(d for d in dns if d not in de.SKIP_DIRS and not d.startswith("."))
-                for f in sorted(fns):
-                    if f.startswith("."):
-                        continue
-                    (plc if f.lower().endswith(de.PLC_EXT) else other).append(os.path.join(dp, f))
-        else:
+        if not os.path.isdir(p):
             plc.append(p)
-    return plc, other
+            continue
+        for dp, dns, fns in os.walk(p):
+            keep = []
+            for d in sorted(dns):
+                full = os.path.join(dp, d)
+                if os.path.islink(full):
+                    folders.append({"path": full, "kind": "link"})
+                elif d in SUMMARY_DIRS:
+                    folders.append({"path": full, "kind": "summary"})
+                else:
+                    keep.append(d)
+            dns[:] = keep
+            rel_parts = os.path.relpath(dp, p).replace("\\", "/").split("/")
+            in_skip = any(x in de.SKIP_DIRS for x in rel_parts)
+            for f in sorted(fns):
+                full = os.path.join(dp, f)
+                if f.lower().endswith(de.PLC_EXT) and not in_skip and os.access(full, os.R_OK):
+                    plc.append(full)
+                else:
+                    other.append(full)
+    return plc, other, folders
 
 
-def other_file_reason(path):
-    """Why a file found in a folder is not read: a binary vendor project (with how to export it), a safety
-    project file, or a file type the diff does not compare."""
-    pr = pp.parse_file(path, pp.Ctx([])) if os.path.splitext(path)[1].lower() in BINARY_EXT else None
-    if pr is not None:
+def file_type(path):
+    name = os.path.basename(path)
+    ext = os.path.splitext(name)[1]
+    if name.startswith(".") and name.count(".") == 1:
+        return "`%s`" % name
+    return "%s files" % ext if ext else "files without an extension"
+
+
+def other_file_reason(path, rel_path=None):
+    """Why a file found in the inputs is not compared: it sits in a build-output or library folder, it is a
+    binary vendor project (with how to export it), a safety project file, a file that cannot be opened, or a
+    file type the diff does not compare. rel_path is the path inside the input, for the folder test."""
+    parts = (rel_path or path).replace("\\", "/").split("/")[:-1]
+    skip = next((x for x in parts if x in de.SKIP_DIRS), None)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in BINARY_EXT:
+        pr = pp.parse_file(path, pp.Ctx([]))
         if pr.get("format") in SAFETY_FORMATS:
             return "safety", "safety project file (excluded on purpose, never read)"
         return "not_read", " ".join(pr.get("warnings") or []) or "binary project archive"
-    return "not_read", "%s files are not compared by this report (it compares PLC project exports; HMI/SCADA files, " \
-                       "documents and other files are left out)" % (os.path.splitext(path)[1] or "extension-less")
+    if os.path.isfile(path) and not os.access(path, os.R_OK):
+        return "not_read", "the file could not be opened (no read permission)"
+    if skip:
+        return "not_read", "in a `%s` folder, which this report does not compare (build output, library cache or " \
+                           "tool state; a POU there would collide with the project's own)" % skip
+    return "not_read", "%s are not compared by this report (it compares PLC project exports; HMI/SCADA files, " \
+                       "documents and other files are left out)" % file_type(path)
 
 
 # extensions parse_project.py answers for without reading the file
@@ -165,15 +241,20 @@ def collect_gaps(seen, others, listing, git_others, res):
                                                                                               t.get("name"))))
     for side, files in (("before", others[0]), ("after", others[1])):
         for f in files:
-            kind, why = other_file_reason(f["path"])
-            out.append(gap("safety_excluded" if kind == "safety" else "not_read", side, f["label"], why))
+            if f.get("why"):
+                kind, why = f.get("kind", "not_read"), f["why"]
+            else:
+                kind, why = other_file_reason(f["path"], f["label"])
+            out.append(gap("safety_excluded" if kind == "safety" else kind, side, f["label"], why))
     for x in listing or []:
         if str(x.get("status", "")).startswith("skipped"):
             out.append(gap("not_read", "both", x.get("path"), x["status"]))
+            out[-1]["bytes"] = "differ"  # git lists only files that changed between the revisions
     for st, a, b in git_others or []:
-        kind, why = other_file_reason(b or a)
+        kind, why = other_file_reason(b or a, b or a)
         out.append(gap("safety_excluded" if kind == "safety" else "not_read", "both", b or a,
                        "%s between the revisions; %s" % (st, why)))
+        out[-1]["bytes"] = "only after" if not a else "only before" if not b else "differ"
     for c in res["routines"]["changed"]:
         if "content_digest" in (c.get("meta") or {}):
             v = c["meta"]["content_digest"]
@@ -230,9 +311,11 @@ def names_in(lines):
 
 
 def attention_items(res, questions):
-    """Changes the engineer should look at first: review questions about safety-related items and conditions
-    that no longer gate something, safety-related items that changed or were not compared, and any changed
-    logic, tag or type whose names read like a stop, an interlock, a permissive, a guard or a bypass."""
+    """Changes the engineer should look at first: review questions about safety-related items, conditions that
+    no longer gate something, I/O addresses, tasks and time values; safety-related items that changed or were not
+    compared; and any changed logic, declaration, interface or tag whose names read like a stop, an interlock, a
+    permissive, a guard or a bypass. Name and rule based: it can miss a change, so it never replaces reading
+    every change in the report."""
     out, seen = [], set()
 
     def add(where, why, ref=None):
@@ -266,6 +349,21 @@ def attention_items(res, questions):
             if hit:
                 add(rc.graph_where(c["routine"], d), "Graphical elements that read like a stop, interlock, "
                     "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit))
+    for d in res.get("declarations") or []:
+        w = "%s %s" % (d["kind"], d["object"])
+        if w in asked:
+            continue
+        hit = sorted(set(n for h in d["hunks"] for x in (h.get("old") or []) + (h.get("new") or [])
+                         for n in [rc.decl_name(x.get("text"))] if n and ATTENTION_RE.search(n)))
+        if hit:
+            add(w, "The declaration of %s changed; the name%s read%s like a stop, interlock, permissive, guard or "
+                "bypass signal." % (", ".join("`%s`" % n for n in hit), "s" if len(hit) > 1 else "",
+                                    "" if len(hit) > 1 else "s"))
+    for c in res["routines"]["changed"]:
+        hit = sorted(x["name"] for x in c.get("interface") or [] if ATTENTION_RE.search(x["name"] or ""))
+        if hit and c["routine"] not in asked:
+            add(c["routine"], "The interface of `%s` changed for %s, whose names read like a stop, interlock, "
+                "permissive, guard or bypass signal." % (c["routine"], ", ".join("`%s`" % n for n in hit)))
     for key, verb in (("added", "added"), ("removed", "removed"), ("changed", "changed")):
         for t in res["tags"][key]:
             if ATTENTION_RE.search(t["name"]):
@@ -386,15 +484,17 @@ def to_markdown(r, link_base=None):
 
     out += ["## Needs the engineer's attention", ""]
     if r["attention"]:
-        out += ["Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items. Look at "
-                "these first.", ""]
+        out += ["Changes that touch interlocks, permissives, stops, guards, bypasses, safety-related items, I/O "
+                "addresses, tasks or time values. Look at these first. This list comes from names and rules: a "
+                "signal with an unusual name, or a change written in a way the rules do not recognise, does not "
+                "appear here, so it does not replace reading every change below.", ""]
         for i, a in enumerate(r["attention"], 1):
             out.append("%d. **%s**: %s%s" % (i, a["where"], a["why"], " (%s)" % a["ref"] if a.get("ref") else ""))
         out.append("")
     else:
-        out += ["The rules found no change touching interlocks, permissives, stops, guards, bypasses or "
-                "safety-related items. That is a statement about names and rules, not about the machine: read the "
-                "changes below.", ""]
+        out += ["The rules found no change touching interlocks, permissives, stops, guards, bypasses, "
+                "safety-related items, I/O addresses, tasks or time values. This list comes from names and rules "
+                "and can miss a change: it says nothing about the machine, so read the changes below.", ""]
 
     out += ["## Could not read or compare", ""]
     for kind, title, intro in GAP_TITLES:
@@ -598,10 +698,14 @@ def note_bytes(report):
     for x in report["inputs"]:
         sides.setdefault(x["path"], {})[x["side"]] = x.get("sha256")
     for g in report["gaps"]:
-        if g["kind"] not in ("not_read", "partly_read") or g["what"] not in sides:
+        if g["kind"] not in ("not_read", "partly_read", "safety_excluded") or g["what"] not in sides:
             continue
         h = sides[g["what"]]
         if "before" in h and "after" in h:
+            if h["before"] is None or h["after"] is None:
+                g["bytes"] = "unknown"
+                g["why"] += " Whether it changed is unknown (it could not be read on both sides)."
+                continue
             g["bytes"] = "differ" if h["before"] != h["after"] else "same"
             g["why"] += (" The file's bytes differ between before and after, so it changed: review it in its own "
                          "tool." if g["bytes"] == "differ" else " Same bytes before and after.")
@@ -610,37 +714,89 @@ def note_bytes(report):
             g["why"] += " The file is only in the %s export." % ("before" if "before" in h else "after")
 
 
+def attend_unread(report):
+    """Files that changed but were not compared (not read, read in part, or safety-related and excluded) go to
+    the attention list too: a change there is one this report cannot describe."""
+    hit = [g for g in report["gaps"] if g["kind"] in ("not_read", "partly_read", "safety_excluded")
+           and g.get("bytes") in ("differ", "only before", "only after", "unknown")]
+    if not hit:
+        return
+    names = ", ".join("`%s`%s" % (g["what"], "" if g["bytes"] == "differ" else " (%s)" % g["bytes"]) for g in hit[:12])
+    report["attention"].insert(0, {"where": "files not compared", "ref": None, "why": (
+        "These files changed, or could not be checked on both sides, and this report did not compare them: %s%s. "
+        "Review each in its own tool; see *Could not read or compare*." % (
+            names, ", and %d more" % (len(hit) - 12) if len(hit) > 12 else ""))})
+    report["summary"]["attention"] = len(report["attention"])
+
+
+def folder_entries(folders, root):
+    """Inputs rows and gap entries for folders summarised (.git, .rungstone) or not followed (links)."""
+    out = []
+    for x in folders:
+        label = os.path.relpath(x["path"], root).replace("\\", "/") + "/"
+        if x["kind"] == "link":
+            out.append((label, None, "a link to a folder; not followed, so nothing in it was compared"))
+        else:
+            digest, n, by_size = folder_digest(x["path"])
+            what = "git's own data" if os.path.basename(x["path"]) == ".git" else "Rungstone's own state"
+            out.append((label, digest, "%s (%d files), not a PLC export: not compared%s%s" % (
+                what, n, "; use --git to compare revisions" if what.startswith("git") else "",
+                "; past %d MiB compared by file names and sizes only" % (FOLDER_HASH_CAP // 1048576) if by_size else "")))
+    return out
+
+
 def run_files(a):
-    plc_b, oth_b = walk([a.before])
-    plc_a, oth_a = walk([a.after])
-    all_files = plc_b + oth_b + plc_a + oth_a
-    for f in all_files:
-        if not os.path.exists(f):
-            raise SystemExit("no such file or folder: %s" % f)
-    hashes = dict((f, sha256(f)) for f in all_files)
+    for p in (a.before, a.after):
+        if not os.path.exists(p):
+            raise SystemExit("no such file or folder: %s" % p)
+    sides = []
+    for root in (a.before, a.after):
+        plc, other, folders = walk([root])
+        hashes, unreadable = {}, {}
+        for f in plc + other:
+            hashes[f], why = try_sha256(f)
+            if why:
+                unreadable[f] = why
+        # a PLC file that cannot be opened is listed, not compared
+        other += [f for f in plc if f in unreadable]
+        plc = [f for f in plc if f not in unreadable]
+        labels = dict((f, os.path.relpath(f, root).replace("\\", "/") if os.path.isdir(root) else os.path.basename(f))
+                      for f in plc + other)
+        sides.append({"root": root, "plc": plc, "other": sorted(other), "folders": folder_entries(folders, root),
+                      "hashes": hashes, "unreadable": unreadable, "labels": labels})
+    b, af = sides
     seen = ([], [])
-    res = de.run(plc_b, plc_a, a.allow_suspected, a.context, None, a.svg_dir,
-                 (base(a.before) or "before", base(a.after) or "after"), seen=seen)
-    changed = [f for f in all_files if not os.path.exists(f) or sha256(f) != hashes[f]]
-    labels = {}
-    for root, files in ((a.before, plc_b + oth_b), (a.after, plc_a + oth_a)):
-        for f in files:
-            labels[f] = os.path.relpath(f, root).replace("\\", "/") if os.path.isdir(root) else os.path.basename(f)
+    res = de.run(b["plc"], af["plc"], a.allow_suspected, a.context, None, a.svg_dir,
+                 (base(a.before) or "before", base(a.after) or "after"), seen=seen,
+                 roots=(a.before, a.after))
+    changed = [f for sd in sides for f in sd["plc"] + sd["other"]
+               if sd["hashes"].get(f) and try_sha256(f)[0] != sd["hashes"][f]]
+    labels = dict(b["labels"])
+    labels.update(af["labels"])
     for pr in seen[0] + seen[1]:
         pr["_label"] = labels.get(pr.get("file"), pr.get("file"))
-    inputs = describe_inputs("before", plc_b, seen[0], labels, hashes) + \
-        describe_inputs("after", plc_a, seen[1], labels, hashes)
-    inputs += [{"side": "before", "path": labels[f], "format": None, "status": "not read", "sha256": hashes[f]}
-               for f in oth_b]
-    inputs += [{"side": "after", "path": labels[f], "format": None, "status": "not read", "sha256": hashes[f]}
-               for f in oth_a]
+    inputs = describe_inputs("before", b["plc"], seen[0], labels, b["hashes"]) + \
+        describe_inputs("after", af["plc"], seen[1], labels, af["hashes"])
+    others = ([], [])
+    for i, (side, sd) in enumerate((("before", b), ("after", af))):
+        for f in sd["other"]:
+            inputs.append({"side": side, "path": sd["labels"][f], "format": None, "status": "not read",
+                           "sha256": sd["hashes"].get(f)})
+            entry = {"path": f, "label": sd["labels"][f]}
+            if f in sd["unreadable"]:
+                entry["why"] = "the file %s" % sd["unreadable"][f]
+            others[i].append(entry)
+        for label, digest, why in sd["folders"]:
+            inputs.append({"side": side, "path": label, "format": "folder", "status": "not read", "sha256": digest})
+            others[i].append({"path": label, "label": label, "why": why})
     inputs.sort(key=lambda x: (x["side"] != "before", x["path"]))
-    others = ([{"path": f, "label": labels[f]} for f in oth_b], [{"path": f, "label": labels[f]} for f in oth_a])
     report = build(res, seen, others, None, None, inputs, a.before, a.after, "files", a.svg_dir)
     note_bytes(report)
     for f in changed:
-        report["gaps"].insert(0, gap("not_read", "both", f, "this input changed while it was being read; run the "
-                                                           "report again on a stable copy"))
+        report["gaps"].insert(0, gap("not_read", "both", labels.get(f, f), "this input changed while it was being "
+                                                                         "read; run the report again on a stable copy"))
+        report["gaps"][0]["bytes"] = "unknown"
+    attend_unread(report)
     return report
 
 
@@ -654,11 +810,16 @@ def run_git(a):
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
         sb = de.resolve_rev(top, rev_b)
         sa = de.resolve_rev(top, rev_a) if rev_a else None
-        git_others = de.git_changes(top, sb, sa, a.path, wanted=lambda n: bool(n) and not de.wanted(n) and not any(
-            part in de.SKIP_DIRS for part in n.replace("\\", "/").split("/")[:-1]))
+        # every other changed file, build-output and state folders included, is listed as not compared
+        git_others = de.git_changes(top, sb, sa, a.path, wanted=lambda n: bool(n) and not de.wanted(n))
         hashes = dict((f, sha256(f)) for f in of + nf)
         seen = ([], [])
-        res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen)
+        res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen,
+                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")))
+        if not rev_a:
+            res.setdefault("not_compared", []).append(
+                "Working-tree files that git ignores (.gitignore and the repository's exclude list): they are not "
+                "part of either revision.")
         labels = dict((f, os.path.relpath(f, os.path.join(tmp, side)).replace("\\", "/"))
                       for side, fs in (("old", of), ("new", nf)) for f in fs)
         for pr in seen[0] + seen[1]:
@@ -670,6 +831,8 @@ def run_git(a):
             if g["kind"] in ("not_read", "partly_read") and g["what"] in status and \
                     not str(status[g["what"]]).startswith("skipped"):
                 g["why"] += " This file is %s between the revisions: review it in its own tool." % status[g["what"]]
+                g["bytes"] = "differ"
+        attend_unread(report)
         for pr in seen[0] + seen[1]:
             pr.pop("_label", None)
     finally:

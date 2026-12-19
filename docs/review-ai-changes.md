@@ -5,8 +5,8 @@ CODESYS or TwinCAT, add a rung, rewire a function block, change a timer. That is
 with a project file that changed in ways you did not see happen. This guide is for the controls engineer
 who has to decide whether that change goes anywhere near a machine.
 
-The idea is simple: **the AI (or a colleague) writes, Rungstone shows you exactly what changed, and you
-decide.** Rungstone reads exports only. It never connects to a PLC, never downloads anything to one, and never
+The idea is simple: **the AI (or a colleague) writes, Rungstone shows you what changed in everything it reads
+and lists everything it did not compare, and you decide.** Rungstone reads exports only. It never connects to a PLC, never downloads anything to one, and never
 changes the exports it reads. It describes the change and asks questions about it; it never says the change
 is right. You, and your site's change procedure, own every decision.
 
@@ -38,8 +38,9 @@ is right. You, and your site's change procedure, own every decision.
 Try it on the example in the repository: `python3 -m rungstone what-changed fixtures/plc/ai_change/before
 fixtures/plc/ai_change/after -o /tmp/what-changed.md`. In that change the guard interlock contact is gone from
 a ladder rung and a jog contact now sits in parallel with the start contact, the door condition is gone from
-the press logic, a timer went from 2 s to 5 s, a recipe member shrank from INT to SINT, and three files could
-not be read or were read only in part.
+the press logic, a timer went from 2 s to 5 s, a recipe member shrank from INT to SINT, and three files were
+not read or were read only in part. They make four entries under *Could not read or compare*: the TwinCAT POU
+appears once as a file and once for its graphical body.
 
 ## When an AI assistant drove the vendor editor
 
@@ -49,13 +50,17 @@ not be read or were read only in part.
   produced the export, check its date and scope.
 - **Read the "Could not read or compare" list closely.** An assistant working in an editor can change things a
   logic export does not hold or Rungstone does not read: device configuration, HMI screens, the native
-  graphical archive of a TwinCAT POU, a binary project file. The report lists every such file and says whether
-  its bytes differ between before and after. A changed file nobody could read is a part of the change nobody
-  reviewed: open it in its own tool.
+  graphical archive of a TwinCAT POU, a binary project file. Every file in the two exports is either compared or
+  listed there with whether its bytes differ between before and after; hidden files and folders are compared
+  like any other, a `.git` or `.rungstone` folder is listed as one entry, and a link to a folder is listed but
+  not followed. A file that changed but was not compared is also an attention item: it is a part of the change
+  nobody reviewed, so open it in its own tool. What the exports do not hold (settings kept only in the
+  controller, a part of the project you did not export) cannot appear at all.
 - **Safety-related logic stays out.** Rungstone excludes safety-rated logic everywhere: it is never read,
   shown or compared. If a safety program, F-block, GuardLogix safety task or TwinSAFE file is in the export,
-  the report names it and says whether it changed (by fingerprint), and the safety team reviews it in the
-  vendor's safety tools. An AI assistant should not be editing safety logic at all.
+  the report names it and says whether it changed, from a fingerprint of its content or its file's bytes, without
+  reading or analysing that content; GUIDs, line ids and whitespace do not count as a change. Where no
+  fingerprint can be taken it says so. The safety team reviews it in the vendor's safety tools. An AI assistant should not be editing safety logic at all.
 - **Nothing here tests the machine.** The report is traced by reading the exports, not simulated or
   hardware-tested. For behaviour, use the scan-cycle simulator (`/rungstone:verify`, results labelled
   simulated, not hardware-tested) and then test under your site's procedure.
@@ -64,7 +69,7 @@ not be read or were read only in part.
 
 | Section | What it shows |
 |---|---|
-| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, and changed logic or tags whose names read like those signals. Look here first |
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second write that overrides an earlier one, a condition set to a constant, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals. Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
 | Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
 | Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
 | Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |
@@ -102,5 +107,5 @@ listed as a gap on its network rather than guessed.
   anyone accepted the change. Rungstone Pro adds engineer sign-off records.
 - Not a simulation or a test. Everything in it is traced by reading, not simulated or hardware-tested.
 - Not a safety review. Safety-rated logic is excluded and goes to the safety team.
-- Not a judgement. "Needs attention" is a sorting rule over names and changes, not a risk assessment, and an
-  empty attention list says nothing about the machine.
+- Not a judgement. "Needs attention" is a sorting rule over names and changes, not a risk assessment. It can
+  miss a change, and an empty attention list says nothing about the machine: read every change in the report.

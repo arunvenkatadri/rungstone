@@ -20,11 +20,13 @@ binary or noisy in version control, this gives a readable review of a change:
   parameters, steps, transitions and wires added, removed or changed, and with --svg-dir a side-by-side
   SVG redrawing per changed network is written into that folder (and nowhere else).
 
-Safety logic is excluded from both versions and never compared: if anything safety-related was
-added, removed or may have changed, say so and hand it to the safety team.
+Safety logic is excluded from both versions and its content never compared: a fingerprint of it (or of
+its file's bytes) says only whether it changed. If anything safety-related was added, removed or changed,
+say so and hand it to the safety team.
 
-Not compared: tag data values held outside declarations (L5X tag data, DB start values), HMI files,
-device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
+Not compared: tag data values held outside declarations (L5X tag data, SimaticML DB start values), HMI
+files, device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
+Initial values written in declarations (TwinCAT, PLCopen, ST and SCL source) are compared.
 
 Usage:
   python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1] [--svg-dir DIR]
@@ -115,21 +117,32 @@ def refs(text, kind, language, known_types):
 
 
 def index(projects):
-    routines, tags, types, tasks, excluded, third = {}, {}, {}, {}, {}, {}
-    for pr in projects:
-        for r in pr.get("routines", []):
-            routines[rid(r)] = r
-        for t in pr.get("tags", []):
-            tags[(t.get("scope") or "") + "::" + (t.get("name") or "")] = t
-        for d in pr.get("data_types", []):
-            types[d.get("name")] = d
-        for t in pr.get("tasks", []):
-            tasks["%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name")] = t
-        for e in pr.get("excluded_safety", []):
-            excluded[e.get("name")] = e
-        for e in pr.get("third_party", []):
-            third[e.get("name")] = e
-    return routines, tags, types, tasks, excluded, third
+    """Routines, tags, types, tasks, safety exclusions and library items of one side, by name. A name defined in
+    more than one file of the same side (a POU in a backup copy, two exports of the same block) gets the file
+    added to its key, "Main [old/Main.st]", so no definition silently replaces another."""
+    getters = (
+        lambda pr: [(rid(r), r) for r in pr.get("routines", [])],
+        lambda pr: [((t.get("scope") or "") + "::" + (t.get("name") or ""), t) for t in pr.get("tags", [])],
+        lambda pr: [(d.get("name"), d) for d in pr.get("data_types", [])],
+        lambda pr: [("%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name"), t)
+                    for t in pr.get("tasks", [])],
+        lambda pr: [(e.get("name"), e) for e in pr.get("excluded_safety", [])],
+        lambda pr: [(e.get("name"), e) for e in pr.get("third_party", [])],
+    )
+    out = []
+    for get in getters:
+        files_of = {}
+        for pr in projects:
+            for k, _ in get(pr):
+                files_of.setdefault(k, set()).add(id(pr))
+        d = {}
+        for pr in projects:
+            for k, v in get(pr):
+                if len(files_of[k]) > 1:
+                    k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
+                d[k] = v
+        out.append(d)
+    return tuple(out)
 
 
 def iface(r):
@@ -140,10 +153,24 @@ def iface(r):
     return out
 
 
+ST_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=")
+
+
+def assigned_twice(items):
+    """Targets that more than one structured-text line of a routine assigns."""
+    seen, twice = set(), set()
+    for x in items:
+        m = ST_ASSIGN_RE.match(x[1] or "")
+        if m:
+            (twice if m.group(1) in seen else seen).add(m.group(1))
+    return twice
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
     lang = new.get("language") or old.get("language")
+    newly_twice = (assigned_twice(b) - assigned_twice(a)) if kind == "line" else set()
     sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -164,6 +191,11 @@ def diff_routine(old, new, context, known_types):
                       "old": old_items, "new": new_items, "context_before": before,
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
                       "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
+        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(x["text"]) for x in new_items) if m) & newly_twice)
+        if again:
+            # a target the new version assigns on more than one line, and the old one did not: the later
+            # assignment overrides the earlier one each scan unless they sit in different branches
+            hunks[-1]["assigned_again"] = again
     io, inew = iface(old), iface(new)
     iface_changes = []
     for n in sorted(set(io).union(inew), key=str):
@@ -185,10 +217,17 @@ def io_index(projects):
 
 
 def decl_index(objs):
+    """Declarations by "KIND name"; a name declared in two files gets the file added, as in index()."""
+    objs = [o for o in objs or [] if not o.get("excluded") and o.get("declaration")]
+    files_of = {}
+    for o in objs:
+        files_of.setdefault("%s %s" % (o["kind"], o["name"]), set()).add(o.get("_file"))
     out = {}
-    for o in objs or []:
-        if not o.get("excluded") and o.get("declaration"):
-            out["%s %s" % (o["kind"], o["name"])] = o["declaration"]
+    for o in objs:
+        k = "%s %s" % (o["kind"], o["name"])
+        if len(files_of[k]) > 1:
+            k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
+        out[k] = o["declaration"]
     return out
 
 
@@ -332,7 +371,11 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         elif k not in en:
             res["safety"].append({"name": k, "change": "removed", "reason": eo[k].get("reason")})
         else:
-            res["safety"].append({"name": k, "change": "present in both (not compared)", "reason": en[k].get("reason")})
+            # the parser keeps a fingerprint of excluded content (never the content): it says whether it changed
+            fa, fb = eo[k].get("fingerprint"), en[k].get("fingerprint")
+            change = "present in both (not compared)" if not (fa and fb) else \
+                "changed (content not compared)" if fa != fb else "unchanged (content not compared)"
+            res["safety"].append({"name": k, "change": change, "reason": en[k].get("reason")})
     for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):
             res["third_party"].append({"name": k, "change": "added" if k in tpn else "removed"})
@@ -388,8 +431,12 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
                            "LD/FBD/SFC/CFC implementations (only a content fingerprint is compared; export the POUs as "
                            "PLCopen XML for a graph diff) and anything listed under a network's gaps.",
-                           "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
-                           "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
+                           "Tag values held outside declarations: L5X tag data, the start values of DBs in a TIA "
+                           "SimaticML export, timer presets in tag data. Initial values written in declarations "
+                           "(TwinCAT, PLCopen, ST and SCL source, including SCL DB start values) are compared under "
+                           "Declarations.",
+                           "Whitespace inside a line: lines are compared with runs of spaces and tabs folded to one, "
+                           "including inside string literals ('A  B' and 'A B' compare equal).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
@@ -553,7 +600,11 @@ def load_side(files, allow, seen=None):
     objs = []
     for f in files:
         try:
-            objs += plc_text.objects(f, ctx)[1] or []
+            got = plc_text.objects(f, ctx)[1]
+            got = got if got is not None else (plc_text.text_objects(f, ctx) or [])
+            for o in got:
+                o["_file"] = f
+            objs += got
         except Exception:  # the declaration view is extra detail; the main comparison does not depend on it
             pass
     return projects, objs
@@ -806,11 +857,23 @@ def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None):
+def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
+        roots=None):
     """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
-    each side, including the ones left out of the comparison (for a report of what was not read)."""
+    each side, including the ones left out of the comparison (for a report of what was not read). roots (the
+    two input folders) name files by their path inside the input when a name is defined in two files."""
     po, oo = load_side(old_files, allow, seen[0] if seen else None)
     pn, on = load_side(new_files, allow, seen[1] if seen else None)
+    for projects, root in zip((po, pn), roots or (None, None)):
+        for pr in projects:
+            f = pr.get("file") or ""
+            pr["rel"] = os.path.relpath(f, root).replace("\\", "/") if root and os.path.isdir(root) \
+                else os.path.basename(f)
+    for objs, root in zip((oo, on), roots or (None, None)):
+        for o in objs:
+            f = o.get("_file") or ""
+            o["rel"] = os.path.relpath(f, root).replace("\\", "/") if root and os.path.isdir(root) \
+                else os.path.basename(f)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     mark_safety_changes(res, oo, on)

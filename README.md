@@ -258,10 +258,10 @@ change: export the project before and after (an AI assistant's edit, a colleague
 report for a person to review before anything goes near a machine:
 
 - what needs the engineer's attention first: changes that touch interlocks, permissives, stops, guards,
-  bypasses or safety-related items;
+  bypasses or safety-related items (found by names and rules, so it can miss a change);
 - a separate list of everything that could not be read or compared (binary project archives, formats and
-  graphical content Rungstone does not read, parts read only in part, safety-related logic), with whether each
-  unread file's bytes changed, so no gap is silent;
+  graphical content Rungstone does not read, parts read only in part, safety-related logic): every file in
+  the inputs is either compared or listed there with whether its bytes changed;
 - textual logic changes line by line, graphical logic changes element by element and wire by wire with a
   before and after drawing per changed network, tags, types, declarations, tasks and I/O mapping;
 - what else the change can reach, and the review questions.

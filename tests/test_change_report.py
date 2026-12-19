@@ -228,10 +228,189 @@ class Safety(Base):
     def test_safety_logic_excluded_and_called_out(self):
         r, md = self.report(ESTOP, ESTOP, svg=False)
         self.assertTrue(any(g["kind"] == "safety_excluded" and g["what"] == "SafetyProgram" for g in r["gaps"]))
-        self.assertTrue(any(a["where"] == "SafetyProgram" for a in r["attention"]))
+        # the same file on both sides: the fingerprint says the safety program did not change
+        self.assertFalse(any(a["where"] == "SafetyProgram" for a in r["attention"]))
         # nothing of the safety program's logic is in the report
         for text in ("DCS(", "S_EStop_Ctrl", "EStop_Ch_A", "Dual-channel"):
             self.assertNotIn(text, md)
+
+    def test_changed_safety_logic_is_flagged_without_reading_it(self):
+        with open(ESTOP, encoding="utf-8") as f:
+            src = f.read()
+        b, a = os.path.join(self.tmp, "b.L5X"), os.path.join(self.tmp, "a.L5X")
+        with open(b, "w", encoding="utf-8") as f:
+            f.write(src)
+        with open(a, "w", encoding="utf-8") as f:
+            f.write(src.replace("XIC(S_EStop_Ctrl.O1)OTE(S_EStop_OK);", "OTE(S_EStop_OK);"))
+        r, md = self.report(b, a, svg=False)
+        self.assertTrue(r["summary"]["changed"])
+        why = " ".join(x["why"] for x in r["attention"] if x["where"] == "SafetyProgram")
+        self.assertIn("fingerprint differs", why)
+        for text in ("XIC(S_EStop_Ctrl.O1)", "OTE(S_EStop_OK)"):
+            self.assertNotIn(text, md)
+
+    def test_twinsafe_file_bytes(self):
+        b, a = pair(self.tmp, {"Safety.sal": b"\x01\x02safety v1"}, {"Safety.sal": b"\x01\x02safety v2"})
+        r, _ = self.report(b, a, svg=False)
+        g = next(x for x in r["gaps"] if x["what"] == "Safety.sal")
+        self.assertEqual((g["kind"], g["bytes"]), ("safety_excluded", "differ"))
+        self.assertIn("Safety.sal", r["attention"][0]["why"])
+
+
+def pair(tmp, before, after):
+    """Write two export folders from {relative path: text or bytes}; returns (before, after)."""
+    out = []
+    for side, files in (("b", before), ("a", after)):
+        root = os.path.join(tmp, side)
+        os.makedirs(root, exist_ok=True)
+        for rel, content in files.items():
+            p = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(content if isinstance(content, bytes) else content.encode("utf-8"))
+        out.append(root)
+    return tuple(out)
+
+
+def st(body, decl=""):
+    return ("PROGRAM Main\nVAR\n  xStart : BOOL;\n  xGuard : BOOL;\n  xILK_Ok : BOOL;\n  xEStp : BOOL;\n"
+            "  xMotor : BOOL;\n%sEND_VAR\n%s\nEND_PROGRAM\n" % (decl, body))
+
+
+GUARDED = "xMotor := xStart AND xGuard AND NOT xEStp;\n"
+UNGUARDED = "xMotor := xStart AND NOT xEStp;\n"
+
+
+class NothingSkippedSilently(Base):
+    """Every file in the inputs is compared, or listed as not compared with whether its bytes changed."""
+
+    def attention_text(self, r):
+        return " ".join("%s %s" % (x["where"], x["why"]) for x in r["attention"])
+
+    def test_hidden_folder_and_hidden_file_are_compared(self):
+        for rel in (".old/Main.st", ".Main.st"):
+            b, a = pair(os.path.join(self.tmp, rel.replace("/", "_")), {rel: st(GUARDED)}, {rel: st(UNGUARDED)})
+            r, _ = self.report(b, a, svg=False)
+            self.assertIn("xGuard", self.attention_text(r), rel)
+            self.assertEqual(r["summary"]["textual_routines_changed"], 1, rel)
+
+    def test_library_and_boot_folders_are_listed_with_bytes(self):
+        for rel in ("_Libraries/Main.st", "_Boot/Main.st"):
+            b, a = pair(os.path.join(self.tmp, rel.split("/")[0]), {rel: st(GUARDED)}, {rel: st(UNGUARDED)})
+            r, md = self.report(b, a, svg=False)
+            g = next(x for x in r["gaps"] if x["what"] == rel)
+            self.assertEqual((g["kind"], g["bytes"]), ("not_read", "differ"), rel)
+            self.assertIn(rel, self.attention_text(r))
+            self.assertTrue(cli.report_has_findings(r), rel)
+            self.assertIn("did not compare", md)
+
+    def test_git_folder_summarised_and_folder_links_listed(self):
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED), ".git/HEAD": "ref: a\n"},
+                    {"Main.st": st(GUARDED), ".git/HEAD": "ref: b\n"})
+        target = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(target)
+        with open(os.path.join(target, "Other.st"), "w") as f:
+            f.write(st(GUARDED))
+        try:
+            os.symlink(target, os.path.join(a, "linked"))
+        except (OSError, NotImplementedError):
+            self.skipTest("no folder links here")
+        r, _ = self.report(b, a, svg=False)
+        whats = dict((x["what"], x) for x in r["gaps"])
+        self.assertEqual(whats[".git/"]["bytes"], "differ")
+        self.assertIn("linked/", whats)
+        self.assertIn("not followed", whats["linked/"]["why"])
+
+    def test_unreadable_file_is_listed(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root reads every file")
+        b, a = pair(self.tmp, {"Main.st": st(GUARDED)}, {"Main.st": st(GUARDED)})
+        os.chmod(os.path.join(a, "Main.st"), 0)
+        try:
+            r, _ = self.report(b, a, svg=False)
+        finally:
+            os.chmod(os.path.join(a, "Main.st"), 0o644)
+        g = next(x for x in r["gaps"] if x["what"] == "Main.st")
+        self.assertEqual(g["bytes"], "unknown")
+        self.assertRegex(g["why"], "(?i)could not be opened.*permission")
+
+    def test_other_extensions_listed_with_bytes(self):
+        b, a = pair(self.tmp, {"Main.L5K": "CONTROLLER a\n", ".hmi.csv": "a,1\n"},
+                    {"Main.L5K": "CONTROLLER b\n", ".hmi.csv": "a,2\n"})
+        r, _ = self.report(b, a, svg=False)
+        for name in ("Main.L5K", ".hmi.csv"):
+            g = next(x for x in r["gaps"] if x["what"] == name)
+            self.assertEqual(g["bytes"], "differ", name)
+
+    def test_latin1_source_is_compared(self):
+        b, a = pair(self.tmp, {"Main.st": st("(* Fühler *)\n" + GUARDED).encode("cp1252")},
+                    {"Main.st": st("(* Fühler *)\n" + UNGUARDED).encode("cp1252")})
+        r, _ = self.report(b, a, svg=False)
+        self.assertIn("xGuard", self.attention_text(r))
+
+    def test_global_variable_list_as_text(self):
+        b, a = pair(self.tmp, {"GVL.st": "VAR_GLOBAL\n  xBypass : BOOL := FALSE;\nEND_VAR\n"},
+                    {"GVL.st": "VAR_GLOBAL\n  xBypass : BOOL := TRUE;\nEND_VAR\n"})
+        r, _ = self.report(b, a, svg=False)
+        self.assertEqual(r["summary"]["declarations_changed"], 1)
+        self.assertIn("xBypass", self.attention_text(r))
+
+    def test_same_name_in_two_files_is_kept_apart(self):
+        b, a = pair(self.tmp, {"x/Main.st": st(GUARDED), "y/Main.st": st(GUARDED)},
+                    {"x/Main.st": st(GUARDED), "y/Main.st": st(UNGUARDED)})
+        r, _ = self.report(b, a, svg=False)
+        self.assertEqual([c["routine"] for c in r["logic"]["textual"]], ["Main [y/Main.st]"])
+
+
+class StructuredTextDeclarations(Base):
+    def question_text(self, r):
+        return " ".join(q["question"] for q in r["questions"])
+
+    def test_initial_value_constant_and_timer_preset(self):
+        cases = [
+            ("  xBypass : BOOL := FALSE;\n", "  xBypass : BOOL := TRUE;\n", "`xBypass` changed (FALSE -> TRUE)"),
+            ("END_VAR\nVAR CONSTANT\n  MAX_P : INT := 100;\n", "END_VAR\nVAR CONSTANT\n  MAX_P : INT := 900;\n",
+             "`MAX_P` changed (100 -> 900)"),
+            ("  tDelay : TON := (PT := T#2S);\n", "  tDelay : TON := (PT := T#200S);\n", "T#200S"),
+        ]
+        for i, (old, new, want) in enumerate(cases):
+            b, a = pair(os.path.join(self.tmp, str(i)), {"Main.st": st(GUARDED, old)}, {"Main.st": st(GUARDED, new)})
+            r, md = self.report(b, a, svg=False)
+            self.assertTrue(r["summary"]["changed"], want)
+            self.assertEqual(r["summary"]["declarations_changed"], 1, want)
+            self.assertIn(want, self.question_text(r))
+
+
+class StructuredTextAttention(Base):
+    """Structured text gets the attention ladder gets: inversions, AND to OR, overriding and constant writes."""
+
+    def check(self, before, after, *want):
+        b, a = pair(self.tmp, {"Main.st": st(before)}, {"Main.st": st(after)})
+        r, md = self.report(b, a, svg=False)
+        text = " ".join(x["why"] for x in r["attention"])
+        for w in want:
+            self.assertIn(w, text)
+        self.assertIn("This list comes from names and rules", md)
+        return r
+
+    def test_inversion(self):
+        base = "xMotor := xStart AND xILK_Ok AND NOT xEStp;\n"
+        self.check(base, base.replace("AND xILK_Ok", "AND NOT xILK_Ok"), "`xILK_Ok` is now read inverted")
+        shutil.rmtree(self.tmp)
+        os.makedirs(self.tmp)
+        self.check(base, base.replace("NOT xEStp", "xEStp"), "`xEStp` is now read without NOT")
+
+    def test_and_to_or(self):
+        base = "xMotor := xStart AND xILK_Ok;\n"
+        self.check(base, base.replace("AND xILK_Ok", "OR xILK_Ok"), "now joined with OR instead of AND", "`xILK_Ok`")
+
+    def test_overriding_write(self):
+        base = "xMotor := xStart AND xILK_Ok AND NOT xEStp;\n"
+        self.check(base, base + "xMotor := xStart;\n", "`xMotor` is now assigned on more than one line")
+
+    def test_constant_write(self):
+        base = "xMotor := xStart AND xILK_Ok;\n"
+        self.check(base, "xILK_Ok := TRUE;\n" + base, "`xILK_Ok` is now set to the constant TRUE")
 
 
 class ReadOnly(Base):
