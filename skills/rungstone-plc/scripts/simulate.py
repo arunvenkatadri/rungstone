@@ -1354,7 +1354,7 @@ class Sim(object):
             if lv is not None:
                 self.assign(lv, self.get(inst + "." + n))
         for a in args:
-            if a[0] == "out":
+            if a[0] == "out" and a[2] is not None:
                 self.assign(a[2], self.get(inst + "." + a[1]))
 
     def call_fb(self, lv, args, line):
@@ -1465,7 +1465,7 @@ class Sim(object):
                 self.set(inst + ".qu", cv >= pv)
                 self.set(inst + ".qd", cv <= 0)
         for a in args:
-            if a[0] == "out":
+            if a[0] == "out" and a[2] is not None:
                 self.assign(a[2], self.get(inst + "." + a[1]))
 
 
