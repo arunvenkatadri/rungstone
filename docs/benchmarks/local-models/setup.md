@@ -48,8 +48,8 @@ Model weights are not part of this data set.
 | Codex CLI | 0.177.4, `codex exec --oss --local-provider ollama` (Ollama's `/v1/responses` endpoint), a separate `CODEX_HOME`, sandbox `workspace-write`; `config.toml` in `tools/benchmarks/local-models/scripts/round1_2/codex_config.toml` |
 | Codex plugins | Round 1: one smoke test and one task run with Rungstone installed as a Codex plugin; every other Codex run with `--disable plugins` and the Rungstone Codex edition copied into the work folder's `.agents/skills` |
 
-Anthropic's documentation says routing Claude Code to non-Claude models through a gateway is not supported.
-This setup is outside what Anthropic supports.
+Anthropic's [LLM gateway documentation](https://code.claude.com/docs/en/llm-gateway) says Anthropic does not endorse, maintain or audit third-party gateway products and does not support routing Claude Code to non-Claude models through any gateway.
+It does not separately address a direct connection to a local model server such as Ollama; this setup is outside what that documentation describes as supported.
 
 ## Rungstone versions
 
