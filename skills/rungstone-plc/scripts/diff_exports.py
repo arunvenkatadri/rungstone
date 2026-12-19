@@ -493,6 +493,12 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
+    # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
+    for side, projects in (("old", old_projects), ("new", new_projects)):
+        for pr in projects:
+            for g in dm.pp.decl_gaps(pr):
+                res["not_compared"].append("In the %s version, %s, %s." % (
+                    side, os.path.basename(str(pr.get("file") or "?")), g))
     return res
 
 

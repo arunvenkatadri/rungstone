@@ -22,6 +22,12 @@ def cli(*args):
     return p.returncode, p.stdout
 
 
+def cli_timeout(limit, *args):
+    p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "rungstone")] + list(args), capture_output=True,
+                       text=True, cwd=ROOT, timeout=limit)
+    return p.returncode, p.stdout
+
+
 def diff_json(name):
     rc, out = cli("diff", os.path.join(FIX, "v1", name), os.path.join(FIX, "v2", name), "--json")
     return rc, json.loads(out)
@@ -249,8 +255,8 @@ class UnclosedInitialValue(unittest.TestCase):
             pr = pp.parse_file(p, pp.Ctx([]))
         t = pr["data_types"][0]
         self.assertEqual([(m["name"], m["data_type"]) for m in t["members"]], [("Motor", "BOOL"), ("Lamp", "BOOL")])
-        self.assertEqual(pr["warnings"], ["type ST_H Motor: declaration not closed by ';' before the end of its section; only its name and "
-                                          "type are read"])
+        self.assertEqual(pr["warnings"], ["type ST_H Motor: declaration not closed: a bracket opened in it is not closed before the end "
+                                          "of its section; only its name and type are read"])
 
     def test_every_unclosed_declaration_is_kept_and_a_long_initial_value_is_read(self):
         import tempfile
@@ -270,6 +276,132 @@ class UnclosedInitialValue(unittest.TestCase):
         self.assertEqual(len(pr["warnings"]), 2)
         self.assertEqual([w.split(": ", 1)[1] for w in pr["warnings"]],
                          ["declaration not closed by ';' before the next declaration; only its name and type are read"] * 2)
+
+
+def parse_text(text, name="Gaps.st"):
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, name)
+        with open(p, "w") as f:
+            f.write(text)
+        return pp.parse_file(p, pp.Ctx([]))
+
+
+def members_of(pr):
+    return [m for s in pr["routines"][0]["interface"] for m in s["members"]]
+
+
+class DeclarationScanCost(unittest.TestCase):
+    """Unclosed declarations are read in one pass: time grows with the file, not with its cube."""
+
+    def timed_parse(self, text, limit):
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "Open.st")
+            with open(p, "w") as f:
+                f.write(text)
+            t = time.time()
+            try:
+                rc, out = cli_timeout(limit * 4, "parse", p, "--json")
+            except subprocess.TimeoutExpired:
+                self.fail("parse did not finish in %d s" % (limit * 4))
+            took = time.time() - t
+        self.assertEqual(rc, 0)
+        self.assertLess(took, limit, "parse took %.1f s" % took)
+        return json.loads(out)
+
+    def test_every_line_leaves_a_bracket_open(self):
+        # 1200 lines, 26 KB: about 9 minutes on d01f232
+        text = "FUNCTION_BLOCK FB_P\nVAR\n%sEND_VAR\nEND_FUNCTION_BLOCK\n" % "".join(
+            "    x%d : INT := (1,\n" % i for i in range(1200))
+        pr = self.timed_parse(text, 2)
+        r = pr["projects"][0]["routines"][0] if "projects" in pr else pr["routines"][0]
+        members = [m for s in r["interface"] for m in s["members"]]
+        self.assertEqual([m["name"] for m in members], ["x%d" % i for i in range(1200)])
+        self.assertTrue(all(m.get("gap") for m in members))
+
+    def test_one_typo_before_many_declarations(self):
+        text = "FUNCTION_BLOCK FB_P\nVAR\n    bad : INT := (1;\n%sEND_VAR\nEND_FUNCTION_BLOCK\n" % "".join(
+            "    v%d : INT := %d;\n" % (i, i) for i in range(3000))
+        pr = self.timed_parse(text, 2)
+        r = pr["projects"][0]["routines"][0] if "projects" in pr else pr["routines"][0]
+        members = [m for s in r["interface"] for m in s["members"]]
+        self.assertEqual(len(members), 3001)
+        self.assertEqual([m["name"] for m in members if m.get("gap")], ["bad"])
+
+    def test_unclosed_inside_an_unclosed_one_is_read_once_more_only(self):
+        pr = parse_text("PROGRAM P\nVAR\n    a : INT := (1;\n    b : INT := 2;\n    c : INT := [3,\n    d : INT;\n"
+                        "END_VAR\nEND_PROGRAM\n")
+        self.assertEqual([(m["name"], m["data_type"]) for m in members_of(pr)],
+                         [("a", "INT"), ("b", "INT"), ("c", "INT"), ("d", "INT")])
+        self.assertEqual([w.split(": ", 1)[0] for w in pr["warnings"]], ["P a", "P c", "P d"])
+        self.assertIn("inside the unclosed declaration c", pr["warnings"][2])
+
+    def test_line_scanner_agrees_with_the_whole_text_scanner(self):
+        for text in ["x : INT := (1,\n 2);", "x : W := [1, // ]; \n 2];", "x : W := 1 (* ;\n ; *) ;",
+                     "x : W := 1 /* ;\n *) ; */ ;", "x : W := 'a;b'\n;", '"a;(" : Int := [1,\n 2];',
+                     "x : W {a{b} := 1;", "x : W {p ;\n} := (1\n);", "x : INT := (1;\n y : INT;"]:
+            sc = pp.DeclScan()
+            for ln in text.split("\n"):
+                if sc.feed(ln):
+                    break
+            self.assertEqual((sc.end, sc.depth if sc.end < 0 else None),
+                             (pp.decl_scan(text)[0], pp.decl_scan(text)[1] if sc.end < 0 else None), text)
+
+
+class BlockComments(unittest.TestCase):
+    def test_block_comment_inside_a_value_gives_no_member(self):
+        pr = parse_text("PROGRAM P\nVAR\n    b : INT := 6 /* note:\n       Gain: a gain */ ;\n    c : INT;\n"
+                        "END_VAR\nEND_PROGRAM\n")
+        self.assertEqual([(m["name"], m["data_type"], bool(m.get("gap"))) for m in members_of(pr)],
+                         [("b", "INT", False), ("c", "INT", False)])
+        self.assertEqual(pr.get("warnings", []), [])
+
+    def test_block_comment_after_the_semicolon_is_the_description(self):
+        pr = parse_text("PROGRAM P\nVAR\n    h : INT; /* trailing */\n    k : BOOL;\nEND_VAR\nEND_PROGRAM\n")
+        self.assertEqual([(m["name"], m["data_type"], m.get("description")) for m in members_of(pr)],
+                         [("h", "INT", "trailing"), ("k", "BOOL", None)])
+
+    def test_scanner_masks_block_comments(self):
+        self.assertEqual(pp.mask_code("a /* ; */ b"), "a         b")
+        self.assertFalse(pp.decl_open("x : INT := 1 /* ( */;"))
+
+
+class GapWording(unittest.TestCase):
+    def test_open_bracket_is_named(self):
+        pr = parse_text("PROGRAM P\nVAR\n    bad : INT := (1;\n    ok : INT;\nEND_VAR\nEND_PROGRAM\n")
+        self.assertEqual(pr["warnings"], ["P bad: declaration not closed: a bracket opened in it is "
+                                          "not closed before the end of its section; only its name and type are read"])
+        self.assertEqual([m["name"] for m in members_of(pr)], ["bad", "ok"])
+
+    def test_missing_semicolon_is_named(self):
+        pr = parse_text("PROGRAM P\nVAR\n    a : INT := 1\n    ok : INT;\nEND_VAR\nEND_PROGRAM\n")
+        self.assertEqual(pr["warnings"], ["P a: declaration not closed by ';' before the next declaration; only its "
+                                          "name and type are read"])
+
+
+class GapsInDiff(unittest.TestCase):
+    def test_unread_declaration_listed_under_not_compared(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for side, v in (("v1", "2"), ("v2", "3")):
+                os.mkdir(os.path.join(d, side))
+                with open(os.path.join(d, side, "Cfg.st"), "w") as f:
+                    f.write("PROGRAM P\nVAR\n    DEFAULT : INT := %s\n    counter : INT;\nEND_VAR\n"
+                            "counter := DEFAULT;\nEND_PROGRAM\n" % v)
+            a, b = os.path.join(d, "v1", "Cfg.st"), os.path.join(d, "v2", "Cfg.st")
+            rc, out = cli("diff", a, b, "--json")
+            res = json.loads(out)
+            gaps = [x for x in res["not_compared"] if "DEFAULT" in x]
+            self.assertEqual(len(gaps), 2, res["not_compared"])
+            self.assertIn("old version", gaps[0])
+            self.assertIn("new version", gaps[1])
+            self.assertIn("declaration not closed by ';'", gaps[0])
+            rc, md = cli("diff", a, b)
+            self.assertIn("DEFAULT", md.split("## Not compared", 1)[1])
+            rc, out = cli("review", a, b, "--json")
+            self.assertTrue(any("DEFAULT" in x for x in json.loads(out)["not_looked_at"]))
 
 
 if __name__ == "__main__":

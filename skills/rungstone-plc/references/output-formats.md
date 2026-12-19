@@ -196,7 +196,7 @@ Summary line: n high, n medium, n low.
 ## Declarations       (```diff blocks per POU, GVL, DUT and TYPE, also for ST / SCL / .EXP source: initial
                       values, member order, enum base types and defaults, comments, pragmas)
 ## Library code
-## Not compared
+## Not compared       (also each declaration read by name and type only, per version and file)
 ```
 
 For git revisions, name the files that changed (added, removed, renamed, changed) under the title.

@@ -25,6 +25,8 @@ IEC ST, SCL and CODESYS `.EXP` source files get the same Declarations comparison
 declares (a block may declare several) and each block's declaration part, line by line, so initial values,
 member order and enum base types or defaults that changed show up. Data block start values after `BEGIN` are
 not compared (listed under Not compared).
+A declaration that never reaches its `;` (or leaves a bracket open) is read by name and type only; the parse
+warnings say so, and diff and review list it under Not compared for the version it is in.
 
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 

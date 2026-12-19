@@ -904,7 +904,7 @@ BLOCK_START_RE = re.compile(
     r'("[^"]+"|[A-Za-z_][\w.]*)', re.I | re.M)
 VAR_START_RE = re.compile(r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b(.*)$", re.I)
 DECL_RE = re.compile(
-    r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\))?\s*$',
+    r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\)|/\*\s*(.*?)\s*\*/)?\s*$',
     re.I)
 
 
@@ -983,7 +983,7 @@ def enum_values(text):
 # One scanner for IEC / SCL declaration text. At each point the earliest of a (* comment *), a // comment, a
 # {pragma}, a 'string' or a "quoted name" (SCL names, IEC WSTRING) wins, so // or (* inside a quoted name or a
 # string is not a comment, and a quote inside a comment opens nothing.
-CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
+CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
                            r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
 
 
@@ -1101,17 +1101,23 @@ def parse_decls(text):
     out = []
     section = None
     struct_stack = []
-    pending, pending_at = [], 0
+    pending, pending_at, scan, nested = [], 0, None, False
+    reread_until = -1   # lines before this index are being read a second time, after an unclosed declaration
 
-    def unclosed(where):
-        """A declaration that never reached its ;: keep its name and type, with a gap the parse warnings show."""
-        hm = DECL_HEAD_RE.match(pending[0])
-        rest = mask_code(pending[0], names=True)[hm.end():]
+    def head_only(first, gap):
+        """Keep a declaration's name and type only, with a gap the parse warnings show."""
+        hm = DECL_HEAD_RE.match(first)
+        rest = mask_code(first, names=True)[hm.end():]
         cut = min([i for i in (rest.find(":="), rest.find(";")) if i >= 0] or [len(rest)])
         out.append((section, compact({"name": ".".join(struct_stack + [hm.group(1)]),
-                                      "data_type": pending[0][hm.end():hm.end() + cut].strip(),
-                                      "gap": "declaration not closed by ';' before %s; only its name and type are "
-                                             "read" % where})))
+                                      "data_type": first[hm.end():hm.end() + cut].strip(), "gap": gap})))
+        return hm.group(1)
+
+    def unclosed(where, bracket):
+        """A declaration that never reached its ;."""
+        return head_only(pending[0], ("declaration not closed: a bracket opened in it is not closed before %s; "
+                                      if bracket else "declaration not closed by ';' before %s; ") % where
+                         + "only its name and type are read")
 
     lines_in = [raw.strip() for raw in text.splitlines()]
     k = 0
@@ -1122,25 +1128,35 @@ def parse_decls(text):
             continue
         if pending:   # a declaration that runs over several lines: join until its ;
             end_kw = re.match(r"^END_(VAR|STRUCT)\b", line, re.I)
-            if end_kw or len(pending) >= 2000 or (DECL_HEAD_RE.match(line) and decl_scan("\n".join(pending))[1] <= 0):
-                # never closed: a new declaration, the end of the section, or too long
-                unclosed("the end of its section" if end_kw else "the next declaration" if len(pending) < 2000
-                         else "2000 lines")
-                pending = []
+            region_end = nested and k - 1 >= reread_until
+            if end_kw or region_end or len(pending) >= 2000 or (DECL_HEAD_RE.match(line) and scan.depth <= 0 and not scan.mode):
+                # never closed: a new declaration (not inside a comment), the end of the section, or too long
+                name = unclosed("the end of its section" if end_kw else
+                                "the end of the unclosed declaration before it" if region_end else
+                                "the next declaration" if len(pending) < 2000 else "2000 lines", scan.depth > 0)
+                if nested:
+                    # already a second reading: the declarations inside it keep their name and type, each line
+                    # is read at most twice, and the line that ended it is read next
+                    for x in pending[1:]:
+                        if DECL_HEAD_RE.match(x):
+                            head_only(x, "declaration inside the unclosed declaration %s; only its name and type "
+                                         "are read" % name)
+                    pending, nested = [], False
+                    k -= 1
+                    continue
+                pending, reread_until = [], k - 1
                 k = pending_at + 1      # read every line after its first again, on its own
                 continue
             pending.append(line)
-            if ";" not in line:
+            if not scan.feed(line):
                 continue
             joined = "\n".join(pending)
-            end = decl_scan(joined)[0]
-            if end < 0:
-                continue
             # comments inside the value go; a comment after the ; stays as the description
-            line, pending = " ".join(x.strip() for x in strip_comments(joined, end, pragmas=False).split("\n")), []
+            line, pending = " ".join(x.strip() for x in strip_comments(joined, scan.end, pragmas=False).split("\n")), []
         elif section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
                 and not re.search(r":\s*(ARRAY\s*\[[^\]]*\]\s*OF\s*)?(STRUCT|UNION)\b", mask_code(line), re.I):
-            pending, pending_at = [line], k - 1
+            pending, pending_at, nested, scan = [line], k - 1, k - 1 < reread_until, DeclScan()
+            scan.feed(line)
             continue
         m = VAR_START_RE.match(line)
         if m and section is None:
@@ -1169,7 +1185,7 @@ def parse_decls(text):
         dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
-                                          "address": dm.group(3), "description": dm.group(5) or dm.group(6),
+                                          "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
                                           "retain": "RETAIN" in section or None,
                                           "persistent": "PERSISTENT" in section or None,
                                           "constant": "CONSTANT" in section or None,
@@ -1192,6 +1208,49 @@ def decl_scan(text):
         elif c == ";" and depth <= 0:
             return i, depth
     return -1, depth
+
+
+SCAN_TOKEN_RE = re.compile(r"\(\*|/\*|//|\{|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|[()\[\];]")
+SCAN_CLOSE = {"(*": "*)", "/*": "*/", "{": "}"}
+
+
+class DeclScan:
+    """decl_scan for a declaration fed one line at a time, so a long or unclosed one is read once: bracket depth,
+    an open comment or pragma carried from line to line, and the offset of the ending ; once seen."""
+
+    def __init__(self):
+        self.depth, self.mode, self.size, self.end = 0, None, 0, -1
+
+    def feed(self, line):
+        i = 0
+        while i < len(line) and self.end < 0:
+            if self.mode:
+                j = line.find(SCAN_CLOSE[self.mode], i)
+                if self.mode == "{":
+                    b = line.find("{", i)
+                    if b >= 0 and (j < 0 or b < j):   # {a{b}: only the inner one is a pragma
+                        i = b + 1
+                        continue
+                if j < 0:
+                    break
+                i, self.mode = j + len(SCAN_CLOSE[self.mode]), None
+                continue
+            m = SCAN_TOKEN_RE.search(line, i)
+            if not m:
+                break
+            t, i = m.group(0), m.end()
+            if t in SCAN_CLOSE:
+                self.mode = t
+            elif t == "//":
+                break
+            elif t in ("(", "["):
+                self.depth += 1
+            elif t in (")", "]"):
+                self.depth -= 1
+            elif t == ";" and self.depth <= 0:
+                self.end = self.size + m.start()
+        self.size += len(line) + 1
+        return self.end >= 0
 
 
 def decl_open(text):
@@ -1955,14 +2014,22 @@ def read_text(p):
 def parse_file(p, ctx):
     pr = _parse_file(p, ctx)
     # a declaration read only in part (parse_decls "gap") is said where the user looks
+    for g in decl_gaps(pr):
+        pr.setdefault("warnings", []).append(g)
+    return pr
+
+
+def decl_gaps(pr):
+    """'<where> <name>: <gap>' for each declaration of a parsed file read only in part."""
+    out = []
     for where, decls in [("tag", pr.get("tags") or [])] + \
             [("type " + str(t.get("name")), t.get("members") or []) for t in pr.get("data_types") or []] + \
             [(str(r.get("name")), [m for s in r.get("interface") or [] for m in s.get("members") or []])
              for r in pr.get("routines") or []]:
         for d in decls:
             if isinstance(d, dict) and d.get("gap"):
-                pr.setdefault("warnings", []).append("%s %s: %s" % (where, d.get("name"), d["gap"]))
-    return pr
+                out.append("%s %s: %s" % (where, d.get("name"), d["gap"]))
+    return out
 
 
 def _parse_file(p, ctx):
