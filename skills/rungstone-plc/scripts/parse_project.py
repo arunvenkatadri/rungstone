@@ -2154,10 +2154,15 @@ def read_text(p):
         encs.append("utf-16")
     for enc in encs + ["cp1252"]:
         try:
-            return data.decode(enc)
+            return lone_cr(data.decode(enc))
         except UnicodeDecodeError:
             continue
-    return data.decode("latin-1")
+    return lone_cr(data.decode("latin-1"))
+
+
+def lone_cr(text):
+    """A file with CR-only line ends (classic Mac) reads like one with LF ends: the readers split lines at LF."""
+    return text.replace("\r", "\n") if "\r" in text and "\r\n" not in text else text
 
 
 STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader yet, so nothing in this file was "
