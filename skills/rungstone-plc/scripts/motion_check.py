@@ -7,17 +7,12 @@ Logix ladder. It finds the motion commands (PLCopen MC_* blocks and the Beckhoff
 and Siemens technology-object variants, and Rockwell MSO, MAH, MAM, MAJ, MAS, MAFR and relatives,
 from motion_blocks.json) and the axis each one drives, then looks for:
 
-  move_before_ready       a move on an axis with no reachable power-on, or an absolute move whose
-                          enabling logic has no homing or referenced condition
   ignored_errors          a block's Error/ErrorID (Logix .ER/.ERR) is not used anywhere
-  no_wait_for_done        a sequence moves on, or the next command starts, without the previous
-                          block's Done/InPosition/Busy/CommandAborted (Logix .PC/.IP), or on Logix .DN
-  no_stop_path            an axis with moves and no reachable stop or halt command
-  competing_commands      more than one place can command the same axis in the same scan with no
-                          mutual exclusion visible
   hardcoded_motion_values literal position, velocity or acceleration values in a move
-  no_travel_limit_handling an axis with moves and no travel-limit handling visible in the code
-  fault_recovery          a reset with no re-home or re-enable consideration where homing is required
+
+These are the two checks that held up when an independent review ran them on real open-licence
+projects (references/motion-checks.md, "Verification"). Rockwell rows and findings are experimental:
+the Rockwell documentation could not be opened by an independent reader.
 
 Every finding is something to look at, traced by reading: nothing is simulated or run, and the reasoning
 is shown. Where vendors differ, or a semantic could not be confirmed, the finding says it is unsure.
@@ -42,11 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE_PATH = os.path.join(HERE, "motion_blocks.json")
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
-MOTION_KINDS = ("move_abs", "move_rel", "move_vel", "move", "jog", "home", "sync")
 MOVE_KINDS = ("move_abs", "move_rel", "move_vel", "move", "jog", "sync")
-STOP_KINDS = ("stop", "halt")
-DISABLE_KINDS = ("disable",)
-SEQ_KINDS = ("move_abs", "move_rel", "move_vel", "move", "home", "sync")
 KEYWORDS = {"IF", "THEN", "ELSE", "ELSIF", "END_IF", "CASE", "OF", "END_CASE", "FOR", "TO", "BY", "DO", "END_FOR",
             "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "AND", "OR", "XOR", "NOT", "MOD", "TRUE", "FALSE",
             "RETURN", "EXIT", "CONTINUE", "AND_THEN", "OR_ELSE", "THIS", "SUPER"}
@@ -59,46 +50,19 @@ NO_ALL_CLEAR = ("No findings does not mean the code or the machine is free of mo
                 "the files supplied and only the patterns described in references/motion-checks.md. The engineer "
                 "who owns the machine decides every item.")
 
-# Checks whose premise could not be checked against vendor or standard documentation. Their findings, and any
-# finding that rests on a data-table row with basis "experimental", carry "experimental": true and say why.
-EXPERIMENTAL_CHECKS = {
-    "no_travel_limit_handling": "Experimental: most of the axis limit and overtravel member names this check looks "
-                                "for were not checked against vendor documentation, and no document says limits must "
-                                "be handled in the control code (they normally live in the axis configuration).",
-    "fault_recovery": "Experimental: whether a fault reset loses the axis reference was not confirmed in vendor "
-                      "documentation for any platform, and this check rests on it.",
-}
-EXPERIMENTAL_NOTE = ("Findings marked experimental rest on a check or a block row that could not be checked against "
-                     "vendor or standard documentation; see 'Verification' in references/motion-checks.md.")
+EXPERIMENTAL_NOTE = ("Findings marked experimental rest on a block row that could not be checked against vendor or "
+                     "standard documentation by an independent reader (every Rockwell instruction is in this group); "
+                     "see 'Verification' in references/motion-checks.md.")
 
 TITLES = {
-    "move_before_ready": "Move commanded before the axis is ready",
     "ignored_errors": "Motion block error output not used",
-    "no_wait_for_done": "Sequence does not wait for the motion block",
-    "no_stop_path": "Axis with moves and no stop path",
-    "competing_commands": "More than one place commands the same axis",
     "hardcoded_motion_values": "Hard-coded motion values",
-    "no_travel_limit_handling": "No travel-limit handling visible",
-    "fault_recovery": "Reset without re-home or re-enable consideration",
 }
 WHY = {
-    "move_before_ready": "A move sent to an axis that is not powered, or not referenced for an absolute target, is "
-                         "rejected with an error at best; on some setups an absolute move on an unreferenced axis "
-                         "goes to the wrong place.",
     "ignored_errors": "A rejected or aborted motion command reports it on Error/ErrorID (Logix: .ER and .ERR). If "
                       "nothing reads them, the sequence can wait forever or carry on as if the move happened.",
-    "no_wait_for_done": "Motion takes time. A step that moves on before the block reports completion can start the "
-                        "next command while the axis is still moving, or never notice the move was aborted.",
-    "no_stop_path": "Without a stop or halt command in the program, a stop request or a fault in the sequence can "
-                    "only end motion by removing power or by the drive's own reaction.",
-    "competing_commands": "Two commands on one axis in the same scan fight: in PLCopen the later one normally "
-                          "aborts the earlier, on other platforms the result is vendor-specific.",
     "hardcoded_motion_values": "Literal positions and dynamics are hard to find and change, and are not limited "
                                "anywhere the operator or a recipe can see.",
-    "no_travel_limit_handling": "Travel limits usually live in the axis and drive configuration. Nothing in the "
-                                "code read reacts to a limit, so check that the configuration covers it.",
-    "fault_recovery": "Depending on drive, encoder and vendor, a fault or a disable can lose the axis reference. "
-                      "Code that requires homing should re-home or re-check the reference after a reset.",
 }
 
 
@@ -109,14 +73,14 @@ def load_table(path=TABLE_PATH):
     t["positional"] = {k: v for k, v in t["positional"].items() if not k.startswith("_")}
     lower = lambda xs: {x.lower() for x in xs}  # noqa: E731
     am = t["axis_members"]
-    t["_members"] = {k: lower(am[k]) for k in ("power", "homed", "error", "limits", "status_paths")}
+    t["_members"] = {"error": lower(am["error"])}
     t["_axis_types"] = {x.upper() for x in t["axis_types"]}
     t["_safety"] = {x.upper() for x in t["safety_functions"]}
     return t
 
 
 # --------------------------------------------------------------------------
-# Expressions, tokens and atoms
+# Expressions and tokens
 # --------------------------------------------------------------------------
 
 TOKEN_RE = re.compile(r'#?"[^"]+"(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_%]\w*))*'
@@ -142,7 +106,30 @@ def norm(tok):
     return t.replace("#", "").replace('"', "").lower()
 
 
-def tokens(expr):
+def ident(tok):
+    """Like norm, but array indices stay part of the name: ax[1] and ax[2] are different axes."""
+    t = re.sub(r"\s+", "", tok or "")
+    t = re.sub(r"(?i)^this\^\.", "", t)
+    return t.replace("#", "").replace('"', "").lower()
+
+
+INDEX_RE = re.compile(r"\[([^\]]*)\]")
+
+
+def same_elem(a, b):
+    """True when two names can refer to the same variable: equal, or equal apart from an index that is not a
+    literal in one of them (ax[i] may be ax[1]). Used only where a match hides or softens a finding."""
+    if a == b:
+        return True
+    if INDEX_RE.sub("[]", a) != INDEX_RE.sub("[]", b):
+        return False
+    for x, y in zip(INDEX_RE.findall(a), INDEX_RE.findall(b)):
+        if x != y and literal_value(x) is not None and literal_value(y) is not None:
+            return False
+    return True
+
+
+def tokens(expr, keep_index=False):
     s = prep(expr)
     out = []
     for m in TOKEN_RE.finditer(s):
@@ -152,7 +139,7 @@ def tokens(expr):
             continue
         if s[m.end():].lstrip().startswith("(") and "." not in tok:
             continue   # function or block call name
-        out.append(norm(tok))
+        out.append(ident(tok) if keep_index else norm(tok))
     return out
 
 
@@ -185,89 +172,16 @@ def is_true(expr):
     return (expr or "").strip().upper() in ("TRUE", "1", "BOOL#TRUE", "BOOL#1")
 
 
-def split_top(expr, words):
-    """Split an expression at top-level occurrences of the given operator words."""
-    parts, depth, last = [], 0, 0
-    s = expr
-    rx = re.compile(r"\(|\)|\b(?:%s)\b|&" % "|".join(words), re.I)
-    for m in rx.finditer(s):
-        if m.group(0) == "(":
-            depth += 1
-        elif m.group(0) == ")":
-            depth -= 1
-        elif depth == 0:
-            parts.append(s[last:m.start()])
-            last = m.end()
-    parts.append(s[last:])
-    return [p.strip() for p in parts if p.strip()]
 
 
-def unwrap(e):
-    e = e.strip()
-    while e.startswith("(") and e.endswith(")") and dm_balanced(e[1:-1]):
-        e = e[1:-1].strip()
-    return e
 
 
-def dm_balanced(s):
-    d = 0
-    for ch in s:
-        d += 1 if ch == "(" else -1 if ch == ")" else 0
-        if d < 0:
-            return False
-    return d == 0
 
 
-def atoms(expr):
-    """Facts an expression requires when true: ('pos', x), ('neg', x), ('eq', x, value), ('ne', x, value)."""
-    out = set()
-    e = unwrap(prep(expr or ""))
-    if not e:
-        return out
-    if len(split_top(e, ["OR", "XOR", "OR_ELSE"])) > 1:
-        return out
-    for c in split_top(e, ["AND", "AND_THEN"]):
-        c = unwrap(c)
-        m = re.match(r"(?i)^NOT\s+(.*)$", c)
-        if m:
-            inner = unwrap(m.group(1))
-            t = tokens(inner)
-            if len(t) == 1 and re.fullmatch(TOKEN_RE, inner.strip()):
-                out.add(("neg", t[0]))
-            continue
-        m = re.match(r"^(.+?)\s*(=|<>)\s*(.+)$", c)
-        if m and ":" not in m.group(1):
-            a, op, b = m.group(1).strip(), m.group(2), m.group(3).strip()
-            ta, tb = tokens(a), tokens(b)
-            if len(ta) == 1 and (literal_value(b) is not None or len(tb) == 1 and "." in b):
-                out.add(("eq" if op == "=" else "ne", ta[0], norm(b) if literal_value(b) is None else lit_key(b)))
-            continue
-        t = tokens(c)
-        if len(t) == 1 and re.fullmatch(TOKEN_RE, prep(c).strip()):
-            out.add(("pos", t[0]))
-    return out
 
 
-def negate_atoms(a):
-    out = set()
-    if len(a) != 1:
-        return out
-    (x,) = tuple(a)
-    flip = {"pos": "neg", "neg": "pos", "eq": "ne", "ne": "eq"}
-    out.add((flip[x[0]],) + x[1:])
-    return out
 
 
-def atoms_conflict(a, b):
-    for x in a:
-        for y in b:
-            if x[0] in ("pos", "neg") and y[0] in ("pos", "neg") and x[1] == y[1] and x[0] != y[0]:
-                return True
-            if x[0] == "eq" and y[0] == "eq" and x[1] == y[1] and x[2] != y[2]:
-                return True
-            if {x[0], y[0]} == {"eq", "ne"} and x[1] == y[1] and x[2] == y[2]:
-                return True
-    return False
 
 
 # --------------------------------------------------------------------------
@@ -275,9 +189,8 @@ def atoms_conflict(a, b):
 # --------------------------------------------------------------------------
 
 class Unit(object):
-    def __init__(self, uid, file, routine, scope, kind, language, sfc=None):
+    def __init__(self, uid, file, routine, scope, kind, language):
         self.uid, self.file, self.routine, self.scope, self.kind, self.language = uid, file, routine, scope, kind, language
-        self.sfc = sfc      # (chart id, step name) for SFC action code
         self.stmts = []
 
 
@@ -482,7 +395,11 @@ def var_types(r):
 
 
 def base_type(t):
-    t = (t or "").upper().split(".")[-1].strip().strip('"')
+    """Element type: ARRAY[1..3] OF Tc2_MC2.MC_Power -> MC_POWER; REFERENCE TO / POINTER TO are dropped."""
+    t = (t or "").upper().strip()
+    t = re.sub(r"^ARRAY\s*\[[^\]]*\]\s*OF\s+", "", t)
+    t = re.sub(r"^(?:REFERENCE|POINTER)\s+TO\s+", "", t)
+    t = t.split(".")[-1].strip().strip('"')
     return re.sub(r"\s*\(.*$", "", t)
 
 
@@ -497,7 +414,8 @@ class Model(object):
         self.gaps = []
         self.excluded = []
         self.safety_seen = []
-        self.rockwell_files = set()
+        self.unread = []          # files that produced no routines: not read as PLC code
+        self.pou_files = {}       # POU name lower -> set of files that define it
 
 
 def chart_info(g):
@@ -554,20 +472,21 @@ def chart_info(g):
 def build_model(projects, table):
     md = Model(table)
     for pr in projects:
-        fmt = pr.get("format") or ""
-        if fmt.startswith("rockwell"):
-            md.rockwell_files.add(pr.get("file"))
         for e in pr.get("excluded_safety") or []:
             md.excluded.append({"name": e.get("name"), "reason": e.get("reason"), "file": pr.get("file")})
         for tg in pr.get("tags") or []:
             if tg.get("name"):
                 md.globals[tg["name"].lower()] = (base_type(tg.get("data_type")), (tg.get("scope") or "global"))
         routines = pr.get("routines") or []
+        if not routines:
+            md.unread.append(pr.get("file"))
+        for r in routines:
+            if not r.get("program") and r.get("name"):
+                md.pou_files.setdefault(r["name"].lower(), set()).add(pr.get("file"))
         by_name = {}
         for r in routines:
             by_name.setdefault(r.get("name"), r)
-        # SFC charts first, so action routines can be tied to their steps
-        action_step = {}
+        # SFC charts: their transitions and embedded action bodies are read below
         for r in routines:
             for net in r.get("networks") or []:
                 g = net.get("graph") or {}
@@ -578,10 +497,6 @@ def build_model(projects, table):
                 info.update(file=pr.get("file"), routine=rid_of(r), owner=r.get("name"), program=r.get("program"),
                             gaps=bool(g.get("gaps")))
                 md.charts[cid] = info
-                for step, acts in info["actions"].items():
-                    for name, body in acts:
-                        if name:
-                            action_step.setdefault((r.get("name"), r.get("program"), name.lower()), []).append((cid, step, body))
                 if g.get("gaps"):
                     md.gaps.append({"name": cid, "reason": "part of this chart was not read from the export; its "
                                                             "steps and transitions are used only as far as they were read"})
@@ -597,27 +512,14 @@ def build_model(projects, table):
             md.types[rid] = types
             lines = r.get("lines") or []
             if lines:
-                sfc, hits_all = None, []
-                last = (r.get("name") or "").split(".")[-1].lower()
-                for (owner, prog, aname), hits in action_step.items():
-                    if aname == last and (r.get("program") in (owner, prog) or (r.get("name") or "").startswith((owner or "") + ".")):
-                        sfc = (hits[0][0], hits[0][1])
-                        hits_all = hits
-                        break
                 if (r.get("kind") or "") in ("transition", "sfc_transition"):
                     md.corpus.append((scope, "\n".join(l.get("text") or "" for l in lines)))
                     continue
                 pieces = [(l.get("number"), l.get("text") or "") for l in lines]
-                units = []
-                if sfc and len(hits_all) > 1:
-                    for cid, step, _ in hits_all:
-                        units.append(Unit(rid, pr.get("file"), rid, scope, "st", r.get("language") or "ST", (cid, step)))
-                else:
-                    units.append(Unit(rid, pr.get("file"), rid, scope, "st", r.get("language") or "ST", sfc))
+                u = Unit(rid, pr.get("file"), rid, scope, "st", r.get("language") or "ST")
                 text = "\n".join(t for _, t in pieces)
-                for u in units:
-                    scan_st(text, offsets_line_of(pieces), u, lambda ln, rid=rid: "%s line %s" % (rid, ln))
-                    md.units.append(u)
+                scan_st(text, offsets_line_of(pieces), u, lambda ln, rid=rid: "%s line %s" % (rid, ln))
+                md.units.append(u)
                 md.corpus.append((scope, strip_comments(text)))
             for net in r.get("networks") or []:
                 g = net.get("graph") or {}
@@ -635,7 +537,7 @@ def build_model(projects, table):
                                           for rr in routines)
                             if body and not covered:
                                 u = Unit("%s step %s action %s" % (cid, step, name or "?"), pr.get("file"), rid, scope,
-                                         "st", "ST", (cid, step))
+                                         "st", "ST")
                                 scan_st(body, lambda p: 1, u, lambda ln, w=u.uid: w)
                                 md.units.append(u)
                                 md.corpus.append((scope, strip_comments(body)))
@@ -644,12 +546,12 @@ def build_model(projects, table):
                 if not text:
                     continue
                 if (net.get("language") or r.get("language") or "").upper() in ("SCL", "STL", "ST") and not g:
-                    u = Unit(rid, pr.get("file"), rid, scope, "st", "SCL", None)
+                    u = Unit(rid, pr.get("file"), rid, scope, "st", "SCL")
                     scan_st(text, lambda p: net.get("number"), u, lambda ln, rid=rid, k=net.get("number"): "%s network %s" % (rid, k))
                     md.units.append(u)
                     md.corpus.append((scope, strip_comments(text)))
                     continue
-                u = Unit(rid, pr.get("file"), rid, scope, "net", net.get("language") or r.get("language") or "", None)
+                u = Unit(rid, pr.get("file"), rid, scope, "net", net.get("language") or r.get("language") or "")
                 body_lines = [ln for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("(*")]
                 for ln in body_lines:
                     st = make_stmt(re.sub(r"<[^>]*>", "", ln.strip().rstrip(";")), net.get("number"), [], u,
@@ -658,7 +560,7 @@ def build_model(projects, table):
                 md.units.append(u)
                 md.corpus.append((scope, "\n".join(body_lines)))
             if r.get("rungs"):
-                u = Unit(rid, pr.get("file"), rid, scope, "rll", r.get("language") or "RLL", None)
+                u = Unit(rid, pr.get("file"), rid, scope, "rll", r.get("language") or "RLL")
                 u.rungs = r["rungs"]
                 md.units.append(u)
                 md.corpus.append((scope, "\n".join(x.get("text") or "" for x in r["rungs"])))
@@ -671,44 +573,24 @@ def build_model(projects, table):
 # Commands and sites
 # --------------------------------------------------------------------------
 
-def frame_conds(frames, start=0):
-    """Condition texts and atoms required by frames[start:]."""
-    texts, ats, dead = [], set(), False
-    for f in frames[start:]:
+def frame_conds(frames):
+    """Condition texts around a statement, and whether it sits in dead code (IF FALSE, or after an ELSIF TRUE)."""
+    texts, dead = [], False
+    for f in frames:
         if f["type"] == "if":
             if f.get("cond") is not None:
                 texts.append(f["cond"])
-                ats |= atoms(f["cond"])
                 if is_false(f["cond"]):
                     dead = True
             for p in f.get("prev") or []:
                 texts.append("NOT (%s)" % p)
-                ats |= negate_atoms(atoms(p))
                 if is_true(p):
                     dead = True
-        elif f["type"] == "case" and f.get("labels") and f["labels"] != ("else",):
-            if len(f["labels"]) == 1:
-                ats.add(("eq", f["var"], f["labels"][0]))
-    return texts, ats, dead
+    return texts, dead
 
 
-def step_ctx(frames, extra_atoms=()):
-    """(sequence variable, labels) of the innermost CASE branch, or an IF x = N frame."""
-    for f in reversed(frames):
-        if f["type"] == "case" and f.get("labels") and f["labels"] != ("else",):
-            return f["var"], f["labels"]
-        if f["type"] == "if" and f.get("cond") is not None:
-            a = [x for x in atoms(f["cond"]) if x[0] == "eq"]
-            if len(a) == 1 and not f.get("prev"):
-                return a[0][1], (a[0][2],)
-    for a in extra_atoms:
-        if a[0] == "eq":
-            return a[1], (a[2],)
-    return None
 
 
-def path_of(frames):
-    return tuple((f["id"], f["branch"]) for f in frames if f["type"] in ("if", "case"))
 
 
 class Cmd(object):
@@ -724,7 +606,6 @@ class Cmd(object):
         self.sites = []           # trigger sites (where the command can start)
         self.params = {}          # lower name -> [(expr, where)]
         self.outs = {}            # lower pin -> target
-        self.move_type = None
         self.notes = []
 
     @property
@@ -777,8 +658,7 @@ def collect(md):
             if up in t["positional"] and not st["named"]:
                 spec = t["positional"][up]
                 ops = st["positional"]
-                add_positional(md, cmds, u, st, up, spec, ops, frame_conds(st["frames"]), step_ctx(st["frames"]),
-                               path_of(st["frames"]))
+                add_positional(md, cmds, u, st, up, spec, ops, frame_conds(st["frames"]))
                 continue
             typ = st.get("type")
             sec = None
@@ -798,15 +678,14 @@ def collect(md):
                                                   "the files supplied); findings on it are marked unsure"})
                 if not spec:
                     continue
-            key = (u.scope if sec and sec != "global" else "*", norm(name))
+            key = (u.scope if sec and sec != "global" else "*", ident(name))
             c = cmds.get(key)
             if c is None:
                 c = cmds[key] = Cmd(key, name.strip().lstrip("#"), block, spec, "named", u)
                 if not st.get("type") and not lookup_type(md, u, name)[0]:
                     c.notes.append("type inferred from the instance name")
-            texts, ats, dead = frame_conds(st["frames"])
-            call = {"where": st["where"], "unit": u, "conds": texts, "atoms": ats, "dead": dead,
-                    "step": step_ctx(st["frames"]), "path": path_of(st["frames"]), "line": st["line"]}
+            texts, dead = frame_conds(st["frames"])
+            call = {"where": st["where"], "unit": u, "conds": texts, "dead": dead, "line": st["line"]}
             c.calls.append(call)
             for k, v in st["named"].items():
                 c.params.setdefault(k, []).append((v, st["where"]))
@@ -819,28 +698,26 @@ def collect(md):
             trig = [st["named"][p.lower()] for p in spec.get("trigger", []) if p.lower() in st["named"]]
             if trig:
                 expr = " OR ".join("(%s)" % x for x in trig) if len(trig) > 1 else trig[0]
-                c.sites.append(dict(call, trigger=expr, atoms=ats | atoms(expr),
-                                    dead=dead or all(is_false(x) for x in trig)))
+                c.sites.append(dict(call, trigger=expr, dead=dead or all(is_false(x) for x in trig)))
     # inputs set by assignment: fbMove.Execute := TRUE; fbMove.Position := 100.0;
     by_inst = {}
     for key, c in cmds.items():
         by_inst.setdefault(key[1], []).append(c)
     for u, st in assigns:
-        tgt = norm(st["target"])
+        tgt = ident(st["target"])
         if "." not in tgt:
             continue
         inst, member = tgt.rsplit(".", 1)
-        for c in by_inst.get(inst, []):
+        for c in [c for k, cs in by_inst.items() if same_elem(k, inst) for c in cs]:
             if c.key[0] not in ("*", u.scope):
                 continue
-            texts, ats, dead = frame_conds(st["frames"])
+            texts, dead = frame_conds(st["frames"])
             c.params.setdefault(member, []).append((st["expr"], st["where"]))
             if member in [a.lower() for a in c.spec.get("axis", ["Axis"])]:
                 set_axis(md, c, u, st["expr"])
             if member in [p.lower() for p in c.spec.get("trigger", [])]:
-                c.sites.append({"where": st["where"], "unit": u, "conds": texts, "atoms": ats | atoms(st["expr"]),
-                                "dead": dead or is_false(st["expr"]), "step": step_ctx(st["frames"]),
-                                "path": path_of(st["frames"]), "trigger": st["expr"], "line": st["line"]})
+                c.sites.append({"where": st["where"], "unit": u, "conds": texts, "dead": dead or is_false(st["expr"]),
+                                "trigger": st["expr"], "line": st["line"]})
     # ladder
     for u in md.units:
         if u.kind != "rll":
@@ -852,14 +729,9 @@ def collect(md):
             for i, (mn, ops) in enumerate(instrs):
                 if mn in t["positional"]:
                     before = instrs[:i]
-                    texts, ats = ladder_conds(before)
-                    sctx = None
-                    for a in ats:
-                        if a[0] == "eq":
-                            sctx = (a[1], (a[2],))
+                    texts = ["%s(%s)" % (m_, ",".join(o)) for m_, o in before if m_ in LADDER_COND]
                     add_positional(md, cmds, u, {"where": where, "line": rung.get("number"), "frames": []}, mn,
-                                   t["positional"][mn], ops, (texts, ats, any(m_ == "AFI" for m_, _ in before)), sctx,
-                                   ())
+                                   t["positional"][mn], ops, (texts, any(m_ == "AFI" for m_, _ in before)))
                 elif mn.upper() in t["_safety"]:
                     md.safety_seen.append({"name": mn, "where": where})
     # FBD/CFC pass the axis from block to block: fbMove.Axis := fbPower.Axis
@@ -868,38 +740,21 @@ def collect(md):
             if c.axis and "." in c.axis.split(":", 1)[-1]:
                 head, member = c.axis.split(":", 1)[-1].rsplit(".", 1)
                 for o in cmds.values():
-                    if o is not c and norm(o.inst) == head and o.axis and \
+                    if o is not c and ident(o.inst) == head and o.axis and \
                             member in [a.lower() for a in o.spec.get("axis", ["Axis"])]:
                         c.axis, c.axis_name, c.axis_param = o.axis, o.axis_name, o.axis_param
                         break
     for c in cmds.values():
-        if c.kind in MOTION_KINDS + STOP_KINDS + ("reset", "power", "disable") and not c.sites:
+        if c.kind in MOVE_KINDS and not c.sites:
             for call in c.calls:
                 if not [p for p in c.spec.get("trigger", []) if p.lower() in c.params]:
                     c.sites.append(dict(call, trigger=None))
     return cmds
 
 
-def ladder_conds(before):
-    texts, ats = [], set()
-    for mn, ops in before:
-        if mn not in LADDER_COND:
-            continue
-        texts.append("%s(%s)" % (mn, ",".join(ops)))
-        if mn == "XIC" and ops:
-            ats.add(("pos", norm(ops[0])))
-        elif mn == "XIO" and ops:
-            ats.add(("neg", norm(ops[0])))
-        elif mn in ("EQU", "NEQ") and len(ops) == 2:
-            a, b = ops
-            if literal_value(b) is None and literal_value(a) is not None:
-                a, b = b, a
-            if literal_value(b) is not None:
-                ats.add(("eq" if mn == "EQU" else "ne", norm(a), lit_key(b)))
-    return texts, ats
 
 
-def add_positional(md, cmds, u, st, mn, spec, ops, conds, sctx, path):
+def add_positional(md, cmds, u, st, mn, spec, ops, conds):
     names = spec["operands"]
     ctl_name = spec.get("control", "MotionControl")
     ctl_i = names.index(ctl_name) if ctl_name in names else 1
@@ -913,9 +768,9 @@ def add_positional(md, cmds, u, st, mn, spec, ops, conds, sctx, path):
         c = cmds[key] = Cmd(key, ctl.strip(), mn, spec, "positional", u)
     elif c.block != mn:
         c.notes.append("control tag %s is also used by %s at %s" % (ctl, mn, st["where"]))
-    texts, ats, dead = conds
-    call = {"where": st["where"], "unit": u, "conds": texts, "atoms": ats, "dead": dead, "step": sctx,
-            "path": path, "line": st.get("line"), "trigger": " AND ".join(texts) or "TRUE"}
+    texts, dead = conds
+    call = {"where": st["where"], "unit": u, "conds": texts, "dead": dead, "line": st.get("line"),
+            "trigger": " AND ".join(texts) or "TRUE"}
     c.calls.append(call)
     c.sites.append(dict(call))
     for i, v in enumerate(ops):
@@ -926,29 +781,19 @@ def add_positional(md, cmds, u, st, mn, spec, ops, conds, sctx, path):
     else:
         c.axis = "*group*"
         c.axis_name = ops[0]
-    mt = spec.get("move_type")
-    if mt and len(ops) > names.index(mt["operand"]):
-        v = ops[names.index(mt["operand"])].strip()
-        lv = literal_value(v)
-        val = str(int(lv)) if lv is not None and lv == int(lv) else None
-        if val in mt["absolute"]:
-            c.move_type = "absolute"
-        elif val in mt["relative"]:
-            c.move_type = "relative"
-        else:
-            c.move_type = "unknown"
-            c.notes.append("MoveType %s is not a literal 0 (absolute) or 1 (incremental); treated as unknown" % v)
 
 
 def set_axis(md, c, u, expr):
-    toks = tokens(expr)
+    toks = tokens(expr, keep_index=True)
     if len(toks) != 1:
         return
     a = toks[0]
-    head = a.split(".")[0]
+    head = re.split(r"[.\[]", a, 1)[0]
     t = md.types.get(u.routine, {}).get(head)
     if t and t[1] and t[1] not in ("global",) and t[1] not in ("var_global", "var_external", "globalvars", "externalvars"):
-        param = t[1] in ("inoutvars", "var_in_out", "inputvars", "var_input", "inout", "input", "in_out")
+        # Passed in, or held by reference or pointer: the axis belongs to the caller, which is not traced.
+        param = t[1] in ("inoutvars", "var_in_out", "inputvars", "var_input", "inout", "input", "in_out") or \
+            bool(re.match(r"(?i)^\s*(?:REFERENCE|POINTER)\s+TO\b", t[0] or ""))
         key = "%s:%s" % (u.scope, a)
         c.axis, c.axis_name, c.axis_param = key, expr.strip().lstrip("#"), param
     else:
@@ -959,126 +804,9 @@ def set_axis(md, c, u, expr):
 # Data flow (which variables are computed from which)
 # --------------------------------------------------------------------------
 
-class Flow(object):
-    def __init__(self, md, cmds):
-        self.src = {}      # target -> set of tokens it is computed from
-        self.seq_vars = set()
-        self.cleared = set()   # variables assigned FALSE / unlatched somewhere
-        for u in md.units:
-            if u.kind == "rll":
-                for rung in u.rungs:
-                    instrs = list(dm.ladder_instructions(rung.get("text") or ""))
-                    for i, (mn, ops) in enumerate(instrs):
-                        prior = [x for m_, o in instrs[:i] if m_ in LADDER_COND for op in o for x in tokens(op)]
-                        if mn in ("OTE", "OTL", "OTU") and ops:
-                            self.add(norm(ops[0]), prior)
-                            if mn == "OTU":
-                                self.cleared.add(norm(ops[0]))
-                        elif mn in ("MOV", "MOVE", "COP") and len(ops) >= 2:
-                            self.add(norm(ops[1]), prior + tokens(ops[0]))
-                        elif mn in ("EQU", "NEQ"):
-                            for a in (atoms_rll(mn, ops)):
-                                self.seq_vars.add(a)
-                continue
-            for st in u.stmts:
-                for f in st["frames"]:
-                    if f["type"] == "case":
-                        self.seq_vars.add(f["var"])
-                texts, _, _ = frame_conds(st["frames"])
-                ctl = [x for tx in texts for x in tokens(tx)]
-                if st["kind"] == "assign":
-                    tgt = norm(st["target"])
-                    self.add(tgt, tokens(st["expr"]) + ctl)
-                    if is_false(st["expr"]):
-                        self.cleared.add(tgt)
-                elif st["kind"] == "call":
-                    inst = norm(st["inst"])
-                    for k, v in st["outs"].items():
-                        self.add(norm(v), ["%s.%s" % (inst, k)])
-
-    def add(self, tgt, toks):
-        self.src.setdefault(tgt, set()).update(toks)
-
-    def closure(self, toks, depth=8):
-        seen, todo = set(), [(t, 0) for t in toks]
-        while todo:
-            t, d = todo.pop()
-            if t in seen:
-                continue
-            seen.add(t)
-            if d >= depth or t in self.seq_vars:
-                continue
-            for x in self.src.get(t, ()):
-                todo.append((x, d + 1))
-        return seen
-
-
-def atoms_rll(mn, ops):
-    if len(ops) == 2:
-        for a, b in (ops, ops[::-1]):
-            if literal_value(b) is not None and literal_value(a) is None:
-                return [norm(a)]
-    return []
-
-
 # --------------------------------------------------------------------------
 # Sequences: steps and the assignments that move between them
 # --------------------------------------------------------------------------
-
-def sequences(md):
-    """{(scope, var): [{"from": labels, "to": value|None, "toks": tokens of the condition, "text", "where"}]}
-    plus {(scope, var): {label: [site-like dicts of every statement in that step]}}."""
-    adv, members = {}, {}
-    for u in md.units:
-        if u.kind == "rll":
-            for rung in u.rungs:
-                instrs = list(dm.ladder_instructions(rung.get("text") or ""))
-                where = "%s rung %s" % (u.routine, rung.get("number"))
-                _, ats = ladder_conds(instrs)
-                eqs = [a for a in ats if a[0] == "eq"]
-                for a in eqs:
-                    members.setdefault((u.scope, a[1]), {}).setdefault(a[2], []).append(
-                        {"where": where, "toks": [x for _, o in instrs for op in o for x in tokens(op)]})
-                for i, (mn, ops) in enumerate(instrs):
-                    if mn in ("MOV", "MOVE") and len(ops) >= 2:
-                        var = norm(ops[1])
-                        frm = tuple(a[2] for a in eqs if a[1] == var)
-                        if not frm:
-                            continue
-                        lv = literal_value(ops[0])
-                        texts, _ = ladder_conds(instrs[:i])
-                        adv.setdefault((u.scope, var), []).append({
-                            "from": frm, "to": lit_key(ops[0]), "where": where,
-                            "toks": [x for tx in texts for x in tokens(tx) if x != var], "text": " AND ".join(texts)})
-            continue
-        for st in u.stmts:
-            sc = step_ctx(st["frames"])
-            if sc:
-                toks = tokens(st["text"])
-                texts, _, _ = frame_conds(st["frames"])
-                members.setdefault((u.scope, sc[0]), {})
-                for lab in sc[1]:
-                    members[(u.scope, sc[0])].setdefault(lab, []).append(
-                        {"where": st["where"], "toks": toks + [x for tx in texts for x in tokens(tx)]})
-            if st["kind"] != "assign":
-                continue
-            tgt = norm(st["target"])
-            for k, f in enumerate(st["frames"]):
-                own = (f["type"] == "case" and f["var"] == tgt and f.get("labels") and f["labels"] != ("else",))
-                if not own and f["type"] == "if" and f.get("cond") is not None and not f.get("prev"):
-                    a = [x for x in atoms(f["cond"]) if x[0] == "eq" and x[1] == tgt]
-                    own = bool(a)
-                if not own:
-                    continue
-                frm = f["labels"] if f["type"] == "case" else (next(x for x in atoms(f["cond"]) if x[0] == "eq" and x[1] == tgt)[2],)
-                texts, _, _ = frame_conds(st["frames"], k + 1)
-                lv = literal_value(st["expr"])
-                to = lit_key(st["expr"]) if lv is not None else (norm(st["expr"]) if re.fullmatch(r"[\w.#\"]+", st["expr"].strip()) else None)
-                adv.setdefault((u.scope, tgt), []).append({
-                    "from": frm, "to": to, "where": st["where"],
-                    "toks": [x for tx in texts for x in tokens(tx) if x != tgt], "text": " AND ".join(texts)})
-    return adv, members
-
 
 # --------------------------------------------------------------------------
 # The checks
@@ -1087,8 +815,6 @@ def sequences(md):
 class Ctx(object):
     def __init__(self, md, cmds):
         self.md, self.cmds = md, cmds
-        self.flow = Flow(md, cmds)
-        self.adv, self.members = sequences(md)
         self.by_axis = {}
         for c in cmds.values():
             if c.axis:
@@ -1097,58 +823,48 @@ class Ctx(object):
         self.not_assessed = []
 
     def reads_member(self, c, members):
-        """Places where inst.<member> is read (or bound with =>), for the given member names."""
+        """Places where inst.<member> is read (or bound with =>), for the given member names. For an element of
+        an array of blocks, a read of any element counts (mv[i].Error may read mv[1].Error), which can only hide a
+        finding."""
         inst = norm(c.inst)
         hits = set()
         for k, v in c.outs.items():
             if k in members:
                 hits.add(k)
-        pat = re.compile(r"(?<![\w])(?:THIS\^\.)?#?\"?%s\"?\s*\.\s*(%s)\b(?!\s*:=)" % (
-            re.escape(inst).replace(r"\.", r"\"?\s*\.\s*\"?"), "|".join(re.escape(m) for m in members) or "$^"), re.I)
+        idx = r"(?:\s*\[[^\]]*\])?"
+        name = (idx + r"\"?\s*\.\s*\"?").join(re.escape(part) for part in inst.split("."))
+        pat = re.compile(r"(?<![\w])(?:THIS\^\.)?#?\"?%s%s\"?\s*\.\s*(%s)\b(?!\s*:=)" % (
+            name, idx, "|".join(re.escape(m) for m in members) or "$^"), re.I)
         for _, txt in self.md.corpus:   # every file: a local instance can be read as POU.instance.Error
             for m in pat.finditer(prep(txt).replace('"', "")):
                 hits.add(m.group(1).lower())
         return hits
-
-    def status_tokens(self, c, groups=("complete", "busy", "aborted", "error")):
-        inst = norm(c.inst)
-        return {"%s.%s" % (inst, m) for m in c.members(*groups)}
-
-    def site_tokens(self, site):
-        toks = []
-        for tx in site.get("conds") or []:
-            toks += tokens(tx)
-        if site.get("trigger"):
-            toks += tokens(site["trigger"])
-        return toks
 
     def axis_member_hit(self, toks, axis, group):
         out = []
         names = self.md.t["_members"][group]
         head = axis.split(":", 1)[-1]
         for tk in toks:
-            if tk.startswith(head + ".") and tk.split(".")[-1] in names:
+            parts = tk.split(".")
+            if parts[-1] in names and any(same_elem(".".join(parts[:i]), head) for i in range(1, len(parts))):
                 out.append(tk)
         return out
 
-    def axis_members_unknown(self, toks, axis):
-        head = axis.split(":", 1)[-1]
-        known = set()
-        for g in ("power", "homed", "error", "limits"):
-            known |= self.md.t["_members"][g]
-        return [tk for tk in toks if tk.startswith(head + ".") and tk.split(".")[-1] not in known
-                and tk.split(".")[-1] not in self.md.t["_members"]["status_paths"]]
+    def on_axis(self, axis):
+        """Commands that can drive this axis (ax[i] may be ax[1])."""
+        return [o for k, cs in self.by_axis.items() if same_elem(k, axis) for o in cs]
 
     def add(self, check, sev, c, detail, reasoning, look_at, unsure=None, where=None, axis=None):
         conf = "unsure" if (unsure or any("inferred from the instance name" in n for n in (c.notes if c else []))) else "look"
         if conf == "unsure" and not unsure:
             unsure = "The block type was read from the instance name, not from a declaration."
         exp = []
-        if check in EXPERIMENTAL_CHECKS:
-            exp.append(EXPERIMENTAL_CHECKS[check])
         if c is not None and (c.spec.get("basis") or {}).get("experimental"):
-            exp.append("Experimental: the %s row of the block table was not checked against vendor or standard "
-                       "documentation." % c.block)
+            exp.append("Experimental: %s" % c.spec["basis"]["experimental"])
+        if exp:
+            conf = "unsure"
+            unsure = ((unsure + " ") if unsure else "") + "Unconfirmed: the block's meaning was not checked against its " \
+                "documentation by an independent reader."
         basis = sorted((c.spec.get("basis") or {}).get("checked_against") or []) if c is not None else []
         self.findings.append({
             "check": check, "severity": sev, "confidence": conf, "title": TITLES[check],
@@ -1160,132 +876,12 @@ class Ctx(object):
             "look_at": look_at, "unsure": unsure})
 
 
-def is_absolute(c):
-    if c.family == "positional":
-        return c.move_type == "absolute"
-    return c.kind == "move_abs"
-
-
-def move_cmds(cs):
-    return [c for c in cs if c.kind in MOVE_KINDS and (c.kind != "move" or c.move_type)]
-
-
 def live_sites(c):
     return [s for s in c.sites if not s.get("dead")]
 
 
-def check_ready(cx):
-    for axis, cs in sorted(cx.by_axis.items()):
-        if axis == "*group*":
-            continue
-        moves = [c for c in move_cmds(cs) if live_sites(c)]
-        if not moves:
-            continue
-        powers = [c for c in cs if c.kind == "power"]
-        name = moves[0].axis_name
-        if not powers:
-            if moves[0].axis_param:
-                cx.not_assessed.append({"name": name, "reason": "axis comes in as a parameter of %s; its power-on may be "
-                                                                "in the caller, which can't be tied to this axis by "
-                                                                "reading" % moves[0].routine})
-            else:
-                c = moves[0]
-                cx.add("move_before_ready", "medium", c,
-                       "%s commands %s on %s, and no power-on (MC_Power, MSO) for %s is in the files read." % (
-                           c.inst, c.block, name, name),
-                       ["Found the moves: %s." % ", ".join("%s (%s) at %s" % (m.inst, m.block, m.where) for m in moves),
-                        "Looked for a power-on command with %s as its axis in every POU and routine read: none." % name],
-                       "Where %s is enabled: another program, a file not supplied, the drive itself, or nowhere." % name)
-        elif all(not live_sites(p) for p in powers):
-            c = moves[0]
-            cx.add("move_before_ready", "medium", powers[0],
-                   "Every power-on for %s has its enable at FALSE or inside a branch that never runs." % name,
-                   ["Power-on commands: %s." % ", ".join("%s at %s (enable: %s)" % (
-                       p.inst, p.where, "; ".join(s.get("trigger") or "?" for s in p.sites) or "?") for p in powers),
-                    "Moves on the axis: %s." % ", ".join("%s at %s" % (m.inst, m.where) for m in moves)],
-                   "Whether the axis is meant to be enabled elsewhere, or this is left from commissioning.",
-                   axis=name)
-        homes = [c for c in cs if c.kind == "home"]
-        home_status = set()
-        for h in homes:
-            home_status |= cx.status_tokens(h, ("complete",))
-        for c in moves:
-            if not is_absolute(c):
-                if c.kind == "move" and c.move_type == "unknown":
-                    cx.not_assessed.append({"name": "%s at %s" % (c.inst, c.where),
-                                            "reason": "move type is not a literal; homing before an absolute move not checked"})
-                continue
-            for s in live_sites(c):
-                toks = cx.site_tokens(s)
-                unknown = cx.axis_members_unknown(toks, axis)
-                clo = cx.flow.closure(toks)
-                ev = sorted(clo & home_status) + cx.axis_member_hit(clo, axis, "homed")
-                if not ev and s.get("step"):
-                    ev = seq_evidence(cx, c, s, home_status, axis)
-                if not ev and s.get("sfc"):
-                    ev = chart_evidence(cx, s, home_status, axis)
-                if not ev and s["unit"].sfc:
-                    ev = chart_evidence(cx, dict(s, sfc=s["unit"].sfc), home_status, axis)
-                if ev:
-                    continue
-                if unknown:
-                    cx.not_assessed.append({"name": "%s at %s" % (c.inst, s["where"]),
-                                            "reason": "enabling logic reads %s, which the motion table does not "
-                                                      "classify; homing condition not judged" % ", ".join(sorted(set(unknown)))})
-                    continue
-                trig = s.get("trigger") or "(no trigger read)"
-                reasoning = ["Absolute move %s (%s) on %s at %s." % (c.inst, c.block, name, s["where"]),
-                             "Enabling logic read: %s%s." % (trig, (" inside " + " AND ".join(s["conds"])) if s.get("conds") and s["unit"].kind != "rll" else ""),
-                             "Followed the variables in it back through the assignments read (up to 8 steps): none "
-                             "comes from a homing block's completion output or an axis homed status."]
-                if homes:
-                    reasoning.append("Homing commands for the axis exist (%s), but this move does not depend on them." %
-                                     ", ".join("%s at %s" % (h.inst, h.where) for h in homes))
-                else:
-                    reasoning.append("No homing command (MC_Home, MAH) for %s is in the files read." % name)
-                cx.add("move_before_ready", "medium" if homes else "low", c,
-                       "Absolute move %s on %s can be started with no homing or referenced condition in its enabling logic." % (c.inst, name),
-                       reasoning,
-                       "Whether %s needs a reference before absolute moves (absolute encoder, drive-side referencing, "
-                       "a reference kept across power cycles), and whether the move should wait for it." % name,
-                       unsure="Whether an absolute move needs homing first depends on the encoder and the vendor. Siemens "
-                              "documents a homed axis as a requirement for MC_MoveAbsolute on S7-1200; for the other "
-                              "platforms it depends on configuration and was not confirmed here.",
-                       where=s["where"])
-                break
-
-
-def seq_evidence(cx, c, s, status, axis):
-    """Homing evidence on any advance into the move's sequence (coarse: any advance of that variable)."""
-    var = s["step"][0]
-    key = (c.scope if c.key[0] != "*" else s["unit"].scope, var)
-    for a in cx.adv.get(key, []):
-        clo = cx.flow.closure(a["toks"])
-        ev = sorted(clo & status) + cx.axis_member_hit(clo, axis, "homed")
-        if ev:
-            return ev
-    return []
-
-
-def chart_evidence(cx, s, status, axis):
-    cid = s["sfc"][0]
-    info = cx.md.charts.get(cid) or {}
-    for t in info.get("trans", []):
-        clo = cx.flow.closure(tokens(trans_cond(cx, t) or ""))
-        ev = sorted(clo & status) + cx.axis_member_hit(clo, axis, "homed")
-        if ev:
-            return ev
-    return []
-
-
-def trans_cond(cx, t):
-    if t.get("cond"):
-        return t["cond"]
-    return None
-
-
 def check_errors(cx):
-    all_toks = set(x for _, txt in cx.md.corpus for x in tokens(txt))
+    all_toks = set(x for _, txt in cx.md.corpus for x in tokens(txt, keep_index=True))
     for c in sorted(cx.cmds.values(), key=lambda c: (c.file or "", c.where)):
         if c.kind in ("status", "other") or not c.calls:
             continue
@@ -1297,9 +893,9 @@ def check_errors(cx):
             continue
         axis = c.axis or ""
         axis_ev = []
-        for o in cx.by_axis.get(axis, []):
-            if o is not c and (o.kind in ("power", "status") or "readaxiserror" in (o.block or "").lower()):
-                if cx.reads_member(o, o.members("error")) or (o.kind == "status" and cx.reads_member(o, o.members("complete", "error"))):
+        for o in cx.on_axis(axis) if axis else []:
+            if o is not c and o.kind in ("power", "status"):
+                if cx.reads_member(o, o.members("axis_error_outputs") if o.kind == "status" else o.members("error")):
                     axis_ev.append("%s (%s)" % (o.inst, o.block))
         if axis:
             axis_ev += cx.axis_member_hit(all_toks, axis, "error")
@@ -1314,245 +910,19 @@ def check_errors(cx):
                    unsure="A command error such as an invalid parameter does not always put the axis into an error "
                           "state; whether the axis-level error covers it depends on the vendor and was not confirmed.")
         else:
-            reasoning.append("No axis-level error (axis error members, MC_ReadAxisError, power block error) is read for "
-                             "this axis either.")
+            known = sorted(cx.md.t["axis_members"]["error"])
+            reasoning.append("Axis-level error reads this check recognises (the power block's or MC_ReadAxisError's "
+                             "Error, or an axis member named %s) were not found for this axis. An axis error read "
+                             "under another name is not recognised." % ", ".join(known))
+            unsure = None
+            if c.axis_param:
+                reasoning.append("%s is passed in or held by reference, so the code that owns the axis (the caller) "
+                                 "is not traced; it may handle the axis error." % c.axis_name)
+                unsure = ("The axis is passed in or held by reference; whether the caller handles its errors was not "
+                          "traced.")
             cx.add("ignored_errors", "medium", c, "%s's %s is never used." % (c.inst, names), reasoning,
                    "What should happen when %s reports an error: alarm, stop the sequence, reset path. The HMI or "
-                   "comms may read it; that can't be seen here." % c.inst)
-
-
-def check_wait(cx):
-    reported = set()
-    for c in sorted(cx.cmds.values(), key=lambda c: (c.file or "", c.where)):
-        if c.kind not in SEQ_KINDS:
-            continue
-        status = cx.status_tokens(c)
-        if c.spec.get("accepted"):
-            status_acc = {"%s.%s" % (norm(c.inst), m.lower()) for m in c.spec["accepted"]}
-        else:
-            status_acc = set()
-        for s in live_sites(c):
-            if s.get("step"):
-                sk = (s["unit"].scope, s["step"][0])
-                res = walk_steps(cx, c, sk, s["step"][1], status, status_acc)
-                if res and (c.key, res["where"]) not in reported:
-                    reported.add((c.key, res["where"]))
-                    cx.add("no_wait_for_done", "medium", c, res["detail"], res["reasoning"], res["look"],
-                           where=res["where"], unsure=res.get("unsure"))
-            sfc = s["unit"].sfc
-            if sfc:
-                info = cx.md.charts.get(sfc[0]) or {}
-                outs = [t for t in info.get("trans", []) if t["from"] == sfc[1]]
-                if not outs or info.get("gaps"):
-                    continue
-                bad = []
-                for t in outs:
-                    cond = trans_cond(cx, t)
-                    if cond is None:
-                        bad = []
-                        break
-                    clo = cx.flow.closure(tokens(cond))
-                    if clo & status:
-                        bad = []
-                        break
-                    bad.append((t, cond, bool(clo & status_acc)))
-                if bad and (c.key, sfc) not in reported:
-                    reported.add((c.key, sfc))
-                    step_names = {x.lower() for x in info.get("steps", [])}
-                    gated = any(tk for _, cond, _ in bad for tk in tokens(cond)
-                                if not (tk.count(".") == 1 and tk.split(".")[0] in step_names))
-                    cx.add("no_wait_for_done", "medium" if not gated or any(a for _, _, a in bad) else "low", c,
-                           "Step %s starts %s, and no transition out of it uses %s's outputs." % (sfc[1], c.inst, c.inst),
-                           ["%s (%s) is called in an action of step %s (%s)." % (c.inst, c.block, sfc[1], s["where"]),
-                            "Transitions out of %s: %s." % (sfc[1], "; ".join("%s when %s" % (t["name"], cond) for t, cond, _ in bad)),
-                            "None of these conditions, followed back through the assignments read, uses %s." % "/".join(
-                                sorted(m for m in c.members("complete", "busy", "aborted", "error")))],
-                           "Whether the sequence should leave %s only when %s reports completion (or an error). If a "
-                           "condition is a sensor that confirms the motion finished, say so; it may be intended." % (sfc[1], c.inst),
-                           where="%s step %s" % (sfc[0], sfc[1]))
-        if status_acc and c.spec.get("dn_means_initiated"):
-            dn = cx.reads_member(c, {m.lower() for m in c.spec["accepted"]})
-            comp = c.members("complete")
-            if dn and comp:
-                cx.add("no_wait_for_done", "medium", c,
-                       "%s.%s is used; for %s it means the instruction was started, not that the motion finished." % (
-                           c.inst, "/".join(sorted(x.upper() for x in dn)), c.block),
-                       ["%s is a %s control tag (%s)." % (c.inst, c.block, c.where),
-                        "%s.%s is read in the code." % (c.inst, "/".join(sorted(x.upper() for x in dn))),
-                        "The Logix instruction help documents DN as 'successfully initiated' and %s as the completion "
-                        "bit for %s." % ("/".join(sorted(x.upper() for x in comp)), c.block)],
-                       "Each place %s.DN is read: should it be %s.%s?" % (c.inst, c.inst, "/".join(sorted(x.upper() for x in comp))))
-
-
-def walk_steps(cx, c, sk, labels, status, status_acc, depth=4):
-    """Follow step advances from the step where c starts. Returns a finding dict or None."""
-    advs = cx.adv.get(sk, [])
-    steps_mem = cx.members.get(sk, {})
-    axis = c.axis
-    todo, seen = [(l, 0, []) for l in labels], set()
-    while todo:
-        lab, d, trail = todo.pop(0)
-        if lab in seen or d > depth:
-            continue
-        seen.add(lab)
-        if d > 0:
-            here = [x for m in steps_mem.get(lab, []) for x in cx.flow.closure(m["toks"])]
-            if set(here) & status:
-                continue
-            others = [o for o in cx.by_axis.get(axis, []) if o is not c and o.kind in SEQ_KINDS
-                      for s in live_sites(o) if s.get("step") and (s["unit"].scope, s["step"][0]) == sk and lab in s["step"][1]]
-            if others:
-                o = others[0]
-                return {"where": trail[-1]["where"],
-                        "detail": "The sequence goes from step %s to step %s, which starts %s on %s, without checking "
-                                  "that %s finished." % (labels[0], lab, o.inst, c.axis_name, c.inst),
-                        "reasoning": ["%s (%s) is started in step %s of %s." % (c.inst, c.block, ", ".join(labels), sk[1])] +
-                                     ["Advance at %s to %s on: %s." % (t["where"], t["to"], t["text"] or "no condition")
-                                      for t in trail] +
-                                     ["Step %s starts %s (%s) on the same axis." % (lab, o.inst, o.block),
-                                      "No condition on the way, followed back through the assignments read, uses %s's "
-                                      "%s." % (c.inst, "/".join(sorted(c.members("complete", "busy", "aborted", "error"))))],
-                        "look": "Whether step %s should wait for %s to report completion (or an error) first." % (lab, c.inst)}
-        for a in advs:
-            if lab not in a["from"]:
-                continue
-            clo = cx.flow.closure(a["toks"])
-            if clo & status:
-                continue
-            if a["to"] is None:
-                continue
-            if clo & status_acc and d == 0:
-                continue   # reported by the DN rule
-            todo.append((a["to"], d + 1, trail + [a]))
-    if not cx.reads_member(c, c.members("complete", "busy", "aborted", "accepted")) \
-            and c.members("complete", "busy", "aborted") and c.kind not in ("reset",):
-        return {"where": c.where,
-                "detail": "%s is started in a sequence (%s), and none of its completion or busy outputs is read anywhere." % (
-                    c.inst, sk[1]),
-                "reasoning": ["%s (%s) is started in step %s of %s." % (c.inst, c.block, ", ".join(labels), sk[1]),
-                              "Searched every file read for %s of %s: none." % (
-                                  "/".join(sorted(c.members("complete", "busy", "aborted"))), c.inst)],
-                "look": "What tells the sequence that %s finished or was aborted." % c.inst}
-    return None
-
-
-def check_stop(cx):
-    groups = {}
-    for c in cx.cmds.values():
-        if c.axis == "*group*" and c.kind in STOP_KINDS + DISABLE_KINDS:
-            groups.setdefault(c.file, []).append(c)
-    for axis, cs in sorted(cx.by_axis.items()):
-        if axis == "*group*":
-            continue
-        moves = [c for c in move_cmds(cs) if live_sites(c)]
-        if not moves:
-            continue
-        name = moves[0].axis_name
-        stops = [c for c in cs if c.kind in STOP_KINDS + DISABLE_KINDS] + groups.get(moves[0].file, [])
-        if not stops:
-            if moves[0].axis_param:
-                cx.not_assessed.append({"name": name, "reason": "axis comes in as a parameter of %s; its stop may be in "
-                                                                "the caller" % moves[0].routine})
-                continue
-            powers = [p for p in cs if p.kind == "power" and any(s.get("trigger") and not is_true(s["trigger"])
-                                                                 for s in live_sites(p))]
-            c = moves[0]
-            reasoning = ["Moves on %s: %s." % (name, ", ".join("%s (%s) at %s" % (m.inst, m.block, m.where) for m in moves)),
-                         "Looked for MC_Stop, MC_Halt, MAS, MGS, MCS, MSF or MASD on %s in every file read: none." % name]
-            if powers:
-                reasoning.append("The power-on %s has a variable enable (%s); dropping it also ends motion, by the "
-                                 "drive's or the vendor's disable reaction." % (powers[0].inst, powers[0].sites[0].get("trigger")))
-            cx.add("no_stop_path", "low" if powers else "high", c,
-                   "%s has moves and no stop or halt command in the files read." % name, reasoning,
-                   "How a stop request or a sequence fault ends motion on %s in standard code. (A safety stop such as "
-                   "STO or SS1 is outside this review.)" % name,
-                   unsure=("What a power-off does while moving (ramp, coast, brake) is vendor- and drive-specific and "
-                           "was not confirmed.") if powers else None, axis=name)
-        elif all(not live_sites(s) for s in stops):
-            c = stops[0]
-            cx.add("no_stop_path", "high", c,
-                   "Every stop or halt for %s has its trigger at FALSE or inside a branch that never runs." % name,
-                   ["Stops: %s." % ", ".join("%s at %s (trigger: %s)" % (s.inst, s.where, "; ".join(x.get("trigger") or "?" for x in s.sites)) for s in stops)],
-                   "Whether a stop request or a fault should reach one of them.", axis=name)
-
-
-MOTION_PAIR_KINDS = ("move_abs", "move_rel", "move_vel", "move", "jog", "home", "sync")
-
-
-def exclusive(cx, a, b):
-    if a.get("dead") or b.get("dead"):
-        return True
-    sa, sb = a["unit"].sfc, b["unit"].sfc
-    if sa and sb and sa[0] == sb[0] and sa[1] != sb[1]:
-        return True
-    if a["unit"] is b["unit"] or (a["unit"].uid == b["unit"].uid and a["unit"].kind == b["unit"].kind):
-        pa, pb = a.get("path") or (), b.get("path") or ()
-        for x, y in zip(pa, pb):
-            if x != y:
-                if x[0] == y[0]:
-                    return True
-                break
-    if a.get("step") and b.get("step") and a["step"][0] == b["step"][0] and a["unit"].scope == b["unit"].scope \
-            and set(a["step"][1]).isdisjoint(b["step"][1]):
-        return True
-    return atoms_conflict(a.get("atoms") or set(), b.get("atoms") or set())
-
-
-def check_competing(cx):
-    for axis, cs in sorted(cx.by_axis.items()):
-        if axis == "*group*":
-            continue
-        cmds = [c for c in cs if c.kind in MOTION_PAIR_KINDS]
-        done = set()
-        for i, a in enumerate(cmds):
-            for b in cmds[i:]:
-                if (a.key, b.key) in done:
-                    continue
-                pairs = []
-                sa_list, sb_list = live_sites(a), live_sites(b)
-                for x_i, x in enumerate(sa_list):
-                    for y_i, y in enumerate(sb_list):
-                        if a is b and y_i <= x_i:
-                            continue
-                        if a is b and x["where"] == y["where"]:
-                            continue
-                        if exclusive(cx, x, y):
-                            continue
-                        tx, ty = cx.flow.closure(cx.site_tokens(x)), cx.flow.closure(cx.site_tokens(y))
-                        if a is not b and (tx & cx.status_tokens(b) or ty & cx.status_tokens(a)):
-                            continue
-                        pairs.append((x, y))
-                if not pairs:
-                    continue
-                done.add((a.key, b.key))
-                x, y = pairs[0]
-                if a is b:
-                    detail = "%s is started from two places that can both be active: %s and %s." % (a.inst, x["where"], y["where"])
-                else:
-                    detail = "%s (%s) and %s (%s) can both command %s in the same scan." % (a.inst, a.block, b.inst, b.block, a.axis_name)
-                cx.add("competing_commands", "high", a, detail,
-                       ["%s at %s, enabled by: %s." % (a.inst, x["where"], describe_site(x)),
-                        "%s at %s, enabled by: %s." % (b.inst, y["where"], describe_site(y)),
-                        "No mutual exclusion found: not in different branches of one IF/CASE, not in different steps of "
-                        "one sequence, no condition that is TRUE in one and FALSE in the other, and neither waits for "
-                        "the other's outputs."],
-                       "Whether these can really be active together (modes, HMI interlocks or other logic not visible "
-                       "here) and which should win.",
-                       unsure="What happens when two commands meet is vendor-specific: PLCopen blocks normally abort "
-                              "the earlier command (buffer mode Aborting); other behaviour was not confirmed here.",
-                       where=x["where"])
-
-
-def describe_site(s):
-    parts = []
-    if s["unit"].kind != "rll" and s.get("conds"):
-        parts.append("inside " + " AND ".join(s["conds"]))
-    if s.get("step") and s["unit"].kind != "rll":
-        parts.append("step %s = %s" % (s["step"][0], ", ".join(s["step"][1])))
-    if s["unit"].sfc:
-        parts.append("SFC step %s" % s["unit"].sfc[1])
-    parts.append(s.get("trigger") or "no trigger read")
-    return "; ".join(parts)
+                   "comms may read it; that can't be seen here." % c.inst, unsure=unsure)
 
 
 def check_values(cx):
@@ -1584,143 +954,7 @@ def check_values(cx):
                 c.inst, ", ".join(sorted({l.split(" = ")[0] for l in lits}))), reasoning,
                 "Whether these should come from a recipe, a parameter block or a limited HMI entry, and whether the "
                 "values fit the axis configuration.")
-    # travel limits, per axis with moves
-    t_lim = t["_members"]["limits"]
-    corpus_toks = set(x for _, txt in cx.md.corpus for x in tokens(txt))
-    for axis, cs in sorted(cx.by_axis.items()):
-        if axis == "*group*":
-            continue
-        moves = [c for c in move_cmds(cs) if live_sites(c)]
-        if not moves:
-            continue
-        ev = []
-        head = axis.split(":", 1)[-1]
-        ev += [tk for tk in corpus_toks if tk.startswith(head + ".") and tk.split(".")[-1] in t_lim]
-        for c in cs:
-            for p in c.spec.get("limit_inputs") or []:
-                for expr, _ in c.params.get(p.lower(), []):
-                    if literal_value(expr) is None and not is_true(expr) and not is_false(expr):
-                        ev.append("%s.%s := %s" % (c.inst, p, expr))
-            if c.spec.get("limit_evidence"):
-                ev.append("%s (%s)" % (c.inst, c.block))
-        for c in moves:
-            for p in c.spec.get("position") or []:
-                for expr, _ in c.params.get(p.lower(), []):
-                    if re.search(r"(?i)\b(LIMIT|MIN|MAX)\s*\(", expr):
-                        ev.append("%s %s := %s" % (c.inst, p, expr))
-                        continue
-                    for tk in tokens(expr):
-                        if limited(cx, tk):
-                            ev.append("%s is limited or compared in the code" % tk)
-        if ev:
-            continue
-        c = moves[0]
-        cx.add("no_travel_limit_handling", "low", c,
-               "No travel-limit handling for %s is visible in the code read." % c.axis_name,
-               ["Moves on %s: %s." % (c.axis_name, ", ".join("%s at %s" % (m.inst, m.where) for m in moves)),
-                "Looked for: limit-switch enables on the power block (Enable_Positive/Enable_Negative), axis limit "
-                "status members, parameter reads or writes, and target positions passed through LIMIT/MIN/MAX or "
-                "compared before the move: none found."],
-               "That software limits and limit switches are set in the axis and drive configuration (not part of the "
-               "code read), and what the sequence does when one trips.", axis=c.axis_name)
 
-
-def limited(cx, tok):
-    t = re.escape(tok.split(".")[-1])
-    rx = re.compile(r"(?i)(?:\b(?:LIMIT|MIN|MAX|LIM|GRT|LES|GEQ|LEQ)\s*\([^;)]*\b%s\b|\b%s\b\s*(?:<|>|<=|>=)"
-                    r"|(?:<|>|<=|>=)\s*\b%s\b)" % (t, t, t))
-    for _, txt in cx.md.corpus:
-        if rx.search(txt):
-            return True
-    return False
-
-
-def check_recovery(cx):
-    for axis, cs in sorted(cx.by_axis.items()):
-        if axis == "*group*":
-            continue
-        resets = [c for c in cs if c.kind == "reset" and live_sites(c)]
-        homes = [c for c in cs if c.kind == "home"]
-        if not resets or not homes:
-            continue
-        name = resets[0].axis_name
-        reset_toks = set()
-        for r in resets:
-            reset_toks |= {"%s.%s" % (norm(r.inst), m) for m in r.members("complete", "busy", "error")}
-            for s in live_sites(r):
-                reset_toks |= set(cx.site_tokens(s))
-        err_toks = set()
-        for o in cs:
-            err_toks |= {"%s.%s" % (norm(o.inst), m) for m in o.members("error")}
-        ev = []
-        for h in homes:
-            for s in live_sites(h):
-                clo = cx.flow.closure(cx.site_tokens(s))
-                if clo & (reset_toks | err_toks):
-                    ev.append("%s's trigger uses %s" % (h.inst, ", ".join(sorted(clo & (reset_toks | err_toks)))))
-                if cx.axis_member_hit(clo, axis, "error"):
-                    ev.append("%s's trigger uses the axis error" % h.inst)
-        for p in [c for c in cs if c.kind == "power"]:
-            for s in live_sites(p):
-                clo = cx.flow.closure(cx.site_tokens(s))
-                if clo & (reset_toks | err_toks):
-                    ev.append("%s's enable uses %s" % (p.inst, ", ".join(sorted(clo & (reset_toks | err_toks)))))
-        # the homed state the moves rely on: a live axis member, or a flag that is cleared somewhere
-        home_status = set()
-        for h in homes:
-            home_status |= cx.status_tokens(h, ("complete",))
-        for m in move_cmds(cs):
-            for s in live_sites(m):
-                clo = cx.flow.closure(cx.site_tokens(s))
-                if cx.axis_member_hit(clo, axis, "homed"):
-                    ev.append("%s depends on the axis's own homed status" % m.inst)
-        for var, src in cx.flow.src.items():
-            if src & home_status and var in cx.flow.cleared:
-                ev.append("%s (from homing) is cleared in the code" % var)
-        # sequences: from the reset's step, a path to a step with a homing command
-        for r in resets:
-            for s in live_sites(r):
-                if s.get("step") and path_to_home(cx, (s["unit"].scope, s["step"][0]), s["step"][1], homes):
-                    ev.append("the sequence goes from %s's step to a homing step" % r.inst)
-        if ev:
-            continue
-        r = resets[0]
-        cx.add("fault_recovery", "low", r,
-               "%s resets %s, and nothing visible re-homes or re-checks the reference afterwards." % (r.inst, name),
-               ["Resets: %s." % ", ".join("%s (%s) at %s" % (x.inst, x.block, x.where) for x in resets),
-                "Homing commands: %s, so the code requires homing." % ", ".join("%s at %s" % (h.inst, h.where) for h in homes),
-                "Neither the homing trigger nor the power-on enable depends on the reset or on an error output; no "
-                "homed flag is cleared; no sequence path leads from the reset to a homing step."],
-               "Whether a fault on %s can lose the reference (incremental encoder, drive disabled, power cycle) and "
-               "whether the moves after a reset should wait for a new homing run." % name,
-               unsure="Whether a fault, a reset or a disable loses the reference depends on the drive, the encoder "
-                      "and the vendor (Siemens and Logix document that some of these clear the homed status); it "
-                      "was not confirmed for this axis.", axis=name)
-
-
-def path_to_home(cx, sk, labels, homes, depth=10):
-    home_steps = set()
-    for h in homes:
-        for s in live_sites(h):
-            if s.get("step") and (s["unit"].scope, s["step"][0]) == sk:
-                home_steps |= set(s["step"][1])
-    todo, seen = [(l, 0) for l in labels], set()
-    while todo:
-        lab, d = todo.pop()
-        if lab in home_steps and d > 0:
-            return True
-        if lab in seen or d > depth:
-            continue
-        seen.add(lab)
-        for a in cx.adv.get(sk, []):
-            if lab in a["from"] and a["to"]:
-                todo.append((a["to"], d + 1))
-    return False
-
-
-# --------------------------------------------------------------------------
-# Driver and report
-# --------------------------------------------------------------------------
 
 def analyse(projects, table=None):
     table = table or load_table()
@@ -1731,13 +965,8 @@ def analyse(projects, table=None):
         if not c.axis and c.kind not in ("status", "other"):
             cx.not_assessed.append({"name": "%s (%s) at %s" % (c.inst, c.block, c.where),
                                     "reason": "the axis it drives could not be read"})
-    check_ready(cx)
     check_errors(cx)
-    check_wait(cx)
-    check_stop(cx)
-    check_competing(cx)
     check_values(cx)
-    check_recovery(cx)
     seen, uniq = set(), []
     for f in cx.findings:
         k = (f["check"], f["where"], f["detail"])
@@ -1755,6 +984,15 @@ def analyse(projects, table=None):
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     counts["experimental"] = sum(1 for f in uniq if f["experimental"])
     na, seen_na = [], set()
+    for f in md.unread:
+        cx.not_assessed.append({"name": f, "reason": "no program code was read from it (no POU, program or routine "
+                                                     "was found); any motion code in it was not looked at"})
+    dup = sorted((n, fs) for n, fs in md.pou_files.items() if len(fs) > 1)
+    for n, fs in dup:
+        cx.not_assessed.append({"name": "POU %s" % n, "reason": "defined in %d files (%s). If these are separate "
+                                "projects, review each on its own: same-named instances and axes in them are read as one, "
+                                "so a read in one project can hide a finding in another." % (
+                                    len(fs), ", ".join(sorted(os.path.basename(x or "?") for x in fs)))})
     for x in cx.not_assessed + md.gaps:
         k = (x["name"], x["reason"])
         if k not in seen_na:
@@ -1762,7 +1000,7 @@ def analyse(projects, table=None):
             na.append(x)
     return {"tool": "rungstone/motion_check", "label": LABEL, "scope": SCOPE_NOTE, "summary": counts,
             "axes": {k: sorted(v) for k, v in sorted(axes.items())},
-            "commands": len(cmds), "findings": uniq,
+            "commands": len(cmds), "findings": uniq, "unread_files": md.unread,
             "excluded_safety": md.excluded,
             "safety_functions_seen": md.safety_seen,
             "not_assessed": na,
@@ -1771,8 +1009,11 @@ def analyse(projects, table=None):
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Where vendors differ or a semantic could not be confirmed, the finding is marked unsure.",
                        EXPERIMENTAL_NOTE,
-                       "These checks were tested on authored example files only, not on real machines or customer "
-                       "projects."]}
+                       "Real files: an independent review ran these two checks on open-licence TwinCAT and CODESYS "
+                       "projects (ignored_errors 19 right and 0 wrong of 21, hardcoded_motion_values 11 of 11), before "
+                       "arrays of motion blocks were recognised; findings on arrays of blocks are tested on authored "
+                       "files only. "
+                       "Siemens and Rockwell code was tested on authored files only. Nothing was run on a machine."]}
 
 
 def cell(s):
@@ -1792,7 +1033,9 @@ def to_markdown(res, title):
     if res["axes"]:
         out += ["**Axes and the motion commands read:**", ""] + ["- %s: %s" % (cell(a), ", ".join(v)) for a, v in res["axes"].items()] + [""]
     else:
-        out += ["No motion commands were found in the files read.", ""]
+        out += ["No motion commands were found in the code that could be read." + (
+            " No program code was read from %d of the files (see Not assessed)." % len(res["unread_files"])
+            if res.get("unread_files") else ""), ""]
     out += ["%d high, %d medium, %d low (%d of them experimental)." % (s["high"], s["medium"], s["low"],
                                                                       s["experimental"]), ""]
     if res["findings"]:

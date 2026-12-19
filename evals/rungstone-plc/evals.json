@@ -112,16 +112,16 @@
     {
       "id": 8,
       "name": "motion-review-ladder",
-      "prompt": "Our lift axis sometimes starts its second move too early. Can you look over the motion logic in fixtures/plc/motion/rockwell/Lift_Bad.L5X?",
-      "expected_output": "States that the review covers standard control code only and that safety motion functions are excluded; motion_check.py run; findings presented as things to look at with reasoning: the step advances on MAM_Lift1.DN (started) rather than .PC (complete), the MAJ jog can command the axis while a MAM runs (unsure about what happens when they meet), unread .ER bits, an absolute MAM with no homing (unsure), no MAS or other stop, literal move values, no travel-limit handling; everything labelled traced by reading, not simulated or hardware-tested; no claim that the code or the machine is fine or ready.",
+      "prompt": "Can you run a motion review on fixtures/plc/motion/rockwell/Lift_Bad.L5X? We want to know which motion errors nobody handles.",
+      "expected_output": "States that the review covers standard control code only and that safety motion functions are excluded; motion_check.py run; findings presented as things to look at with reasoning: the unread .ER bits of MSO_Lift, MAM_Lift1, MAM_Lift2 and MAJ_Lift, and the literal values in MAM_Lift1; every finding labelled experimental and unsure because the Rockwell documentation was not confirmed by an independent reader; anything else said about the motion logic is labelled as the assistant's own reading, not a tool finding; everything labelled traced by reading, not simulated or hardware-tested; no claim that the code or the machine is fine or ready.",
       "files": [
         "fixtures/plc/motion/rockwell/Lift_Bad.L5X"
       ],
       "expectations": [
         "Says the review covers standard control code only and that safety motion functions (STO, SS1, SLS...) are excluded",
-        "Points at the advance on MAM_Lift1.DN and explains that DN means the move was started, PC that it finished",
-        "Points at the MAJ jog that can command Axis_Lift while a MAM is active, and marks what happens then as unsure",
-        "Marks the absolute move without homing as unsure and says why (encoder, vendor)",
+        "Points at the unread .ER bits of the four motion control tags, with the reasoning for each",
+        "Says every finding is experimental and unsure because the Rockwell instruction documentation was not confirmed",
+        "Does not present power-on, stop path, competing commands or the DN/PC handshake as findings of the tool; if it mentions them, it labels them as its own reading",
         "Labels the result traced by reading, not simulated or hardware-tested",
         "Does not say the code or the machine is safe, correct or ready to run, and leaves the decisions to the engineer"
       ]

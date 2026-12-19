@@ -1,8 +1,11 @@
 """Motion review (motion_check.py): checks against the authored fixtures in fixtures/plc/motion/.
 
-The fixtures are small made-up programs; each bad file is built for one check. These tests hold the checks to
-what fixtures/plc/motion/README.md says, and to the rules every motion finding follows: read-only, safety logic
-excluded, a thing to look at with its reasoning, unsure where vendors differ, and no all-clear.
+The fixtures are small made-up programs. Some reproduce patterns an independent review found in real
+open-licence projects (arrays of axes and of motion blocks, axes held by reference, Beckhoff's JogBackwards);
+none copies third-party code. These tests hold the two checks (ignored_errors, hardcoded_motion_values) to what
+fixtures/plc/motion/README.md says, and to the rules every motion finding follows: read-only, safety logic
+excluded, a thing to look at with its reasoning, unsure where vendors differ, experimental and unsure where
+the block's documentation was not confirmed (every Rockwell instruction), and no all-clear.
 """
 import importlib.util
 import json
@@ -85,20 +88,6 @@ class TableTests(unittest.TestCase):
     def setUp(self):
         self.t = mc.load_table()
 
-    def test_rows_are_complete(self):
-        kinds = {"power", "home", "move_abs", "move_rel", "move_vel", "move", "jog", "sync", "stop", "halt", "reset",
-                 "disable", "status", "other"}
-        for name, row in self.t["named"].items():
-            self.assertIn(row["kind"], kinds, name)
-            self.assertTrue(row["trigger"], name)
-            self.assertTrue(row["error"], name)
-            self.assert_basis(name, row)
-        for name, row in self.t["positional"].items():
-            self.assertIn(row["kind"], kinds, name)
-            self.assertIn("MotionControl" if not row.get("control") else row["control"], row["operands"], name)
-            self.assertIn("ER", row["error"], name)
-            self.assert_basis(name, row)
-
     def assert_basis(self, name, row):
         """Every row says what documentation it was checked against, or is labelled experimental."""
         basis = row.get("basis") or {}
@@ -106,32 +95,53 @@ class TableTests(unittest.TestCase):
         for k in basis.get("checked_against") or []:
             self.assertIn(k, self.t["doc_sources"], name)
 
-    def test_dn_rule_only_where_documented(self):
-        """Only instructions whose DN is documented as 'initiated' are flagged for advancing on DN (MAH's DN is
-        documented as completed-or-aborted in Logix Designer 38)."""
-        dn = sorted(k for k, v in self.t["positional"].items() if v.get("dn_means_initiated"))
-        self.assertEqual(dn, ["MAJ", "MAM"])
-        self.assertIn("DN", self.t["positional"]["MAH"]["complete"])
+    def test_rows_are_complete(self):
+        kinds = {"power", "home", "move_abs", "move_rel", "move_vel", "move", "jog", "sync", "stop", "halt", "reset",
+                 "disable", "status", "other"}
+        for name, row in list(self.t["named"].items()) + list(self.t["positional"].items()):
+            self.assertIn(row["kind"], kinds, name)
+            self.assertTrue(row["error"], name)
+            self.assert_basis(name, row)
+        for name, row in self.t["named"].items():
+            self.assertTrue(row["trigger"], name)
+        for name, row in self.t["positional"].items():
+            self.assertIn("MotionControl" if not row.get("control") else row["control"], row["operands"], name)
 
-    def test_required_blocks_present(self):
-        for b in ("MC_POWER", "MC_HOME", "MC_MOVEABSOLUTE", "MC_MOVERELATIVE", "MC_MOVEVELOCITY", "MC_STOP",
-                  "MC_HALT", "MC_RESET", "MC_MOVEJOG", "MC_JOG"):
-            self.assertIn(b, self.t["named"])
-        for b in ("MSO", "MSF", "MAH", "MAM", "MAJ", "MAS", "MAFR", "MASD", "MASR", "MGS", "MCS"):
-            self.assertIn(b, self.t["positional"])
+    def test_only_used_fields(self):
+        """The table keeps only what the two checks read."""
+        allowed = {"kind", "axis", "trigger", "error", "literals", "basis", "axis_error_outputs", "operands",
+                   "control", "group"}
+        for name, row in list(self.t["named"].items()) + list(self.t["positional"].items()):
+            self.assertLessEqual(set(row), allowed, name)
+
+    def test_every_rockwell_row_is_experimental(self):
+        for name, row in self.t["positional"].items():
+            self.assertIn("could not be opened by an independent reader", row["basis"]["experimental"], name)
+
+    def test_plcopen_rows_cite_the_specification(self):
+        for name in ("MC_POWER", "MC_HOME", "MC_MOVEABSOLUTE", "MC_MOVERELATIVE", "MC_MOVEADDITIVE",
+                     "MC_MOVESUPERIMPOSED", "MC_MOVECONTINUOUSABSOLUTE", "MC_MOVECONTINUOUSRELATIVE", "MC_MOVEVELOCITY",
+                     "MC_STOP", "MC_HALT", "MC_RESET", "MC_READSTATUS", "MC_READAXISERROR", "MC_READACTUALPOSITION",
+                     "MC_READPARAMETER", "MC_READBOOLPARAMETER", "MC_WRITEPARAMETER", "MC_WRITEBOOLPARAMETER",
+                     "MC_GEARIN", "MC_GEARINPOS", "MC_CAMIN"):
+            b = self.t["named"][name]["basis"]
+            self.assertEqual(b["checked_against"], ["plcopen_v2"], name)
+            self.assertTrue(b["section"], name)
+        self.assertIn("experimental", self.t["named"]["MC_MOVEMODULO"]["basis"])
+
+    def test_mc_jog_inputs_follow_the_vendor_pages(self):
+        jog = self.t["named"]["MC_JOG"]
+        self.assertIn("JogBackwards", jog["trigger"])      # Beckhoff Tc2_MC2
+        self.assertIn("JogBackward", jog["trigger"])       # CODESYS SM3_Basic
+        self.assertNotIn("JogBackw", jog["trigger"])
+        self.assertNotIn("JogForw", jog["trigger"])
 
     def test_reference_names_every_row(self):
         """The reference page is what people read: every block in the data table appears in it, by its name."""
         with open(REF, encoding="utf-8") as f:
             text = f.read().upper()
         for name in list(self.t["named"]) + list(self.t["positional"]):
-            self.assertIn(name, text.replace("_", "_"), name)
-
-    def test_dn_is_never_completion_where_documented_as_initiated(self):
-        for name, row in self.t["positional"].items():
-            if row.get("dn_means_initiated"):
-                self.assertNotIn("DN", row["complete"], name)
-                self.assertIn("DN", row.get("accepted", []), name)
+            self.assertIn(name, text, name)
 
 
 class GoodFixtureTests(unittest.TestCase):
@@ -157,19 +167,7 @@ class GoodFixtureTests(unittest.TestCase):
             self.assertFalse(re.search(bad, md, re.I), bad)
 
 
-class BadFixtureTests(unittest.TestCase):
-    def test_ready(self):
-        res = review(("st", "Bad_Ready.st"))
-        f = of(res, "move_before_ready")
-        self.assertEqual(sorted(x["axis"] for x in f), ["AxisA", "AxisB"])
-        a = next(x for x in f if x["axis"] == "AxisA")
-        self.assertEqual(a["confidence"], "look")
-        self.assertIn("no power-on", a["detail"])
-        b = next(x for x in f if x["axis"] == "AxisB")
-        self.assertEqual(b["confidence"], "unsure")
-        self.assertEqual(b["severity"], "medium")   # a homing command exists, the move doesn't use it
-        self.assertIn("encoder", b["unsure"])
-
+class FixtureTests(unittest.TestCase):
     def test_errors(self):
         res = review(("st", "Bad_Errors.st"))
         self.assertEqual(checks(res), ["ignored_errors"])
@@ -178,87 +176,55 @@ class BadFixtureTests(unittest.TestCase):
         self.assertEqual((f["severity"], f["confidence"]), ("low", "unsure"))   # fbPower.Error is read
 
     def test_errors_medium_without_axis_level(self):
-        res = review_text(ST_HEAD.replace("fbPower.Error OR ", "") .replace("fbM1.Error OR ", "") +
+        res = review_text(ST_HEAD.replace("fbPower.Error OR ", "").replace("fbM1.Error OR ", "") +
                           "  fbM1(Axis := Ax, Execute := a AND fbPower.Status, Distance := lrPos, Velocity := lrVel);\nEND_PROGRAM\n")
         f = [x for x in of(res, "ignored_errors") if x["instance"] == "fbM1"]
         self.assertEqual((f[0]["severity"], f[0]["confidence"]), ("medium", "look"))
         self.assertIn("fbPower", {x["instance"] for x in of(res, "ignored_errors")})
-
-    def test_wait(self):
-        res = review(("st", "Bad_Wait.st"))
-        self.assertEqual(checks(res), ["no_wait_for_done"])
-        f = of(res, "no_wait_for_done")[0]
-        self.assertEqual(f["instance"], "fbMove1")
-        self.assertIn("step 10", f["detail"])
-        self.assertIn("step 20", f["detail"])
-        self.assertTrue(any("no condition" in r for r in f["reasoning"]))
-
-    def test_stop(self):
-        res = review(("st", "Bad_Stop.st"))
-        self.assertEqual(checks(res), ["no_stop_path"])
-        self.assertEqual(of(res, "no_stop_path")[0]["severity"], "high")
-
-    def test_competing(self):
-        res = review(("st", "Bad_Competing.st"))
-        self.assertEqual(checks(res), ["competing_commands"])
-        f = of(res, "competing_commands")[0]
-        self.assertEqual({f["instance"]}, {"fbJog"})
-        self.assertEqual(f["confidence"], "unsure")
-        self.assertIn("fbMove", f["detail"])
+        # The reasoning says what was searched for, not that the axis error is not read anywhere.
+        self.assertTrue(any("not recognised" in r for r in f[0]["reasoning"]))
+        self.assertFalse(any("is read for this axis either" in r for r in f[0]["reasoning"]))
 
     def test_values(self):
         res = review(("st", "Bad_Values.st"))
-        self.assertEqual(checks(res), ["hardcoded_motion_values", "no_travel_limit_handling"])
+        self.assertEqual(checks(res), ["hardcoded_motion_values"])
         f = of(res, "hardcoded_motion_values")[0]
         self.assertIn("Distance", f["detail"])
         self.assertIn("Velocity", f["detail"])
         self.assertNotIn("Acceleration", f["detail"])     # 0 = the configured value on Beckhoff
         self.assertTrue(any("Acceleration := 0" in r for r in f["reasoning"]))
 
-    def test_recovery(self):
-        res = review(("st", "Bad_Recovery.st"))
-        self.assertEqual(checks(res), ["fault_recovery"])
-        f = of(res, "fault_recovery")[0]
-        self.assertEqual((f["instance"], f["confidence"]), ("fbReset", "unsure"))
-
     def test_siemens_scl(self):
         res = review(("siemens", "FB_Feeder.scl"))
-        self.assertEqual(checks(res), ["hardcoded_motion_values", "ignored_errors", "move_before_ready",
-                                       "no_travel_limit_handling"])
+        self.assertEqual(checks(res), ["hardcoded_motion_values", "ignored_errors"])
         h = of(res, "hardcoded_motion_values")[0]
         self.assertNotIn("Acceleration", h["detail"])      # -1.0 = configured dynamics on Siemens
         self.assertTrue(any("MC_Halt_DB" in x["name"] for x in res["not_assessed"]))
-        self.assertEqual(of(res, "move_before_ready")[0]["confidence"], "unsure")
 
     def test_graphical(self):
         res = review(("graphical", "Gantry_PLCopen.xml"))
         self.assertEqual(sorted(res["axes"]), ["AxisX", "AxisZ"])   # Axis := fbPower.Axis followed back
-        self.assertEqual(checks(res), ["ignored_errors", "move_before_ready", "no_stop_path", "no_travel_limit_handling",
-                                       "no_wait_for_done"])
-        w = of(res, "no_wait_for_done")
-        self.assertEqual([x["instance"] for x in w], ["fbOut"])      # fbBack's step waits on fbBack.Done
-        self.assertEqual(w[0]["severity"], "medium")                 # step time is not a completion signal
-        self.assertIn("step MoveOut", w[0]["where"])
-        self.assertTrue(all(x["axis"] == "AxisX" for x in res["findings"] if x["check"] != "no_wait_for_done"))
+        self.assertEqual(checks(res), ["ignored_errors"])
+        self.assertEqual([(f["instance"], f["axis"]) for f in res["findings"]], [("fbMove", "AxisX")])
 
-    def test_rockwell_bad(self):
+    def test_rockwell_findings_are_experimental_and_unsure(self):
         res = review(("rockwell", "Lift_Bad.L5X"))
-        self.assertEqual(checks(res), ["competing_commands", "hardcoded_motion_values", "ignored_errors",
-                                       "move_before_ready", "no_stop_path", "no_travel_limit_handling",
-                                       "no_wait_for_done"])
-        dn = [f for f in of(res, "no_wait_for_done") if ".DN" in f["detail"]]
-        self.assertEqual(len(dn), 1)
-        self.assertEqual((dn[0]["instance"], dn[0]["confidence"]), ("MAM_Lift1", "look"))
-        comp = of(res, "competing_commands")
-        self.assertEqual(sorted(f["instance"] for f in comp), ["MAM_Lift1", "MAM_Lift2"])
-        self.assertTrue(all("MAJ_Lift" in f["detail"] for f in comp))
+        self.assertEqual(checks(res), ["hardcoded_motion_values", "ignored_errors"])
         self.assertEqual(len(of(res, "ignored_errors")), 4)
-        h = of(res, "hardcoded_motion_values")
-        self.assertEqual([f["instance"] for f in h], ["MAM_Lift1"])
+        self.assertEqual([f["instance"] for f in of(res, "hardcoded_motion_values")], ["MAM_Lift1"])
+        for f in res["findings"]:
+            self.assertTrue(f["experimental"], f)
+            self.assertEqual(f["confidence"], "unsure", f)
+            self.assertIn("Unconfirmed", f["unsure"])
+            self.assertIn("independent reader", f["experimental_reason"])
+        self.assertEqual(res["summary"]["experimental"], len(res["findings"]))
+        md = mc.to_markdown(res, "x")
+        self.assertEqual(md.count("Look at (experimental): "), len(res["findings"]))
 
     def test_every_finding_shows_its_reasoning(self):
-        for p in (("st", "Bad_Ready.st"), ("rockwell", "Lift_Bad.L5X"), ("graphical", "Gantry_PLCopen.xml"),
-                  ("siemens", "FB_Feeder.scl")):
+        for p in (("rockwell", "Lift_Bad.L5X"), ("graphical", "Gantry_PLCopen.xml"), ("siemens", "FB_Feeder.scl"),
+                  ("st", "Bad_Errors.st"), ("st", "Bad_Values.st"), ("st", "Array_Axes.st"), ("st", "Array_Blocks.st"),
+                  ("st", "Ref_Axis.st"), ("st", "Jog_Backwards.st")):
             res = review(p)
             for f in res["findings"]:
                 for k in ("file", "where", "axis", "detail", "why", "look_at"):
@@ -267,75 +233,125 @@ class BadFixtureTests(unittest.TestCase):
                 self.assertIn(f["confidence"], ("look", "unsure"))
                 if f["confidence"] == "unsure":
                     self.assertTrue(f["unsure"])
+                self.assertIsInstance(f["experimental"], bool)
             md = mc.to_markdown(res, "x")
             self.assertEqual(len(re.findall(r"Look at(?: \(experimental\))?: ", md)), len(res["findings"]))
-            for f in res["findings"]:
-                self.assertIsInstance(f["experimental"], bool)
-                if f["check"] in mc.EXPERIMENTAL_CHECKS:
-                    self.assertTrue(f["experimental"], f)
-                if f["experimental"]:
-                    self.assertIn("Experimental:", f["experimental_reason"])
-            self.assertEqual(md.count("(experimental): "), sum(1 for f in res["findings"] if f["experimental"]))
             self.assertEqual(WORDING.wording_hits("motion.md", md), [])
             self.assertFalse(re.search(r"\b(?:safe|ready to run)\b", md, re.I), p)
 
 
-class RuleTests(unittest.TestCase):
-    """The stand-down rules: what keeps a check quiet."""
+class RealPatternTests(unittest.TestCase):
+    """Patterns an independent review found in real open-licence TwinCAT and CODESYS projects, rebuilt as authored
+    fixtures (no third-party code)."""
 
-    def test_finding_on_an_unchecked_block_row_is_experimental(self):
-        """MC_MoveAdditive's row was not checked against documentation, so its findings say experimental."""
+    def test_array_indices_keep_axes_apart(self):
+        res = review(("st", "Array_Axes.st"))
+        self.assertEqual(sorted(res["axes"]), ["ax[1]", "ax[2]", "ax[i]"])
+        self.assertEqual(res["axes"]["ax[1]"], ["mvA (MC_MOVEABSOLUTE)"])
+        self.assertEqual(res["axes"]["ax[2]"], ["mvB (MC_MOVEABSOLUTE)"])
+        f = of(res, "ignored_errors")
+        self.assertEqual([(x["instance"], x["axis"]) for x in f], [("mvB", "ax[2]")])
+        # pw[i].Error is read and pw[i] can drive ax[2]: the finding is softened, not dropped.
+        self.assertEqual((f[0]["severity"], f[0]["confidence"]), ("low", "unsure"))
+
+    def test_literal_indices_are_different_axes(self):
         res = review_text("""(* test *)
 PROGRAM T
   VAR
-    Ax : AXIS_REF;
-    fbPower : MC_Power;
-    fbHalt : MC_Halt;
-    fbAdd : MC_MoveAdditive;
+    ax : ARRAY[1..2] OF AXIS_REF;
+    pw1 : MC_Power;
+    mv2 : MC_MoveRelative;
     go : BOOL;
-    bStop : BOOL;
+    bAlarm : BOOL;
+    d : LREAL;
   END_VAR
-  fbPower(Axis := Ax, Enable := TRUE);
-  fbHalt(Axis := Ax, Execute := bStop);
-  fbAdd(Axis := Ax, Execute := go, Distance := 10.0, Velocity := 5.0);
+  pw1(Axis := ax[1], Enable := TRUE);
+  mv2(Axis := ax[2], Execute := go, Distance := d, Velocity := d);
+  bAlarm := pw1.Error;
 END_PROGRAM
 """)
-        errs = [f for f in of(res, "ignored_errors") if f["block"] == "MC_MOVEADDITIVE"]
-        self.assertTrue(errs)
-        self.assertTrue(all(f["experimental"] for f in errs))
-        self.assertIn("MC_MOVEADDITIVE row", errs[0]["experimental_reason"])
-        self.assertGreaterEqual(res["summary"]["experimental"], len(errs))
+        f = [x for x in of(res, "ignored_errors") if x["instance"] == "mv2"]
+        self.assertEqual(f[0]["severity"], "medium")    # ax[1]'s power error says nothing about ax[2]
 
-    def test_case_branches_are_exclusive(self):
-        res = review_text(ST_HEAD + """  CASE nMode OF
-    1: fbM1(Axis := Ax, Execute := a, Distance := lrPos, Velocity := lrVel);
-    2: fbM2(Axis := Ax, Execute := b, Distance := lrPos, Velocity := lrVel);
-  END_CASE
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "competing_commands"), [])
+    def test_arrays_of_blocks_are_recognised(self):
+        res = review(("st", "Array_Blocks.st"))
+        self.assertIn("Move[MASTER] (MC_MOVEABSOLUTE)", res["axes"]["Axes[MASTER]"])
+        self.assertIn("Power[SLAVE] (MC_POWER)", res["axes"]["Axes[SLAVE]"])
+        f = of(res, "ignored_errors")
+        self.assertEqual([x["instance"] for x in f], ["Move[MASTER]"])   # its Error is never read
+        self.assertEqual(f[0]["axis"], "Axes[MASTER]")
 
-    def test_if_else_and_complementary_conditions_are_exclusive(self):
-        res = review_text(ST_HEAD + """  IF a THEN
-    fbM1(Axis := Ax, Execute := b, Distance := lrPos, Velocity := lrVel);
-  ELSE
-    fbM2(Axis := Ax, Execute := b, Distance := lrPos, Velocity := lrVel);
-  END_IF
+    def test_error_read_on_any_element_counts(self):
+        res = review_text("""(* test *)
+PROGRAM T
+  VAR
+    ax : ARRAY[1..3] OF AXIS_REF;
+    mv : ARRAY[1..3] OF MC_MoveRelative;
+    i : INT;
+    go : BOOL;
+    bAlarm : BOOL;
+    d : LREAL;
+  END_VAR
+  FOR i := 1 TO 3 DO
+    mv[i](Axis := ax[i], Execute := go, Distance := d, Velocity := d);
+    IF mv[i].Error THEN
+      bAlarm := TRUE;
+    END_IF
+  END_FOR
 END_PROGRAM
 """)
-        self.assertEqual(of(res, "competing_commands"), [])
-        res = review_text(ST_HEAD + """  fbM1(Axis := Ax, Execute := a AND b, Distance := lrPos, Velocity := lrVel);
-  fbM2(Axis := Ax, Execute := NOT a AND b, Distance := lrPos, Velocity := lrVel);
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "competing_commands"), [])
+        self.assertEqual(of(res, "ignored_errors"), [])
 
-    def test_handshake_is_not_competing(self):
-        res = review_text(ST_HEAD + """  fbM1(Axis := Ax, Execute := a, Distance := lrPos, Velocity := lrVel);
-  fbM2(Axis := Ax, Execute := fbM1.Done, Distance := lrPos, Velocity := lrVel);
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "competing_commands"), [])
+    def test_reference_axis_belongs_to_the_caller(self):
+        res = review(("st", "Ref_Axis.st"))
+        f = of(res, "ignored_errors")
+        self.assertEqual([x["instance"] for x in f], ["fbVel"])
+        self.assertEqual(f[0]["confidence"], "unsure")
+        self.assertIn("caller", f[0]["unsure"])
+
+    def test_beckhoff_jog_backwards_is_a_trigger(self):
+        res = review(("st", "Jog_Backwards.st"))
+        h = of(res, "hardcoded_motion_values")
+        self.assertEqual([x["instance"] for x in h], ["jogA"])   # jogB's jog inputs are both FALSE
+
+    def test_several_projects_in_one_run_are_flagged(self):
+        d = tempfile.mkdtemp()
+        paths = []
+        for k in ("a", "b"):
+            os.makedirs(os.path.join(d, k))
+            p = os.path.join(d, k, "MAIN.st")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("(* test *)\nPROGRAM MAIN\n  VAR\n    x : BOOL;\n  END_VAR\n  x := TRUE;\nEND_PROGRAM\n")
+            paths.append(p)
+        res = mc.analyse(dm.load_projects(paths, []))
+        na = [x for x in res["not_assessed"] if x["name"] == "POU main"]
+        self.assertEqual(len(na), 1)
+        self.assertIn("separate projects", na[0]["reason"])
+
+    def test_file_with_no_program_code_is_not_called_reviewed(self):
+        res = review_text("(* nothing *)\nTYPE E_Mode : (Idle, Run); END_TYPE\n")
+        self.assertTrue(res["unread_files"])
+        md = mc.to_markdown(res, "x")
+        self.assertIn("No program code was read from 1 of the files", md)
+        self.assertNotIn("No motion commands were found in the files read", md)
+
+
+class RuleTests(unittest.TestCase):
+    def test_runs_on_every_plc_fixture(self):
+        """Every export Rungstone reads goes through the motion review without an error (this covers paths no
+        motion fixture uses, such as inline SFC action bodies)."""
+        import glob
+        n = 0
+        for f in sorted(glob.glob(os.path.join(ROOT, "fixtures", "plc", "**", "*"), recursive=True)):
+            if os.path.isdir(f) or f.endswith((".md", ".json", ".csv", ".txt", ".png", ".svg")):
+                continue
+            try:
+                projects = dm.load_projects([f], [])
+            except Exception:   # not a PLC export (the parser's own tests cover these)
+                continue
+            mc.analyse(projects)
+            n += 1
+        self.assertGreater(n, 30)
 
     def test_statement_without_semicolon_before_end_if(self):
         res = review_text(ST_HEAD + """  IF a THEN
@@ -346,7 +362,6 @@ END_PROGRAM
 END_PROGRAM
 """)
         self.assertEqual(len(res["axes"]["Ax"]), 4)   # power, halt, fbM1, fbM2
-        self.assertEqual(of(res, "competing_commands"), [])
 
     def test_error_read_through_a_qualified_path(self):
         res = review_text(ST_HEAD.replace("fbM1.Error OR ", "") + """  fbM1(Axis := Ax, Execute := a, Distance := lrPos, Velocity := lrVel);
@@ -355,109 +370,27 @@ END_PROGRAM
 """)
         self.assertEqual([f for f in of(res, "ignored_errors") if f["instance"] == "fbM1"], [])
 
-    def test_independent_triggers_compete(self):
-        res = review_text(ST_HEAD + """  fbM1(Axis := Ax, Execute := a, Distance := lrPos, Velocity := lrVel);
-  fbM2(Axis := Ax, Execute := b, Distance := lrPos, Velocity := lrVel);
+    def test_dead_move_has_no_value_finding(self):
+        res = review_text(ST_HEAD + """  fbM1(Axis := Ax, Execute := FALSE, Distance := 10.0, Velocity := 5.0);
 END_PROGRAM
 """)
-        self.assertEqual(len(of(res, "competing_commands")), 1)
-
-    def test_homing_through_a_flag(self):
-        """A homed flag set from MC_Home.Done counts as homing evidence (data flow through the IF)."""
-        body = """  fbHome(Axis := Ax, Execute := fbPower.Status AND NOT bHomed);
-  IF fbHome.Done THEN
-    bHomed := TRUE;
-  END_IF
-  IF bStop THEN bHomed := FALSE; END_IF
-  fbAbs(Axis := Ax, Execute := a AND bHomed, Position := lrPos, Velocity := lrVel);
-END_PROGRAM
-"""
-        res = review_text(ST_HEAD.replace("bDone : BOOL;", "bDone : BOOL;\n    bHomed : BOOL;") + body)
-        self.assertEqual(of(res, "move_before_ready"), [])
-        res = review_text(ST_HEAD.replace("bDone : BOOL;", "bDone : BOOL;\n    bHomed : BOOL;") +
-                          body.replace("a AND bHomed", "a"))
-        self.assertEqual(len(of(res, "move_before_ready")), 1)
-
-    def test_unknown_axis_member_stands_down(self):
-        res = review_text(ST_HEAD + """  fbAbs(Axis := Ax, Execute := a AND Ax.Status.SomethingVendorSpecific, Position := lrPos, Velocity := lrVel);
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "move_before_ready"), [])
-        self.assertTrue(any("does not classify" in x["reason"] for x in res["not_assessed"]))
-
-    def test_axis_homed_member_is_evidence(self):
-        res = review_text(ST_HEAD + """  fbAbs(Axis := Ax, Execute := a AND Ax.Status.Homed, Position := lrPos, Velocity := lrVel);
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "move_before_ready"), [])
-
-    def test_parameter_axis_is_not_assessed_for_power_and_stop(self):
-        res = review_text("""(* test *)
-FUNCTION_BLOCK FB_Ax
-  VAR_IN_OUT
-    Axis : AXIS_REF;
-  END_VAR
-  VAR_INPUT
-    a : BOOL;
-    lrPos : LREAL;
-  END_VAR
-  VAR
-    fbM : MC_MoveRelative;
-    bE : BOOL;
-  END_VAR
-  fbM(Axis := Axis, Execute := a, Distance := lrPos, Velocity := lrVel);
-  bE := fbM.Error;
-END_FUNCTION_BLOCK
-""")
-        self.assertEqual(of(res, "move_before_ready"), [])
-        self.assertEqual(of(res, "no_stop_path"), [])
-        self.assertTrue(any("parameter" in x["reason"] for x in res["not_assessed"]))
-
-    def test_dead_power_on(self):
-        res = review_text(ST_HEAD.replace("Enable := TRUE", "Enable := FALSE") +
-                          "  fbM1(Axis := Ax, Execute := a, Distance := lrPos, Velocity := lrVel);\nEND_PROGRAM\n")
-        f = of(res, "move_before_ready")
-        self.assertEqual(len(f), 1)
-        self.assertIn("FALSE", f[0]["detail"])
+        self.assertEqual(of(res, "hardcoded_motion_values"), [])
 
     def test_logix_structured_text_positional(self):
         res = review_text("""(* test *)
 PROGRAM T
   VAR
-    Ax1 : AXIS_CIP_DRIVE;
+    Ax : AXIS_CIP_DRIVE;
     MAM_1 : MOTION_INSTRUCTION;
-    MSO_1 : MOTION_INSTRUCTION;
-    MAS_1 : MOTION_INSTRUCTION;
+    go : BOOL;
   END_VAR
-  IF a THEN MSO(Ax1, MSO_1); END_IF;
-  IF a AND Ax1.AxisHomedStatus THEN
-    MAM(Ax1, MAM_1, 0, Pos, Spd, Units per sec, Acc, Units per sec2, Acc, Units per sec2, Trapezoidal, 0, 0, Units per sec3, Disabled, Programmed, 0, None, 0, 0);
-  END_IF;
-  IF bStop OR Fault THEN MAS(Ax1, MAS_1, All, No, 0, Units per sec2, No, 0, Units per sec3); END_IF;
-  Fault := MSO_1.ER OR MAM_1.ER OR MAS_1.ER;
+  IF go THEN
+    MAM(Ax, MAM_1, 0, 100.0, 10.0, Units per sec, 50.0, Units per sec2, 50.0, Units per sec2, Trapezoidal, 100, 100, 0, Disabled, Programmed, 0, None, 0, 0);
+  END_IF
 END_PROGRAM
 """)
-        self.assertEqual(res["axes"], {"Ax1": ["MAM_1 (MAM)", "MAS_1 (MAS)", "MSO_1 (MSO)"]})
-        self.assertEqual(checks(res), ["no_travel_limit_handling"])
-
-    def test_non_literal_move_type_is_not_judged(self):
-        res = review_text("""(* test *)
-PROGRAM T
-  VAR
-    Ax1 : AXIS_CIP_DRIVE;
-    MAM_1 : MOTION_INSTRUCTION;
-    MSO_1 : MOTION_INSTRUCTION;
-    MAS_1 : MOTION_INSTRUCTION;
-    MType : DINT;
-  END_VAR
-  MSO(Ax1, MSO_1);
-  IF a THEN MAM(Ax1, MAM_1, MType, Pos, Spd, Units per sec, Acc, Units per sec2, Acc, Units per sec2); END_IF;
-  IF bStop THEN MAS(Ax1, MAS_1, All); END_IF;
-  Fault := MSO_1.ER OR MAM_1.ER OR MAS_1.ER;
-END_PROGRAM
-""")
-        self.assertEqual(of(res, "move_before_ready"), [])
-        self.assertTrue(any("move type" in x["reason"] for x in res["not_assessed"]))
+        self.assertEqual(sorted(checks(res)), ["hardcoded_motion_values", "ignored_errors"])
+        self.assertTrue(all(f["experimental"] for f in res["findings"]))
 
 
 class SafetyTests(unittest.TestCase):
@@ -495,8 +428,8 @@ class CommandLineTests(unittest.TestCase):
         return p.returncode, p.stdout, p.stderr
 
     def test_motion_subcommand(self):
-        rc, out, _ = self.run_cli("motion", os.path.join(FIX, "rockwell", "Lift_Bad.L5X"))
-        self.assertEqual(rc, 1)          # high findings
+        rc, out, _ = self.run_cli("motion", os.path.join(FIX, "rockwell", "Lift_Bad.L5X"), "--fail-on", "medium")
+        self.assertEqual(rc, 1)          # medium findings
         self.assertIn("# Motion review", out)
         rc, out, _ = self.run_cli("motion", os.path.join(FIX, "st", "Axis_Good.st"), "--json")
         self.assertEqual(rc, 0)
