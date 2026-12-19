@@ -62,7 +62,7 @@ The list is `SAFETY_TERMS` in `scripts/parse_project.py`: one table, each group 
 
 | Group | Source | Examples |
 |---|---|---|
-| Emergency stop | ISO 13850, IEC 60204-1 | e-stop (`EStop`, `E_Stop`), emergency, safety |
+| Emergency stop | ISO 13850, IEC 60204-1 | e-stop (`EStop`, `E_Stop`), emerg (emergency, and emergencia, emergenza in other languages), safety |
 | Drive safety functions | IEC 61800-5-2 | safe torque off, safe stop 1/2, safe operating stop, safely limited speed/position/acceleration/torque, safe brake control/test, safe direction, safe speed monitor |
 | Abbreviations | IEC 61800-5-2 | STO, SS1, SS2, SOS, SLS, SLP, SDI, SBC, SBT, SLA as whole words. SSR, SAR, STR, SLT, SLI, SMT, SCA and SSM are left out: they are also ordinary PLC words (solid-state relay, shift right, string ...) |
 | Devices | ISO 13849-1, IEC 60204-1, IEC 61496, ISO 13856 | light curtain/grid, laser and area scanner, pressure mat, two-hand, enabling switch/device, dead man, pull cord, rope switch, guard door/switch/locking/monitor/interlock, door interlock, EDM, muting, safety relay, safeguard, F-runtime |
@@ -75,7 +75,7 @@ start at a word start and end at a word end: `CycleStop` and `LineStop` are not 
 `Datensicherheit` is not `Sicherheit`, `Commuting` is not muting. German compounds that start
 with a term are matched (`Zweihandbedienung`, `Sicherheitstür`), except ordinary ones
 (`Notausgang`, `Sicherheitskopie`, `Sicherheitsabfrage`, `Sicherheitsfaktor`, and English
-`safety factor`). In Siemens code an `F_` or `F-` prefix is matched as well (above).
+`safety factor`, `emergent`, `emerging`). In Siemens code an `F_` or `F-` prefix is matched as well (above).
 
 ## What to do in each workflow
 

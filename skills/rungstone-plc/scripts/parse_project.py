@@ -43,6 +43,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,15 +64,17 @@ import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidenc
 # AOI names (not against every tag: standard logic that reads an "EStop_OK" status bit stays in scope, flagged).
 #
 # A name is split into words at _ - . spaces, digits and case changes (FB_NotAus_Kreis -> fb not aus kreis,
-# SLSMonitor -> sls monitor, SS1 -> ss 1); words are lower-cased, with ae/oe/ue for umlauts and ss for sharp s.
+# SLSMonitor -> sls monitor, SS1 -> ss 1); words are lower-cased, with ae/oe/ue for
+# umlauts, ss for sharp s and other accents dropped.
 # Every term below is written as words.  It matches those words, written apart or run together
 # (Not_Halt, NotHalt, Nothalt), starting at a word start and ending at a word end, so LineStop is not e-stop and
 # Datensicherheit is not Sicherheit.  A term ending in "+" may also continue when it is written as one word
 # (Zweihandbedienung, Notabschaltungen); one ending in "*" may continue its last word however it is written
 # (GuardLocking).  A word may hold a regular-expression group for inflection (sicher(e|er|es|en)?).
 SAFETY_TERMS = (
-    {"source": "ISO 13850 emergency stop; IEC 60204-1 emergency switching off (English)",
-     "terms": ("e stop+", "emergency+", "emerg", "safety+")},
+    {"source": "ISO 13850 emergency stop; IEC 60204-1 emergency switching off (English; emerg also takes "
+               "emergencia, emergenza and other languages' words for emergency)",
+     "terms": ("e stop+", "emerg+", "safety+")},
     {"source": "IEC 61800-5-2 drive safety functions, English names",
      "terms": ("safe torque off*", "safe torque*", "safe stop+", "safe operating stop+", "safe(ly)? limited speed+",
                "safe(ly)? limited position+", "safe(ly)? limited acceleration+", "safe(ly)? limited torque+",
@@ -106,10 +109,11 @@ SAFETY_TERMS = (
                "sicher(e|er|es|en)? nocken+")},
 )
 # Words that start with a term but are ordinary (Notausgang: emergency exit; Sicherheitskopie: backup copy;
-# Sicherheitsabfrage: confirmation prompt; safety factor: a design margin in a calculation).
-SAFETY_TERMS_NOT = r"notausgang|notausstieg|notausgabe|sicherheits?(kopie|abfrage|faktor|frage)|safety ?factor"
+# Sicherheitsabfrage: confirmation prompt; safety factor: a design margin in a calculation; emergent, emerging).
+SAFETY_TERMS_NOT = (r"notausgang|notausstieg|notausgabe|sicherheits?(kopie|abfrage|faktor|frage)|safety ?factor|"
+                    r"emergence|emergent|emerging|emerge[ds]?(?= |$)")
 
-_NAME_WORD_RE = re.compile(r"[A-ZÄÖÜ]+(?![a-zäöüß])|[A-ZÄÖÜ]?[a-zäöüß]+|\d+")
+_NAME_WORD_RE = re.compile(r"[A-ZÀ-ÖØ-Þ]+(?![a-zß-öø-ÿ])|[A-ZÀ-ÖØ-Þ]?[a-zß-öø-ÿ]+|\d+")
 
 
 def _term_rx(term):
@@ -129,7 +133,8 @@ _TERMS_NOT_RX = re.compile(SAFETY_TERMS_NOT)
 def name_words(name):
     """The words of a name, lower-cased and folded as SAFETY_TERMS expects, joined by single spaces."""
     words = _NAME_WORD_RE.findall(name or "")
-    return " ".join(w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe").replace("ß", "ss") for w in words)
+    s = " ".join(w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe").replace("ß", "ss") for w in words)
+    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))   # emergência -> emergencia
 
 
 def safety_term(name):

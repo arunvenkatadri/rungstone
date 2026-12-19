@@ -29,6 +29,8 @@ SAFETY_EN = (
     "Safety_Mat", "SafetyEdge", "TwoHand_Control", "Two_Hand", "GuardDoor", "Guard_Switch", "GuardLocking",
     "DoorInterlock", "Guard_Interlock", "EDM_Check", "Muting_Lamp", "SafeRelay", "SafetyDoor", "Safety_Program",
     "SafeGuard_Zone", "Safeguard", "SafeZone", "F_Runtime",
+    # emergency in other languages, written as one word (a routine named so is in the public corpus)
+    "Parada_de_emergencia", "Parada_de_Emergência", "ArrestoEmergenza", "EMERGENCIA",
 )
 SAFETY_DE = (
     # ISO 13850 Not-Halt, IEC 60204-1 Not-Aus
@@ -55,7 +57,7 @@ SAFETY_DE = (
 ORDINARY = (
     # English sequence and line stops, words that contain the letters
     "LineStop", "Line_Stop", "CycleStop", "Cycle_Stop", "MachineStop", "TimeStop", "PipeStop", "Gestop", "Emergence",
-    "Commuting", "safety_factor", "SafetyFactor", "Stock", "Storage", "FB_Conveyor", "F_TRIG", "F_TRIG_1",
+    "Commuting", "Emergent", "EmergingFault", "safety_factor", "SafetyFactor", "Stock", "Storage", "FB_Conveyor", "F_TRIG", "F_TRIG_1",
     "PlcStore", "Distance", "SOSystem", "Enable", "EnableMotor", "Pull_Pin", "Cordless", "Scanner_Barcode",
     # German words that contain the letters, and ordinary compounds of Sicherheit
     "Datensicherheit", "Kontaktsicherheit", "Notausgang", "AnnotAusgabe", "KnotAusgang", "Schutzturm",
