@@ -580,7 +580,7 @@ POU_HEAD_RE = re.compile(r'^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+"?([A-Za-z_
 
 def unread_declarations(md, pr, routines):
     """Declarations of motion blocks in the file's text that the parser did not read (a comma list such as
-    mvA, mvB : MC_MoveAbsolute, or a declaration on the VAR line). Those blocks have no known type and are not
+    mvA, mvB : MC_MoveAbsolute). Those blocks have no known type and are not
     reviewed, so they are listed rather than silently skipped. Excluded safety POUs are not looked at."""
     path = pr.get("file")
     if not path or not os.path.isfile(path):
@@ -1084,8 +1084,8 @@ def analyse(projects, table=None):
                                                      "was found); any motion code in it was not looked at"})
     for path, n, decl, names in md.unread_decls:
         cx.not_assessed.append({"name": "%s line %d: %s" % (os.path.basename(path), n, decl),
-                                "reason": "this declaration was not read (declarations are read one per line; a comma "
-                                          "list or a declaration on the VAR line is skipped), so %s %s not reviewed" % (
+                                "reason": "this declaration was not read (a motion block declared in a comma list is "
+                                          "skipped), so %s %s not reviewed" % (
                                               ", ".join(names), "is" if len(names) == 1 else "are")})
     dup = sorted((n, fs) for n, fs in md.pou_files.items() if len(fs) > 1)
     for n, fs in dup:
