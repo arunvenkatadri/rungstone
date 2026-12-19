@@ -203,6 +203,19 @@ STD_BLOCKS = STATEFUL_FB | {"TONR", "TOFR", "RTOR", "CTUD", "OSRI", "OSFI", "FBD
                             "LTOF", "LTP", "TOF_LTIME", "TP_TIME"}
 
 
+# system and library functions that read only what is passed to them (Siemens system instructions, CODESYS /
+# TwinCAT library functions). Rockwell instructions need no list: in Logix ST only a subroutine call can run
+# code that reads a tag it is not given (see call_may_read).
+ARG_ONLY_CALLS = {"RD_SYS_T", "WR_SYS_T", "RD_LOC_T", "WR_LOC_T", "MOVE_BLK", "UMOVE_BLK", "MOVE_BLK_VARIANT",
+                  "FILL_BLK", "UFILL_BLK", "BLKMOV", "UBLKMOV", "FILL", "SERIALIZE", "DESERIALIZE", "GET_ERR_ID",
+                  "GET_ERROR", "RUNTIME", "S_MOVE", "STRG_TO_CHARS", "CHARS_TO_STRG", "GATHER", "SCATTER", "SWAP",
+                  "COUNTOFELEMENTS", "T_DIFF", "T_ADD", "T_SUB", "T_COMBINE", "T_CONV",
+                  "MEMCPY", "MEMSET", "MEMMOVE", "MEMCMP", "SYSMEMCPY", "SYSMEMSET", "SYSMEMMOVE", "SYSMEMCMP",
+                  "F_GETSYSTEMTIME", "F_GETTASKINDEX", "F_GETACTUALDCTIME64", "F_GETCURDCTASKTIME64",
+                  "SYSTEMTIME_TO_DT", "DT_TO_SYSTEMTIME", "FILETIME_TO_DT", "DT_TO_FILETIME"}
+# Logix ST calls that run other routines, which may read any tag of the program or controller
+LOGIX_SUBROUTINE_CALLS = {"JSR", "SFR", "SFP"}
+
 def outside_calls(text):
     """Names of calls in the text other than standard operators, conversions, functions and keywords."""
     out = []
@@ -212,6 +225,19 @@ def outside_calls(text):
             continue
         out.append(m.group(1))
     return out
+
+
+def single_call(rhs):
+    """True if the whole expression is one call: name(...) with nothing before or after it (rhs holds one line)."""
+    m = re.match(r"\s*[A-Za-z_][\w.]*\s*\(", rhs)
+    if not m:
+        return False
+    depth = 0
+    for i, c in enumerate(rhs[m.end() - 1:], start=m.end() - 1):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            return not rhs[i + 1:].strip().rstrip(";").strip()
+    return True   # the call goes on past the end of the line: the statement is that call
 
 
 def line_assignments(ln, depth=0):
@@ -251,7 +277,7 @@ def fixed_nonzero(r):
     return out
 
 
-def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
+def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt=""):
     out = []
     rid = r.get("id") or r.get("name")
     lines = r.get("lines") or []
@@ -377,20 +403,34 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     def name_re(n):
         return re.compile(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), re.I)
 
+    rockwell = fmt.startswith("rockwell")
+
     def call_may_read(n, text):
-        """True if a call in the text may read n although n is not passed to it. Standard functions, timers,
-        counters, edges and instructions read only their arguments. Another block's instance (inst(...),
-        inst.Method()) cannot see this block's own variables; an action or method of this block (Act(), THIS^.M())
-        can, and any user block may read a global, an in-out or an external."""
+        """True if a call in the text may read n although n is not passed to it (a call that is passed n reads it
+        anyway). Standard functions, timers, counters, edges, system and library functions read only their
+        arguments. In Logix ST, instructions and AOIs see only their operands: only a subroutine call (JSR, SFR)
+        runs code that can reach a tag. SCL has no actions or methods, so a call can reach only a shared variable.
+        Elsewhere another block's instance (inst(...), inst.Method()) cannot see this block's own variables; an
+        action or method of this block (Act(), THIS^.M()) can, and any user block may read a global, an in-out or
+        an external."""
         if private(n):
             return False
         sec = (own_vars.get(n.split(".")[0]) or ("", ""))[1].upper()
         shared = sec in ("", "VAR_IN_OUT", "INOUT", "INOUTVARS", "VAR_EXTERNAL", "EXTERNALVARS", "VAR_GLOBAL")
         for name in outside_calls(text):
-            base = clean(re.sub(r"^(THIS|SUPER)\^\.", "", name, flags=re.I).split(".")[0])
-            if base in types and base_type(types[base][0]).upper() in STD_BLOCKS:
+            bare = re.sub(r"^(THIS|SUPER)\^\.", "", name, flags=re.I)
+            base = clean(bare.split(".")[0])
+            if base in types and base_type(types[base][0]).upper() in STD_BLOCKS or bare.upper() in ARG_ONLY_CALLS:
                 continue
-            if shared or re.match(r"(THIS|SUPER)\^\.", name, re.I) or base not in types:
+            if rockwell:
+                if bare.upper() in LOGIX_SUBROUTINE_CALLS:
+                    return True
+                continue
+            if siemens:
+                if shared:
+                    return True
+                continue
+            if shared or bare != name or base not in types:
                 return True
         return False
 
@@ -429,8 +469,13 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
                 called = call_may_read(n, between + "\n" + rhs)
                 # the first write keeps a call's result: often the call runs for its effect and the result (an error
                 # code) is thrown away on purpose, but it may be a guard's answer. Reported at medium, saying so.
-                kept_result = bool(re.match(r"\s*[A-Za-z_][\w.]*\s*\(", first_rhs) and
-                                   outside_calls(first_rhs[:first_rhs.find("(") + 1]))
+                # (only for a declared value that is not a BOOL, an output or an in-out, and only when the whole
+                # first value is that one call: a stop or an output overwritten is high whatever its first value)
+                ttype, tsec = types.get(n.split(".")[0], ("", ""))
+                kept_result = bool(single_call(first_rhs) and outside_calls(first_rhs[:first_rhs.find("(") + 1])
+                                   and ttype and "." not in n and base_type(ttype) != "BOOL"
+                                   and tsec.upper() not in ("VAR_OUTPUT", "OUTPUT", "OUTPUTVARS", "VAR_IN_OUT",
+                                                            "INOUT", "INOUTVARS"))
                 if not leaves and not parent_read and not block and not called and \
                         not name_re(n).search(between + "\n" + rhs) and not name_re(n).search(first_rhs):
                     detail = "%s is assigned on line %s and again on line %s." % (target, nums[prev], nums[i])
@@ -679,7 +724,7 @@ def analyse(projects):
                     if p.get("name") == parent and not p.get("program"):
                         extra.update(var_types(p))
                         extra_fixed.update(fixed_nonzero(p))
-            findings += lint_st(r, extra, stateful_fbs, extra_fixed)
+            findings += lint_st(r, extra, stateful_fbs, extra_fixed, pr.get("format") or "")
     findings += lint_ladder(projects)
     graph_findings, graph_gaps = lint_graphs(projects)
     findings += graph_findings

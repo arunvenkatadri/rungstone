@@ -180,14 +180,70 @@ class ControlFlowNotHidingRealOverwrites(unittest.TestCase):
         self.assertEqual(len(self.found(body)), 1)
 
     def test_kept_call_result_is_shown_at_medium(self):
-        found = [f for f in lint_text(prog("Halt := GuardCheck(Door);\nHalt := StopOK;", self.VARS))
+        found = [f for f in lint_text(prog("k := GuardCheck(Door);\nk := lim;", self.VARS))
                  if f["rule"] == "overwritten_assignment"]
         self.assertEqual([f["severity"] for f in found], ["medium"])
         self.assertIn("result of a call", found[0]["detail"])
+        found = [f for f in lint_text(prog("k := GuardCheck(Door,\n    lim);\nk := lim;", self.VARS))
+                 if f["rule"] == "overwritten_assignment"]
+        self.assertEqual([f["severity"] for f in found], ["medium"])   # the call runs over two lines
+
+    def test_bool_or_output_overwrite_stays_high_whatever_the_first_value(self):
+        for body in ("Halt := GuardCheck(Door);\nHalt := StopOK;", "Halt := GuardCheck(k) AND Door;\nHalt := StopOK;",
+                     "Halt := IsClosed();\nHalt := FALSE;"):
+            found = [f for f in lint_text(prog(body, self.VARS)) if f["rule"] == "overwritten_assignment"]
+            self.assertEqual([f["severity"] for f in found], ["high"], body)
+        fb = ("FUNCTION_BLOCK FB_Count\nVAR_OUTPUT\n  nOut : INT;\nEND_VAR\nVAR\n  k : INT;\nEND_VAR\n"
+              "nOut := ReadCount(k);\nnOut := 0;\nEND_FUNCTION_BLOCK\n")
+        self.assertEqual([f["severity"] for f in lint_text(fb) if f["rule"] == "overwritten_assignment"], ["high"])
 
     def test_same_line_call_then_write(self):
         body = "dly(IN := Door, PT := T#1S); Lamp := Door;\nLamp := Fill; dly(IN := StartPB, PT := T#1S);"
         self.assertEqual(len(self.found(body, "  dly : TON;\n")), 1)
+
+
+L5X = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<RSLogix5000Content SchemaRevision="1.0" '
+       'SoftwareRevision="33.01" TargetType="Controller"><Controller Name="Cell"><DataTypes/>'
+       '<AddOnInstructionDefinitions/><Tags><Tag Name="Pump_Run" TagType="Base" DataType="BOOL"/>'
+       '<Tag Name="Start_PB" TagType="Base" DataType="BOOL"/><Tag Name="Level_OK" TagType="Base" DataType="BOOL"/>'
+       '<Tag Name="Recipe" TagType="Base" DataType="DINT" Dimension="4"/><Tag Name="Copy" TagType="Base" DataType="DINT" '
+       'Dimension="4"/><Tag Name="Status" TagType="Base" DataType="DINT"/></Tags><Programs><Program Name="Fill">'
+       '<Tags/><Routines><Routine Name="Main" Type="ST"><STContent>%s</STContent></Routine></Routines></Program>'
+       '</Programs></Controller></RSLogix5000Content>')
+
+
+def l5x_st(lines):
+    return L5X % "".join('<Line Number="%d"><![CDATA[%s]]></Line>' % (i, t) for i, t in enumerate(lines))
+
+
+class InstructionsReadOnlyWhatIsPassed(unittest.TestCase):
+    """A built-in instruction or a system / library function reads only its arguments: between two writes of an
+    output it does not make the first value observable. A call that is passed the target, a subroutine or a
+    block that can reach the target still does."""
+
+    def test_logix_instructions_between(self):
+        for call in ("COP(Recipe[0], Copy[0], 4);", "GSV(WallClockTime, , CurrentValue, Status);",
+                     "SIZE(Recipe, 0, Status);", "FLL(0, Copy[0], 4);", "MyAoi(MyAoi_1, Level_OK);"):
+            found = overwritten(l5x_st(["Pump_Run := Start_PB;", call, "Pump_Run := Level_OK;"]), "fill.L5X")
+            self.assertEqual(len(found), 1, call)
+
+    def test_logix_subroutine_or_target_passed_may_read(self):
+        for call in ("JSR(Sub_Alarms, 0);", "COP(Pump_Run, Status, 1);", "SFR(Seq_Fill, 0);"):
+            self.assertEqual(overwritten(l5x_st(["Pump_Run := Start_PB;", call, "Pump_Run := Level_OK;"]), "fill.L5X"),
+                             [], call)
+
+    def test_siemens_system_functions_cannot_see_a_blocks_own_variables(self):
+        scl = ('FUNCTION_BLOCK "FB_Pump"\nVAR_INPUT\n   a : Bool;\n   b : Bool;\nEND_VAR\nVAR_OUTPUT\n   Run : Bool;\n'
+               'END_VAR\nVAR_TEMP\n   r : Int;\n   t : DTL;\n   src : Array[0..3] of Byte;\n   dst : Array[0..3] of Byte;\n'
+               'END_VAR\nBEGIN\n   #Run := #a;\n   #r := RD_SYS_T(#t);\n   MOVE_BLK(IN := #src[0], COUNT := 2, OUT => #dst[0]);\n'
+               '   #Run := #b;\nEND_FUNCTION_BLOCK\n')
+        self.assertEqual(len(overwritten(scl, "fb_pump.scl")), 1)
+
+    def test_library_functions_read_only_their_arguments(self):
+        var = "  Halt : BOOL;\n  Door : BOOL;\n  n : INT;\n  t : DT;\n  buf : ARRAY[0..9] OF BYTE;\n"
+        self.assertEqual(len(overwritten(prog("Halt := Door;\nMEMCPY(ADR(buf), ADR(n), 2);\nt := F_GetSystemTime();\n"
+                                              "Halt := FALSE;", var))), 1)
+        self.assertEqual(overwritten(prog("Halt := Door;\nMEMCPY(ADR(buf), ADR(Halt), 1);\nHalt := FALSE;", var)), [])
 
 
 if __name__ == "__main__":
