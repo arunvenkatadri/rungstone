@@ -37,6 +37,7 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `graphics.py FILES -o .rungstone/graphics` | exact graph of every LD/FBD/CFC/SFC/GRAPH network (`graph.json`) and an SVG redrawing per network; see `references/graphical-logic.md` |
 | `diff_exports.py OLD NEW --md out.md -o out.json [--svg-dir DIR]` | what changed between two exports or project folders (or `--git REV [REV]`: two git revisions): POUs, lines, graphical networks element by element and wire by wire (side-by-side SVGs with `--svg-dir`), declarations, tags, types, tasks, TwinCAT I/O links, and where else written tags are read |
 | `review_change.py --diff diff.json --md out.md -o out.json` | questions for the engineer about a change (safety-related items, removed conditions, outputs, timers, tasks, I/O, types); never verdicts |
+| `change_report.py BEFORE AFTER --svg-dir DIR --md out.md -o out.json` | one review report of a change (or `--git REV [REV]`): attention items (interlocks, stops, safety-related), textual and graphical changes with before/after drawings, tags and data, reach, the review questions, and every file or part not read or compared |
 | `plc_text.py FILE` / `git_setup.py [--write]` | readable text view of a TwinCAT or PLCopen file, and the git textconv setup that makes plain `git diff` use it |
 | `make_tests.py --program F --entry FB --scenarios S.json --framework cfunit\|tcunit\|plain` | unit tests for a function block, expected values from the simulator |
 | `portability.py FILES [--targets ...] --md out.md -o out.json` | lock-in report for CODESYS, TwinCAT and IEC ST sources: what ties the code to its platform, rated per target with rough hours |
@@ -130,6 +131,15 @@ Goal: the engineer reviews a PLC change the way a software team reviews code, wi
 2. Present the diff summary in plain English, then the questions in the script's order: safety-related items and signals, conditions that no longer gate something, what drives outputs, I/O mapping, timers, tasks, types and retained data, removed items. Read the code around each one and add questions the rules missed, marked as your reading.
 3. Every item is a question for the engineer who owns the change. Never say a change is fine, correct, acceptable or ready, and never rank it pass or fail. If no questions came up, say only that the rules found nothing to ask, not that the change is good.
 4. Safety-related items go to the safety team, whatever the engineer answers. Offer to turn questions the engineer wants tracked into review-queue items (`state.py queue add`), with the engineer's words as the issue.
+
+## Workflow 7c — Review what changed (one report, e.g. after an AI assistant edited the project)
+
+Goal: the engineer exported the project before and after a change (made by an AI assistant driving the vendor editor, a colleague, or themselves) and wants one report to review before anything goes near a machine. Guide: `docs/review-ai-changes.md` in the repository.
+
+1. Inputs as in Workflow 7: two files, two project folders, or git revisions. Run `change_report.py <before> <after> --svg-dir .rungstone/graphics --md .rungstone/reports/what-changed-<after name>.md -o .rungstone/what-changed.json` (git: `change_report.py --git <before rev> [<after rev>] [--repo <repo>] [--path <folder>] ...`). It only reads the inputs and refuses to write into an input folder (except under `.rungstone/`).
+2. Present the Markdown report as the script wrote it, in its order: **Needs the engineer's attention** first, then **Could not read or compare** in full (never shorten or drop a gap: a file that was not read is a part of the change nobody reviewed), then the textual and graphical changes (link the before/after drawings), tags and data, reach and the review questions. You may add a plain-English summary of each change and questions from your own reading, marked "from reading the code".
+3. The report describes; it never judges. Never say the change is fine, correct, safe, acceptable or ready, and never rank it pass or fail. If nothing needs attention, say only that the rules found nothing to flag, and point at the gaps.
+4. Safety-related items go to the safety team. Offer to put attention items the engineer wants tracked into the review queue (`state.py queue add`), with the engineer's words as the issue.
 
 ## Workflow 8 — Unit tests (CfUnit, TcUnit, plain IEC)
 

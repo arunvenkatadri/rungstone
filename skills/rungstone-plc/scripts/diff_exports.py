@@ -354,11 +354,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         dep = dm.analyse(context_projects or new_projects, [])
         readers = {t["tag"].lower(): t.get("readers") or [] for t in dep["tags"]}
         readers.update({t.get("key", "").lower(): t.get("readers") or [] for t in dep["tags"]})
+        # a name the map files under its base (GVL.bPump under GVL) carries the readers of the whole base
+        keyed = {t["tag"].lower(): (t.get("key") or t["tag"]).lower() for t in dep["tags"]}
         for tag, srcs in sorted(written.items()):
             cands = [tag] + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
             rd = next((readers[c] for c in cands if readers.get(c)), [])
             member = tag[len(tag.split(".")[0]):]
-            if member and not readers.get(tag):
+            if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
                 # fell back to the base name: keep readers of the whole thing or of this member only
                 rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
             res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
@@ -540,9 +542,13 @@ def expand(paths):
     return out
 
 
-def load_side(files, allow):
-    """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
-    projects = [pr for pr in dm.load_projects(files, allow) if pr.get("format") not in DROP_FORMATS]
+def load_side(files, allow, seen=None):
+    """(projects, text-view objects) for a list of files; files no reader recognises are left out of the
+    comparison (and listed in seen, with every other file read, when a list is given)."""
+    projects = dm.load_projects(files, allow)
+    if seen is not None:
+        seen.extend(projects)
+    projects = [pr for pr in projects if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
@@ -650,9 +656,10 @@ def similar(a, b, threshold=0.5):
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 
-def git_changes(repo, rev_old, rev_new, paths):
+def git_changes(repo, rev_old, rev_new, paths, wanted=wanted):
     """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions
-    (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs."""
+    (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs. wanted picks
+    the files (default: PLC project files, as in folder mode)."""
     out = []
     if rev_new:
         args = ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", rev_old, rev_new, "--"] + list(paths)
@@ -799,9 +806,11 @@ def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
-    po, oo = load_side(old_files, allow)
-    pn, on = load_side(new_files, allow)
+def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None):
+    """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
+    each side, including the ones left out of the comparison (for a report of what was not read)."""
+    po, oo = load_side(old_files, allow, seen[0] if seen else None)
+    pn, on = load_side(new_files, allow, seen[1] if seen else None)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     mark_safety_changes(res, oo, on)

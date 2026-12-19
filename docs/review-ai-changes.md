@@ -1,0 +1,106 @@
+# Review what an AI changed in a PLC project
+
+AI assistants can now work inside the vendor's own editors: open a routine in Studio 5000, TIA Portal,
+CODESYS or TwinCAT, add a rung, rewire a function block, change a timer. That is quick, and it leaves you
+with a project file that changed in ways you did not see happen. This guide is for the controls engineer
+who has to decide whether that change goes anywhere near a machine.
+
+The idea is simple: **the AI (or a colleague) writes, Rungstone shows you exactly what changed, and you
+decide.** Rungstone reads exports only. It never connects to a PLC, never downloads anything to one, and never
+changes the exports it reads. It describes the change and asks questions about it; it never says the change
+is right. You, and your site's change procedure, own every decision.
+
+## The loop
+
+1. **Export before.** Before anyone (or anything) touches the project, export it in a format Rungstone reads
+   (see [per vendor](#what-is-and-is-not-read-per-vendor) below) into a folder of its own, for example
+   `review/before/`. If the project lives in git, a commit is enough.
+2. **Make the change.** The AI assistant edits the project in the vendor editor, or a colleague does, or you
+   do. Keep the controller out of it: no download, no online edit. The change stays in the project file.
+3. **Export after.** Export again, the same way and with the same scope, into `review/after/` (or commit).
+   Export the whole project, not only the routine the AI said it changed: a report can only show changes in
+   what it was given.
+4. **Run the report.**
+   - With the assistant: `/rungstone:what-changed review/before review/after`, or
+     `/rungstone:what-changed git HEAD~1 HEAD`.
+   - With no AI model: `python3 -m rungstone what-changed review/before review/after -o review/what-changed.md`
+     (drawings go to `review/what-changed-drawings/`), or `--git HEAD~1 HEAD --repo <project>`.
+     See [no-ai-mode.md](no-ai-mode.md).
+
+   Both run the same script (`change_report.py`) and write the same report. The report and drawings are
+   written outside the export folders (or under a `.rungstone/` folder); Rungstone refuses to write into an
+   input folder.
+5. **Read it in order.** Attention items first, then what could not be read, then the changes (below).
+6. **Decide.** Answer the questions, fix what needs fixing in the vendor editor, export again and run the
+   report again until the change is the one you meant. Then the change goes through your site's procedure:
+   testing, commissioning, sign-off, by the people who sign off changes there.
+
+Try it on the example in the repository: `python3 -m rungstone what-changed fixtures/plc/ai_change/before
+fixtures/plc/ai_change/after -o /tmp/what-changed.md`. In that change the guard interlock contact is gone from
+a ladder rung and a jog contact now sits in parallel with the start contact, the door condition is gone from
+the press logic, a timer went from 2 s to 5 s, a recipe member shrank from INT to SINT, and three files could
+not be read or were read only in part.
+
+## When an AI assistant drove the vendor editor
+
+- **Review the exports, not the assistant's summary.** An assistant's description of what it did is not a
+  record of what changed. The report is built from the two exports alone.
+- **Export from the editor yourself**, after the assistant is done, with the project saved. If the assistant
+  produced the export, check its date and scope.
+- **Read the "Could not read or compare" list closely.** An assistant working in an editor can change things a
+  logic export does not hold or Rungstone does not read: device configuration, HMI screens, the native
+  graphical archive of a TwinCAT POU, a binary project file. The report lists every such file and says whether
+  its bytes differ between before and after. A changed file nobody could read is a part of the change nobody
+  reviewed: open it in its own tool.
+- **Safety-related logic stays out.** Rungstone excludes safety-rated logic everywhere: it is never read,
+  shown or compared. If a safety program, F-block, GuardLogix safety task or TwinSAFE file is in the export,
+  the report names it and says whether it changed (by fingerprint), and the safety team reviews it in the
+  vendor's safety tools. An AI assistant should not be editing safety logic at all.
+- **Nothing here tests the machine.** The report is traced by reading the exports, not simulated or
+  hardware-tested. For behaviour, use the scan-cycle simulator (`/rungstone:verify`, results labelled
+  simulated, not hardware-tested) and then test under your site's procedure.
+
+## What the report contains
+
+| Section | What it shows |
+|---|---|
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, and changed logic or tags whose names read like those signals. Look here first |
+| Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
+| Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
+| Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |
+| Tags, data types and declarations | Tags added, removed or changed (type, address, retain), data types, declaration lines with initial values, task cycle times and priorities, TwinCAT I/O mapping |
+| What else the change can reach | Physical outputs the changed logic writes, where else each written tag is read, and removed tags or POUs the after version still names |
+| Review questions | The questions an engineer usually asks about such a change (`/rungstone:review`); questions, not findings |
+| Inputs | Every file on each side with its format, whether it was read, and its sha256 |
+
+It is Markdown with a JSON twin (`--json`, or `-o` with the assistant). The command line exits with 1 when
+anything changed, needs attention or could not be read, so a CI job can stop a merge until someone looks.
+
+## What is and is not read per vendor
+
+From the support tables in the [README](../README.md#supported-formats). "Read" means compared in the report;
+everything else appears under "Could not read or compare".
+
+| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |
+|---|---|---|---|---|
+| Rockwell Studio 5000 `.L5X` | ST routines | RLL rungs, FBD sheets and SFC charts, read as graphs | tags (types, aliases, descriptions), UDTs, AOI definitions | `.ACD` projects; tag data values (presets, start values held in tag data); source-protected routines and AOIs; FBD execution order (not in the export); SFC conditions or bodies in another language than ST |
+| RSLogix 500 / PLC-5 ladder text | rungs as text | | | `.RSS` projects; data table values |
+| Siemens TIA Portal SimaticML `.xml`, SCL source `.scl` | SCL, STL | LAD and FBD fully; GRAPH in part | tag tables, DBs, UDTs | `.ap*`/`.zap*` archives; DB start values; know-how protected blocks; GRAPH elements Rungstone does not recognise (listed as gaps) |
+| CODESYS PLCopen XML | ST | LD and FBD fully; SFC and CFC in part | GVLs, DUTs, tasks, `AT` addresses | `.project` files; the device tree and I/O mapping other than `AT` addresses; CODESYS-only CFC elements and some SFC forms (listed as gaps) |
+| Beckhoff TwinCAT `.TcPOU` `.TcGVL` `.TcDUT` `.TcTTO`, `.tsproj`/`.xti` | ST POUs and their declarations | none from native files: their LD/FBD/SFC/CFC bodies are a serialized archive, compared by fingerprint only (export those POUs as PLCopen XML to compare them as graphs) | GVLs, DUTs, tasks, I/O mapping links | native graphical bodies (fingerprint only); TwinSAFE files (safety, excluded) |
+| IEC 61131-3 ST source, OpenPLC | ST | | declarations | |
+| IEC 61499 `.fbt` (Eclipse 4diac) | algorithms (ST) and interfaces | composite FB networks as one line of text | | the execution control chart (states and transitions) is listed, not compared |
+| HMI/SCADA files, documents, other files | | | | not compared by this report (the dependency map reads HMI tag files separately) |
+
+Graphical coverage is tested against files written for Rungstone, including edited copies built to break the
+readers, not against a corpus of real vendor exports. Anything a reader does not recognise, at any depth, is
+listed as a gap on its network rather than guessed.
+
+## What it is not
+
+- Not a sign-off. The report records what changed and what could not be checked; it does not record that
+  anyone accepted the change. Rungstone Pro adds engineer sign-off records.
+- Not a simulation or a test. Everything in it is traced by reading, not simulated or hardware-tested.
+- Not a safety review. Safety-rated logic is excluded and goes to the safety team.
+- Not a judgement. "Needs attention" is a sorting rule over names and changes, not a risk assessment, and an
+  empty attention list says nothing about the machine.
