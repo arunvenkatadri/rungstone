@@ -1,6 +1,6 @@
 # Importable ladder and function block output: findings and verification
 
-Date: 2026-12-18 (fifth revision, after the independent re-review of `80849b9`). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
+Date: 2026-12-18 (sixth revision, after the third review of `5922b63` on the real-file corpus). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
 files a vendor editor can import, as drafts for an engineer to review? What can we check without the vendor
 editors, and what can ship?
 
@@ -26,7 +26,7 @@ or Beremiz. Every file the writers produce says so.
 | Checked against the format's own reference | Manual, plus 5 real Studio 5000 rung exports and 3 real routine exports | PLCopen's TC6 2.01 schema, plus 38 LD/FBD POUs from 14 public PLCopen files, most written by OpenPLC Editor or Beremiz | — |
 | Result | Round-trip output matches the real rung exports field by field: same root, same rung text, the same referenced definitions byte for byte | Every output passes the schema check. All 32 editor-written POUs that read completely (34 written in all) come back field by field identical; the writer now refuses any POU whose content it would not carry | — |
 | Still unproven | That Logix Designer imports the file; how it treats tags that already exist or are missing | That any editor imports it; whether CODESYS takes TC6 2.01 (it exports 2.00) | Everything |
-| **Recommendation** | **`roundtrip`: ship as experimental** (review findings M1 to M3, and N1 of the re-review, fixed). **`new`: draft-only** until a Studio 5000 import trial | **`roundtrip`: ship as experimental** (B1 and M4 fixed). **`new`: draft-only** until an editor has opened its generated layout | Not started; needs a partner with TIA Portal |
+| **Recommendation** | **`roundtrip`: ship as experimental** (review findings M1 to M3, N1 of the re-review and N1b of the third review, fixed). **`new`: draft-only** until a Studio 5000 import trial | **`roundtrip`: ship as experimental** (B1 and M4 fixed). **`new`: draft-only** until an editor has opened its generated layout | Not started; needs a partner with TIA Portal |
 
 "Ship as experimental" means: a command whose every output says it is an untested draft for an engineer to
 review, reached only through `python3 -m rungstone experimental-...`, and only after the owner agrees. The writers
@@ -82,6 +82,40 @@ Real files after these changes (read in memory, deleted afterwards):
 - L5X: rung text is exact on the 5 real rung exports; Watchdog 3 of 3, NTP 2 of 2, `ex1` 4 of 5 ignoring spaces,
   and L5Sharp's `Test.L5X` 19 of 19 across its 5 ladder routines; no module reference was left undetermined in
   these files.
+
+## Third review of `5922b63` (real-file corpus), and what changed
+
+The reviewer ran both round trips over a corpus of 120 L5X and 187 PLCopen public files. PLCopen `roundtrip` was
+approved as experimental: 124 of 124 written POUs identical once the marker is removed, and all 55 refusals safe.
+L5X `roundtrip` kept rung count and numbers in every routine written, and no rung differed in behaviour. One major
+finding remained. Each fix below has a test that failed first; the tests marked "class" passed on arrival because an
+earlier fix already covered them, and are kept so the class stays closed.
+
+| Finding | Fix |
+|---|---|
+| **N1b** A program input parameter connected to a safety module through `ParameterConnections` was written with no refusal and no note | The writer now follows every path the export shows from a rung's names to an I/O module, and refuses when one reaches a safety module. If the export cannot settle a path, it is named as not determined. Each path is tested: module I/O tags (name, `Local:slot`, adapter slot; class), aliases and alias chains (class), program parameters (input, output, in-out) connected in either order, through another program, or to a controller alias; `\Program.Tag` references; modules named by `IOT` and by `GSV`/`SSV` of the Module class; message paths; indexed and indirect use (`[ ]`, `COP`; class); add-on instruction arguments (class). Data that reaches a tag through logic elsewhere is not followed, and the docs say so |
+| **N1c** A consumed tag from a safety controller was written with no note | Named as not determined, with the producer. So are a consumed tag whose producer the export does not hold and every produced tag. A consumed tag from a standard controller gets no note |
+| Parameters in an export that does not carry their connections | Named as not determined. In a whole-controller export, an unconnected parameter is a fact and gets no note |
+| `S:FS` (found by the corpus run) | Controller status flags are no longer taken for a module named `S` |
+| `RecursionError` on very deep branches | The reader reads branches nested more than 100 deep as a gap. The writer then refuses the rung as not read completely, saying why |
+| `BST`/`NXB`/`BND` passed through | Refused as RSLogix 500 keywords, not Logix rung text |
+| `LocalizedComment` flattened | A routine with rung comments in several languages is refused |
+| The marker is a label, not a seal | The result and the report give the draft's sha256, so a reviewer can confirm the file in hand is the one that was checked |
+| Control characters in names reached the terminal | Error messages and reports write control and format characters as escapes |
+| `F_TRIG0` refused as a Siemens F-block | `F_TRIG`, the IEC standard falling-edge block, and its instance names are no longer taken for safety blocks. `F_TRIG_SAFE` and other `F_` names still are |
+| `diff` listed the marker under "Logic changes" | A routine whose only changes are comments is listed under "Comment-only changes (no logic changed)" |
+
+L5X corpus run after these changes (`/tmp/rungstone-corpus.EoYxlj`, read in place; this run tries every ladder
+routine, including add-on instruction logic, so its counts differ from the reviewer's per-file run):
+
+| | Count |
+|---|---|
+| Files | 120: 78 with ladder routines, 38 with none, 4 not read as L5X |
+| Routines written | 213 (157 program routines, 56 add-on instruction logic routines), 1,520 rungs |
+| Routines refused | 11: 5 safety names, 2 with no instructions, 2 not read completely (one the 100-deep nesting fixture), 1 with localized comments, 1 in RSLogix 500 branch keywords |
+| Crashes | 0 |
+| Refused for safety I/O | 0. The corpus holds no rung that reaches a safety module |
+| Not determined | 91 references in 41 written routines: 64 module references whose module the export's Modules section does not hold (62 are aliases to slots of Ethernet adapters whose modules are not listed, 2 are mangled operands in a tool-generated file), 25 message paths given as numeric CIP paths or `THIS`, 2 module parameters of an add-on instruction |
 
 ## Rockwell L5X rungs: verification table
 

@@ -34,7 +34,7 @@ import time
 from xml.sax.saxutils import escape, quoteattr
 
 from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
-from rungstone.experimental import DRAFT_MARKER, mark, strip_marker  # noqa: E402,F401
+from rungstone.experimental import DRAFT_MARKER, mark, printable, sha256_of, strip_marker  # noqa: E402,F401
 from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
@@ -54,10 +54,12 @@ MAX_NEST = 4  # branches opened at one point of a rung before its first instruct
 MNEMONIC_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 CONTACT_TYPES = {"XIC": False, "XIO": True}
 COIL_TYPES = {"OTE": None, "OTL": "set", "OTU": "reset"}
+LEGACY_KEYWORDS = ("BST", "NXB", "BND", "SOR", "EOR")   # RSLogix 500 rung text, which Logix 5000 does not take
 
 
 class DraftError(Exception):
-    pass
+    def __str__(self):
+        return printable(Exception.__str__(self))   # names come from the export: no terminal escapes
 
 
 # --------------------------------------------------------------------------
@@ -83,6 +85,9 @@ def instruction_text(n):
         return "%s(%s)" % (mn, n["operand"])
     if kind == "block":
         mn = n.get("type") or ""
+        if mn.upper() in LEGACY_KEYWORDS:
+            raise DraftError("block %s: %s is an RSLogix 500 branch or rung keyword, not Logix rung text; Logix 5000 "
+                             "writes branches as [ , ]" % (n["id"], mn))
         if not MNEMONIC_RE.match(mn):
             raise DraftError("block %s: %r is not an instruction mnemonic" % (n["id"], mn))
         params = n.get("params") or {}
@@ -438,49 +443,183 @@ def source_modules(src_text):
     return out
 
 
-def io_references(nets, ctx=None):
-    """The module I/O tags the rungs use (Name:I, Local:3:O, Rack:2:I ...), directly or through a copied alias."""
-    refs = set(x for x in operand_names(nets) if ":" in x)
-    for raw in (ctx or {}).get("controller_tags", []) + (ctx or {}).get("program_tags", []):
-        alias = re.search(r'\bAliasFor="([^"]+)"', raw.split(">", 1)[0])
-        if alias:
-            refs.update(x for x in IDENT_RE.findall(alias.group(1))[:1] if ":" in x)
-    return sorted(refs)
+PROG_REF_RE = re.compile(r"\\([A-Za-z_]\w*)\.([A-Za-z_]\w*)")   # \Program.Tag: another program's tag or parameter
+PARAM_USAGES = ("Input", "Output", "InOut", "Public")
+STATUS_FLAGS = ("FS", "N", "Z", "V", "C", "MINOR")   # S:FS and the like: controller status flags, not a module S
 
 
-def refuse_safety_io(src_text, nets, ctx=None, copied=()):
-    """Refuse rungs that read or write a safety I/O module's tags; return the module references the export cannot
+def endpoint(text, scope):
+    """(program or None, root name) of a tag reference: \Prog.Tag.member -> (Prog, Tag); Tag.member, Name:I.x or
+    Local:3:I.Data[2] -> (scope, root)."""
+    text = (text or "").strip()
+    m = PROG_REF_RE.match(text)
+    if m:
+        return m.group(1), m.group(2)
+    roots = IDENT_RE.findall(text)
+    return (scope, roots[0]) if roots else None
+
+
+class SourceIndex(object):
+    """What the source export says about tags, program parameters and modules, read with the XML parser."""
+
+    def __init__(self, src_text):
+        root = pp.safe_xml.fromstring(src_text.encode("utf-8"))
+        self.whole = root.attrib.get("TargetType") == "Controller"   # a whole-controller export holds every connection
+        ctrl = root.find("Controller")
+        self.ctrl = {}
+        self.progs = {}
+        self.conns = []
+        if ctrl is not None:
+            self.ctrl = dict((t.attrib.get("Name", "").lower(), t) for t in ctrl.findall("Tags/Tag"))
+            for p in ctrl.findall("Programs/Program"):
+                name = p.attrib.get("Name", "")
+                self.progs[name.lower()] = dict((t.attrib.get("Name", "").lower(), t) for t in p.findall("Tags/Tag"))
+                for c in p.iter("ParameterConnection"):
+                    self.conns.append((endpoint(c.attrib.get("EndPoint1"), name), endpoint(c.attrib.get("EndPoint2"), name)))
+        self.modules = source_modules(src_text)
+
+    def tag(self, scope, name):
+        """(scope the tag is defined in, element) or (None, None); program scope first, as Logix resolves names."""
+        if scope and name.lower() in self.progs.get(scope.lower(), {}):
+            return scope, self.progs[scope.lower()][name.lower()]
+        if name.lower() in self.ctrl:
+            return None, self.ctrl[name.lower()]
+        return None, None
+
+    def connected(self, scope, name):
+        key = (scope.lower(), name.lower())
+        out = []
+        for a, b in self.conns:
+            for x, y in ((a, b), (b, a)):
+                if x and y and x[0] and (x[0].lower(), x[1].lower()) == key:
+                    out.append(y)
+        return out
+
+
+def module_hits(modules, ref):
+    """(label, [modules]) for a module reference: Name:I... by name, Parent:slot:I... by parent and slot, or a bare
+    module name (IOT, GSV/SSV of the Module class, a message path)."""
+    parts = ref.split(":")
+    if len(parts) > 2 and parts[1].isdigit():
+        return "%s:%s" % (parts[0], parts[1]), [m for m in modules or [] if m["parent"].lower() == parts[0].lower()
+                                                and m["slot"] == parts[1] and m["name"].lower() != parts[0].lower()]
+    return parts[0], [m for m in modules or [] if m["name"].lower() == parts[0].lower()]
+
+
+def io_seeds(nets):
+    """Every reference in the rungs that can reach a module: tag and module-tag names, \\Program.Tag references,
+    and the module named by GSV/SSV of the Module class."""
+    seeds = [(None, x) for x in sorted(operand_names(nets))]
+    for net in nets:
+        for n in net.get("nodes", []):
+            params = n.get("params") or {}
+            vals = [n.get("operand")] + list(params.values())
+            for v in vals:
+                seeds += [(m.group(1), m.group(2)) for m in PROG_REF_RE.finditer(str(v or ""))]
+            if (n.get("type") or "").upper() in ("GSV", "SSV") and str(params.get("arg1", "")).lower() == "module":
+                seeds.append(("#module", str(params.get("arg2", ""))))
+    return seeds
+
+
+def refuse_safety_io(src_text, nets, program=None):
+    """Follow every way a rung's tag reference can reach an I/O module (module I/O tags, aliases, program parameters
+    and their ParameterConnections, other programs' tags, consumed and produced tags, message paths, modules named
+    by IOT or GSV/SSV) and refuse the rungs if one reaches a safety module. Returns the references the export cannot
     settle, each with the reason, as [{"reference", "why"}]."""
-    modules = source_modules(src_text)
-    copied_l = dict((str(n).lower(), raw) for n, raw in copied)
-    unsure = []
-    for ref in io_references(nets, ctx):
-        parts = ref.split(":")
-        if len(parts) > 2 and parts[1].isdigit():
-            label = "%s:%s" % (parts[0], parts[1])
-            hits = [m for m in modules or [] if m["parent"].lower() == parts[0].lower() and m["slot"] == parts[1]
-                    and m["name"].lower() != parts[0].lower()]
-        else:
-            label = parts[0]
-            hits = [m for m in modules or [] if m["name"].lower() == parts[0].lower()]
+    idx = SourceIndex(src_text) if src_text is not None else None
+    modules = idx.modules if idx else None
+    unsure, seen = {}, set()
+    todo = [(program if s is None else s, r, r) for s, r in io_seeds(nets)]
+
+    def note(origin, why):
+        unsure.setdefault(origin, why)
+
+    def module(ref, origin, route):
+        """True when ref names a module (refused if safety), False when the export does not show it as one."""
+        label, hits = module_hits(modules, ref)
         for m in hits:
             if m["safety"]:
-                raise DraftError("refused: the rungs use %s, the tags of module %s (%s). Rungstone does not write "
-                                 "logic that reads or writes safety I/O." % (ref, label, m["safety"]))
-        if hits:
+                raise DraftError("refused: the rungs use %s%s, which reaches module %s (%s). Rungstone does not write "
+                                 "logic that reads or writes safety I/O." % (origin, route, label, m["safety"]))
+        return bool(hits)
+
+    while todo:
+        scope, ref, origin = todo.pop(0)
+        route = "" if ref == origin else " (through %s)" % ref
+        if scope == "#module":
+            if not module(ref, origin, route) and idx is not None:
+                note(origin, "names module %s, which the source export's Modules section does not hold, so whether "
+                             "it is a safety I/O module cannot be told from it; check it before importing" % ref)
             continue
-        raw = copied_l.get(ref.lower())
-        dt = re.search(r'\bDataType="([^"]+)"', raw.split(">", 1)[0]) if raw else None
-        if dt and dt.group(1).startswith("AB:"):
-            continue   # the copied tag's module data type names the catalog, and it was checked when copied
-        if modules is None:
-            why = ("the source export has no Modules section, so whether module %s is a safety I/O module cannot "
-                   "be told from it; check it before importing" % label)
-        else:
-            why = ("the source export's Modules section holds no module %s, so whether it is a safety I/O module "
-                   "cannot be told from it; check it before importing" % label)
-        unsure.append({"reference": ref, "why": why})
-    return unsure
+        key = ((scope or "").lower(), ref.lower())
+        if key in seen or len(seen) > 5000:
+            continue
+        seen.add(key)
+        if idx is None:   # no export (new rungs): only a module I/O tag shows that it reaches a module
+            p2 = ref.split(":")
+            if ":" in ref and not (len(p2) == 2 and p2[0].upper() == "S" and p2[1].upper() in STATUS_FLAGS):
+                note(origin, "no source export tells which module %s is, so whether it is a safety I/O module cannot "
+                             "be told; check it before importing" % ref.split(":")[0])
+            continue
+        tscope, el = idx.tag(scope, ref)
+        parts = ref.split(":")
+        if len(parts) == 2 and parts[0].upper() == "S" and parts[1].upper() in STATUS_FLAGS:
+            continue
+        if ":" in ref:
+            if module(ref, origin, route):
+                continue
+            dt = el.attrib.get("DataType", "") if el is not None else ""
+            if dt.startswith("AB:"):
+                continue   # a module I/O tag whose data type names the catalog, checked when the tag is copied
+            label = module_hits(modules, ref)[0]
+            note(origin, ("the source export has no Modules section, so whether module %s is a safety I/O module "
+                          "cannot be told from it; check it before importing" % label) if modules is None else
+                 ("the source export's Modules section holds no module %s, so whether it is a safety I/O module "
+                  "cannot be told from it; check it before importing" % label))
+            continue
+        if el is None:
+            if modules and module(ref, origin, route):
+                continue   # a module named directly (IOT and similar), not a safety one
+            continue       # not a tag of the export: listed among the names it does not define
+        a = el.attrib
+        alias = a.get("AliasFor")
+        if alias:
+            e = endpoint(alias, tscope)
+            if e:
+                todo.append((e[0], e[1], origin))
+        if tscope and a.get("Usage") in PARAM_USAGES:
+            ends = idx.connected(tscope, a.get("Name", ref))
+            for e in ends:
+                todo.append((e[0], e[1], origin))
+            if not ends and not alias and a.get("Usage") != "Public" and not idx.whole:
+                note(origin, "%s is a program %s parameter, and this export does not carry the connections of its "
+                             "program's parameters, so whether it reaches a safety I/O module cannot be told from it; "
+                             "check it before importing" % (a.get("Name"), a.get("Usage").lower()))
+        if a.get("TagType") == "Consumed":
+            info = el.find("ConsumeInfo")
+            producer = info.attrib.get("Producer", "") if info is not None else ""
+            label, hits = module_hits(modules, producer) if producer else ("", [])
+            if not hits:
+                note(origin, "%s is consumed from %s, which the source export's Modules section does not hold, so "
+                             "where its data comes from cannot be told from it; check it before importing"
+                             % (a.get("Name"), producer or "a producer the export does not name"))
+            elif any(m["safety"] for m in hits):
+                note(origin, "%s is consumed from controller %s (%s), a safety controller; check that the data it "
+                             "consumes is standard before importing" % (a.get("Name"), producer,
+                                                                        hits[0]["catalog"]))
+        elif a.get("TagType") == "Produced":
+            note(origin, "%s is a produced tag: other controllers, which this export does not describe, consume it, "
+                         "so whether a safety controller does cannot be told from it; check it before importing"
+                 % a.get("Name"))
+        if a.get("DataType", "").upper() == "MESSAGE":
+            mp = el.find(".//MessageParameters")
+            path = (mp.attrib.get("ConnectionPath") or mp.attrib.get("Path") or "") if mp is not None else ""
+            first = path.split(",")[0].strip()
+            if first and not module(first, origin, " (message path %s)" % path):
+                note(origin, "message %s has the path %r, which does not name a module in the source export, so "
+                             "whether it reaches a safety I/O module cannot be told from it; check it before importing"
+                     % (a.get("Name"), path))
+    return [{"reference": k, "why": v} for k, v in sorted(unsure.items())]
 
 
 def refuse_copied_safety(pr, ctx, names):
@@ -613,6 +752,9 @@ def roundtrip(src, routine_id, out):
         raise DraftError("routine %s is not a ladder (RLL) routine with rungs" % routine_id)
     if r.get("protected"):
         raise DraftError("routine %s is source-protected" % routine_id)
+    if localized_comments(src, program, routine):
+        raise DraftError("routine %s has rung comments in several languages (LocalizedComment); this experiment "
+                         "writes one comment per rung and would merge them, so it is not written" % routine_id)
     nets = []
     for x in r["rungs"]:
         if x.get("withheld"):
@@ -637,9 +779,7 @@ def roundtrip(src, routine_id, out):
     sw = re.search(r'SoftwareRevision="([^"]+)"', src_text[:4000])
     ctx, ctx_names, missing = referenced_context(src_text, program, cased)
     refuse_copied_safety(pr, ctx, ctx_names)
-    copied = list(zip(ctx_names["controller_tags"], ctx["controller_tags"])) + \
-        list(zip(ctx_names["program_tags"], ctx["program_tags"]))
-    unsure = refuse_safety_io(src_text, cased, ctx, copied)
+    unsure = refuse_safety_io(src_text, cased, program)
     doc = l5x_document((pr.get("controller") or {}).get("name") or "Controller", program, routine, rungs,
                        sw.group(1) if sw else "", ctx, NOTICE_BASE % NOTICE_COPIED)
     if crlf:  # keep the source export's line endings, so copied definitions stay byte for byte the same
@@ -655,12 +795,26 @@ def roundtrip(src, routine_id, out):
     if diffs:
         raise DraftError("round trip failed, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
+    digest = sha256_of(out)
     same_text = sum(1 for x, y in zip(r["rungs"], rungs) if re.sub(r"\s+", "", x.get("text") or "") == re.sub(r"\s+", "", y["text"]))
     return {"mode": "roundtrip", "written": given, "routine": routine_id, "rungs": len(rungs),
             "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
             "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": ctx_names,
-            "tags_not_in_source": missing, "io_not_determined": unsure, "draft_marker": DRAFT_MARKER,
+            "tags_not_in_source": missing, "io_not_determined": unsure, "draft_marker": DRAFT_MARKER, "sha256": digest,
             "notice": NOTICE_BASE % NOTICE_COPIED}
+
+
+def localized_comments(src, program, routine):
+    """True when a rung of PROGRAM/ROUTINE in the export carries LocalizedComment elements."""
+    with open(src, "rb") as f:
+        root = pp.safe_xml.fromstring(f.read())
+    for p in root.iter("Program"):
+        if p.attrib.get("Name") != program:
+            continue
+        for r in p.iter("Routine"):
+            if r.attrib.get("Name") == routine and any(True for _ in r.iter("LocalizedComment")):
+                return True
+    return False
 
 
 def context_names(out, doc):

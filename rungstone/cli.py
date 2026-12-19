@@ -509,6 +509,13 @@ DRAFT_WARNING = ("EXPERIMENTAL. This is an untested draft: it has not been impor
                  "about it.")
 
 
+def _printable(text):
+    """Names in a report come from the export: control and format characters are written as escapes."""
+    import unicodedata
+    return "".join(ch if ch in "\n\t" or not unicodedata.category(ch).startswith("C")
+                   else ch.encode("unicode_escape").decode("ascii") for ch in text)
+
+
 def cmd_l5x_rungs(a):
     guard_report(a, getattr(a, "export", None), getattr(a, "model", None), a.out)
     if a.mode == "roundtrip":
@@ -524,6 +531,8 @@ def cmd_l5x_rungs(a):
     res = json.loads(out)
     lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
              "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
              "- Routine: `%s`, %d rungs" % (res["routine"], res["rungs"]),
              "- Each rung's graph, re-read from the written file, is identical to the graph written: %s"
              % ("yes" if res.get("graphs_identical") else "no")]
@@ -551,7 +560,7 @@ def cmd_l5x_rungs(a):
         lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
                      "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."
                      % res["draft_marker"])
-    emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))
+    emit(a, _printable("\n".join(lines)), dict(res, warning=DRAFT_WARNING))
     return OK
 
 
@@ -576,6 +585,8 @@ def cmd_plcopen(a):
     lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
              "**%s**" % PLCOPEN_WARNING, "",
              "- Written: `%s` (a new file; the input was only read)" % res["written"],
+             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
+             % res.get("sha256"),
              "- POU: `%s`, %d elements, %d wires" % (res["pou"], res["elements"], res["wires"]),
              "- Re-read from the written file, the body gives the same %s: %s"
              % ("graph" if res["mode"] == "roundtrip" else "elements and wires as the model",
@@ -590,7 +601,7 @@ def cmd_plcopen(a):
         lines.append("The POU's documentation opens with the draft marker line \"%s\", so that the draft stays marked "
                      "after import; the logic is unchanged. Copied data types and POUs carry no marker. Delete the "
                      "line once the POU has been reviewed." % res["draft_marker"])
-    emit(a, "\n".join(lines), dict(res, warning=PLCOPEN_WARNING))
+    emit(a, _printable("\n".join(lines)), dict(res, warning=PLCOPEN_WARNING))
     return OK
 
 

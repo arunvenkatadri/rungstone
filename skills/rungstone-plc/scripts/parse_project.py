@@ -57,8 +57,10 @@ import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content
 SAFETY_NAME_RE = re.compile(
     r"(?i)(e[-_ ]?stop|emerg|safety|safe[-_ ]?(torque|stop|guard|zone)|"
     r"(?:^|[^a-z])sto(?:[^a-z]|$)|light[-_ ]?curtain|guard[-_ ]?(door|switch|lock|monitor)|"
-    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_|^f-)"
+    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_(?!trig(?:_?\d+)?$)|^f-)"
 )
+# ^f_ is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
+# falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.

@@ -34,3 +34,22 @@ def strip_marker(comment):
     if comment and comment.startswith(DRAFT_MARKER + "\n"):
         return comment[len(DRAFT_MARKER) + 1:]
     return comment
+
+
+def printable(text):
+    """text with control and format characters (an ANSI escape, a right-to-left override) written as escapes, so a
+    name taken from an export cannot rewrite the terminal; newlines and tabs are kept."""
+    import unicodedata
+    out = []
+    for ch in str(text):
+        if ch in "\n\t" or not unicodedata.category(ch).startswith("C"):
+            out.append(ch)
+        else:
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+    return "".join(out)
+
+
+def sha256_of(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()

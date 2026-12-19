@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from rungstone.experimental import _scripts  # noqa: F401  (puts the readers on sys.path)
+from rungstone.experimental import _scripts, sha256_of  # noqa: F401  (puts the readers on sys.path)
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 from rungstone.experimental.l5x_rungs import (  # noqa: E402
@@ -92,7 +92,7 @@ def new(model_path, program, routine, software_revision, out, controller=None):
     if diffs:
         raise DraftError("the written rungs do not read back as the model, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
-    return {"mode": "new", "written": given, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
+    return {"mode": "new", "sha256": sha256_of(out), "written": given, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
             "graphs_identical": True, "rung_text": [r["text"] for r in rungs],
             "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "io_not_determined": unsure,
             "draft_marker": DRAFT_MARKER, "notice": NOTICE}

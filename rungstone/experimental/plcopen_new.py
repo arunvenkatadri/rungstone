@@ -15,7 +15,7 @@ import json
 import sys
 import xml.etree.ElementTree as ET  # building only
 
-from rungstone.experimental import _scripts  # noqa: F401  (puts the readers on sys.path)
+from rungstone.experimental import _scripts, sha256_of  # noqa: F401  (puts the readers on sys.path)
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
@@ -234,7 +234,7 @@ def new(model_path, out, schema=None):
     if len(got) != 1 or got[0].get("gaps") or semantic(got[0]) != semantic(net):
         raise DraftError("the written POU reads back differently from the model, nothing written")
     write_new(out, doc)
-    return {"mode": "new", "written": given, "pou": m["name"], "language": m["language"],
+    return {"mode": "new", "written": given, "sha256": sha256_of(out), "pou": m["name"], "language": m["language"],
             "elements": len(net["nodes"]), "wires": len(net["wires"]), "graph_identical": True,
             "schema_check": schema_result or SCHEMA_NOT_RUN, "draft_marker": DRAFT_MARKER, "notice": notice}
 

@@ -511,5 +511,36 @@ class RereviewFindingTests(Base):
         self.assertEqual(res["schema_check"], "xmllint found no errors against tc6_xml_v201.xsd")
 
 
+class Round3FindingTests(Base):
+    """Minors of the third review of PR #29 (5922b63). Each test failed before its fix."""
+
+    src = ReviewFindingTests.src
+
+    def test_result_records_the_drafts_sha256(self):
+        res = pd.roundtrip(BATCH, "LD_Motor", self.out())
+        with open(self.out(), "rb") as f:
+            self.assertEqual(res["sha256"], hashlib.sha256(f.read()).hexdigest())
+        res = pn.new(LD_MODEL, self.out("n.xml"))
+        with open(self.out("n.xml"), "rb") as f:
+            self.assertEqual(res["sha256"], hashlib.sha256(f.read()).hexdigest())
+
+    def test_control_characters_in_names_are_escaped_in_messages(self):
+        with self.assertRaises(pd.DraftError) as cm:
+            pd.roundtrip(BATCH, "Evil\u202e\x1b[31m", self.out())
+        msg = str(cm.exception)
+        self.assertNotIn("\x1b", msg)
+        self.assertNotIn("\u202e", msg)
+        self.assertIn("\\x1b", msg)
+
+    def test_standard_falling_edge_block_instance_is_not_taken_for_a_safety_block(self):
+        ctx = pp.Ctx()
+        for name in ("F_TRIG", "F_TRIG0", "F_TRIG_1", "f_trig12"):
+            self.assertFalse(ctx.name_is_suspected(name), name)
+        for name in ("F_ESTOP1", "F_Door", "F_TRIG_SAFE", "F_TRIGGER_STO"):
+            self.assertTrue(ctx.name_is_suspected(name), name)
+        path = self.src(**{'name="H1"': 'name="F_TRIG0"', 'instanceName="H1"': 'instanceName="F_TRIG0"'})
+        pd.roundtrip(path, "Main", self.out("ft.xml"))
+
+
 if __name__ == "__main__":
     unittest.main()

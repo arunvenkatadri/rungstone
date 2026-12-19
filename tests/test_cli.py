@@ -565,6 +565,29 @@ class ExperimentalWriterTests(CliBase):
         self.assertEqual(c, 0, err)
         self.assertIn("draft marker", out)
 
+    def test_round3_report_carries_the_sha256_and_escapes_names(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "sha" + ext)
+            c, md, err = rs(*(argv + ["--out", out]))
+            self.assertEqual(c, 0, err)
+            self.assertIn("sha256 `%s`" % self.sha(out), md)
+        l5x = self.cases()[0][1]
+        c, _, err = rs("experimental-l5x-rungs", "roundtrip", l5x, "--routine", "Evil\u202e\x1b[31m/R",
+                       "--out", os.path.join(self.tmp, "e.L5X"))
+        self.assertEqual(c, 3)
+        self.assertNotIn("\x1b", err)
+        self.assertNotIn("\u202e", err)
+
+    def test_round3_diff_of_a_draft_files_marker_comments_apart_from_logic(self):
+        l5x = self.cases()[0][1]
+        out = os.path.join(self.tmp, "cmp.L5X")
+        c, _, err = rs("experimental-l5x-rungs", "roundtrip", l5x, "--routine", "MainProgram/MainRoutine", "--out", out)
+        self.assertEqual(c, 0, err)
+        c, md, err = rs("diff", l5x, out)
+        self.assertIn("UNTESTED DRAFT produced by Rungstone", md)
+        self.assertNotIn("## Logic changes", md)
+        self.assertIn("## Comment-only changes", md)
+
     def test_report_option_never_overwrites_the_source_export(self):
         for argv, src, ext in self.cases():
             before = self.sha(src)

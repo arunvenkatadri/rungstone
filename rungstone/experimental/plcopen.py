@@ -41,7 +41,7 @@ import sys
 import xml.etree.ElementTree as ET  # building and writing only; reading goes through safe_xml
 
 from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
-from rungstone.experimental import DRAFT_MARKER, mark, strip_marker  # noqa: E402,F401
+from rungstone.experimental import DRAFT_MARKER, mark, printable, sha256_of, strip_marker  # noqa: E402,F401
 from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
@@ -73,7 +73,8 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class DraftError(Exception):
-    pass
+    def __str__(self):
+        return printable(Exception.__str__(self))   # names come from the export: no terminal escapes
 
 
 def q(name):
@@ -731,7 +732,7 @@ def roundtrip(src, pou_name, out, schema=None):
     if diffs:
         raise DraftError("round trip failed, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
-    return {"mode": "roundtrip", "written": given, "pou": pou_name, "language": r["language"],
+    return {"mode": "roundtrip", "written": given, "sha256": sha256_of(out), "pou": pou_name, "language": r["language"],
             "elements": len(nets[0]["nodes"]), "wires": len(nets[0]["wires"]), "graph_identical": True,
             "copied": {"data_types": dt_names, "pous": pou_names},
             "schema_check": schema_result or SCHEMA_NOT_RUN, "draft_marker": DRAFT_MARKER, "notice": notice}
