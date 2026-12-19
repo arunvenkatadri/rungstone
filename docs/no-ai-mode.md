@@ -97,7 +97,7 @@ python3 -m rungstone motion plc/Line3.L5X -o out/motion.md
 python3 -m rungstone diff --git main HEAD --path plc --svg-dir out/svg -o out/diff.md
 python3 -m rungstone review --git main HEAD --path plc --json -o out/review.json
 python3 -m rungstone what-changed exports/before exports/after -o out/what-changed.md
-python3 -m rungstone what-changed --git HEAD~1 HEAD --path plc --html out/what-changed.html -o out/what-changed.md
+python3 -m rungstone what-changed --git HEAD~1 HEAD --path plc --html .rungstone/reports/what-changed.html -o .rungstone/reports/what-changed.md
 python3 -m rungstone deps --plc plc/Line3.L5X --hmi hmi/tags.csv
 python3 -m rungstone simulate run --program FB_Fill.st --scenarios scenarios.json
 python3 -m rungstone tests --program Project.xml --entry FB_Fill --scenarios scenarios.json --framework cfunit --out tests

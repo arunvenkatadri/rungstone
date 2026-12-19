@@ -8,6 +8,7 @@ import html.parser
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,17 @@ def hostile_l5x(rung_tag, comment):
             '<Text><![CDATA[XIC(A)[XIC(B) ,XIO(%s) ]MOV(%s,C)OTE(Out);]]></Text></Rung>'
             '</RLLContent></Routine></Routines></Program></Programs></Controller></RSLogix5000Content>\n'
             % (HOSTILE_X, HOSTILE_X, comment, rung_tag, rung_tag))
+
+
+def rll_l5x(rungs):
+    """An authored one-routine L5X: rungs is a list of (text, comment)."""
+    body = "".join('<Rung Number="%d" Type="N">%s<Text><![CDATA[%s]]></Text></Rung>' % (
+        i, "<Comment><![CDATA[%s]]></Comment>" % c if c else "", t) for i, (t, c) in enumerate(rungs))
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Cell" TargetType="Program">'
+            '<Controller Use="Context" Name="Cell"><Programs><Program Use="Target" Name="Main"><Routines>'
+            '<Routine Name="Logic" Type="RLL"><RLLContent>%s</RLLContent></Routine></Routines></Program></Programs>'
+            '</Controller></RSLogix5000Content>\n' % body)
 
 
 def hostile_plcopen(contact):
@@ -267,7 +279,104 @@ class PlcopenModifiers(unittest.TestCase):
         self.assertIn("w299", svg)
 
 
+def marks_of(old_text, new_text):
+    o, n = gm.rll_graph(old_text, 0), gm.rll_graph(new_text, 0)
+    m = rp.exact_marks(o, n)
+    label = lambda net, nid: rp.element_label(next(x for x in net["nodes"] if x["id"] == nid))  # noqa: E731
+    return (sorted((label(o, k), v) for k, v in m["old"].items()), sorted((label(n, k), v) for k, v in m["new"].items()), m)
+
+
+class ExactMarks(unittest.TestCase):
+    """Marks come from matching elements by what they are: every changed element is marked and no unchanged one."""
+
+    def test_insert_next_to_duplicates_marks_only_the_new_contact(self):
+        old, new, m = marks_of("XIO(M)[XIC(M) ,XIC(A) ]XIC(M)OTE(Y);", "XIC(N)XIO(M)[XIC(M) ,XIC(A) ]XIC(M)OTE(Y);")
+        self.assertEqual(old, [])
+        self.assertEqual(new, [("XIC(N)", "added")])
+
+    def test_insert_between_duplicate_boxes(self):
+        old, new, m = marks_of("MUL(a,2,b)MUL(c,2,d)OTE(y);", "MUL(a,2,b)XIO(q)MUL(c,2,d)OTE(y);")
+        self.assertEqual((old, new), ([], [("XIO(q)", "added")]))
+        self.assertFalse([l for l in m["lines"] if "MUL" in l], m["lines"])
+
+    def test_coil_change_next_to_duplicate_boxes(self):
+        old, new, m = marks_of("LEQ(a,1)LEQ(a,1)OTE(y);", "LEQ(a,1)LEQ(a,1)OTL(y);")
+        self.assertEqual((old, new), ([("OTE(y)", "changed")], [("OTL(y)", "changed")]))
+
+    def test_swapped_legs_mark_nothing(self):
+        old, new, m = marks_of("[XIC(a) ,XIO(b) ]OTE(y);", "[XIO(b) ,XIC(a) ]OTE(y);")
+        self.assertEqual((old, new), ([], []))
+        self.assertTrue(any("no element" in l for l in m["lines"]), m["lines"])
+
+    def test_series_into_branch_marks_the_reconnected_elements(self):
+        old, new, m = marks_of("XIC(a)XIC(b)OTE(y);", "[XIC(a) ,XIC(b) ]OTE(y);")
+        self.assertEqual(old, [("OTE(y)", "rewired"), ("XIC(a)", "rewired"), ("XIC(b)", "rewired")])
+        self.assertEqual(new, old)
+
+    def test_removed_series_contact(self):
+        old, new, m = marks_of("XIC(a)XIC(b)XIC(a)OTE(y);", "XIC(a)XIC(a)OTE(y);")
+        self.assertEqual((old, new), ([("XIC(b)", "removed")], []))
+
+    def test_removed_twin_leaves_its_neighbours_unmarked(self):
+        old, new, m = marks_of("[XIO(a)XIO(p) ,XIO(p) ,XIC(q) ]OTE(y);", "[XIO(a) ,XIO(p) ,XIC(q) ]OTE(y);")
+        self.assertEqual((old, new), ([("XIO(p)", "removed")], []))
+        self.assertEqual(m["lines"], ["removed XIO(p)"])
+
+    def test_timer_preset(self):
+        old, new, m = marks_of("XIC(a)TON(t,5000,0);", "XIC(a)TON(t,3000,0);")
+        self.assertEqual((old, new), ([("TON(t,5000,0)", "changed")], [("TON(t,3000,0)", "changed")]))
+        self.assertIn("changed TON(t,5000,0) -> TON(t,3000,0)", m["lines"])
+
+    def test_plcopen_rename_with_two_left_rails(self):
+        import xml.etree.ElementTree as ET
+
+        def body(name):
+            rung = ('<leftPowerRail localId="%d" width="10" height="20"><position x="10" y="%d"/>'
+                    '<connectionPointOut formalParameter=""/></leftPowerRail>'
+                    '<contact localId="%d" width="30" height="20"><position x="60" y="%d"/><connectionPointIn>'
+                    '<connection refLocalId="%d"/></connectionPointIn><connectionPointOut/><variable>%s</variable>'
+                    '</contact><coil localId="%d" width="30" height="20"><position x="160" y="%d"/>'
+                    '<connectionPointIn><connection refLocalId="%d"/></connectionPointIn><connectionPointOut/>'
+                    '<variable>%s</variable></coil>')
+            return gm.plcopen_graph(ET.fromstring(
+                '<LD xmlns="http://www.plcopen.org/xml/tc6_0200">%s%s</LD>' % (
+                    rung % (1, 10, 2, 10, 1, "A", 3, 10, 2, "Y"), rung % (11, 60, 12, 60, 11, name, 13, 60, 12, "Z"))), "LD")
+        o, n = body("B"), body("C")
+        m = rp.exact_marks(o, n)
+        self.assertEqual(m["old"], {"12": "removed"})
+        self.assertEqual(m["new"], {"12": "added"})
+        # only the two wires of the renamed contact, on each side
+        wires = lambda net, ws: sorted("%s>%s" % (net["wires"][i]["from"][0], net["wires"][i]["to"][0]) for i in ws)  # noqa: E731
+        self.assertEqual(wires(o, m["old_wires"]), ["11>12", "12>13"])
+        self.assertEqual(wires(n, m["new_wires"]), ["11>12", "12>13"])
+
+
 class Pages(Base):
+    def two(self, before, after):
+        for side, rungs in (("b", before), ("a", after)):
+            os.makedirs(os.path.join(self.tmp, side))
+            with open(os.path.join(self.tmp, side, "Cell.L5X"), "w", encoding="utf-8") as f:
+                f.write(rll_l5x(rungs))
+        return self.page(os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a"))
+
+    def test_marks_on_the_page_are_exact(self):
+        page = self.two([("MUL(a,2,b)MUL(c,2,d)OTE(y);", None)], [("MUL(a,2,b)XIO(q)MUL(c,2,d)OTE(y);", None)])
+        self.assertEqual(re.findall(r'class="el ([a-z]+)" data-mnemonic="([A-Z]+)"', page), [("added", "XIO")])
+        self.assertIn("added XIO(q)", page)
+        self.assertNotIn("removed MUL", page)
+
+    def test_comment_only_routine_has_no_unread_note(self):
+        page = self.two([("XIC(a)OTE(y);", "old words")], [("XIC(a)OTE(y);", "new words")])
+        self.assertNotIn("could not all be read", page)
+        self.assertNotIn("Not drawn", page)
+        self.assertIn("new words", page)
+
+    def test_leg_swap_routine_says_what_happened(self):
+        page = self.two([("[XIC(a) ,XIO(b) ]OTE(y);", None)], [("[XIO(b) ,XIC(a) ]OTE(y);", None)])
+        self.assertNotIn("could not all be read", page)
+        self.assertNotIn("Not drawn", page)
+        self.assertIn("same elements connected the same way", page)
+
     def test_l5x_rung_drawn_before_and_after_with_marks(self):
         page = self.page(MIXER1, MIXER2)
         a = audit(page)
@@ -412,6 +521,40 @@ class GitPages(Base):
         self.assertEqual(rc, 0)
         with open(out, encoding="utf-8") as f:
             self.assertIn("<svg", f.read())
+
+    def test_git_guide_examples_work_as_written(self):
+        """Every `what-changed --git` example of the git guide and the command-line page, run from the repository
+        they describe."""
+        lines = []
+        for doc in ("exports-in-git.md", "no-ai-mode.md"):
+            with open(os.path.join(ROOT, "docs", doc), encoding="utf-8") as f:
+                lines += [l.strip() for l in f if l.strip().startswith("python3 -m rungstone what-changed --git")]
+        self.assertGreaterEqual(len(lines), 4)
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(repo, "plc"))
+        git(repo, "init", "-q")
+        with open(os.path.join(repo, ".gitignore"), "w") as f:
+            f.write(".rungstone/\n")   # as the guide says
+        for tag, src in (("v1.4", MIXER1), ("v1.5", MIXER2)):
+            shutil.copy(src, os.path.join(repo, "plc", "Mixer.L5X"))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", tag)
+            git(repo, "tag", tag)
+        here = os.getcwd()
+        os.chdir(repo)
+        try:
+            for line in lines:
+                argv = shlex.split(line.split("#")[0])[3:]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = cli.main(argv + ["--exit-zero"])
+                self.assertEqual(rc, 0, line)
+                for i, a in enumerate(argv):
+                    if a in ("--html", "-o"):
+                        self.assertTrue(os.path.isfile(argv[i + 1]), line)
+        finally:
+            os.chdir(here)
+        # the reports' folder is ignored as the guide says, so the reviews leave the working tree clean
+        self.assertEqual(git(repo, "status", "--porcelain").strip(), b"")
 
 
 if __name__ == "__main__":

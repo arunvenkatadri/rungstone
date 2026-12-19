@@ -23,16 +23,19 @@ the working tree or the index, never runs hooks, and writes nothing into the rep
 
 ```
 # the last commit
-python3 -m rungstone what-changed --git HEAD~1 HEAD --path plc --html review/HEAD.html -o review/HEAD.md
+python3 -m rungstone what-changed --git HEAD~1 HEAD --path plc --html .rungstone/reports/HEAD.html -o .rungstone/reports/HEAD.md
 
 # any two commits, tags or branches
-python3 -m rungstone what-changed --git v1.4 v1.5 --path plc --html review/v1.5.html -o review/v1.5.md
+python3 -m rungstone what-changed --git v1.4 v1.5 --path plc --html .rungstone/reports/v1.5.html -o .rungstone/reports/v1.5.md
 
 # a commit against what is in the folder now (exported, not committed yet)
-python3 -m rungstone what-changed --git HEAD --path plc --html review/uncommitted.html
+python3 -m rungstone what-changed --git HEAD --path plc --html .rungstone/reports/uncommitted.html
 ```
 
-Open the `.html` file in a browser. Keep `review/` outside the repository, or add it to `.gitignore`.
+Run these from the repository's top folder. Open the `.html` file in a browser. The reports go under
+`.rungstone/`, the one folder inside the repository a report may be written to (Rungstone never reads it as an
+export); add the line `.rungstone/` to `.gitignore` so the reports are not committed. A report can also go
+anywhere outside the repository, for example `--html ../review/HEAD.html`.
 `--repo <folder>` points at a repository other than the current folder. Outside a git repository the command
 stops and says so. A repository that is a partial clone, or whose config pulls in other files, is refused (see
 [git-diff-review.md](git-diff-review.md)).

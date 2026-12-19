@@ -24,9 +24,12 @@ only, and a Content-Security-Policy that blocks scripts and every network load. 
 PLC file is escaped, so a hostile export cannot add markup or script to the page.
 """
 
+import difflib
 import html
+import json
 import re
 
+import graph_diff as gd
 import graph_model as gm
 
 CHAR = 6.8          # width of one character of the 11px monospace font (a little over, so text fits)
@@ -282,22 +285,10 @@ def draw_seq(items, x, y, hl, out, width=None):
     return width
 
 
-def rll_marks(net, hl, ws):
-    """graph_diff's element marks, plus "rewired" for elements at either end of an added or removed wire."""
-    marks = dict(hl or {})
-    wires = net.get("wires", [])
-    for i in (ws or {}):
-        if i < len(wires):
-            for end in (wires[i]["from"][0], wires[i]["to"][0]):
-                if end != "rail" and end not in marks:
-                    marks[end] = "rewired"
-    return marks
-
-
 def rll_svg(net, hl=None, ws=None):
     """(svg, notes) of one Logix rung."""
     tree = rll_tree(net.get("text") or "")
-    marks = rll_marks(net, hl, ws)
+    marks = dict(hl or {})   # a rung's wires are drawn from its structure; the elements carry the marks
     w, h, L = measure_seq(tree)
     left, right = PAD + 6, PAD + 6 + w + 20
     out = []
@@ -534,6 +525,226 @@ def draw_net(net, fmt, hl=None, ws=None):
     return po_ld_svg(net, hl, ws)
 
 
+
+# --------------------------------------------------------------------------
+# Change marks: elements matched by what they are, so every changed element is marked and no unchanged one
+# --------------------------------------------------------------------------
+
+RAILS = ("left_rail", "right_rail")
+LAYOUT = ("id", "pos", "size")
+
+
+def element_label(n):
+    """How an element is named on the page: Logix rung elements as their rung text, PLCopen ones by kind."""
+    if n.get("type") and "pos" not in n and ("params" in n or n["kind"] in ("contact", "coil")):
+        args = [n.get("operand") or ""] if n["kind"] in ("contact", "coil") else \
+            [v for _, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0))]
+        return "%s(%s)" % (n["type"], ",".join(args))
+    label = po_label(n)
+    if n.get("negated"):
+        label = "NOT " + label
+    for a in ("edge", "storage", "literal"):
+        if n.get(a):
+            label += " (%s)" % (n[a] if a != "literal" else "literal")
+    return label
+
+
+def element_key(n):
+    """Everything that makes an element what it is: all its fields but its id and drawing place."""
+    k = dict((a, v) for a, v in n.items() if a not in LAYOUT and a != "pins")
+    k["pins"] = [dict((a, v) for a, v in p.items() if a != "rel") for p in n.get("pins", [])]
+    return json.dumps(k, sort_keys=True, default=str)
+
+
+def element_identity(n):
+    """Two leftover elements with the same identity are one element changed, not one removed and one added."""
+    if n["kind"] in ("contact", "coil"):
+        return (n["kind"], n.get("operand"))
+    if n["kind"] == "block":
+        return ("block", n.get("type"), n.get("instance") or (n.get("params") or {}).get("arg1"))
+    return (n["kind"], n.get("expr") or n.get("name") or n.get("target"))
+
+
+def in_order(net):
+    nodes = list(net.get("nodes", []))
+    if net.get("language") == "RLL":
+        return nodes   # rung text order
+    return sorted(nodes, key=lambda n: (tuple((n.get("pos") or [0, 0])[::-1]), n["id"]))
+
+
+def pair_elements(o, n):
+    """{old id: new id} for the elements that are the same element on both sides, and the changed pairs."""
+    A, B = in_order(o), in_order(n)
+    ka, kb = [element_key(x) for x in A], [element_key(x) for x in B]
+    pairs = {}
+    for blk in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_matching_blocks():
+        for j in range(blk.size):
+            pairs[A[blk.a + j]["id"]] = B[blk.b + j]["id"]
+
+    def place(x):
+        return x.get("pos") or [0, 0]
+
+    def pair_left(match):
+        used = set(pairs.values())
+        got = []
+        for x in A:
+            if x["id"] in pairs:
+                continue
+            cands = [y for y in B if y["id"] not in used and match(x, y)]
+            if not cands:
+                continue
+            if o.get("language") != "RLL":   # the nearest one; in a rung, the next one in rung order
+                cands.sort(key=lambda y: abs(place(y)[0] - place(x)[0]) + abs(place(y)[1] - place(x)[1]))
+            pairs[x["id"]] = cands[0]["id"]
+            used.add(cands[0]["id"])
+            got.append(x["id"])
+        return got
+    pair_left(lambda x, y: element_key(x) == element_key(y))
+    twins(o, n, pairs)
+    changed = pair_left(lambda x, y: element_identity(x) == element_identity(y))
+    return pairs, set(changed)
+
+
+def link_changes(o, n, pairs):
+    back = dict((v, k) for k, v in pairs.items())
+    lo = links(o, set(pairs))
+    ln = set((back[a], p, back[b], q) for a, p, b, q in links(n, set(back)))
+    return len(lo ^ ln)
+
+
+def twins(o, n, pairs, rounds=20):
+    """Where an element has an identical twin, the order alone cannot say which of the two was added or removed:
+    keep the pairing under which the fewest connections change."""
+    key_o = dict((x["id"], element_key(x)) for x in o["nodes"])
+    key_n = dict((x["id"], element_key(x)) for x in n["nodes"])
+    for _ in range(rounds):
+        best, cost = None, link_changes(o, n, pairs)
+        used = set(pairs.values())
+        for x, kx in key_o.items():       # an unpaired old element takes a twin's partner
+            if x in pairs:
+                continue
+            for y, y2 in list(pairs.items()):
+                if key_o[y] == kx:
+                    trial = dict(pairs)
+                    del trial[y]
+                    trial[x] = y2
+                    c = link_changes(o, n, trial)
+                    if c < cost:
+                        best, cost = trial, c
+        for x2, kx in key_n.items():      # an unpaired new element takes a twin's partner
+            if x2 in used:
+                continue
+            for y, y2 in list(pairs.items()):
+                if key_n[y2] == kx:
+                    trial = dict(pairs)
+                    trial[y] = x2
+                    c = link_changes(o, n, trial)
+                    if c < cost:
+                        best, cost = trial, c
+        if best is None:
+            return
+        pairs.clear()
+        pairs.update(best)
+
+
+def links(net, keep):
+    """The connections between kept elements, looking through the others: (from, pin, to, pin)."""
+    outs = {}
+    for w in net.get("wires", []):
+        outs.setdefault(w["from"][0], []).append(w)
+    found = set()
+    for w0 in net.get("wires", []):
+        if w0["from"][0] not in keep:
+            continue
+        todo, seen = [w0], set()
+        while todo:
+            w = todo.pop()
+            t = w["to"][0]
+            if t in keep:
+                found.add((w0["from"][0], w0["from"][1], t, w["to"][1]))
+            elif t not in seen:
+                seen.add(t)
+                todo += outs.get(t, [])
+    return found
+
+
+def exact_marks(o, n):
+    """Marks for both drawings and the change list, from matching the elements of the two sides."""
+    res = {"old": {}, "new": {}, "old_wires": {}, "new_wires": {}, "lines": [], "counts": {}, "moved": []}
+    if o is None or n is None:
+        side, net = ("new", n) if o is None else ("old", o)
+        st = "added" if o is None else "removed"
+        for x in net.get("nodes", []):
+            if x["kind"] not in RAILS:
+                res[side][x["id"]] = st
+        res[side + "_wires"] = dict((i, st) for i in range(len(net.get("wires", []))))
+        res["counts"] = {st: len(res[side])}
+        res["lines"] = ["%s %s" % (st, element_label(x)) for x in in_order(net) if x["kind"] not in RAILS]
+        return res
+    pairs, changed = pair_elements(o, n)
+    back = dict((v, k) for k, v in pairs.items())
+    ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
+    removed = [x for x in in_order(o) if x["id"] not in pairs and x["kind"] not in RAILS]
+    added = [x for x in in_order(n) if x["id"] not in back and x["kind"] not in RAILS]
+    for x in removed:
+        res["old"][x["id"]] = "removed"
+        res["lines"].append("removed %s" % element_label(x))
+    for x in added:
+        res["new"][x["id"]] = "added"
+        res["lines"].append("added %s" % element_label(x))
+    for x in in_order(o):
+        if x["id"] in changed:
+            y = nb[pairs[x["id"]]]
+            res["old"][x["id"]] = res["new"][y["id"]] = "changed"
+            la, lb = element_label(x), element_label(y)
+            fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x) | set(y))
+                      if a not in LAYOUT and a != "pins" and x.get(a) != y.get(a)]
+            if la != lb:
+                res["lines"].append("changed %s -> %s" % (la, lb))
+            else:
+                res["lines"].append("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v))
+                                                                      for a, u, v in fields) or "its pins"))
+    # connections, compared through the matching; a connection through an added or removed element is that element's
+    lo = links(o, set(pairs))
+    ln = set((back[a], p, back[b], q) for a, p, b, q in links(n, set(back)))
+    name = lambda net, i, p: "%s.%s" % (element_label(net[i]), p)  # noqa: E731
+    for side, gone, net in (("old", lo - ln, ob), ("new", ln - lo, ob)):
+        for a, p, b, q in sorted(gone):
+            for end in (a, b):
+                nid = end if side == "old" else pairs[end]
+                if ob[end]["kind"] not in RAILS and res[side].get(nid) is None:
+                    res[side][nid] = "rewired"
+            res["lines"].append("connection %s: %s -> %s" % ("removed" if side == "old" else "added",
+                                                            name(net, a, p), name(net, b, q)))
+    for x in in_order(o):   # a reconnected element on one side is reconnected on the other
+        y = nb.get(pairs.get(x["id"]))
+        if y is not None and res["old"].get(x["id"]) == "rewired":
+            res["new"][y["id"]] = res["new"].get(y["id"]) or "rewired"
+        if y is not None and res["new"].get(y["id"]) == "rewired":
+            res["old"][x["id"]] = res["old"].get(x["id"]) or "rewired"
+    for x in in_order(o):
+        y = nb.get(pairs.get(x["id"]))
+        if y is not None and (x.get("pos"), x.get("size")) != (y.get("pos"), y.get("size")) and x["kind"] != "comment":
+            res["moved"].append(element_label(x))
+    # wires to draw marked: those of added or removed elements, and those with no counterpart on the other side
+    direct_o = set((w["from"][0], w["from"][1], w["to"][0], w["to"][1]) for w in o.get("wires", []))
+    direct_n = set((back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1]) for w in n.get("wires", []))
+    for i, w in enumerate(o.get("wires", [])):
+        k = (w["from"][0], w["from"][1], w["to"][0], w["to"][1])
+        if w["from"][0] not in pairs or w["to"][0] not in pairs or k not in direct_n:
+            res["old_wires"][i] = "removed"
+    for i, w in enumerate(n.get("wires", [])):
+        k = (back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1])
+        if k[0] is None or k[2] is None or k not in direct_o:
+            res["new_wires"][i] = "added"
+    c = {"added": len(added), "removed": len(removed), "changed": len(changed),
+         "reconnected": len([v for v in res["new"].values() if v == "rewired"])}
+    res["counts"] = dict((k, v) for k, v in c.items() if v)
+    if not res["lines"]:
+        res["lines"].append("no element or connection changed: the same elements connect the same way")
+    return res
+
+
 # --------------------------------------------------------------------------
 # The page
 # --------------------------------------------------------------------------
@@ -643,7 +854,7 @@ class Page(object):
 
     def network_card(self, routine, d, fmt_old, fmt_new):
         o, n = d["_nets"]
-        dr = d.get("_draw") or {}
+        m = exact_marks(o, n)
         num = d["new"] if d["new"] is not None else d["old"]
         kind = d.get("kind") or "network"
         word = "Rung" if kind == "rung" else kind.capitalize()
@@ -654,14 +865,14 @@ class Page(object):
         if status == "changed" and d.get("old") != d.get("new"):
             head = "%s %s (was %s)" % (word, e(d["new"]), e(d["old"]))
         out = ['<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
-               % (head, e(status), e(status), e(summary(d)))]
+               % (head, e(status), e(status), e(summary(d, m)))]
         where = "%s %s %s" % (routine, word.lower(), num)
         if ok_o and ok_n:
             self.stats["drawn"] += 1
             self.stats["drawn_rungs"].append(where)
             cells, notes, widest = [], [], 0
-            for side, net, fmt, hl, ws, other in (("Before", o, fmt_old, dr.get("old_hl"), dr.get("old_ws"), n),
-                                                  ("After", n, fmt_new, dr.get("new_hl"), dr.get("new_ws"), o)):
+            for side, net, fmt, hl, ws, other in (("Before", o, fmt_old, m["old"], m["old_wires"], n),
+                                                  ("After", n, fmt_new, m["new"], m["new_wires"], o)):
                 lab = "%s: %s" % (side, self.labels[0 if side == "Before" else 1])
                 cell = ['<div class="side"><div class="lab">%s</div>' % e(lab)]
                 if net is None:
@@ -700,7 +911,7 @@ class Page(object):
                     out.append('<div class="draw"><pre>%s</pre></div>' % e(net_text(net)))
                 out.append("</div>")
             out.append("</div><div class=\"pbody\">")
-        lines = change_lines(d)
+        lines = change_lines(d, m)
         if lines:
             out.append('<ul class="changes">%s</ul>' % "".join("<li>%s</li>" % e(x) for x in lines))
         texts = [(lbl, net.get("text")) for lbl, net in (("before", o), ("after", n)) if net and net.get("text") is not None]
@@ -748,6 +959,13 @@ class Page(object):
                 if diffs:
                     out.append('<div class="fallback">Also changed in this routine, shown as text: rung comments, and '
                                'any rung text change without an element or wire change.</div>')
+                elif all(h.get("op") == "comment" for h in rest):
+                    out.append('<div class="fallback">Only rung comments changed in this routine; they are shown as '
+                               'text below.</div>')
+                elif self.read_as_graphs(k):
+                    out.append('<div class="fallback">The rung text changed, but every rung holds the same elements '
+                               'connected the same way (for example branch legs listed in another order), so there is '
+                               'no element to mark in a drawing; the text change is below.</div>')
                 elif not c.get("graph_gaps") and "content_digest" not in (c.get("meta") or {}):
                     out.append('<div class="fallback"><b>Not drawn, shown as text:</b> the rungs of this routine could '
                                'not all be read as rung structures, so the change is shown as rung text.</div>')
@@ -756,6 +974,15 @@ class Page(object):
                 out += hunks_table(rest)
             out += iface_list(c)
         return out
+
+    def read_as_graphs(self, k):
+        """True when both versions of routine k were read as rung structures without a gap."""
+        for side in ("old", "new"):
+            got = (self.keep.get("routines") or {}).get(side, {}).get(k)
+            nets = gd.routine_graphs(got[0]) if got else []
+            if not nets or any(x.get("gaps") for x in nets):
+                return False
+        return True
 
     def routines_section(self):
         lg = self.r["logic"]
@@ -828,11 +1055,14 @@ def net_text(net):
         return "(no text description: %s)" % ex
 
 
-def summary(d):
-    c = d.get("counts") or {}
-    if d.get("layout_only"):
+def summary(d, m):
+    c = m["counts"]
+    if not c and any(x.startswith("connection ") for x in m["lines"]):
+        return "connections changed"
+    if not c and m["moved"]:
         return "layout only (elements moved, nothing else changed)"
-    return ", ".join("%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())) or "no element or wire changes"
+    return ", ".join("%d element%s %s" % (v, "" if v == 1 else "s", k) for k, v in sorted(c.items())) or \
+        "no element or connection changes"
 
 
 def fmt_v(v):
@@ -843,24 +1073,14 @@ def fmt_v(v):
     return str(v)
 
 
-def change_lines(d):
-    out = []
-    for x in d["elements"]["added"]:
-        out.append("added %s" % x["element"])
-    for x in d["elements"]["removed"]:
-        out.append("removed %s" % x["element"])
-    for x in d["elements"]["changed"]:
-        out.append("changed %s: %s" % (x["element"], "; ".join("%s %s -> %s" % (f, fmt_v(v["old"]), fmt_v(v["new"]))
-                                                               for f, v in (x.get("changes") or {}).items())))
-    for w in d["wires"]["added"]:
-        out.append("wire added: %s" % w)
-    for w in d["wires"]["removed"]:
-        out.append("wire removed: %s" % w)
+def change_lines(d, m):
+    """The change list of a card: the element matching's lines, then what graph_diff adds about inputs and gaps."""
+    out = list(m["lines"])
     for x in d.get("drives") or []:
         out.append("input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected",
                                                                  x["old"] or "not connected"))
-    if d.get("moved") and not d.get("layout_only"):
-        out.append("moved only: %s" % ", ".join(d["moved"]))
+    if m["moved"]:
+        out.append("moved: %s" % ", ".join(m["moved"]))
     for g in d.get("gaps") or []:
         out.append("not read from the export (not compared): %s" % g)
     return out

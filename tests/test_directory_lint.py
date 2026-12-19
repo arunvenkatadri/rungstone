@@ -86,6 +86,10 @@ ALLOWED_LINES = {
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
         "editor), not the shell builtin; nothing is run; docs/ is not in the directory edition",
+    ("skills/rungstone-plc/scripts/rung_page.py",
+     "fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x) | set(y))"):
+        "Python set union of two elements' field names, not the shell builtin; nothing is run; rung_page.py is not "
+        "in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts
