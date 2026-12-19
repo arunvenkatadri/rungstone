@@ -545,7 +545,7 @@ OPERAND_PINS = ("operand", "bit")
 SML_JUMPS = ("Jump", "JumpN", "Ret")
 SML_SCHEMA = {
     "LabelDeclaration": ("Label", "Comment"), "Comment": FREE, "Title": FREE,
-    "Part": ("Negated", "TemplateValue", "Instance", "Label", "Comment"),
+    "Part": ("Negated", "TemplateValue", "AutomaticTyped", "Instance", "Label", "Comment"),
     "Call": ("CallInfo", "Negated", "Instance", "Comment"),
     "CallInfo": ("Instance", "Parameter"), "Parameter": ("StringAttribute",),
     "Instance": ("Component", "Address"),
@@ -558,11 +558,17 @@ SML_SCHEMA = {
 
 GRAPH_SCHEMA = dict(SML_SCHEMA)
 GRAPH_SCHEMA.update({
-    "PreOperations": ("FlgNet",), "PostOperations": ("FlgNet",), "FlgNet": FREE,  # flgnet_graph checks each network
+    "PreOperations": ("FlgNet", "PermanentOperation"), "PostOperations": ("FlgNet", "PermanentOperation"),
+    "FlgNet": FREE,  # flgnet_graph checks each network
+    # real TIA exports wrap each condition network: <Interlocks><Interlock ProgrammingLanguage><FlgNet>
+    "PermanentOperation": ("FlgNet", "Title", "Comment"),
+    "Interlock": ("FlgNet", "Title", "Comment"), "Supervision": ("FlgNet", "AlarmText", "Title", "Comment"),
+    "AlarmText": FREE,
     "Sequences": ("Sequence",), "Sequence": ("Title", "Comment", "Steps", "Transitions", "Branches", "Connections"),
     "Steps": ("Step",), "Transitions": ("Transition",), "Branches": ("Branch",), "Connections": ("Connection",),
     "Step": ("Actions", "Supervisions", "Interlocks", "Title", "Comment"), "Actions": ("Action", "Title", "Comment"),
-    "Supervisions": ("FlgNet", "Title", "Comment"), "Interlocks": ("FlgNet", "Title", "Comment"),
+    "Supervisions": ("FlgNet", "Supervision", "Title", "Comment"),
+    "Interlocks": ("FlgNet", "Interlock", "Title", "Comment"),
     "Action": ("Token", "Blank", "NewLine", "Access", "FlgNet", "Comment", "Title", "Qualifier", "LineComment"),
     "LineComment": FREE,
     "Transition": ("FlgNet", "Title", "Comment"), "Connection": ("NodeFrom", "NodeTo", "LinkType"),
@@ -629,6 +635,9 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
         name = el.attrib.get("Name") if n == "Part" else (kid(el, "CallInfo").attrib.get("Name") if kid(el, "CallInfo") is not None else "?")
         negated = set(x.attrib.get("Name") for x in kids(el, "Negated"))
         tmpl = dict((t.attrib.get("Name"), text_of(t)) for t in kids(el, "TemplateValue") if t.attrib.get("Name"))
+        for t in kids(el, "AutomaticTyped"):  # the type is chosen by TIA from the wired operands
+            if t.attrib.get("Name"):
+                tmpl.setdefault(t.attrib["Name"], "automatic")
         ops = operand_of.get(uid, {})
         op_text = access[ops["operand"]]["text"] if ops.get("operand") in access else None
         if n == "Part" and name in SML_CONTACTS and op_text is not None:
@@ -644,8 +653,8 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
             if ops.get("bit") in access:
                 node["params"] = {"bit": access[ops["bit"]]["text"]}
                 folded.add((ops["bit"], uid, "bit"))
-        elif n == "Part" and name == "TrCoil":
-            node = net.node(uid, "result", type=name)  # a GRAPH transition's (or interlock's) result
+        elif n == "Part" and name in ("TrCoil", "IlCoil", "SvCoil"):
+            node = net.node(uid, "result", type=name)  # a GRAPH transition's, interlock's or supervision's result
         elif n == "Part" and name in SML_JUMPS:
             lab = kid(el, "Label")
             node = net.node(uid, "jump" if name != "Ret" else "return", type=name,
@@ -749,8 +758,11 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
     chart.tree(g, schema, "the GRAPH block")
     for op_name in ("PreOperations", "PostOperations"):
         for op in kids(g, op_name):
-            for i, fn in enumerate(kids(op, "FlgNet")):
-                sub(fn, "operation", "%s %d" % ("pre-operation" if op_name.startswith("Pre") else "post-operation", i + 1), None)
+            # authored form: FlgNet directly; real exports: <PermanentOperation ProgrammingLanguage><FlgNet>
+            fns = [(f, None) for f in kids(op, "FlgNet")] + \
+                  [(f, w.attrib.get("ProgrammingLanguage")) for w in kids(op, "PermanentOperation") for f in kids(w, "FlgNet")]
+            for i, (fn, lang) in enumerate(fns):
+                sub(fn, "operation", "%s %d" % ("pre-operation" if op_name.startswith("Pre") else "post-operation", i + 1), lang)
     seqs = kids(g, "Sequence") + [x for ss in kids(g, "Sequences") for x in kids(ss, "Sequence")]
     if not seqs:
         chart.gap("no <Sequence> in the GRAPH source")
@@ -776,8 +788,17 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
                 chart.pin(s, "action", "out")
                 chart.wire(sid, "action", an["id"], "in")
             for part in ("Interlocks", "Supervisions"):
-                for fn in [f for h in kids(st, part) for f in kids(h, "FlgNet")]:
-                    s.setdefault(part.lower(), []).append(sub(fn, "condition", "%s of step %s" % (part[:-1].lower(), s["name"]), None))
+                fns = [(f, None) for h in kids(st, part) for f in kids(h, "FlgNet")] + \
+                      [(f, w.attrib.get("ProgrammingLanguage")) for h in kids(st, part) for w in kids(h, part[:-1])
+                       for f in kids(w, "FlgNet")]
+                for fn, lang in fns:
+                    s.setdefault(part.lower(), []).append(sub(fn, "condition", "%s of step %s" % (part[:-1].lower(), s["name"]), lang))
+            # the message TIA shows when a supervision trips: part of the step, so a changed text is a change
+            alarms = ["%s: %s" % (t.attrib.get("Lang") or "?", " ".join((t.text or "").split()))
+                      for h in kids(st, "Supervisions") for w in kids(h, "Supervision")
+                      for at in kids(w, "AlarmText") for t in kids(at, "MultiLanguageText")]
+            if alarms:
+                s["params"] = dict(s.get("params") or {}, **{"supervision alarm text": " | ".join(alarms)})
         for tr in kids(kid(seq, "Transitions"), "Transition"):
             a = tr.attrib
             tid = pre + "T%s" % a.get("Number")
@@ -1692,8 +1713,12 @@ def refs_of(net, names=None):
         elif k == "in_var" and not n.get("literal"):
             for w in feeds.get(n["id"], []) or [None]:
                 tgt = by_id.get(w["to"][0]) if w else None
-                via = "%s.%s" % (block_name(tgt, names), w["to"][1]) if tgt is not None and tgt["kind"] == "block" else None
-                add(n.get("expr"), "read", (tgt.get("type") if tgt is not None and tgt["kind"] == "block" else None), via)
+                is_block = tgt is not None and tgt["kind"] == "block"
+                via = "%s.%s" % (block_name(tgt, names), w["to"][1]) if is_block else None
+                add(n.get("expr"), "read", (tgt.get("type") if is_block else None), via)
+                pin = [p for p in (tgt.get("pins") or []) if p.get("name") == w["to"][1]] if is_block else []
+                if pin and pin[0].get("dir") == "inout":
+                    add(n.get("expr"), "write", tgt.get("type"), via)  # an InOut parameter is read and written
         elif k == "out_var":
             srcs = [w for w in net.get("wires", []) if w["to"][0] == n["id"]]
             src = by_id.get(srcs[0]["from"][0]) if srcs else None
