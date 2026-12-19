@@ -351,9 +351,9 @@ def source_platform(projects):
             return "twincat"
         if fmt == "plcopen-xml":
             return "codesys"
-        if fmt in ("rockwell-l5x", "l5x", "ladder-text"):
+        if fmt in ("rockwell-l5x", "l5x", "ladder-text", "rockwell-l5k"):
             return "rockwell"
-        if fmt in ("simaticml", "siemens-scl", "siemens-simaticml"):
+        if fmt in ("simaticml", "siemens-scl", "siemens-simaticml", "siemens-stl"):
             return "siemens"
     fmts = {pr.get("format") for pr in projects}
     if any(f and "l5x" in f for f in fmts):
@@ -394,14 +394,29 @@ def code_size(r):
 # --------------------------------------------------------------------------
 
 
+def source_name(projects, platform):
+    """The platform's name for messages; Siemens sources say which tool wrote them."""
+    if platform == "siemens":
+        fmts = {pr.get("format") for pr in projects}
+        if "siemens-stl" in fmts:
+            return "Siemens STEP 7 Classic (STL source)" if fmts <= {"siemens-stl"} else \
+                "Siemens STEP 7 Classic and TIA Portal"
+        if fmts & {"siemens-scl"}:
+            return "Siemens SCL source (STEP 7 Classic or TIA Portal)"
+    return PLATFORM_NAMES.get(platform, platform)
+
+
 def analyse(projects, targets=None):
     platform = source_platform(projects)
     if platform not in COVERED_PLATFORMS:
         return {"tool": "rungstone/portability", "source_platform": platform,
                 "source_platform_name": PLATFORM_NAMES.get(platform, platform), "supported": False,
                 "message": "The lock-in report covers CODESYS-based, Beckhoff TwinCAT and IEC 61131-3 ST sources. "
-                           "%s sources are not scored: use Translate, whose review queue lists the "
-                           "platform-specific items one by one." % PLATFORM_NAMES.get(platform, platform)}
+                           "%s sources are not scored%s." % (
+                               source_name(projects, platform),
+                               "" if source_name(projects, platform).startswith("Siemens STEP 7 Classic") else
+                               ": use Translate, whose review queue lists the platform-specific items one by one"),
+                "not_read": pp.not_read_items(projects), "coverage": pp.coverage(projects)}
     if targets is None:
         targets = [t for t in TARGETS if SAME_PLATFORM.get(platform) != t]
     routines, data_types, tags, tasks, excluded, warnings = [], [], [], [], [], []
@@ -595,6 +610,8 @@ def analyse(projects, targets=None):
         "tasks": tasks,
         "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded],
         "warnings": warnings,
+        "not_read": pp.not_read_items(projects),
+        "coverage": pp.coverage(projects),
         "limits": limits,
         "basis": "Rough planning estimate from static analysis; ratings are rules of thumb an engineer confirms.",
     }
@@ -621,12 +638,13 @@ def hours(h):
 
 def to_markdown(res, title=None):
     if not res.get("supported", True):
-        return "# Lock-in report: not available\n\n%s\n" % res["message"]
+        return "# Lock-in report: not available\n\n%s%s\n" % ("\n".join(pp.coverage_md(res.get("coverage"))), res["message"]) + (
+            "\n" + "\n".join(pp.not_read_md(res.get("not_read"))) if res.get("not_read") else "")
     t = res["targets"]
     out = ["# Lock-in report: %s" % (title or res["source_platform_name"] + " project"), "",
            "> Rough planning estimate from static analysis of the files supplied. Ratings are rules of thumb "
            "for an engineer to confirm; hours cover code changes only (no testing, commissioning or safety work). "
-           "Not a quote.", ""]
+           "Not a quote.", ""] + pp.coverage_md(res.get("coverage"))
     if res["not_assessed"]:
         out += ["**Not assessed (safety logic, excluded):** " +
                 ", ".join("%s (%s)" % (x["name"], x["reason"]) for x in res["not_assessed"]), ""]
@@ -639,6 +657,8 @@ def to_markdown(res, title=None):
         out.append("| %s | %s (%s) | %s | %s | %s |" % (
             s["name"], pct, pous(s["portable_units"]), pous(s["rework_units"]),
             cell(", ".join(s["blockers"])) if s["blockers"] else "none", hours(s["hours"])))
+    if res.get("not_read"):
+        out += [""] + pp.not_read_md(res["not_read"], "## Not read (not rated: nothing is known about these)")[:-1]
     out += ["", "## What ties it to %s" % res["source_platform_name"], "",
             "| # | Finding | Found in | " + " | ".join(TARGET_NAMES[k] for k in t) + " |",
             "|---|---|---|" + "---|" * len(t)]

@@ -478,6 +478,8 @@ class Migration(object):
                 self.model[k].update(m[k])
             self.model["globals"] += m["globals"]
         self.excluded_names = {e.get("name") for e in self.excluded}
+        self.not_read = pp.not_read_items(self.projects)
+        self.not_read_names = {x["item"] for x in self.not_read}
         self.check_names()
 
     def check_names(self):
@@ -826,7 +828,15 @@ class Migration(object):
                 continue
             f = self.flat(name)
             self.flats[name] = f
-            if "ABSTRACT" in f["header"].upper().split():
+            if name in self.not_read_names:
+                # its body was never read (IL, an unknown body): write the interface only, never a harness or
+                # tests against an empty body
+                self.status[name] = "stub"
+                self.item("Body not read", "not read", name,
+                          "Not migrated: Rungstone did not read this body (see Not read), so only its interface is "
+                          "written.", "manual", "Rewrite %s by hand from the original." % name, risk="high",
+                          key=("not_read", name))
+            elif "ABSTRACT" in f["header"].upper().split():
                 self.status[name] = "abstract"
             elif self.stub_reasons(f):
                 self.status[name] = "stub"
@@ -1552,7 +1562,12 @@ class Migration(object):
         ctx["blocked"] = blocked
         # body
         body_lines = []
-        if st == "stub":
+        if st == "stub" and name in self.not_read_names:
+            sid = self.item("Body not read", "not read", name, "", "manual", key=("not_read", name))
+            self.todo_used = True
+            body_lines += [TODO_STMT, "(* TODO(%s): NOT READ. Rungstone did not read the body of %s (see Not read in "
+                                      "PORTABILITY.md); rewrite it by hand from the original. *)" % (sid, name)]
+        elif st == "stub":
             reasons = self.stub_reasons(f)
             names = ", ".join("%s (%s)" % (portability.RULE_BY_ID[r]["title"].split(" (")[0], ", ".join(sorted(set(x))[:3]))
                               for r, x in sorted(reasons.items()))
@@ -2198,6 +2213,8 @@ def report_md(res, mig):
            "Source: %s. Output folder: `%s` (the source files were read only; their sha256 before and after the run "
            "match)." % (", ".join("`%s` (sha256 %s)" % (os.path.basename(s["path"]), s["sha256"][:16]) for s in res["sources"]),
                         res["out_dir"]), ""]
+    out += pp.coverage_md(res.get("coverage"))
+    out += pp.not_read_md(res.get("not_read"), "## Not read: not migrated, interface only")
     if res["not_migrated_safety"]:
         out += ["**Safety logic: not migrated.** %s. The open runtimes are not safety platforms: the safety team "
                 "re-implements this on safety-rated hardware." % "; ".join(
@@ -2439,6 +2456,8 @@ def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_
             todos = len(re.findall(r"TODO\(M\d+\)", mig.pou_text.get(n, "")))
             result = ("needs manual work: %d TODO marker%s, the rest translated" % (todos, "" if todos == 1 else "s")
                       if todos else "translated")
+        elif s == "stub" and n in mig.not_read_names:
+            result = "not read: interface only, body to rewrite by hand"
         elif s == "stub":
             result = "manual work: interface only, body kept as a comment"
         elif s == "abstract":
@@ -2460,6 +2479,7 @@ def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_
                       "check_warnings": x["check_warnings"]} for x in fourdiac],
         "lockin": {"supported": lock.get("supported"), "summary": lock.get("summary")},
         "files": files, "notes": mig.notes,
+        "not_read": mig.not_read, "coverage": pp.coverage(mig.projects),
     }
     with open(outp(out_abs, "migration.json"), "w", encoding="utf-8") as fh:
         json.dump(res, fh, indent=1)
@@ -2489,7 +2509,7 @@ def main(argv=None):
                       "todo_markers": res["todo_markers"], "openplc_check": res["openplc_check"]["errors"],
                       "pous": res["pous"], "harness": [{"fb": h["fb"], "status": h.get("status"),
                                                         "compare": h.get("compare")} for h in res["harness"]],
-                      "label": sim.LABEL}, indent=1))
+                      "not_read": res["not_read"], "coverage": res["coverage"], "label": sim.LABEL}, indent=1))
 
 
 if __name__ == "__main__":

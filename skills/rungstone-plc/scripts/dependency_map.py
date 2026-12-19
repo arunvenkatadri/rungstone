@@ -165,6 +165,11 @@ def norm_slc(addr):
     return a
 
 
+# Siemens absolute addresses (as the SimaticML and STL readers write them): %I0.1, %QW64, %MD10, %T2, %DB1.DBX0.0
+SIEMENS_ABS_RE = re.compile(r"%(?:p?[iqeam]|m|l)[xbwd]?\d+(?:\.\d+)?|%[tcz]\d+|%d[bi]\d*\.d[bi][xbwd]\d+(?:\.\d+)?",
+                            re.I)
+
+
 def norm_path(s):
     s = s.strip().strip("{}").strip()
     if SLC_RE.fullmatch(s):
@@ -203,6 +208,8 @@ class Index(object):
 
     def resolve(self, path, prefixes):
         """Return (base_key, member) for a normalised path, trying scope prefixes."""
+        if SIEMENS_ABS_RE.fullmatch(path):
+            return path, ""   # %I0.1 is input bit 1 of byte 0, not member "1" of a tag %I0
         if SLC_RE.fullmatch(path.upper()) or path.upper().startswith(("I:", "O:", "S:")):
             base = re.split(r"[./]", path, 1)[0] if re.match(r"^[TCR]\d*:\d+[./]", path.upper()) else path
             if re.match(r"^(N|F|L|B|ST|A|D)\d*:\d+/\d+$", path.upper()):
@@ -531,7 +538,7 @@ def code_refs(projects):
         siemens = fmt.startswith("siemens")
         for r in pr.get("routines", []):
             rid = r["id"]
-            if fmt == "rockwell-l5x":
+            if fmt in pp.LOGIX_FORMATS:
                 prog = r.get("program") or ""
                 prefixes = ["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []
                 prefixes += ["program:%s." % prog.lower(), ""]
@@ -1141,19 +1148,27 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     sev_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
     conflicts.sort(key=lambda c: (sev_rank.get(c["severity"], 9), c["type"], c["tag"]))
     excluded = [dict(e, file=os.path.basename(pr["file"])) for pr in projects for e in pr.get("excluded_safety", [])]
+    not_read = pp.not_read_items(projects)
+    notes = ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
+             "communications instructions can hide additional readers/writers.",
+             "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."]
+    if not_read:
+        notes.append("%d file(s) or object(s) were not read (listed under not_read); their readers and writers are "
+                     "missing from this map, so a tag they use can look unused, never written or never read." % len(not_read))
     return {
         "tool": "rungstone/dependency_map",
         "target": target,
         "summary": {"tags": len(table), "references": len(refs), "conflicts": len(conflicts),
                     "by_type": dict((t, sum(1 for c in conflicts if c["type"] == t)) for t in sorted(set(c["type"] for c in conflicts))),
-                    "open_questions": len(questions), "excluded_safety_items": len(excluded)},
+                    "open_questions": len(questions), "excluded_safety_items": len(excluded),
+                    "not_read": len(not_read)},
         "tags": table,
         "conflicts": conflicts,
         "open_questions": questions,
         "excluded_safety": excluded,
-        "notes": ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
-                  "communications instructions can hide additional readers/writers.",
-                  "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."],
+        "not_read": not_read,
+        "coverage": pp.coverage(projects),
+        "notes": notes,
     }
 
 
@@ -1166,11 +1181,13 @@ def md_cell(s):
 
 
 def to_markdown(res):
-    L = ["# Dependency map", ""]
+    L = ["# Dependency map", ""] + pp.coverage_md(res.get("coverage"))
     s = res["summary"]
     L.append("%d tags, %d references, %d conflicts (%s), %d open questions. Target: %s." % (
         s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % kv for kv in s["by_type"].items()) or "none",
         s["open_questions"], res.get("target") or "not specified"))
+    if res.get("not_read"):
+        L += [""] + pp.not_read_md(res["not_read"])[:-1]
     if res["excluded_safety"]:
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
@@ -1260,8 +1277,8 @@ def main(argv=None):
         with open(args.md, "w", encoding="utf-8") as f:
             f.write(to_markdown(res))
     sm = res["summary"]
-    sys.stderr.write("dependency map: %d tags, %d conflicts, %d open questions, %d safety exclusions\n" % (
-        sm["tags"], sm["conflicts"], sm["open_questions"], sm["excluded_safety_items"]))
+    sys.stderr.write("dependency map: %d tags, %d conflicts, %d open questions, %d safety exclusions, %d not read\n" % (
+        sm["tags"], sm["conflicts"], sm["open_questions"], sm["excluded_safety_items"], sm["not_read"]))
 
 
 if __name__ == "__main__":

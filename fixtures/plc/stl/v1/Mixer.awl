@@ -1,0 +1,119 @@
+// Authored for Rungstone. A small mixer in STEP 7 STL source form, written from the source file
+// format of "Programming with STEP 7" V5.4 (A5E00706944-01), chapter 13.
+
+TYPE UDT20
+STRUCT
+  speed_sp : INT ;     // speed setpoint, rpm
+  run_time : TIME ;    // mixing time
+END_STRUCT ;
+END_TYPE
+
+FUNCTION FC20 : INT
+TITLE = Clamp a setpoint to 0..1500
+// Returns the setpoint limited to the motor range.
+AUTHOR : Rungstone
+FAMILY : Mixer
+NAME : CLAMP
+VERSION : 1.0
+
+VAR_INPUT
+  sp_in : INT ;
+END_VAR
+
+BEGIN
+NETWORK
+TITLE = Limit
+      L #sp_in; L 1500;  // several statements on one line
+      > I; JC HIGH;
+      L #sp_in; T #RET_VAL; BEU;
+HIGH: L 1500;
+      T #RET_VAL;
+END_FUNCTION
+
+FUNCTION_BLOCK FB30
+TITLE = Mixer motor
+{S7_m_c := 'true'}
+AUTHOR : Rungstone
+FAMILY : Mixer
+NAME : MIXMOTOR
+VERSION : 1.0
+
+VAR_INPUT
+  start : BOOL ;
+  stop : BOOL ;
+  lid_closed : BOOL ;
+  setp : INT ;
+END_VAR
+VAR_OUTPUT
+  motor : BOOL ;
+  speed_out : INT ;
+END_VAR
+VAR
+  running : BOOL ;
+  edge_mem : BOOL ;
+END_VAR
+
+BEGIN
+NETWORK
+TITLE = Start and stop
+// Seal-in on start, drop out on stop or open lid.
+      A(;
+      O #start;
+      O #running;
+      );
+      A #stop;
+      A #lid_closed;
+      = #running;
+NETWORK
+TITLE = Motor and speed
+      A #running;
+      = #motor;
+      CALL FC20 (sp_in := #setp, RET_VAL := #speed_out);
+NETWORK
+TITLE = Count starts
+      A #running;
+      FP #edge_mem;
+      JCN END1;
+      L MW 20;
+      + 1;
+      T MW 20;
+END1: NOP 0;
+END_FUNCTION_BLOCK
+
+DATA_BLOCK DB30
+TITLE = Mixer 1 instance
+FB30
+BEGIN
+END_DATA_BLOCK
+
+DATA_BLOCK DB40
+TITLE = Recipe
+UDT20
+BEGIN
+  speed_sp := 900;
+END_DATA_BLOCK
+
+ORGANIZATION_BLOCK OB1
+TITLE = Main cycle
+AUTHOR : Rungstone
+VERSION : 1.0
+
+VAR_TEMP
+  info : ARRAY [0..19] OF BYTE ;
+END_VAR
+
+BEGIN
+NETWORK
+TITLE = Mixer 1
+      CALL FB30, DB30 (
+           start := I 0.0,
+           stop := I 0.1,
+           lid_closed := I 0.2,
+           setp := DB40.DBW 0,
+           motor := Q 4.0,
+           speed_out := QW 256);
+NETWORK
+TITLE = Running lamp
+      A Q 4.0;
+      = Q 4.1;
+END_ORGANIZATION_BLOCK

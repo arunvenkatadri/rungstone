@@ -55,7 +55,8 @@ JOB_REFS = {
     "verify": ["SKILL.md", "references/output-formats.md", "references/translation-pitfalls.md"],
     "depmap": ["SKILL.md", "references/output-formats.md"],
 }
-FORMAT_REF = {"rockwell-l5x": "references/rockwell-l5x.md", "ladder-text": "references/rockwell-l5x.md",
+FORMAT_REF = {"rockwell-l5x": "references/rockwell-l5x.md", "rockwell-l5k": "references/rockwell-l5x.md",
+              "siemens-stl": "references/siemens-scl.md", "ladder-text": "references/rockwell-l5x.md",
               "siemens-simaticml": "references/siemens-scl.md", "siemens-scl": "references/siemens-scl.md",
               "plcopen-xml": "references/plcopen-xml.md", "beckhoff-twincat": "references/plcopen-xml.md",
               "iec-st": "references/plcopen-xml.md"}
@@ -201,6 +202,8 @@ def main(argv=None):
                      "usd_low": round(sum(j["usd_low"] for j in jobs), 2), "usd_mid": round(total_usd, 2),
                      "usd_high": round(sum(j["usd_high"] for j in jobs), 2)},
            "confirm_before_running": large,
+           "not_read": pp.not_read_items(projects),
+           "coverage": pp.coverage(projects),
            "assumptions": ["~%.1f chars/token for code, %.1f for declarations" % (CODE_CPT, DECL_CPT),
                            "+25%% input for tool-use turns; band is 0.7x-1.8x of the midpoint",
                            "projects over %d tokens of material are split into passes; references are re-read each pass" % CHUNK_INPUT,
@@ -219,10 +222,16 @@ def main(argv=None):
         print(json.dumps(res, indent=2))
         return
     s = m
+    for line in pp.coverage_md(res["coverage"]):
+        if line:
+            print(line)
     print("Scope: %d routines, %d rungs/lines/networks, %d tags, %d risky instructions, formats: %s"
           % (s["routines"], s["items"], s["signals"], s["risky_instructions"], ", ".join(s["formats"]) or "-"))
     if s["excluded_safety_items"]:
         print("Safety-excluded items (not counted, never processed): %d" % s["excluded_safety_items"])
+    for x in res["not_read"]:
+        print("Not read (not counted): %s%s: %s" % (x["file"], "" if x["item"] in (None, x["file"]) else " " + x["item"],
+                                                    x["reason"]))
     print("Project material: ~%d code tokens + ~%d declaration tokens" % (s["code_tokens"], s["decl_tokens"]))
     print("")
     if args.tokens_only:

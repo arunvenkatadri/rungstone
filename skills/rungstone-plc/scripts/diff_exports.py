@@ -52,9 +52,9 @@ import plc_text  # noqa: E402
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
 # folder searches (too common); name them directly to include them.
 PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tcpou", ".tcgvl", ".tcdut", ".tctto",
-           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad")
+           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad", ".awl", ".l5k", ".il")
 SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
-DROP_FORMATS = ("unknown", "unknown-xml")
+DROP_FORMATS = dm.pp.NOT_READ_FORMATS   # reported under "Not read", never compared
 
 
 def norm(text):
@@ -71,6 +71,21 @@ def items_of(r):
         out = []
         for x in r["networks"]:
             if not x.get("graph"):
+                if x.get("refs") is not None or x.get("language") == "STL":
+                    # a text network that carries its own references (STL): one item per statement, with what
+                    # that statement reads, and what its network writes (the statements of a network feed its
+                    # assignments), not an ST reading of its text
+                    rs = x.get("refs") or []
+                    stmts = [t for t in (x.get("text") or "").split("\n") if t.strip()] or [""]
+                    writes = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] in ("write", "unknown"))
+                    for i, text in enumerate(stmts):
+                        mine = [t for t in rs if t.get("stmt", 0) == i] if len(stmts) > 1 else rs
+                        reads = set(t["tag"].lstrip("#").split("[")[0] for t in mine if t["access"] == "read")
+                        own = set(t["tag"].lstrip("#").split("[")[0] for t in mine
+                                  if t["access"] in ("write", "unknown"))
+                        out.append(("%s.%d" % (x.get("number"), i + 1) if len(stmts) > 1 else x.get("number"), text,
+                                    (x.get("comment") or x.get("title")) if i == 0 else None, (reads, writes), own))
+                    continue
                 out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")))
                 continue
             # a graphical network: one item per statement of its exact text, with the references the graph gives
@@ -96,6 +111,17 @@ def item_refs(items, kind, language, known_types):
         reads.update(r)
         writes.update(w)
     return reads, writes
+
+
+def own_writes(items, writes):
+    """What the items themselves write: an STL statement item carries its own writes as a 5th element (its 4th
+    holds what its whole network writes); for every other item, the writes item_refs gave."""
+    if not any(len(x) >= 5 for x in items):
+        return writes
+    out = set()
+    for x in items:
+        out.update(x[4] if len(x) >= 5 else x[3][1] if len(x) >= 4 else ())
+    return out
 
 
 def rid(r):
@@ -163,7 +189,8 @@ def diff_routine(old, new, context, known_types):
         hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op], "kind": kind,
                       "old": old_items, "new": new_items, "context_before": before,
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
-                      "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
+                      "writes_removed": sorted(own_writes(a[i1:i2], wo) - own_writes(b[j1:j2], wn)),
+                      "writes_added": sorted(own_writes(b[j1:j2], wn) - own_writes(a[i1:i2], wo))})
     io, inew = iface(old), iface(new)
     iface_changes = []
     for n in sorted(set(io).union(inew), key=str):
@@ -217,6 +244,10 @@ def diff_declarations(old_objs, new_objs, context):
 OUTPUT_ADDR_RE = re.compile(r"^%Q|^O:|:O[.:]|^Q\d|^A\d|^%A", re.I)
 
 
+# a Siemens absolute output address as the STL and SimaticML readers write it: %Q4.0, %QW256, %PQW256 (%A, %PA German)
+SIEMENS_OUT_ABS_RE = re.compile(r"%p?[qa][xbwd]?\d+(?:\.\d+)?", re.I)
+
+
 def classify_outputs(written, projects, res):
     """Which written tags are physical outputs (output address or an output I/O link) or FB outputs."""
     phys, fb_out = set(), set()
@@ -244,7 +275,7 @@ def classify_outputs(written, projects, res):
         # a bare name that is also an FB's own VAR_OUTPUT is read as that output (the FB writes its own outputs)
         if k in fb_out:
             out.append({"tag": t, "kind": "function block output"})
-        elif k in phys or k.split("[")[0] in phys:
+        elif k in phys or k.split("[")[0] in phys or SIEMENS_OUT_ABS_RE.fullmatch(k):
             out.append({"tag": t, "kind": "physical output"})
     return out
 
@@ -412,7 +443,7 @@ def code(lines, sign):
 
 def to_markdown(res, old_name, new_name):
     s = res["summary"]
-    out = ["# Changes: %s -> %s" % (old_name, new_name), "",
+    out = ["# Changes: %s -> %s" % (old_name, new_name), ""] + dm.pp.coverage_md(res.get("coverage")) + [
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
            "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s)."
            % (s["routines_changed"], s["items_changed"], s["routines_added"], s["routines_removed"],
@@ -442,6 +473,11 @@ def to_markdown(res, old_name, new_name):
             for g in c.get("graph_gaps") or []:
                 out.append("- %s" % g)
             for k, v in c["meta"].items():
+                if k == "content_digest" and (c.get("language") or "").upper() == "IL":
+                    out.append("- IL body changed (digest %s -> %s). Rungstone does not read Instruction List, so the "
+                               "change is not shown line by line: compare both versions in the vendor tool."
+                               % (v["old"], v["new"]))
+                    continue
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
                                "both versions in the vendor tool." % (graphical_label(c.get("language")), v["old"], v["new"]))
@@ -540,9 +576,16 @@ def expand(paths):
     return out
 
 
-def load_side(files, allow):
-    """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
-    projects = [pr for pr in dm.load_projects(files, allow) if pr.get("format") not in DROP_FORMATS]
+def load_side(files, allow, not_read=None, covs=None):
+    """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
+    comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
+    side's coverage (parse_project.coverage) when the side has files."""
+    loaded = dm.load_projects(files, allow)
+    if not_read is not None:
+        not_read.extend(dm.pp.not_read_items(loaded))
+    if covs is not None and loaded:
+        covs.append(dm.pp.coverage(loaded))
+    projects = [pr for pr in loaded if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
@@ -800,15 +843,32 @@ def compact_entry(d):
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
-    po, oo = load_side(old_files, allow)
-    pn, on = load_side(new_files, allow)
+    nr_old, nr_new, covs = [], [], []
+    po, oo = load_side(old_files, allow, nr_old, covs)
+    pn, on = load_side(new_files, allow, nr_new, covs)
     cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
+    add_not_read(res, nr_old, nr_new)
+    res["coverage"] = dm.pp.merge_coverage(*covs) or {"status": "complete", "files": 0, "files_not_read": 0,
+                                                     "items_not_read": 0}
     mark_safety_changes(res, oo, on)
     drawings = res.pop("_drawings", [])
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+def add_not_read(res, old, new):
+    """Files and objects that were not read on either side: listed, counted, and never reported as unchanged."""
+    if not (old or new):
+        return
+    res["not_read"] = {"old": old, "new": new}
+    res["summary"]["not_read"] = len(old) + len(new)
+    for side, items in (("old", old), ("new", new)):
+        for x in items:
+            where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
+            res["not_compared"].insert(0, "Not read (%s version) %s: %s Any change in it is not shown."
+                                       % (side, where, x["reason"]))
 
 
 def write_drawings(res, drawings, svg_dir, labels):
