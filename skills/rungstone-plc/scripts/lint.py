@@ -145,6 +145,10 @@ WHY = {
 }
 
 
+# rules that judge a whole POU (a call, a use or a reset missing anywhere in it)
+WHOLE_POU_RULES = {"fb_never_called", "set_never_cleared", "unused_variable"}
+
+
 def finding(rule, sev, where, detail):
     why, fix = WHY[rule]
     return {"rule": rule, "severity": sev, "title": TITLES[rule], "where": where, "detail": detail, "why": why, "fix": fix}
@@ -200,7 +204,9 @@ def fixed_nonzero(r):
     return out
 
 
-def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
+def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
+    """family: the code of the whole POU (body, methods, actions, transitions, property accessors), so that a
+    POU variable called, used or cleared in another part of the same POU is not reported."""
     out = []
     rid = r.get("id") or r.get("name")
     lines = r.get("lines") or []
@@ -210,6 +216,13 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     types.update(var_types(r))
     body = "\n".join(code)
     siemens = (r.get("language") == "SCL")
+    # A method's, action's or accessor's own variables are local to it: the rest of the POU cannot use, call or
+    # clear them, so the family code only counts for names the POU itself declares (a real run over TwinCAT
+    # projects found method locals hidden by a same-named local in a sibling method).
+    own = set(var_types(r)) if r.get("program") else set()
+
+    def fam(n):
+        return "" if n in own else family
 
     def loc(i):
         return "%s line %s" % (rid, nums[i])
@@ -282,7 +295,8 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             out.append(finding("fb_called_twice", "medium", loc(cs[1][0]),
                                "%s is called on lines %s." % (n, ", ".join(str(nums[i]) for i, _, _ in cs))))
     for n in stateful:
-        if n not in calls and re.search(r"(?<![\w.])#?%s\s*\.\s*(Q|ET|CV|QU|QD)\b" % re.escape(n), body, re.I):
+        if n not in calls and re.search(r"(?<![\w.])#?%s\s*\.\s*(Q|ET|CV|QU|QD)\b" % re.escape(n), body, re.I) and \
+                not re.search(r"(?<![\w.])#?%s\s*\(" % re.escape(n), fam(n), re.I):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
             out.append(finding("fb_never_called", "high", loc(i), "%s outputs are read but %s is never called." % (n, n)))
 
@@ -330,7 +344,10 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             if depth_n == 0 and n in top_assign:
                 prev = top_assign[n]
                 between = "\n".join(code[prev + 1:i]) + "\n" + rhs
-                if not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
+                # a RETURN between the two (in any branch) ends the scan on that path with the first value: the
+                # usual "set an error result, return on error, set the real result" pattern is not an overwrite
+                returns = re.search(r"\bRETURN\b", "\n".join(code[prev:i + 1]), re.I)
+                if not returns and not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
                         not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
                                       code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
                     out.append(finding("overwritten_assignment", "high", loc(i),
@@ -343,6 +360,9 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             # first-scan flag: IF NOT init THEN init := TRUE; ... It is meant to stay set.
             if re.search(r"\bIF\s+(NOT\s+#?%s|#?%s\s*=\s*FALSE)\s+THEN\b" % (re.escape(n), re.escape(n)), body, re.I):
                 continue
+            if any(x.strip().upper() != "TRUE" for x in re.findall(
+                    r"(?<![\w.])#?%s\s*:=\s*([^;]*)" % re.escape(n), fam(n), re.I)):
+                continue   # cleared in another part of the same POU
             out.append(finding("set_never_cleared", "medium", loc(first_line[n]), "%s is only ever assigned TRUE." % shown[n]))
 
     # CASE without ELSE, empty branches
@@ -376,7 +396,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
         if not (sec.upper().startswith("VAR") and sec.upper() in ("VAR", "VAR_TEMP", "VAR_STAT", "LOCALVARS", "TEMPVARS")
                 or sec in ("localVars", "tempVars")):
             continue
-        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body, re.I):
+        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body + "\n" + fam(n), re.I):
             out.append(finding("unused_variable", "low", rid, "%s : %s" % (display_names(r).get(n, n), t or "?")))
     return out
 
@@ -517,6 +537,23 @@ def lint_order(where, net):
     return out
 
 
+def other_gaps(projects):
+    """Parts of a TwinCAT project the parser saw but did not read, other than graphical bodies (those come from
+    lint_graphs): files a .plcproj lists or leaves out, objects and POU parts of a kind not read."""
+    out = []
+    for pr in projects:
+        if pr.get("format") not in ("beckhoff-twincat", "beckhoff-twincat-plcproj"):
+            continue
+        gapped = {r["id"] for r in pr.get("routines", []) if r.get("graph_gaps")}
+        for w in pr.get("warnings") or []:
+            head, _, rest = w.partition(": ")
+            if pr["format"] == "beckhoff-twincat-plcproj" or not rest:
+                out.append({"name": os.path.basename(pr.get("file") or ""), "reason": w})
+            elif head not in gapped:
+                out.append({"name": head, "reason": rest})
+    return out
+
+
 def lint_graphs(projects):
     out, gaps = [], []
     for pr in projects:
@@ -562,10 +599,13 @@ def analyse(projects):
                     any(base_type(t) in STATEFUL_FB for t, _ in var_types(r).values()):
                 stateful_fbs.add(r["name"].upper())
     for pr in projects:
-        by_parent = {}
+        by_parent, unread = {}, {}
         for r in pr.get("routines", []):
+            owner = r.get("program") or r.get("name")
             if r.get("lines"):
-                by_parent.setdefault(r.get("program") or r.get("name"), []).append(r)
+                by_parent.setdefault(owner, []).append(r)
+            if r.get("graph_gaps"):
+                unread.setdefault(owner, []).append(r.get("id") or r.get("name"))
         for r in pr.get("routines", []):
             if not r.get("lines"):
                 continue
@@ -576,7 +616,17 @@ def analyse(projects):
                     if p.get("name") == parent and not p.get("program"):
                         extra.update(var_types(p))
                         extra_fixed.update(fixed_nonzero(p))
-            findings += lint_st(r, extra, stateful_fbs, extra_fixed)
+            owner = parent or r.get("name")
+            family = "\n".join("\n".join(strip_code([l.get("text") or "" for l in x.get("lines") or []]))
+                               for x in by_parent.get(owner, []) if x is not r)
+            got = lint_st(r, extra, stateful_fbs, extra_fixed, family)
+            if unread.get(owner):
+                # part of this POU was not read: what a rule found missing may be in that part
+                for f in got:
+                    if f["rule"] in WHOLE_POU_RULES:
+                        f["detail"] += " Part of %s was not read (%s): it may be there." % (
+                            owner, ", ".join(unread[owner]))
+            findings += got
     findings += lint_ladder(projects)
     graph_findings, graph_gaps = lint_graphs(projects)
     findings += graph_findings
@@ -622,7 +672,8 @@ def analyse(projects):
     excluded = [e for pr in projects for e in pr.get("excluded_safety", [])]
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
-            "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
+            "not_assessed": [{"name": e.get("name"), "reason": e.get("reason"), "why": "safety"} for e in excluded] +
+                            [dict(g, why="not read") for g in graph_gaps + other_gaps(projects)],
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Findings are things to check, not proof of a bug. Nothing was run."]}
@@ -636,8 +687,13 @@ def to_markdown(res, title):
     s = res["summary"]
     out = ["# Static analysis: %s" % title, "",
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
-    if res["not_assessed"]:
-        out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in res["not_assessed"]), ""]
+    safety = [x for x in res["not_assessed"] if x.get("why", "safety") == "safety"]
+    unread = [x for x in res["not_assessed"] if x.get("why") == "not read"]
+    if safety:
+        out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in safety), ""]
+    if unread:
+        out += ["**Not assessed (not read, so no rule ran on it):**", ""] + \
+               ["- %s: %s" % (cell(x["name"]), cell(x["reason"])) for x in unread] + [""]
     out += ["%d high, %d medium, %d low." % (s["high"], s["medium"], s["low"]), "",
             "| # | Severity | Finding | Where | Detail | Fix |", "|---|---|---|---|---|---|"]
     for i, f in enumerate(res["findings"], 1):

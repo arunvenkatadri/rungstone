@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <POU Name="F_GetCompany" Id="{00000000-0000-4000-8000-000000000060}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_GetCompany : STRING(255)
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_GetCompany := 'Example';]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

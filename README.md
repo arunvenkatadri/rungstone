@@ -154,7 +154,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
 | Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
-| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
+| PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT 3 project folders: `.plcproj` (which files are compiled, libraries), `.TcPOU/.TcGVL/.TcDUT/.TcIO/.TcTTO` (ST bodies, methods, properties, actions, transitions) and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
 | | SVG redrawings of graphical networks, and side-by-side SVGs of graph diffs (read-only views, not importable files) |
@@ -261,7 +261,7 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
   variables, data types, task cycle times and priorities, TwinCAT I/O mapping links, and where else each written
   tag is read. Git is only read (`git diff --name-status` and `git show`); nothing is checked out or changed.
 - **`/rungstone:git-diff`** sets up a git textconv filter for one repository, so plain `git diff`, `git log -p`
-  and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.tsproj` and `.xti` files (and PLCopen exports you
+  and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.plcproj`, `.tsproj` and `.xti` files (and PLCopen exports you
   name) as readable text. It shows what it would change first, and only touches `.gitattributes` and the
   repository's own git config when you agree. See [docs/git-diff-review.md](docs/git-diff-review.md).
 - **`/rungstone:review`** reads the diff and lists questions for the engineer who owns the change: safety-related
@@ -381,6 +381,17 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   its network, and so is an operand it cannot render exactly.
   Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
   against a corpus of real vendor exports.
+- TwinCAT 3 project folders are read natively: give the PLC project folder (the one with the `.plcproj`), or the `.plcproj` itself, to
+  understand, check, diff, review or the dependency map, as you would an export. ST is read in full, in POU bodies,
+  methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
+  `.plcproj` lists are read; listed files that are missing, files in the folder it does not list, and objects of a
+  kind not read (visualizations, text lists) are reported, and a TwinSAFE project folder is excluded as safety
+  logic (diff and review still say which of its files changed, from their bytes, and never read them). Library parameters and compiler defines are compared in diff and review. The tests run on project files
+  written for Rungstone; the reader has also been run on 16 real public TwinCAT 3 projects by an independent
+  reviewer, and the patterns found there are reproduced in authored fixtures.
+  [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were checked against
+  Beckhoff's and Microsoft's documentation, against authored files, or on the real projects, and what was not
+  confirmed.
 
 | Format | Language | Read | Not read, or caveats |
 |---|---|---|---|
@@ -392,7 +403,8 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
-| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read | serialized object archive: listed as a gap, a content fingerprint shows that it changed; export as PLCopen XML |
+| TwinCAT native `.TcPOU` | LD, FBD, IL, CFC, UML | not read | serialized object archive whose element meaning is not published: each body is listed as a gap on its POU, method or action in every command (parse, check, dependency map, diff, review), and a content fingerprint shows that it changed; export as PLCopen XML to read the graph |
+| TwinCAT native `.TcPOU` | SFC | partly | step actions and transitions TwinCAT keeps as their own objects are read when written in ST; the chart (steps, order, branches, qualifiers) is a gap, as above |
 
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
@@ -416,6 +428,8 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/unwritten_bit` | CODESYS-style PLCopen XML mixer program | authored for Rungstone |
 | `fixtures/plc/codesys_palletizer` | CODESYS-style PLCopen XML palletizer cell (inheritance, interfaces, motion, file logging, CFC, a safety POU) and unit-test scenarios for its layer counter | authored for Rungstone |
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
+| `fixtures/plc/twincat_project` | Two versions of a TwinCAT-style pick-and-place PLC project folder: `.plcproj` with libraries, POUs with methods, properties, actions and transitions, an LD and an SFC POU and a CFC action (placeholder archives, reported as not read), GVL, DUTs, interface, task, a visualization, and a file the project does not list | authored for Rungstone |
+| `fixtures/plc/twincat_patterns` | Two versions of a TwinCAT-style cell project reproducing patterns found in real public projects: UTF-8 BOM and CRLF, a sibling TwinSAFE project referenced from the `.tsproj`, library parameters and compiler defines, `F_` functions, early-`RETURN` methods, method locals, bit writes | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |

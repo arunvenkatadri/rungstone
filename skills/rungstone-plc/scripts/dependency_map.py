@@ -189,6 +189,8 @@ class Index(object):
 
     def __init__(self):
         self.sym = {}
+        self.gvls = set()     # global variable list names: GVL_IO.bStart is the global bStart
+        self.enums = set()    # enumeration type names and their values: constants, never tags
 
     def add(self, key, **info):
         key = key.lower()
@@ -210,6 +212,8 @@ class Index(object):
             member = path[len(base) + 1:] if len(path) > len(base) else ""
             return base.upper(), member.lower()
         parts = re.split(r"(?<=[^\\])\.", unindexed(path))
+        if len(parts) > 1 and parts[0] in self.gvls and parts[1] in self.sym:
+            return parts[1], ".".join(parts[2:])   # a qualified global: GVL name, then the variable
         for pre in prefixes:
             for n in range(len(parts), 0, -1):
                 cand = pre + ".".join(parts[:n])
@@ -233,9 +237,15 @@ def build_index(projects):
                 io_labels[key] = c.get("comment")
                 idx.add(key, label=c.get("comment"), label_source="io module comment", physical_input=c["direction"] == "input",
                         safety=m.get("safety"))
+        for dt in pr.get("data_types", []):
+            if dt.get("kind") == "enum":
+                idx.enums.add(dt["name"].lower())
+                idx.enums.update(v.lower() for v in dt.get("values") or [])
         for t in pr.get("tags", []):
             name = t.get("name") or ""
             scope = t.get("scope", "")
+            if scope.startswith("global:") and scope != "global:":
+                idx.gvls.add(scope.split(":", 1)[1].lower())
             if scope.startswith("program:"):
                 key = "program:%s.%s" % (scope.split(":", 1)[1], name)
             else:
@@ -244,7 +254,7 @@ def build_index(projects):
             alias = t.get("alias_for")
             addr = t.get("address")
             phys_in = bool(
-                (alias and re.search(r":I(\.|$)", alias, re.I)) or (addr and re.match(r"^%?I[XBWD]?\d", addr, re.I)) or
+                (alias and re.search(r":I(\.|$)", alias, re.I)) or (addr and re.match(r"^%?I[XBWD]?(\d|\*)", addr, re.I)) or
                 (addr and re.match(r"^I:", addr, re.I)) or re.match(r"^I:", name, re.I) or t.get("usage") == "Input")
             info = idx.add(key, display=name if not scope.startswith("program:") else "Program:%s.%s" % (scope.split(":", 1)[1], name),
                            data_type=t.get("data_type"), alias_for=alias, address=addr, physical_input=phys_in or None,
@@ -259,6 +269,12 @@ def build_index(projects):
                 idx.add(a, display=addr, label=t.get("description"), label_source="io map")
         for r in pr.get("routines", []):
             owner = r["id"].lower()
+            if r.get("kind") in ("method", "property", "function"):
+                # a method, property or function assigns its own name to return a value
+                ret = r["id"].rsplit(".", 1)[0] if r.get("kind") == "property" else r["id"]
+                rkey = ret.lower() if r.get("kind") != "function" else "%s.%s" % (owner, owner)
+                idx.add(rkey, display="%s (%s value)" % (ret, "property" if r.get("kind") == "property" else "return"),
+                        scope="local:" + ret)
             for sec in r.get("interface", []):
                 s = sec["section"].lower()
                 for m in sec["members"]:
@@ -458,8 +474,10 @@ def strip_st(text, siemens):
     return text
 
 
+# A member may be a bit number (wStatus.3 := TRUE writes bit 3 of wStatus, IEC 61131-3 bit access): without
+# it the write was read as wStatus written by nothing, then ".3" dropped, and a false read_never_written followed.
 ST_OPERAND_RE = re.compile(
-    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*)(?:\s*\[[^\]]*\])?)*')
+    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
 
 
 def refs_from_st(text, siemens, known_types, positions=False):
@@ -944,6 +962,8 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     for c in code_refs(projects):
         path_, prefixes = code_token_path(c["token"], c["siemens"], c["prefixes"])
         base, member = idx.resolve(path_, prefixes)
+        if base not in idx.sym and base.rsplit(".", 1)[-1] in idx.enums:
+            continue   # an enumeration value (E_State.IDLE or IDLE): a constant, not a tag
         refs.append({"base": base, "member": member, "path": base + ("." + member if member else ""),
                      "display": c["token"], "access": c["access"], "instr": c["instr"], "system": "plc",
                      "where": c["where"], "file": os.path.basename(c["file"]), "routine": c["routine"]})
@@ -1141,20 +1161,43 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     sev_rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
     conflicts.sort(key=lambda c: (sev_rank.get(c["severity"], 9), c["type"], c["tag"]))
     excluded = [dict(e, file=os.path.basename(pr["file"])) for pr in projects for e in pr.get("excluded_safety", [])]
+    not_read = not_read_parts(projects)
     return {
         "tool": "rungstone/dependency_map",
         "target": target,
         "summary": {"tags": len(table), "references": len(refs), "conflicts": len(conflicts),
                     "by_type": dict((t, sum(1 for c in conflicts if c["type"] == t)) for t in sorted(set(c["type"] for c in conflicts))),
-                    "open_questions": len(questions), "excluded_safety_items": len(excluded)},
+                    "open_questions": len(questions), "excluded_safety_items": len(excluded),
+                    "not_read": len(not_read)},
         "tags": table,
         "conflicts": conflicts,
         "open_questions": questions,
         "excluded_safety": excluded,
+        "not_read": not_read,
         "notes": ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
                   "communications instructions can hide additional readers/writers.",
                   "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."],
     }
+
+
+def not_read_parts(projects):
+    """Code the parser saw but could not read (a TwinCAT graphical body, a file a TwinCAT project lists but
+    Rungstone does not read): readers and writers in it are missing from the map, so each one is listed."""
+    out = []
+    for pr in projects:
+        f = os.path.basename(pr.get("file") or "")
+        for r in pr.get("routines", []):
+            for g in r.get("graph_gaps") or []:
+                out.append({"item": r["id"], "file": f, "reason": g})
+        if pr.get("format") == "beckhoff-twincat-plcproj":
+            for w in pr.get("warnings") or []:
+                out.append({"item": f, "file": f, "reason": w})
+        elif pr.get("format") == "beckhoff-twincat":
+            gapped = {r["id"] for r in pr.get("routines", []) if r.get("graph_gaps")}
+            for w in pr.get("warnings") or []:
+                if w.split(":", 1)[0] not in gapped:
+                    out.append({"item": w.split(":", 1)[0], "file": f, "reason": w.split(":", 1)[-1].strip()})
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -1175,6 +1218,11 @@ def to_markdown(res):
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
             L.append("| %s | %s | %s | %s | %s |" % (md_cell(e["name"]), e["kind"], md_cell(e["reason"]), e["confidence"], e["file"]))
+    if res.get("not_read"):
+        L += ["", "## Not read (readers and writers in these are missing from this map)", "",
+              "| Item | File | Why |", "|---|---|---|"]
+        for e in res["not_read"]:
+            L.append("| %s | %s | %s |" % (md_cell(e["item"]), md_cell(e["file"]), md_cell(e["reason"])))
     L += ["", "## Conflicts", "", "| Severity | Type | Tag | Detail | Evidence |", "|---|---|---|---|---|"]
     for c in res["conflicts"]:
         L.append("| %s | %s | %s | %s | %s |" % (c["severity"], c["type"], md_cell(c["tag"]), md_cell(c["detail"]),
@@ -1206,8 +1254,8 @@ def to_markdown(res):
     return "\n".join(L) + "\n"
 
 
-def load_projects(files, allow):
-    ctx = pp.Ctx(allow)
+def load_projects(files, allow, listing_only=False):
+    ctx = pp.Ctx(allow, listing_only)
     projects = []
     for f in files:
         if f.lower().endswith(".json"):

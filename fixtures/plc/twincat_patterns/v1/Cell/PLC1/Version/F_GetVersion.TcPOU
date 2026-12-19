@@ -1,0 +1,10 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4026.12">
+  <POU Name="F_GetVersion" Id="{00000000-0000-4000-8000-000000000062}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_GetVersion : STRING(255)
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_GetVersion := '1.0.0.0';]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

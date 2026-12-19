@@ -16,9 +16,10 @@ setup below.
 | Global variables (name, type, address, RETAIN/PERSISTENT/CONSTANT) | `.TcGVL` | `<globalVars>` |
 | Data types and their members | `.TcDUT` | `<dataType>` |
 | Tasks: cycle time, priority, called POUs | `.TcTTO` and the `.tsproj` real-time tasks | `<task>` |
+| Which files are part of the project, and libraries with their versions | `.plcproj` (folder mode reads only the files it lists; files in the folder it does not list are reported) | not in a PLCopen export |
 | I/O mapping: which PLC variable is linked to which device channel | `.tsproj` / `.xti` | AT addresses only (the device tree is not in a PLCopen export) |
 | Safety-related POUs | never compared; a fingerprint shows whether they changed | same |
-| Graphical implementations (LD, FBD, SFC, CFC) | native TwinCAT graphical POUs are not read: a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool (export them as PLCopen XML to get a graph diff) | exact graph diff: elements, parameters, steps, transitions and wires added, removed or changed, with side-by-side SVG redrawings (`--svg-dir`) and review questions per change |
+| Graphical implementations (LD, FBD, IL, SFC, CFC) | native TwinCAT graphical bodies are not read (SFC step actions and transitions kept as their own objects are read when written in ST): a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool (export them as PLCopen XML to get a graph diff) | exact graph diff: elements, parameters, steps, transitions and wires added, removed or changed, with side-by-side SVG redrawings (`--svg-dir`) and review questions per change |
 
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 
@@ -48,7 +49,7 @@ git can run a "textconv" filter on chosen files before it diffs them. `/rungston
 `git_setup.py`) sets that up for one repository:
 
 ```
-.gitattributes                 *.TcPOU diff=rungstone   (and .TcGVL .TcDUT .TcTTO .TcIO .tsproj .xti)
+.gitattributes                 *.TcPOU diff=rungstone   (and .TcGVL .TcDUT .TcTTO .TcIO .tsproj .xti .plcproj)
 .git/config (this repo only)   [diff "rungstone"] textconv = '<python>' '<path>/plc_text.py'
 ```
 
