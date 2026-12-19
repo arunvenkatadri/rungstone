@@ -1,5 +1,7 @@
 # Siemens: SimaticML, SCL source, S7-1500 conventions, TIA Portal import
 
+> **No scripts here.** Where this page names a script (`parse_project`), it describes a Rungstone script that is not part of these skills. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+
 Read when the source or target is Siemens (TIA Portal, S7-1200/1500, S7-300/400 migrated
 into TIA). Version-specific details (namespaces, attribute names) change between TIA
 versions; when something here disagrees with the file in front of you, trust the file.
@@ -25,7 +27,7 @@ versions; when something here disagrees with the file in front of you, trust the
 | SCL blocks as text | Program blocks > select > right-click **Generate source from blocks** -> `.scl` (exact text, best input) |
 | LAD/FBD/STL, DBs, tag tables, UDTs | TIA Openness export or Version Control Interface -> SimaticML `.xml` (one file per object) |
 | PLC tag table | PLC tags > tag table > Export -> `.xlsx` (convert to CSV or read with openpyxl) or SimaticML |
-| S7-300/400 classic (STEP 7 v5.x) | `.awl` (STL source) / `.scl` source export; symbol table `.sdf`/`.asc` |
+| S7-300/400 classic (STEP 7 v5.x) | `.scl` source export; symbol table `.sdf`/`.asc`. STL source (`.awl`) is recognised but not read: `parse_project` lists it under "Not read" and never reads it as SCL. An `.awl` that holds only DBs or UDTs is read. |
 | `.ap17`…`.ap20` / `.zap` archives | Binary project — ask for the exports above |
 
 ## 2. SimaticML structure

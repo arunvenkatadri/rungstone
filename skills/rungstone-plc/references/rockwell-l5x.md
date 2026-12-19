@@ -23,6 +23,7 @@ Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 | `.ACD` (Studio 5000 binary) | File > Save As > `.L5X`. Or right-click a program/routine/AOI > Export for a partial `.L5X`. |
 | `.RSS` (RSLogix 500 binary) | File > Save As > `.SLC` (ASCII library) or Report > print ladder + data table + address/symbol database to text. A `.CSV` of the address/symbol/description database is the I/O map. |
 | `.RSP` (RSLogix 5) | Save As `.PC5` (ASCII) or a ladder report. |
+| `.L5K` (Logix text export) | Recognised but not read yet: it is listed under "Not read" and never read as Structured Text. Ask for File > Save As > `.L5X`. |
 | Screenshots | Usable, but transcription errors are likely; say so and ask for an export. |
 
 Binaries can't be read: explain how to export instead.
