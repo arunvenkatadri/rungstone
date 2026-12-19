@@ -402,12 +402,12 @@ student or hobby work. The table describes this version as it stands.
 | Format | Result on public files | Files (projects) / by hand |
 |---|---|---|
 | Rockwell L5X (RLL, ST, FBD, SFC, AOI) | Rung and ST text matched the export on every well-formed full export; ladder, FBD and SFC graphs matched on the files read by hand. AOI parameter attributes (`Usage`, `Required`, `Visible`, `ExternalAccess`) are not compared: a change to them alone shows as no change. | 120 (23) / 8 |
-| Rockwell L5K | **Not supported.** Not read. | 22 (5) / 2 |
+| Rockwell L5K | **Not supported.** Currently misread: 18 of the 22 public files were read as Structured Text with no warning, giving wrong results (48 high `check` findings). Do not use until L5K is refused or read (open pull requests #33 and #35). | 22 (5) / 2 |
 | Siemens SimaticML LAD/FBD | Networks matched on the files read by hand (V14 SP1 to V21). InOut call parameters count as read only, not written. | 171 (17) / 7 |
 | Siemens SimaticML SCL | **Experimental.** Calls in V17 and later exports lose their parameters. Only 6 files hold calls. | in the 171 / 2 |
 | Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines lose the block and parameter names; GRAPH interlock and supervision conditions are not read (a warning says so). | in the 171 / 3 |
 | Siemens SCL source | Statements are read; REGION titles are not taken as code. Data type `STRUCT` members are not read, so a member change is missed. `check` raises many false high alarms (see below). | 271 (32) / 5 |
-| Siemens STL / AWL source | **Not supported.** Currently read as SCL, which gives wrong results: do not use. | 51 (7) / 3 |
+| Siemens STL / AWL source | **Not supported.** Currently read as SCL, which gives wrong results: do not use until STL is refused or read (open pull requests #33 and #35). | 51 (7) / 3 |
 | PLCopen XML (CODESYS, Beremiz) | Graphical element counts matched the export on all but 4 files; LD, FBD and SFC matched on the files read by hand. | 111 (20) / 3 |
 | OpenPLC / Beremiz `plc.xml` | Same as PLCopen XML. | 76 (16) / 3 |
 | TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | ST matched the export line for line. Interface (`.TcIO`) properties and methods are not compared. Native graphical POUs are not read (above). | 303 and 39 folders (26) / 5 |
