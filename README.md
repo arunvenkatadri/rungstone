@@ -386,7 +386,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
   `.plcproj` lists are read; listed files that are missing, files in the folder it does not list, and objects of a
   kind not read (visualizations, text lists) are reported, and a TwinSAFE project folder is excluded as safety
-  logic. Library parameters and compiler defines are compared in diff and review. The tests run on project files
+  logic (diff and review still say which of its files changed, from their bytes, and never read them). Library parameters and compiler defines are compared in diff and review. The tests run on project files
   written for Rungstone; the reader has also been run on 16 real public TwinCAT 3 projects by an independent
   reviewer, and the patterns found there are reproduced in authored fixtures.
   [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were checked against

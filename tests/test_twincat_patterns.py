@@ -161,6 +161,88 @@ class TwinSafeGitTests(unittest.TestCase):
             shutil.rmtree(repo, ignore_errors=True)
 
 
+def cli(*args):
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", "rungstone"] + list(args), cwd=ROOT, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+
+class SafetyChangeTests(unittest.TestCase):
+    """B2 (re-review): a change only to excluded TwinSAFE content is never reported as no differences. diff and
+    review name the files, say whether their bytes differ, and exit 1; the content is never read or shown."""
+
+    SAL = os.path.join("Cell", "CellSafety", "SafetyLogic.sal")
+
+    def edit_sal(self, root):
+        p = os.path.join(root, self.SAL)
+        with open(p, "ab") as f:
+            f.write(b"<!-- changed -->\r\n")
+
+    def check_outputs(self, args, names):
+        rc, out, err = cli("diff", *args)
+        self.assertEqual(rc, 1, out + err)
+        for n in names:
+            self.assertIn(n, out)
+        self.assertIn("bytes differ", out)
+        self.assertNotIn("SafetyGroup", out)
+        rc, out, err = cli("diff", "--json", *args)
+        res = json.loads(out)
+        self.assertGreater(res["summary"]["safety_changed"], 0)
+        rc, out, err = cli("review", *args)
+        self.assertEqual(rc, 1, out + err)
+        for n in names:
+            self.assertIn(n, out)
+        self.assertNotIn("No questions came up", out)
+        self.assertNotIn("no differences", out)
+        self.assertIn("safety-related content changed", out)
+
+    def test_folder_mode(self):
+        d = tempfile.mkdtemp()
+        try:
+            a, b = os.path.join(d, "a"), os.path.join(d, "b")
+            shutil.copytree(V1, a)
+            shutil.copytree(V1, b)
+            self.edit_sal(b)
+            self.check_outputs([a, b], ["CellSafety/SafetyLogic.sal"])
+            # unchanged safety content is said to be unchanged, and nothing else differs: exit 0
+            rc, out, err = cli("diff", a, a)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("same bytes", out)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_git_mode(self):
+        import subprocess
+        repo = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                "-c", "core.autocrlf=false"] + list(a), cwd=repo, check=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            git("init", "-q")
+            shutil.copytree(os.path.join(V1, "Cell"), os.path.join(repo, "Cell"))
+            git("add", "-A")
+            git("commit", "-qm", "v1")
+            self.edit_sal(repo)
+            git("commit", "-qam", "safety logic only")
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/SafetyLogic.sal"])
+            # an alias-device file (.sds) added in the safety folder
+            write(os.path.join(repo, "Cell", "CellSafety", "Alias.sds"), "<Alias/>\n")
+            git("add", "-A")
+            git("commit", "-qm", "alias device")
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/Alias.sds"])
+            # the .splcproj itself
+            p = os.path.join(repo, "Cell", "CellSafety", "CellSafety.splcProj")
+            with open(p, "ab") as f:
+                f.write(b"<!-- x -->")
+            git("commit", "-qam", "safety project file")
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["CellSafety.splcProj"])
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+
 class MethodLocalTests(unittest.TestCase):
     """M1: the POU-wide view (a POU variable used in another method) applies to POU variables only; a method's own
     locals are judged in that method."""

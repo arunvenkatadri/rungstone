@@ -398,7 +398,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         elif k not in en:
             res["safety"].append({"name": k, "change": "removed", "reason": eo[k].get("reason")})
         else:
-            res["safety"].append({"name": k, "change": "present in both (not compared)", "reason": en[k].get("reason")})
+            entry = {"name": k, "change": "present in both (not compared)", "reason": en[k].get("reason")}
+            if eo[k].get("files") is not None and en[k].get("files") is not None:
+                # byte fingerprints only (as the what-changed report does): which files changed, never what
+                entry["files"] = safety_file_changes(eo[k], en[k])
+                entry["change"] = "changed (content not compared)" if any(
+                    f["change"] != "same bytes" for f in entry["files"]) else "unchanged (content not compared)"
+            res["safety"].append(entry)
     for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):
             res["third_party"].append({"name": k, "change": "added" if k in tpn else "removed"})
@@ -495,8 +501,21 @@ def to_markdown(res, old_name, new_name):
               s.get("declarations_changed", 0), s["tasks_changed"], s.get("io_links_changed", 0)), ""]
     if res.get("files"):
         out += ["Files compared: " + "; ".join("%s %s" % (f["status"], f["path"]) for f in res["files"]), ""]
+    changed_safety = [x for x in res["safety"] if x["change"] in ("added", "removed") or x["change"].startswith("changed")]
+    if changed_safety:
+        out += ["## Safety-related content changed (excluded: not read, not compared)", "",
+                "Rungstone does not read safety logic; it compares the files' bytes only, to say that they changed. "
+                "The safety team reviews these changes in the vendor's safety tools.", ""]
+        for x in changed_safety:
+            out.append("- %s: %s" % (x["name"], x["change"]))
+            for f in x.get("files") or []:
+                if f["change"] != "same bytes":
+                    out.append("  - %s: %s" % (f["path"], f["change"]))
+        out.append("")
     if res["safety"]:
-        out += ["**Safety logic is not compared.** " + "; ".join("%s: %s" % (x["name"], x["change"]) for x in res["safety"]) +
+        out += ["**Safety logic is not compared.** " + "; ".join("%s: %s%s" % (
+            x["name"], x["change"], " (%d file(s), %s)" % (len(x["files"]), ", ".join(sorted(set(
+                f["change"] for f in x["files"])))) if x.get("files") else "") for x in res["safety"]) +
                 ". If it may have changed, the safety team reviews it.", ""]
     if res["affects"]:
         out += ["## What the changes reach", "", "| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
@@ -744,9 +763,10 @@ def similar(a, b, threshold=0.5):
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 
-def git_changes(repo, rev_old, rev_new, paths):
+def git_changes(repo, rev_old, rev_new, paths, keep=None):
     """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions
     (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs."""
+    keep = keep or wanted
     out = []
     if rev_new:
         args = ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", rev_old, rev_new, "--"] + list(paths)
@@ -760,7 +780,7 @@ def git_changes(repo, rev_old, rev_new, paths):
             else:
                 a = b = parts[i + 1]
                 i += 2
-            if not (wanted(a) or wanted(b)):
+            if not (keep(a) or keep(b)):
                 continue
             out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
         return out
@@ -770,11 +790,11 @@ def git_changes(repo, rev_old, rev_new, paths):
     # similar; untracked files are listed as added.
     fmt = git_safe.object_format(repo)
     modes = file_mode_tracked(repo)
-    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if wanted(n)}
+    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if keep(n)}
     tracked, others = worktree_files(repo, paths)
-    tracked = [n for n in tracked if wanted(n)]
-    untracked = [n for n in others if wanted(n) and n not in old]
-    present = set(tracked).union(n for n in others if wanted(n))
+    tracked = [n for n in tracked if keep(n)]
+    untracked = [n for n in others if keep(n) and n not in old]
+    present = set(tracked).union(n for n in others if keep(n))
     removed = [n for n in sorted(old) if n not in present]
     added = []
     for n in sorted(present):
@@ -882,11 +902,17 @@ def git_scope(repo, rev):
 
 
 def safety_dirs(repo, rev):
-    """Repository-relative, lowercased folders that hold a TwinSAFE project (.splcproj) and no PLC or system
-    project at a revision (as pp.twinsafe_folders)."""
+    """{repository-relative lowercased folder: its .splcproj path} for the folders that hold a TwinSAFE project
+    (.splcproj) and no PLC or system project at a revision (as pp.twinsafe_folders)."""
     files = git_files(repo, rev, [])
-    safety = {posixpath.dirname(n).lower() for n in files if n.lower().endswith(".splcproj")}
-    return safety - {posixpath.dirname(n).lower() for n in files if n.lower().endswith(dm.pp.PROJECT_FOLDER_EXT)}
+    projects = {posixpath.dirname(n).lower() for n in files if n.lower().endswith(dm.pp.PROJECT_FOLDER_EXT)}
+    return {posixpath.dirname(n).lower(): n for n in files
+            if n.lower().endswith(".splcproj") and posixpath.dirname(n).lower() not in projects}
+
+
+def safety_project_name(splcproj):
+    """The name parse_project gives a TwinSAFE project: its folder / its .splcproj."""
+    return "%s/%s" % (posixpath.basename(posixpath.dirname(splcproj)), posixpath.basename(splcproj))
 
 
 def in_safety(dirs, name):
@@ -895,6 +921,55 @@ def in_safety(dirs, name):
     if low.endswith(".splcproj"):
         return None
     return next((d for d in sorted(dirs) if low.startswith(d + "/")), None)
+
+
+def git_bytes_differ(repo, rev_old, rev_new, a, b):
+    """True when a file's bytes differ between the two sides (added or removed counts as differing)."""
+    if not a or not b:
+        return True
+    old = git(repo, "rev-parse", "%s:%s" % (rev_old, a)).decode().strip()
+    if rev_new:
+        return old != git(repo, "rev-parse", "%s:%s" % (rev_new, b)).decode().strip()
+    if readable(repo, b):
+        return True
+    return not same_blob(read_worktree(repo, b), old, git_safe.object_format(repo))
+
+
+def add_git_safety(res, listing):
+    """Fold the changed files of TwinSAFE folders found by git_sides into res["safety"]."""
+    for f in listing:
+        name = f.get("safety_project")
+        if not name:
+            continue
+        s = next((x for x in res["safety"] if x["name"] == name), None)
+        if s is None:
+            s = {"name": name, "change": "present in both (not compared)",
+                 "reason": "TwinSAFE safety project (its folder is not read)"}
+            res["safety"].append(s)
+        change = "bytes differ" if f["bytes_differ"] else "same bytes"
+        if f["change"].startswith("added"):
+            change = "added"
+        elif f["change"] == "removed":
+            change = "removed"
+        s.setdefault("files", []).append({"path": f["path"], "change": change})
+        if f["bytes_differ"] and not s["change"] in ("added", "removed"):
+            s["change"] = "changed (content not compared)"
+    count_safety(res)
+
+
+def count_safety(res):
+    res["summary"]["safety_changed"] = sum(
+        1 for x in res["safety"] if x["change"] in ("added", "removed") or x["change"].startswith("changed"))
+
+
+def safety_file_changes(old, new):
+    """Per-file comparison of two excluded safety items' byte fingerprints: [{path, change}]."""
+    a, b = old.get("files") or {}, new.get("files") or {}
+    out = []
+    for k in sorted(set(a) | set(b), key=str.lower):
+        out.append({"path": k, "change": "added" if k not in a else "removed" if k not in b else
+                    "bytes differ" if a[k] != b[k] else "same bytes"})
+    return out
 
 
 def in_build(scope, name):
@@ -918,7 +993,12 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     changes = git_changes(top, rev_old, rev_new, paths)
     scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
-    safe = safety_dirs(top, rev_old) | safety_dirs(top, rev_new)
+    safe = dict(safety_dirs(top, rev_old))
+    safe.update(safety_dirs(top, rev_new))
+    # every changed file inside a TwinSAFE folder, whatever its type (.sal, .sds, configuration): named, and
+    # whether its bytes differ; never copied or read
+    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, keep=lambda n: bool(in_safety(safe, n)))]
+    changes = [c for c in changes if not (in_safety(safe, c[1]) or in_safety(safe, c[2]))]
     # files whose content did not change but which entered or left a project's file list
     seen = {x for _, a, b in changes for x in (a, b) if x}
     old_names, new_names = set(git_files(top, rev_old, paths)), set(git_files(top, rev_new, paths))
@@ -928,12 +1008,14 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
             changes.append(("changed", n, n))
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
     old_files, new_files, listing = [], [], []
-    for st, a, b in changes:
+    for st, a, b in in_safe:
         sd = in_safety(safe, a) or in_safety(safe, b)
-        if sd:
-            listing.append({"status": "skipped (inside the TwinSAFE project folder %s: safety logic, not read; the "
-                                      "safety team reviews it)" % sd, "path": b or a})
-            continue
+        differs = git_bytes_differ(top, rev_old, rev_new, a, b)
+        listing.append({"status": "%s: TwinSAFE safety logic, not read; %s; the safety team reviews it" % (
+                            st, "bytes differ" if differs else "same bytes (only the file mode or name changed)"),
+                        "path": b or a, "safety_project": safety_project_name(safe[sd]),
+                        "bytes_differ": differs, "change": st})
+    for st, a, b in changes:
         ia, pa = in_build(scope_old, a) if a else (True, None)
         ib, pb = in_build(scope_new, b) if b else (True, None)
         if not ia and not ib or (not ia and not b) or (not ib and not a):
@@ -978,6 +1060,7 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
         if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     mark_safety_changes(res, oo, on)
+    count_safety(res)
     drawings = res.pop("_drawings", [])
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
@@ -1044,6 +1127,7 @@ def main(argv=None):
             of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp)
             res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
                       listing_only=True)
+            add_git_safety(res, listing)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing

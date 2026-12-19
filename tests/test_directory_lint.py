@@ -93,6 +93,9 @@ ALLOWED_LINES = {
      'out["project_settings_changed"] = sorted(k for k in set(a["settings"]) | set(b["settings"])'):
         "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
         "is run; the .py scripts are not in the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py", 'for k in sorted(set(a) | set(b), key=str.lower):'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

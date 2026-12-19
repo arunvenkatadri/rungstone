@@ -1689,6 +1689,15 @@ def msbuild_path(include):
     return p.replace("\\", "/").strip()
 
 
+def file_fingerprint(path_):
+    """sha256 of a file's bytes, first 16 hex digits: tells whether excluded content changed, nothing more."""
+    h = hashlib.sha256()
+    with open(path_, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
 def walk_files(folder):
     """Every file under folder, sorted, outside SKIP_DIRS."""
     out = []
@@ -2103,10 +2112,21 @@ def parse_file(p, ctx):
         # stands for its whole folder (see expand_inputs); none of it is read
         pr = new_project(p, "twinsafe")
         folder = os.path.dirname(os.path.abspath(p))
-        n = len(walk_files(folder))
-        exclude(pr, "project", "%s/%s" % (os.path.basename(folder), os.path.basename(p)),
+        name = "%s/%s" % (os.path.basename(folder), os.path.basename(p))
+        if getattr(ctx, "listing_only", False):
+            # git mode: the file was copied on its own; git lists the folder's other changed files itself
+            exclude(pr, "project", name, "TwinSAFE safety project (its folder is not read)", "vendor-flagged")
+            pr["excluded_safety"][-1]["files"] = {os.path.basename(p): file_fingerprint(p)}
+            return pr
+        files = {os.path.basename(folder) + "/" + os.path.relpath(f, folder).replace(os.sep, "/"): file_fingerprint(f)
+                 for f in walk_files(folder)}
+        n = len(files)
+        exclude(pr, "project", name,
                 "TwinSAFE safety project (its folder, %d file%s, is not read)" % (n, "" if n == 1 else "s"),
                 "vendor-flagged")
+        # fingerprints of the files' bytes only, so that diff and review can say which files changed (as the
+        # what-changed report does for excluded safety content); nothing in them is read or shown
+        pr["excluded_safety"][-1]["files"] = files
         return pr
     if ext in (".sal", ".tsc"):
         pr = new_project(p, "twinsafe")

@@ -528,8 +528,11 @@ def review_removed_and_safety(rv, res):
             rv.ask("safety", s["name"], "Safety-related item `%s` was %s (%s). Rungstone does not read it. Has the safety "
                    "team reviewed this change in the vendor tool?" % (s["name"], s["change"], s.get("reason") or ""))
         elif s["change"].startswith("changed"):
+            files = [f for f in s.get("files") or [] if f["change"] != "same bytes"]
+            which = (" Files: %s." % ", ".join("`%s` (%s)" % (f["path"], f["change"]) for f in files)) if files else ""
             rv.ask("safety", s["name"], "Safety-related `%s` changed in this commit (its fingerprint differs; Rungstone does "
-                   "not read its content). Has the safety team reviewed the change in the vendor tool?" % s["name"])
+                   "not read its content).%s Has the safety team reviewed the change in the vendor tool?"
+                   % (s["name"], which))
         elif not s["change"].startswith("unchanged"):
             rv.ask("safety", s["name"], "`%s` is safety-related and was not compared (%s). Did it change in this commit? "
                    "If so, the safety team reviews it." % (s["name"], s.get("reason") or ""))
@@ -594,6 +597,13 @@ def change_lines(res):
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0))]
     out += ["- " + f % n for f, n in extra if n]
+    if s.get("project_listing_changed"):
+        out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
+    for x in res.get("safety") or []:
+        if x["change"] in ("added", "removed") or x["change"].startswith("changed"):
+            files = [f["path"] for f in x.get("files") or [] if f["change"] != "same bytes"]
+            out.append("- safety-related content changed: `%s` %s%s (not read; its bytes differ)" % (
+                x["name"], x["change"], " (%s)" % ", ".join("`%s`" % f for f in files) if files else ""))
     return out or ["- no differences in what Rungstone compares"]
 
 
@@ -644,6 +654,7 @@ def main(argv=None):
         try:
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
             res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
+            de.add_git_safety(res, listing)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
