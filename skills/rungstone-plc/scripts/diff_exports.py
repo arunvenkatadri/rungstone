@@ -73,6 +73,21 @@ def items_of(r):
         out = []
         for x in r["networks"]:
             if not x.get("graph"):
+                if x.get("refs") is not None or x.get("language") == "STL":
+                    # a text network that carries its own references (STL): one item per statement, with what
+                    # that statement reads, and what its network writes (the statements of a network feed its
+                    # assignments), not an ST reading of its text
+                    rs = x.get("refs") or []
+                    stmts = [t for t in (x.get("text") or "").split("\n") if t.strip()] or [""]
+                    writes = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] in ("write", "unknown"))
+                    for i, text in enumerate(stmts):
+                        mine = [t for t in rs if t.get("stmt", 0) == i] if len(stmts) > 1 else rs
+                        reads = set(t["tag"].lstrip("#").split("[")[0] for t in mine if t["access"] == "read")
+                        own = set(t["tag"].lstrip("#").split("[")[0] for t in mine
+                                  if t["access"] in ("write", "unknown"))
+                        out.append(("%s.%d" % (x.get("number"), i + 1) if len(stmts) > 1 else x.get("number"), text,
+                                    (x.get("comment") or x.get("title")) if i == 0 else None, (reads, writes), own))
+                    continue
                 out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")))
                 continue
             # a graphical network: one item per statement of its exact text, with the references the graph gives
@@ -98,6 +113,17 @@ def item_refs(items, kind, language, known_types):
         reads.update(r)
         writes.update(w)
     return reads, writes
+
+
+def own_writes(items, writes):
+    """What the items themselves write: an STL statement item carries its own writes as a 5th element (its 4th
+    holds what its whole network writes); for every other item, the writes item_refs gave."""
+    if not any(len(x) >= 5 for x in items):
+        return writes
+    out = set()
+    for x in items:
+        out.update(x[4] if len(x) >= 5 else x[3][1] if len(x) >= 4 else ())
+    return out
 
 
 def rid(r):
@@ -319,7 +345,8 @@ def diff_routine(old, new, context, known_types):
         hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op], "kind": kind,
                       "old": old_items, "new": new_items, "context_before": before,
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
-                      "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
+                      "writes_removed": sorted(own_writes(a[i1:i2], wo) - own_writes(b[j1:j2], wn)),
+                      "writes_added": sorted(own_writes(b[j1:j2], wn) - own_writes(a[i1:i2], wo))})
         if kind == "line":
             # top-level lines that hold code (not a comment or blank line), for the constant-write rule
             hunks[-1]["top_level"] = [x["number"] for x in new_items
@@ -394,6 +421,10 @@ def diff_declarations(old_objs, new_objs, context):
 OUTPUT_ADDR_RE = re.compile(r"^%Q|^O:|:O[.:]|^Q\d|^A\d|^%A", re.I)
 
 
+# a Siemens absolute output address as the STL and SimaticML readers write it: %Q4.0, %QW256, %PQW256 (%A, %PA German)
+SIEMENS_OUT_ABS_RE = re.compile(r"%p?[qa][xbwd]?\d+(?:\.\d+)?", re.I)
+
+
 def classify_outputs(written, projects, res):
     """Which written tags are physical outputs (output address or an output I/O link) or FB outputs."""
     phys, fb_out = set(), set()
@@ -421,7 +452,7 @@ def classify_outputs(written, projects, res):
         # a bare name that is also an FB's own VAR_OUTPUT is read as that output (the FB writes its own outputs)
         if k in fb_out:
             out.append({"tag": t, "kind": "function block output"})
-        elif k in phys or k.split("[")[0] in phys:
+        elif k in phys or k.split("[")[0] in phys or SIEMENS_OUT_ABS_RE.fullmatch(k):
             out.append({"tag": t, "kind": "physical output"})
     return out
 

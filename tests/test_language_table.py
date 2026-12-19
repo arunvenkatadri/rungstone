@@ -374,6 +374,7 @@ class LanguageTable(Base):
         ("fc1.scl", SCL_NO_DECL, "siemens-scl", ["FC1"]),
         ("fc1.st", SCL_NO_DECL.replace("{ S7_Optimized_Access := 'TRUE' }\nVERSION : 0.1\n", ""), "iec-st", ["FC1"]),
         ("rungs.txt", NEUTRAL, "ladder-text", ["rungs"]),
+        ("fc2.awl", NO_NETWORK_STL, "siemens-stl", ["FC2"]),
     ]
     READ_FILES = [
         os.path.join(FIX, "two_tank", "two_tank_slc.txt"),
@@ -381,11 +382,12 @@ class LanguageTable(Base):
         os.path.join(FIX, "timers_hmi", "sim", "Fill_Station.st"),
         os.path.join(FIX, "iec61499_fill", "Fill_61131.st"),
         os.path.join(FIX, "two_tank", "openplc", "two_tank_openplc.st"),
+        os.path.join(FIX, "stl", "Conveyor_STL.awl"),
+        os.path.join(FIX, "l5k", "Fill_Station.L5K"),
     ]
     WHOLE_NOT_READ = [
         ("main.awl", S7200_FRAMED, "siemens-s7200-stl", "S7-200"),
         ("bare.awl", S7200_BARE, "siemens-s7200-stl", "S7-200"),
-        ("fc2.awl", NO_NETWORK_STL, "siemens-stl-source", "STL"),
         ("omron.txt", OMRON_MIXED, "instruction-list-text", "not a ladder rung"),
         ("alarms.csv", ALARM_CSV, "event-log-csv", "log"),
     ]
@@ -403,7 +405,7 @@ class LanguageTable(Base):
                 pr = self.parse(self.write(name, text))
                 self.assertEqual(pr["format"], fmt)
                 self.assertNotIn("not_read", pr)
-                got = [r["name"] for r in pr["routines"] if r.get("lines") or r.get("rungs")]
+                got = [r["name"] for r in pr["routines"] if r.get("lines") or r.get("rungs") or r.get("networks")]
                 self.assertEqual(got, routines)
 
     def test_repository_fixtures_still_read(self):
@@ -459,8 +461,10 @@ class WhatEachCommandSays(Base):
     def folder_of_not_read(self):
         d = os.path.join(self.tmp, "only_not_read")
         os.makedirs(d)
-        shutil.copy(os.path.join(NR, "Conveyor_STL.awl"), d)
-        shutil.copy(os.path.join(NR, "Line.L5K"), d)
+        with open(os.path.join(d, "main.awl"), "w", encoding="utf-8") as f:
+            f.write(S7200_FRAMED)
+        with open(os.path.join(d, "omron.txt"), "w", encoding="utf-8") as f:
+            f.write(OMRON_MIXED)
         return d
 
     def test_check_on_a_folder_of_not_read_files(self):
@@ -475,7 +479,7 @@ class WhatEachCommandSays(Base):
         self.assertIn("Not everything was analysed", out)
 
     def test_review_and_diff_on_not_read_files(self):
-        awl = os.path.join(NR, "Conveyor_STL.awl")
+        awl = self.write("main.awl", S7200_FRAMED)
         for cmd in ("review", "diff"):
             with self.subTest(cmd):
                 code, out, err = cli(cmd, awl, awl, "--exit-zero")
@@ -496,19 +500,20 @@ class WhatEachCommandSays(Base):
         self.assertEqual(code, 0, err)
         self.assertNotIn("analysed.**", out)
 
-    def test_simulate_says_not_read_for_stl_and_l5k(self):
+    def test_simulate_says_why_before_any_entry_error(self):
         sc = self.write("sc.json", json.dumps({"scenarios": [
             {"id": "S1", "name": "s", "scan_ms": 10, "duration_ms": 20, "observe": ["Motor_Run"]}]}))
-        for f in ("Conveyor_STL.awl", "Line.L5K"):
-            with self.subTest(f):
-                code, out, err = run(os.path.join(PLC, "simulate.py"), "run", "--program", os.path.join(NR, f),
-                                     "--scenarios", sc, "--entry", "FB10")
-                self.assertIn("this file was not read", out + err)
-                self.assertNotIn("entry FB10 not found", out + err)
+        for f, why, code_cli in ((self.write("main.awl", S7200_FRAMED), "this file was not read", 3),
+                                 (os.path.join(FIX, "stl", "Conveyor_STL.awl"), "does not run STEP 7 STL", 1)):
+            with self.subTest(os.path.basename(f)):
+                code, out, err = run(os.path.join(PLC, "simulate.py"), "run", "--program", f,
+                                     "--scenarios", sc, "--entry", "NO_SUCH_BLOCK")
+                self.assertIn(why, out + err)
+                self.assertNotIn("not found", out + err)
                 self.assertNotIn("ambiguous entry point", out + err)
-                code, out, err = cli("simulate", "run", "--program", os.path.join(NR, f), "--scenarios", sc)
-                self.assertEqual(code, 3)
-                self.assertIn("this file was not read", out)
+                code, out, err = cli("simulate", "run", "--program", f, "--scenarios", sc)
+                self.assertEqual(code, code_cli)
+                self.assertIn(why, out)
 
     def test_migrate_lists_not_read_and_skips_the_harness(self):
         out_dir = os.path.join(self.tmp, "mig")

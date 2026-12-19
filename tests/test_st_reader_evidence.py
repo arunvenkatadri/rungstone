@@ -590,11 +590,16 @@ class ReadByTheReader(Base):
 
 class StillRefused(Base):
     REFUSED = [
-        ("fc_copy.st", STL_IN_ST, "FC_Copy"),
         ("u_tools.st", UNIT_DIALECT, "U_Tools"),
         ("fb_class.st", CLASS_DIALECT, "FB_Class"),
         ("logger.st", C_BLOCK, "LOGGER"),
     ]
+
+    def test_stl_in_an_st_file_is_read_as_stl_never_as_st(self):
+        pr = self.parse(self.write("fc_copy.st", STL_IN_ST))
+        self.assertEqual(pr["format"], "siemens-stl")
+        self.assertEqual([(r["name"], r["language"]) for r in pr["routines"]], [("FC_Copy", "STL")])
+        self.assertFalse(any(r.get("lines") for r in pr["routines"]), "STL must never be analysed as ST lines")
 
     def test_other_languages_in_st_files_are_not_read(self):
         for name, text, pou in self.REFUSED:
@@ -607,7 +612,24 @@ class StillRefused(Base):
                                  "no body of another language may be analysed")
 
 
+STL_TWO_BOMS = "\ufeff\ufeffFUNCTION \"Called\" : VOID\nBEGIN\nNETWORK\nTITLE =\n      A     \"In\";\n" \
+               "      =     \"Out\";\nEND_FUNCTION\n\nFUNCTION_BLOCK \"Caller\"\nBEGIN\nNETWORK\nTITLE =\n" \
+               "      CALL  \"Called\";\nEND_FUNCTION_BLOCK\n"
+STL_TEXT_BEFORE = STL_TWO_BOMS.replace("\ufeff\ufeff", "x ")
+
+
 class DroppedBlocks(Base):
+    def test_stl_blocks_are_not_dropped_silently(self):
+        p = os.path.join(self.tmp, "main.awl")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(STL_TWO_BOMS)
+        pr = self.parse(p)
+        self.assertEqual(sorted(r["name"] for r in pr["routines"]), ["Called", "Caller"])
+        self.assertNotIn("not_read", pr)
+        pr = self.parse(self.write("text.awl", STL_TEXT_BEFORE))
+        self.assertEqual([r["name"] for r in pr["routines"]], ["Caller"])
+        self.assertIn("no header", pr["not_read"][0]["reason"])
+
     def test_byte_order_marks_do_not_hide_a_block(self):
         for name in ("main.scl", "main.st"):
             with self.subTest(name):
