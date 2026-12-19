@@ -813,13 +813,17 @@ STL_WRITE = {"=", "S", "R", "T", "TAR1", "TAR2", "FR", "SP", "SE", "SD", "SS", "
 STL_EDGE = {"FP", "FN"}
 
 
+# STL operands that are constants, not tags: numbers (with exponent), TRUE/FALSE, 16#.., W#16#.., T#.., 'text'
+STL_LITERAL_RE = re.compile(r"^(?:[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|(?i:true|false)|\d+#\S*|[A-Za-z_]+#\S*|'.*')$", re.S)
+
+
 def sml_stl(sl, problems=None):
     """STL network text and its operand references. Returns (text, refs)."""
     probs = problems if problems is not None else []
     lines, refs = [], []
 
     def ref(tag, access, instr):
-        if tag and not tag.startswith("?") and not re.match(r"^-?[\d.]+$|^[A-Z_]+#", tag):
+        if tag and not tag.startswith("?") and not STL_LITERAL_RE.match(tag):
             refs.append({"tag": tag, "access": access, "instr": instr})
     for stmt in descendants(sl, "StlStatement"):
         toks = []

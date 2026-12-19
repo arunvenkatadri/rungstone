@@ -388,7 +388,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
 | Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
 | Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
-| Siemens SimaticML | GRAPH | partly | interlocks, supervisions and pre/post operations read in the form real TIA exports use; alarm settings and supervision alarm texts are not read; anything else not recognised is a gap |
+| Siemens SimaticML | GRAPH | partly | interlocks, supervisions and pre/post operations read in the form real TIA exports use; supervision alarm texts are compared as part of the step; alarm settings are not read; anything else not recognised is a gap |
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |

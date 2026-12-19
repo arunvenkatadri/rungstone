@@ -11,9 +11,11 @@ structure seen in public exports, with its own names and logic:
 - GRAPH interlocks, supervisions and pre/post operations wrapped as <Interlock>, <Supervision> and
   <PermanentOperation> (were all "not read");
 - <AutomaticTyped> on a box (raised a "not read" warning)."""
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -133,6 +135,17 @@ class StlTests(unittest.TestCase):
         self.assertFalse([c for c in res["conflicts"] if c["type"] == "read_never_written"
                           and c["tag"].endswith(("Ratio", "Scaled"))])
 
+    def test_literal_operands_are_not_tags(self):
+        for typ, val in (("Bool", "TRUE"), ("Bool", "false"), ("Word", "16#6C00"), ("String", "'abc'"),
+                         ("Real", "1.0e3"), ("Real", "-2.5E-1"), ("Word", "W#16#FF")):
+            d, path = edited("FC_Analog_STL.xml", "<ConstantType>Int</ConstantType><ConstantValue>27648</ConstantValue>",
+                             "<ConstantType>%s</ConstantType><ConstantValue>%s</ConstantValue>" % (typ, val))
+            try:
+                refs = {r["tag"] for r in networks(parse_path(path))["1"]["refs"]}
+                self.assertNotIn(val, refs)
+            finally:
+                shutil.rmtree(d)
+
     def test_unknown_instruction_gets_unknown_access(self):
         d, path = edited("FC_Analog_STL.xml", '<StlToken Text="A" />', '<StlToken Text="QQ" />')
         try:
@@ -192,6 +205,21 @@ class GraphWrapperTests(unittest.TestCase):
         step = [n for n in chart["nodes"] if n.get("name") == "PressDown"][0]
         self.assertEqual(len(step["interlocks"]), 1)
         self.assertEqual(len(step["supervisions"]), 1)
+
+    def test_supervision_alarm_text_is_on_the_step(self):
+        chart = self.nets["1"]["graph"]
+        step = [n for n in chart["nodes"] if n.get("name") == "PressDown"][0]
+        self.assertEqual(step["params"]["supervision alarm text"], "en-US: Ram did not reach the bottom")
+
+    def test_changed_supervision_alarm_text_is_a_change(self):
+        d, new = edited("FB_Press_GRAPH.xml", "Ram did not reach the bottom", "Ram stuck above the bottom")
+        p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "rungstone"), "diff", "--json",
+                            os.path.join(F, "FB_Press_GRAPH.xml"), new], capture_output=True, text=True, timeout=120)
+        shutil.rmtree(d)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual(res["summary"]["routines_changed"], 1)
+        self.assertIn("Ram stuck above the bottom", p.stdout)
 
     def test_authored_unwrapped_form_still_read(self):
         p = parse_path(os.path.join(ROOT, "fixtures", "plc", "graphical", "siemens", "FB_Wash_GRAPH.xml"))

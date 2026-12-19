@@ -793,6 +793,12 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
                        for f in kids(w, "FlgNet")]
                 for fn, lang in fns:
                     s.setdefault(part.lower(), []).append(sub(fn, "condition", "%s of step %s" % (part[:-1].lower(), s["name"]), lang))
+            # the message TIA shows when a supervision trips: part of the step, so a changed text is a change
+            alarms = ["%s: %s" % (t.attrib.get("Lang") or "?", " ".join((t.text or "").split()))
+                      for h in kids(st, "Supervisions") for w in kids(h, "Supervision")
+                      for at in kids(w, "AlarmText") for t in kids(at, "MultiLanguageText")]
+            if alarms:
+                s["params"] = dict(s.get("params") or {}, **{"supervision alarm text": " | ".join(alarms)})
         for tr in kids(kid(seq, "Transitions"), "Transition"):
             a = tr.attrib
             tid = pre + "T%s" % a.get("Number")
