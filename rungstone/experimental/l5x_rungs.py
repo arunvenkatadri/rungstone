@@ -34,10 +34,12 @@ import time
 from xml.sax.saxutils import escape, quoteattr
 
 from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
+from rungstone.experimental import DRAFT_MARKER, mark, strip_marker  # noqa: E402,F401
 from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
+import dependency_map as dm  # noqa: E402
 
 NOTICE_BASE = ("UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix "
                "Designer and nothing in it has been checked by Logix Designer. %s For an engineer to review; the "
@@ -276,8 +278,8 @@ def l5x_document(controller, program, routine, rungs, software_revision, context
             '<RLLContent Use="Context">']
     for r in rungs:
         out.append('<Rung Use="Target" Number="%d" Type=%s>' % (int(r["number"]), quoteattr(r.get("type") or "N")))
-        if r.get("comment"):
-            out.append("<Comment>\n%s\n</Comment>" % cdata(r["comment"]))
+        # the draft marker, as the comment's own first line, travels with the rung into the project
+        out.append("<Comment>\n%s\n</Comment>" % cdata(mark(r.get("comment"))))
         out.append("<Text>\n%s\n</Text>" % cdata(r["text"]))
         out.append("</Rung>")
     out += ["</RLLContent>", "</Routine>", "</Routines>", "</Program>", "</Programs>", "</Controller>",
@@ -326,13 +328,11 @@ def referenced_context(src_text, program, nets):
     prog_l = dict((k.lower(), k) for k in prog_tags)
     ctrl_l = dict((k.lower(), k) for k in ctrl_tags)
     aoi_l = dict((k.lower(), k) for k in aois)
-    names, aoi_calls = set(), set()
+    names, aoi_calls = operand_names(nets), set()
     for net in nets:
         for n in net.get("nodes", []):
             if n.get("kind") == "block" and (n.get("type") or "").lower() in aoi_l:
                 aoi_calls.add(aoi_l[n["type"].lower()])
-            for v in [n.get("operand")] + list((n.get("params") or {}).values()):
-                names.update(IDENT_RE.findall(str(v or "")))
 
     def find(x):
         """("program"|"controller", tag name as defined) or None."""
@@ -379,9 +379,108 @@ def referenced_context(src_text, program, nets):
             raise DraftError("refused: a referenced definition is safety-class (%s). Rungstone does not write "
                              "safety-related logic." % raw.split(">", 1)[0][:80])
     names_out = {"datatypes": out_types, "aois": out_aois, "controller_tags": used_c, "program_tags": used_p}
-    missing = sorted(x for x in names if not find(x) and x.lower() not in aoi_l and x.lower() not in
-                     set(k.lower() for k in types))
+    not_names = set(x.lower() for x in re.findall(r'<(?:Routine|Program|Task)\b[^>]*?\bName="([^"]+)"', src_text))
+    missing = sorted(x for x in names if not find(x) and x.lower() not in aoi_l and ":" not in x and x.lower() not in
+                     set(k.lower() for k in types) and x.lower() not in not_names)
     return ctx, names_out, missing
+
+
+# Words inside instruction operands that are not tags: Logix expression operators and functions (CPT, CMP, FAL,
+# FSC), with the IEC spellings some exports use.
+EXPRESSION_WORDS = set(dm.CPT_FUNCS) | {"ATAN", "ASIN", "ACOS", "EXP", "EXPT", "NEG", "TRUE", "FALSE", "ALL", "INC",
+                                        "BNOT", "BAND", "BOR", "BXOR"}
+
+
+def operand_names(nets):
+    """Every name the rungs use as a tag, a module I/O tag or a member path's root: not the arguments that name a
+    routine, a label or a system object class (JSR, JMP, LBL, GSV, SSV), and not expression operators."""
+    names = set()
+    for net in nets:
+        for n in net.get("nodes", []):
+            skip = dm.NON_TAG_ARGS.get((n.get("type") or "").upper(), [])
+            params = n.get("params") or {}
+            vals = [n.get("operand")]
+            for k in range(1, len(params) + 1):
+                if skip != "all" and (k - 1) not in skip:
+                    vals.append(params.get("arg%d" % k))
+            for v in vals:
+                names.update(x for x in IDENT_RE.findall(str(v or "")) if x.upper() not in EXPRESSION_WORDS)
+    return names
+
+
+# --------------------------------------------------------------------------
+# Module I/O references: safety I/O modules
+# --------------------------------------------------------------------------
+
+def source_modules(src_text):
+    """[{name, parent, slot, safety (reason or None)}] of the source export's Modules section, or None when the
+    export has no Modules section (rung and routine exports carry none)."""
+    if src_text is None or not re.search(r"<Modules\b", src_text):
+        return None
+    root = pp.safe_xml.fromstring(src_text.encode("utf-8"))
+    out = []
+    for m in root.iter("Module"):
+        a = m.attrib
+        ports = [p.attrib for p in m.iter("Port") if p.attrib.get("Address")]
+        up = next((p for p in ports if p.get("Upstream") == "true"), ports[0] if ports else {})
+        raw = pp.safe_xml.tostring(m)
+        why = None
+        if pp.SAFETY_MODULE_RE.search(a.get("CatalogNumber", "")):
+            why = "safety I/O module (catalog %s)" % a.get("CatalogNumber")
+        elif a.get("SafetyEnabled") == "true":
+            why = "safety-enabled module (SafetyEnabled=\"true\")"
+        elif a.get("Class") == "Safety":
+            why = "safety-class module (Class=\"Safety\")"
+        elif pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")):
+            why = "its definition names safety I/O (%s)" % pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")).group(0)
+        out.append({"name": a.get("Name") or "", "parent": a.get("ParentModule") or "",
+                    "slot": up.get("Address"), "catalog": a.get("CatalogNumber"), "safety": why})
+    return out
+
+
+def io_references(nets, ctx=None):
+    """The module I/O tags the rungs use (Name:I, Local:3:O, Rack:2:I ...), directly or through a copied alias."""
+    refs = set(x for x in operand_names(nets) if ":" in x)
+    for raw in (ctx or {}).get("controller_tags", []) + (ctx or {}).get("program_tags", []):
+        alias = re.search(r'\bAliasFor="([^"]+)"', raw.split(">", 1)[0])
+        if alias:
+            refs.update(x for x in IDENT_RE.findall(alias.group(1))[:1] if ":" in x)
+    return sorted(refs)
+
+
+def refuse_safety_io(src_text, nets, ctx=None, copied=()):
+    """Refuse rungs that read or write a safety I/O module's tags; return the module references the export cannot
+    settle, each with the reason, as [{"reference", "why"}]."""
+    modules = source_modules(src_text)
+    copied_l = dict((str(n).lower(), raw) for n, raw in copied)
+    unsure = []
+    for ref in io_references(nets, ctx):
+        parts = ref.split(":")
+        if len(parts) > 2 and parts[1].isdigit():
+            label = "%s:%s" % (parts[0], parts[1])
+            hits = [m for m in modules or [] if m["parent"].lower() == parts[0].lower() and m["slot"] == parts[1]
+                    and m["name"].lower() != parts[0].lower()]
+        else:
+            label = parts[0]
+            hits = [m for m in modules or [] if m["name"].lower() == parts[0].lower()]
+        for m in hits:
+            if m["safety"]:
+                raise DraftError("refused: the rungs use %s, the tags of module %s (%s). Rungstone does not write "
+                                 "logic that reads or writes safety I/O." % (ref, label, m["safety"]))
+        if hits:
+            continue
+        raw = copied_l.get(ref.lower())
+        dt = re.search(r'\bDataType="([^"]+)"', raw.split(">", 1)[0]) if raw else None
+        if dt and dt.group(1).startswith("AB:"):
+            continue   # the copied tag's module data type names the catalog, and it was checked when copied
+        if modules is None:
+            why = ("the source export has no Modules section, so whether module %s is a safety I/O module cannot "
+                   "be told from it; check it before importing" % label)
+        else:
+            why = ("the source export's Modules section holds no module %s, so whether it is a safety I/O module "
+                   "cannot be told from it; check it before importing" % label)
+        unsure.append({"reference": ref, "why": why})
+    return unsure
 
 
 def refuse_copied_safety(pr, ctx, names):
@@ -466,6 +565,19 @@ def reread(path, program, routine):
     return r
 
 
+def unmark(back):
+    """Strip the draft marker from every rung comment read back, in place; a difference for each rung without it."""
+    diffs = []
+    for x in back.get("rungs", []):
+        c = x.get("comment")
+        if c != DRAFT_MARKER and not (c or "").startswith(DRAFT_MARKER + "\n"):
+            diffs.append("rung %s reads back without the draft marker" % x.get("number"))
+        x["comment"] = strip_marker(c)
+        if x["comment"] is None:
+            x.pop("comment")
+    return diffs
+
+
 def compare(want, got):
     """[] when every rung graph matches, else a list of differences."""
     diffs = []
@@ -517,16 +629,24 @@ def roundtrip(src, routine_id, out):
     cased = aoi_cased(src_text, nets)
     rungs = []
     for x, net in zip(r["rungs"], cased):
+        if DRAFT_MARKER in (x.get("comment") or ""):
+            raise DraftError("rung %s of %s already holds Rungstone's draft marker in its comment; remove the marker "
+                             "line from the source first, so that the draft's marker cannot be confused with the "
+                             "export's own comment" % (x.get("number"), routine_id))
         rungs.append({"number": x["number"], "text": rung_text(net), "comment": x.get("comment")})
     sw = re.search(r'SoftwareRevision="([^"]+)"', src_text[:4000])
     ctx, ctx_names, missing = referenced_context(src_text, program, cased)
     refuse_copied_safety(pr, ctx, ctx_names)
+    copied = list(zip(ctx_names["controller_tags"], ctx["controller_tags"])) + \
+        list(zip(ctx_names["program_tags"], ctx["program_tags"]))
+    unsure = refuse_safety_io(src_text, cased, ctx, copied)
     doc = l5x_document((pr.get("controller") or {}).get("name") or "Controller", program, routine, rungs,
                        sw.group(1) if sw else "", ctx, NOTICE_BASE % NOTICE_COPIED)
     if crlf:  # keep the source export's line endings, so copied definitions stay byte for byte the same
         doc = doc.replace("\n", "\r\n")
     back = reread_text(doc, out, program, routine)
-    diffs = compare(nets, gd.routine_graphs(back))
+    diffs = unmark(back)
+    diffs += compare(nets, gd.routine_graphs(back))
     if [x.get("type") for x in r["rungs"]] != [x.get("type") for x in back.get("rungs", [])]:
         diffs.append("rung types read back differently")
     got = context_names(out, doc)
@@ -539,7 +659,8 @@ def roundtrip(src, routine_id, out):
     return {"mode": "roundtrip", "written": given, "routine": routine_id, "rungs": len(rungs),
             "graphs_identical": True, "text_identical_ignoring_spaces": same_text,
             "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": ctx_names,
-            "tags_not_in_source": missing, "notice": NOTICE_BASE % NOTICE_COPIED}
+            "tags_not_in_source": missing, "io_not_determined": unsure, "draft_marker": DRAFT_MARKER,
+            "notice": NOTICE_BASE % NOTICE_COPIED}
 
 
 def context_names(out, doc):

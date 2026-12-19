@@ -439,5 +439,77 @@ class ReviewFindingTests(Base):
         self.assertIn("already exists", str(cm.exception))
 
 
+class RereviewFindingTests(Base):
+    """m3 of the re-review of PR #29 (80849b9): a draft marker in the written POU's documentation that survives
+    import, stripped by the identity check exactly and nothing else. Each test failed before its fix."""
+
+    src = ReviewFindingTests.src
+
+    def docs(self, path):
+        """{POU name: documentation text as written (None when the POU has none)}, read with the XML parser."""
+        root = pp.safe_xml.fromstring(open(path, "rb").read())
+        out = {}
+        for p in root.iter():
+            if gm.lname(p) == "pou":
+                d = gm.kid(p, "documentation")
+                # the text of the documentation's one XHTML element (the indentation around it is layout)
+                out[p.attrib["name"]] = None if d is None else "".join(gm.kids(d)[0].itertext())
+        return out
+
+    def test_marker_is_the_documentation_of_a_pou_that_had_none(self):
+        pd.roundtrip(self.src(), "Main", self.out())
+        docs = self.docs(self.out())
+        self.assertEqual(docs["Main"], pd.DRAFT_MARKER)
+        self.assertIsNone(docs["Helper"])   # a copied dependency is copied unchanged
+        for w in ("UNTESTED DRAFT", "Rungstone", "not been imported", "tested", "engineer to review"):
+            self.assertIn(w, pd.DRAFT_MARKER)
+
+    def test_marker_opens_existing_documentation_which_is_kept(self):
+        path = self.src(body2="<documentation><xhtml:p>Line one</xhtml:p></documentation>")
+        pd.roundtrip(path, "Main", self.out())
+        self.assertEqual(self.docs(self.out())["Main"], pd.DRAFT_MARKER + "\nLine one")
+
+    def test_user_documentation_resembling_the_marker_is_kept_whole(self):
+        look = "UNTESTED DRAFT produced by Rungstone? No, written by hand."
+        pd.roundtrip(self.src(body2="<documentation><xhtml:p>%s</xhtml:p></documentation>" % look), "Main", self.out())
+        self.assertEqual(self.docs(self.out())["Main"], pd.DRAFT_MARKER + "\n" + look)
+
+    def test_source_documentation_holding_the_marker_is_refused(self):
+        path = self.src(body2="<documentation><xhtml:p>%s\nold</xhtml:p></documentation>" % pd.DRAFT_MARKER)
+        out = self.out()
+        with self.assertRaises(pd.DraftError) as cm:
+            pd.roundtrip(path, "Main", out)
+        self.assertIn("marker", str(cm.exception))
+        self.assertFalse(os.path.exists(out))
+
+    def test_unmark_strips_exactly_the_marker_and_nothing_else(self):
+        X = "{%s}" % pd.XHTML
+
+        def pou(text):
+            el = pd.ET.Element(pd.q("pou"))
+            pd.ET.SubElement(pd.ET.SubElement(el, pd.q("documentation")), X + "p").text = text
+            return el
+        self.assertIsNone(gm.kid(pd.unmark_pou(pou(pd.DRAFT_MARKER), added=True), "documentation"))
+        self.assertEqual("".join(gm.kid(pd.unmark_pou(pou(pd.DRAFT_MARKER + "\nabc"), added=False),
+                                        "documentation").itertext()), "abc")
+        for bad in ("abc", pd.DRAFT_MARKER.lower(), "x" + pd.DRAFT_MARKER, pd.DRAFT_MARKER + "abc"):
+            with self.assertRaises(pd.DraftError):
+                pd.unmark_pou(pou(bad), added=False)
+
+    def test_new_pou_carries_the_marker(self):
+        pn.new(LD_MODEL, self.out())
+        docs = self.docs(self.out())
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(list(docs.values())[0], pd.DRAFT_MARKER)
+
+    @unittest.skipUnless(SCHEMA, SKIP_WHY)
+    def test_marked_drafts_are_schema_valid(self):
+        for k, path in enumerate([self.src(), self.src(body2="<documentation><xhtml:p>Line one</xhtml:p></documentation>")]):
+            res = pd.roundtrip(path, "Main", self.out("s%d.xml" % k), schema=XSD)
+            self.assertEqual(res["schema_check"], "xmllint found no errors against tc6_xml_v201.xsd")
+        res = pn.new(LD_MODEL, self.out("n.xml"), schema=XSD)
+        self.assertEqual(res["schema_check"], "xmllint found no errors against tc6_xml_v201.xsd")
+
+
 if __name__ == "__main__":
     unittest.main()

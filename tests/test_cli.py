@@ -541,6 +541,30 @@ class ExperimentalWriterTests(CliBase):
         return [(["experimental-l5x-rungs", "roundtrip", l5x, "--routine", "MainProgram/MainRoutine"], l5x, ".L5X"),
                 (["experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor"], xml, ".xml")]
 
+    def test_rereview_report_names_module_uncertainty_and_the_draft_marker(self):
+        """N1: a module reference the export cannot settle is named in the report; m3: the report says where the
+        draft marker is."""
+        src = os.path.join(self.tmp, "Rung.L5X")
+        with open(os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"), encoding="utf-8-sig") as f:
+            text = f.read()
+        import re
+        text, n = re.subn(r"(<Text>\s*<!\[CDATA\[)", r"\1XIC(Rack:5:I.Data.0)", text, count=1)
+        self.assertEqual(n, 1)
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text)
+        c, out, err = rs("experimental-l5x-rungs", "roundtrip", src, "--routine", "MainProgram/MainRoutine",
+                         "--out", os.path.join(self.tmp, "d.L5X"))
+        self.assertEqual(c, 0, err)
+        self.assertIn("Not determined", out)
+        self.assertIn("Rack:5:I", out)
+        self.assertIn("safety I/O module", out)
+        self.assertIn("draft marker", out)
+        xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
+        c, out, err = rs("experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor",
+                         "--out", os.path.join(self.tmp, "d.xml"))
+        self.assertEqual(c, 0, err)
+        self.assertIn("draft marker", out)
+
     def test_report_option_never_overwrites_the_source_export(self):
         for argv, src, ext in self.cases():
             before = self.sha(src)

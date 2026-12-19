@@ -21,7 +21,8 @@ import graph_model as gm  # noqa: E402
 import parse_project as pp  # noqa: E402
 from rungstone.experimental.plcopen import (  # noqa: E402
     ELEMENTARY, NAME_RE, NOTICE_BASE, NOTICE_NEW, POU_TYPES, SCHEMA_NOT_RUN, VAR_SECTIONS, WRITTEN_KINDS, XHTML, DraftError, Hints,
-    body_element, check, default_size, document, new_output, q, refuse_safety, sub, write_new)
+    DRAFT_MARKER, body_element, check, default_size, document, mark_pou, new_output, q, refuse_safety, sub,
+    write_new)
 
 
 # Every key the writer writes. Anything else in a model (pin storage, a storage on a variable, ...) would be dropped
@@ -225,6 +226,7 @@ def new(model_path, out, schema=None):
     pou = ET.Element(q("pou"), {"name": m["name"], "pouType": m["pouType"]})
     pou.append(interface_element(m))
     sub(pou, "body").append(body_element(copy.deepcopy(net), m["language"], Hints(), wire_points=True))
+    mark_pou(pou)   # the draft marker, in the POU's documentation, survives import; the logic is not touched
     notice = NOTICE_BASE % NOTICE_NEW
     doc = document(m.get("project") or "Rungstone draft", [pou], [], notice)
     back, schema_result = check(doc, out, m["name"], schema)
@@ -234,7 +236,7 @@ def new(model_path, out, schema=None):
     write_new(out, doc)
     return {"mode": "new", "written": given, "pou": m["name"], "language": m["language"],
             "elements": len(net["nodes"]), "wires": len(net["wires"]), "graph_identical": True,
-            "schema_check": schema_result or SCHEMA_NOT_RUN, "notice": notice}
+            "schema_check": schema_result or SCHEMA_NOT_RUN, "draft_marker": DRAFT_MARKER, "notice": notice}
 
 
 def main(argv=None):

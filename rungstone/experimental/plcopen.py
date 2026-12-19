@@ -41,6 +41,7 @@ import sys
 import xml.etree.ElementTree as ET  # building and writing only; reading goes through safe_xml
 
 from rungstone.experimental import _scripts  # noqa: F401,E402  (puts the readers on sys.path)
+from rungstone.experimental import DRAFT_MARKER, mark, strip_marker  # noqa: E402,F401
 from rungstone.experimental._files import refuse_existing  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
@@ -610,6 +611,35 @@ def first_difference(a, b, path=""):
     return None
 
 
+def mark_pou(pou):
+    """Put the draft marker into the POU's documentation, which editors show as the POU's description and keep on
+    import: as the first line of the documentation's one XHTML element (the schema allows exactly one), or as a new
+    <xhtml:p> when the POU has none. The body is not touched."""
+    docu = gm.kid(pou, "documentation")
+    if docu is None:
+        ET.SubElement(sub(pou, "documentation"), "{%s}p" % XHTML).text = DRAFT_MARKER
+        return
+    holder = gm.kids(docu)[0] if gm.kids(docu) else docu
+    holder.text = mark(holder.text if holder.text and holder.text.strip() else None)
+
+
+def unmark_pou(pou, added):
+    """A copy of a written POU with exactly the draft marker taken out of its documentation (the documentation
+    itself removed when the writer added it, added=True), or DraftError when the marker is not there as written."""
+    pou = copy.deepcopy(pou)
+    docu = gm.kid(pou, "documentation")
+    holder = None if docu is None else (gm.kids(docu)[0] if gm.kids(docu) else docu)
+    text = None if holder is None else holder.text
+    if text != DRAFT_MARKER and not (text or "").startswith(DRAFT_MARKER + "\n"):
+        raise DraftError("the written POU does not carry the draft marker in its documentation")
+    holder.text = strip_marker(text)
+    if added:
+        if holder.text is not None or len(gm.kids(docu)) != 1 or gm.kids(holder):
+            raise DraftError("the documentation added for the draft marker holds more than the marker")
+        pou.remove(docu)
+    return pou
+
+
 def refuse_copied_safety(pr, items):
     """items: [(kind, name, element)] for everything copied from the export. Nothing the reader excludes as
     safety-related, nothing holding a safety block or type, and no safety-sounding name is copied."""
@@ -672,7 +702,12 @@ def roundtrip(src, pou_name, out, schema=None):
     b.append(body_element(copy.deepcopy(nets[0]), r["language"], Hints(lang_el)))
     docu = gm.kid(pou_el, "documentation")
     if docu is not None:
+        if DRAFT_MARKER in "".join(docu.itertext()):
+            raise DraftError("POU %s already holds Rungstone's draft marker in its documentation; remove the marker "
+                             "line from the source first, so that the draft's marker cannot be confused with the "
+                             "export's own documentation" % pou_name)
         new_pou.append(renamespace(docu))
+    mark_pou(new_pou)   # the draft marker, which survives import; the identity check below strips exactly it
     ch = next((c for c in root.iter() if gm.lname(c) == "contentHeader"), None)
     ci = gm.kid(ch, "coordinateInfo") if ch is not None else None
     notice = NOTICE_BASE % NOTICE_COPIED
@@ -683,7 +718,7 @@ def roundtrip(src, pou_name, out, schema=None):
     # element and attribute of the export's POU, or the POU is refused naming what would be lost.
     written = next(p for p in pp.safe_xml.fromstring(doc.encode("utf-8")).iter()
                    if gm.lname(p) == "pou" and p.attrib.get("name") == pou_name)
-    lost = first_difference(pou_el, written)
+    lost = first_difference(pou_el, unmark_pou(written, added=docu is None))
     if lost:
         raise DraftError("refused, nothing written: this experiment does not write everything POU %s holds (%s)"
                          % (pou_name, lost))
@@ -699,7 +734,7 @@ def roundtrip(src, pou_name, out, schema=None):
     return {"mode": "roundtrip", "written": given, "pou": pou_name, "language": r["language"],
             "elements": len(nets[0]["nodes"]), "wires": len(nets[0]["wires"]), "graph_identical": True,
             "copied": {"data_types": dt_names, "pous": pou_names},
-            "schema_check": schema_result or SCHEMA_NOT_RUN, "notice": notice}
+            "schema_check": schema_result or SCHEMA_NOT_RUN, "draft_marker": DRAFT_MARKER, "notice": notice}
 
 
 def main(argv=None):

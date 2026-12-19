@@ -542,9 +542,15 @@ def cmd_l5x_rungs(a):
         lines.append("Copied from the source export: %s." % "; ".join(
             "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
     if res.get("tags_not_in_source"):
-        lines.append("Names the rungs use that the source export does not define as tags, data types or add-on "
-                     "instructions, so nothing was copied for them (they must already exist in the project): %s."
-                     % ", ".join(res["tags_not_in_source"]))
+        lines.append("Names the rungs use that the source export does not define as tags, data types, add-on "
+                     "instructions, routines or programs, so nothing was copied for them (they must already exist in "
+                     "the project): %s." % ", ".join(res["tags_not_in_source"]))
+    for x in res.get("io_not_determined") or []:
+        lines.append("Not determined: `%s`: %s." % (x["reference"], x["why"]))
+    if res.get("draft_marker"):
+        lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."
+                     % res["draft_marker"])
     emit(a, "\n".join(lines), dict(res, warning=DRAFT_WARNING))
     return OK
 
@@ -580,6 +586,10 @@ def cmd_plcopen(a):
         lines.append("- Copied unchanged from the source export: %s" % "; ".join(
             "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in copied.items() if v))
     lines += ["", res["notice"]]
+    if res.get("draft_marker"):
+        lines.append("The POU's documentation opens with the draft marker line \"%s\", so that the draft stays marked "
+                     "after import; the logic is unchanged. Copied data types and POUs carry no marker. Delete the "
+                     "line once the POU has been reviewed." % res["draft_marker"])
     emit(a, "\n".join(lines), dict(res, warning=PLCOPEN_WARNING))
     return OK
 

@@ -18,7 +18,7 @@ from rungstone.experimental import _scripts  # noqa: F401  (puts the readers on 
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 from rungstone.experimental.l5x_rungs import (  # noqa: E402
-    NOTICE, DraftError, compare, l5x_document, new_output, placeholder_rungs, refuse_safety, reread_text, rung_text,
+    DRAFT_MARKER, NOTICE, DraftError, compare, refuse_safety_io, unmark, l5x_document, new_output, placeholder_rungs, refuse_safety, reread_text, rung_text,
     write_new)
 
 
@@ -82,16 +82,20 @@ def new(model_path, program, routine, software_revision, out, controller=None):
             raise DraftError("only Logix ladder rungs (language RLL, kind rung) can be written")
     nets = [canonical(n, n.get("number", k)) for k, n in enumerate(raw)]
     refuse_safety(program, routine, nets)
+    if any(DRAFT_MARKER in (net.get("comment") or "") for net in nets):
+        raise DraftError("a model comment already holds Rungstone's draft marker; remove it first")
+    unsure = refuse_safety_io(None, nets)   # no export to tell module I/O apart: every module reference is named
     rungs = [{"number": net["number"], "text": rung_text(net), "comment": net.get("comment")} for net in nets]
     doc = l5x_document(controller or "Controller", program, routine, rungs, software_revision)
     back = reread_text(doc, out, program, routine)
-    diffs = compare(nets, gd.routine_graphs(back))
+    diffs = unmark(back) + compare(nets, gd.routine_graphs(back))
     if diffs:
         raise DraftError("the written rungs do not read back as the model, nothing written: " + "; ".join(diffs))
     write_new(out, doc)
     return {"mode": "new", "written": given, "routine": "%s/%s" % (program, routine), "rungs": len(rungs),
             "graphs_identical": True, "rung_text": [r["text"] for r in rungs],
-            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "notice": NOTICE}
+            "rungs_with_placeholder_operands": placeholder_rungs(nets), "context": {}, "io_not_determined": unsure,
+            "draft_marker": DRAFT_MARKER, "notice": NOTICE}
 
 
 def main(argv=None):

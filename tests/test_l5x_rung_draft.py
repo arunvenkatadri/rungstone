@@ -67,11 +67,18 @@ def sha(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def graphs(path, routine_id):
+def graphs(path, routine_id, written=False):
     """The routine's rung graphs, read independently of the writer: parse_project + graph_diff, as every other
-    Rungstone command reads an export."""
+    Rungstone command reads an export. written=True: every rung comment must open with the draft marker line, which
+    is removed (exactly that line, nothing else) before the graphs are built."""
     pr = pp.parse_file(path, pp.Ctx())
     r = next(x for x in pr["routines"] if x["id"] == routine_id)
+    if written:
+        for x in r["rungs"]:
+            c = x.pop("comment", None)
+            assert c is not None and c.split("\n", 1)[0] == dr.DRAFT_MARKER, c
+            if "\n" in c:
+                x["comment"] = c.split("\n", 1)[1]
     return gd.routine_graphs(r)
 
 
@@ -91,7 +98,7 @@ class RoundTripTests(Base):
         before = sha(src)
         res = dr.roundtrip(src, routine_id, self.out())
         self.assertEqual(sha(src), before, "the input file must not change")
-        want, got = graphs(src, routine_id), graphs(self.out(), routine_id)
+        want, got = graphs(src, routine_id), graphs(self.out(), routine_id, written=True)
         self.assertTrue(want)
         self.assertEqual(want, got)   # number, comment, every node and every wire, in order
         self.assertEqual(res["rungs"], len(want))
@@ -180,13 +187,15 @@ class RoundTripTests(Base):
         with open(src, "w", encoding="utf-8") as f:
             f.write(text)
         res = dr.roundtrip(src, "P/R", self.out())
-        self.assertEqual(res["tags_not_in_source"], ["Rack:5:I"])
+        self.assertEqual(res["tags_not_in_source"], [])   # a module reference is listed apart, as not determined
+        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Rack:5:I"])
         src2 = os.path.join(self.tmp, "io_present.L5X")
         with open(src2, "w", encoding="utf-8") as f:
             f.write(text.replace('<Tag Name="Cfg"', io_tag + '<Tag Name="Cfg"', 1))
         out2 = os.path.join(self.tmp, "io_out.L5X")
         res2 = dr.roundtrip(src2, "P/R", out2)
         self.assertEqual(res2["tags_not_in_source"], [])
+        self.assertEqual(res2["io_not_determined"], [])   # the copied tag's module data type names the catalog
         self.assertIn("Rack:5:I", res2["context"]["controller_tags"])
 
     def test_safety_class_definition_is_refused(self):
@@ -265,7 +274,7 @@ class NewRungTests(Base):
                                             "XIC(Conveyor_Run)TON(Run_Timer,5000,0);"])
         with open(MODEL, encoding="utf-8") as f:
             model = json.load(f)["networks"]
-        got = graphs(self.out(), "MainProgram/Conveyor")
+        got = graphs(self.out(), "MainProgram/Conveyor", written=True)
         self.assertEqual(got, [dn.canonical(n, n["number"]) for n in model])
         self.assertEqual(got[0]["comment"], model[0]["comment"])
         with open(self.out(), encoding="utf-8") as f:
@@ -430,6 +439,146 @@ class ReviewFindingTests(Base):
         finally:
             os.chdir(cwd)
         self.assertEqual(res["written"], "rel.L5X")
+
+
+# Modules section of an original export-shaped source (inserted before the add-on instructions, as exports order them)
+def with_modules(text, modules, rung=None, tags=""):
+    text = text.replace("<AddOnInstructionDefinitions>", "<Modules>\n%s\n</Modules>\n<AddOnInstructionDefinitions>"
+                        % modules, 1)
+    if rung:
+        text = text.replace("XIC(Cfg.In.V.0)Ramp(Ramp1);", rung)
+    if tags:
+        text = text.replace('<Tag Name="Cfg"', tags + '<Tag Name="Cfg"', 1)
+    return text
+
+
+LOCAL = ('<Module Name="Local" CatalogNumber="1756-L83E" ParentModule="Local" ParentModPortId="1">'
+         '<Ports><Port Id="1" Address="0" Type="ICP" Upstream="false"/></Ports></Module>')
+
+
+def module(name, catalog, parent="Local", slot="3", extra=""):
+    return ('<Module Name="%s" CatalogNumber="%s" ParentModule="%s" ParentModPortId="1"%s>'
+            '<Ports><Port Id="1" Address="%s" Type="ICP" Upstream="true"/></Ports></Module>'
+            % (name, catalog, parent, extra, slot))
+
+
+class RereviewFindingTests(Base):
+    """Findings of the re-review of PR #29 (80849b9). Each test failed before its fix."""
+
+    def src(self, text, name="src.L5X"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def refused(self, text, *words):
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertFalse(os.path.exists(self.out()))
+        for w in ("safety",) + words:
+            self.assertIn(w, str(cm.exception))
+        return str(cm.exception)
+
+    # N1: a rung that reads or writes a safety I/O module's tags is refused, whether or not the tag is in the export
+    def test_n1_write_to_a_safety_output_module_named_in_modules_is_refused(self):
+        self.refused(with_modules(DEPS_EXPORT, LOCAL + module("SafeOut", "1734-OB8S", "Local", "2"),
+                                  "XIC(a)OTE(SafeOut:O.Pt00Data);"), "SafeOut")
+
+    def test_n1_read_of_a_safety_input_module_is_refused(self):
+        self.refused(with_modules(DEPS_EXPORT, LOCAL + module("SafeIn", "1734-IB8S", "Local", "2"),
+                                  "XIC(SafeIn:I.Pt00Data)OTE(b);"), "SafeIn")
+
+    def test_n1_local_slot_reference_to_a_safety_module_is_refused(self):
+        self.refused(with_modules(DEPS_EXPORT, LOCAL + module("Card3", "1756-IB16S", "Local", "3"),
+                                  "XIC(Local:3:I.Pt00Data)OTE(b);"), "Local:3")
+
+    def test_n1_rack_slot_under_an_adapter_is_refused(self):
+        mods = LOCAL + module("Rack", "1734-AENTR", "Local", "1") + module("In2", "1734-IB8S", "Rack", "2")
+        self.refused(with_modules(DEPS_EXPORT, mods, "XIC(Rack:2:I.Data.0)OTE(b);"), "Rack:2")
+
+    def test_n1_module_marked_safety_enabled_is_refused_whatever_its_catalog(self):
+        mods = LOCAL + module("Odd", "1734-XX99", "Local", "2", ' SafetyEnabled="true"')
+        self.refused(with_modules(DEPS_EXPORT, mods, "XIC(Odd:I.Pt00Data)OTE(b);"), "Odd")
+
+    def test_n1_alias_to_a_safety_module_is_refused(self):
+        tag = '<Tag Name="Door" TagType="Alias" AliasFor="SafeIn:I.Pt00Data" ExternalAccess="Read/Write"/>\n'
+        self.refused(with_modules(DEPS_EXPORT, LOCAL + module("SafeIn", "1734-IB8S", "Local", "2"),
+                                  "XIC(Door)OTE(b);", tag), "SafeIn")
+
+    def test_n1_standard_module_is_written_with_no_uncertainty(self):
+        src = self.src(with_modules(DEPS_EXPORT, LOCAL + module("Std", "1734-IB8", "Local", "2"),
+                                    "XIC(Std:I.Data.0)OTE(b);"))
+        res = dr.roundtrip(src, "P/R", self.out())
+        self.assertEqual(res["io_not_determined"], [])
+        self.assertNotIn("Std:I", res["tags_not_in_source"])
+
+    def test_n1_module_reference_the_export_cannot_settle_is_a_named_uncertainty(self):
+        # a rung export carries no Modules section: whether Rack:5 is a safety module cannot be told from it
+        src = self.src(DEPS_EXPORT.replace("XIC(Cfg.In.V.0)", "XIC(Rack:5:I.Data.0)XIC(Cfg.In.V.0)"))
+        res = dr.roundtrip(src, "P/R", self.out())
+        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Rack:5:I"])
+        self.assertIn("safety", res["io_not_determined"][0]["why"])
+        self.assertNotIn("Rack:5:I", res["tags_not_in_source"])
+        # and a module the Modules section does not hold
+        src = self.src(with_modules(DEPS_EXPORT, LOCAL, "XIC(Gone:I.Data.0)OTE(b);"), "s2.L5X")
+        res = dr.roundtrip(src, "P/R", self.out("d2.L5X"))
+        self.assertEqual([x["reference"] for x in res["io_not_determined"]], ["Gone:I"])
+
+    # N2: instruction keywords, expression operators and routine names are not reported as missing tags
+    def test_n2_keywords_operators_and_routines_are_not_listed_as_missing(self):
+        text = DEPS_EXPORT.replace("XIC(Cfg.In.V.0)Ramp(Ramp1);", "XIC(Cfg.In.V.0)CPT(Res,ATAN(Val) MOD 2)JSR(R,0);")
+        res = dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertEqual(res["tags_not_in_source"], ["Res", "Val"])
+
+    # m3: a draft marker in every rung comment, stripped by the identity check exactly and nothing else
+    def written_rungs(self, path):
+        pr = pp.parse_file(path, pp.Ctx())
+        return next(x for x in pr["routines"] if x["id"] == "P/R")["rungs"]
+
+    def test_m3_every_rung_comment_carries_the_marker_and_logic_is_unchanged(self):
+        text = DEPS_EXPORT.replace('<Rung Number="0" Type="N">', '<Rung Number="0" Type="N"><Comment><![CDATA[Fill valve]]></Comment>')
+        text = text.replace("</RLLContent></Routine></Routines>\n</Program>",
+                            '<Rung Number="1" Type="N"><Text><![CDATA[XIC(Other)OTE(x);]]></Text></Rung>\n'
+                            "</RLLContent></Routine></Routines>\n</Program>")
+        src = self.src(text)
+        dr.roundtrip(src, "P/R", self.out())
+        before, after = self.written_rungs(src), self.written_rungs(self.out())
+        self.assertEqual(len(after), 2)
+        self.assertEqual(after[0]["comment"], dr.DRAFT_MARKER + "\nFill valve")
+        self.assertEqual(after[1]["comment"], dr.DRAFT_MARKER)
+        self.assertEqual([x["text"] for x in before], [x["text"] for x in after])
+        for w in ("UNTESTED DRAFT", "Rungstone", "not been imported", "tested", "engineer to review"):
+            self.assertIn(w, dr.DRAFT_MARKER)
+
+    def test_m3_strip_removes_exactly_the_marker_line(self):
+        M = dr.DRAFT_MARKER
+        self.assertEqual(dr.strip_marker(M), None)
+        self.assertEqual(dr.strip_marker(M + "\nabc"), "abc")
+        for c in (None, "abc", M + "abc", "x" + M, M.lower(), M[:-1], "abc\n" + M):
+            self.assertEqual(dr.strip_marker(c), c)
+
+    def test_m3_user_comment_resembling_the_marker_is_kept_whole(self):
+        lookalike = "UNTESTED DRAFT produced by Rungstone? No: written by hand, keep"
+        text = DEPS_EXPORT.replace('<Rung Number="0" Type="N">',
+                                   '<Rung Number="0" Type="N"><Comment><![CDATA[%s]]></Comment>' % lookalike)
+        dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertEqual(self.written_rungs(self.out())[0]["comment"], dr.DRAFT_MARKER + "\n" + lookalike)
+
+    def test_m3_source_comment_already_holding_the_marker_is_refused(self):
+        text = DEPS_EXPORT.replace('<Rung Number="0" Type="N">',
+                                   '<Rung Number="0" Type="N"><Comment><![CDATA[%s\nold]]></Comment>' % dr.DRAFT_MARKER)
+        with self.assertRaises(dr.DraftError) as cm:
+            dr.roundtrip(self.src(text), "P/R", self.out())
+        self.assertIn("marker", str(cm.exception))
+        self.assertFalse(os.path.exists(self.out()))
+
+    def test_m3_new_rungs_carry_the_marker(self):
+        dn.new(MODEL, "P", "R", "33.01", self.out())
+        pr = pp.parse_file(self.out(), pp.Ctx())
+        rungs = next(x for x in pr["routines"] if x["id"] == "P/R")["rungs"]
+        self.assertTrue(rungs)
+        for r in rungs:
+            self.assertTrue(r["comment"] == dr.DRAFT_MARKER or r["comment"].startswith(dr.DRAFT_MARKER + "\n"))
 
 
 if __name__ == "__main__":

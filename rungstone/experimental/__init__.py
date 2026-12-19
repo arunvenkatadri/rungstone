@@ -15,3 +15,22 @@ and the command line then offers no `new` mode (tests/test_cli.py checks this).
 """
 
 DRAFT_ONLY = ("l5x_rungs_new", "plcopen_new")
+
+# The draft marker every written POU or rung carries in its comment or documentation, so that it survives import into
+# the engineer's project: the logic is untouched, and the identity checks strip exactly this string and nothing else.
+DRAFT_MARKER = ("UNTESTED DRAFT produced by Rungstone. It has not been imported or tested. "
+                "For an engineer to review.")
+
+
+def mark(comment):
+    """A comment with the marker as its own first line (the marker alone when there was no comment)."""
+    return DRAFT_MARKER if not comment else DRAFT_MARKER + "\n" + comment
+
+
+def strip_marker(comment):
+    """The comment as it was before mark(): exactly the marker line removed, anything else returned unchanged."""
+    if comment == DRAFT_MARKER:
+        return None
+    if comment and comment.startswith(DRAFT_MARKER + "\n"):
+        return comment[len(DRAFT_MARKER) + 1:]
+    return comment

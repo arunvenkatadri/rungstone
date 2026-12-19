@@ -1,6 +1,6 @@
 # Importable ladder and function block output: findings and verification
 
-Date: 2026-12-18 (fourth revision, after an independent review of `cd5cf3b`). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
+Date: 2026-12-18 (fifth revision, after the independent re-review of `80849b9`). Scope: should Rungstone write ladder (LD/RLL) and function block (FBD) logic as
 files a vendor editor can import, as drafts for an engineer to review? What can we check without the vendor
 editors, and what can ship?
 
@@ -26,7 +26,7 @@ or Beremiz. Every file the writers produce says so.
 | Checked against the format's own reference | Manual, plus 5 real Studio 5000 rung exports and 3 real routine exports | PLCopen's TC6 2.01 schema, plus 38 LD/FBD POUs from 14 public PLCopen files, most written by OpenPLC Editor or Beremiz | — |
 | Result | Round-trip output matches the real rung exports field by field: same root, same rung text, the same referenced definitions byte for byte | Every output passes the schema check. All 32 editor-written POUs that read completely (34 written in all) come back field by field identical; the writer now refuses any POU whose content it would not carry | — |
 | Still unproven | That Logix Designer imports the file; how it treats tags that already exist or are missing | That any editor imports it; whether CODESYS takes TC6 2.01 (it exports 2.00) | Everything |
-| **Recommendation** | **`roundtrip`: ship as experimental** (review findings M1 to M3 fixed). **`new`: draft-only** until a Studio 5000 import trial | **`roundtrip`: ship as experimental** (B1 and M4 fixed). **`new`: draft-only** until an editor has opened its generated layout | Not started; needs a partner with TIA Portal |
+| **Recommendation** | **`roundtrip`: ship as experimental** (review findings M1 to M3, and N1 of the re-review, fixed). **`new`: draft-only** until a Studio 5000 import trial | **`roundtrip`: ship as experimental** (B1 and M4 fixed). **`new`: draft-only** until an editor has opened its generated layout | Not started; needs a partner with TIA Portal |
 
 "Ship as experimental" means: a command whose every output says it is an untested draft for an engineer to
 review, reached only through `python3 -m rungstone experimental-...`, and only after the owner agrees. The writers
@@ -61,8 +61,27 @@ The findings, and what was done, each with a test that failed before the fix:
 | m5 A safety type in a PLCopen `new` interface was refused with a read-back message | Refused as safety |
 | m6 Without `--schema` the result said only "not run" | It now says the file may not match the TC6 2.01 schema |
 | m7 The result printed the absolute output path | It prints the path as given |
-| m3 The draft notice does not survive import | **Not changed.** Putting a marker into rung comments or POU documentation would change the content being round-tripped and break the identity checks; the trial sheets ask the engineer to keep the file name. To decide with the owner |
+| m3 The draft notice does not survive import | Not changed at `80849b9`; decided since, and done after the re-review (below) |
 | m8 Namespace-less "PLCopen" files are refused | No change needed |
+
+## Re-review of `80849b9`, and what changed
+
+The reviewer re-ran every finding above and found each fix closes its whole class, with the real files still
+round-tripping exactly. What remained, and what was done, each with a test that failed before the fix:
+
+| Finding | Fix |
+|---|---|
+| **N1** An L5X rung that writes to a safety I/O module (catalog `1734-OB8S` in the export's Modules section) was written when the module's tag was not in the export | Every module I/O reference the rungs make, directly or through a copied alias (`Name:I`, `Local:3:O`, `Rack:2:I`), is resolved against the export's Modules section: by module name, or by parent module and slot. A rung that reads or writes a module marked as safety in any way the export carries (a safety catalog number, `SafetyEnabled="true"`, `Class="Safety"`, or a safety catalog named anywhere in the module's definition) is refused. When the export cannot settle it (a rung export has no Modules section, or the section holds no such module, and no copied tag's module data type names the catalog), the reference is named in the output as **not determined**, with the reason. `new` has no export, so every module reference it writes is named that way |
+| **N2** The not-defined list mixed in `ATAN`, `MOD`, a JSR routine name and a module tag | Expression operators and functions, the arguments of JSR, JMP, LBL, GSV and SSV that name routines, labels or object classes, and routine, program and task names are left out; module references are listed apart (N1). On L5Sharp's `Test.L5X` the list for `MainProgram/Main` is now empty |
+| **m3** (decided by the owner) A draft marker that survives import | Every written rung comment opens with the line "UNTESTED DRAFT produced by Rungstone. It has not been imported or tested. For an engineer to review." (the whole comment when the rung had none). The written PLCopen POU's documentation opens with the same line, as the first line of its one XHTML element, the only form the TC6 2.01 schema allows, or as a new `<xhtml:p>` when the POU had none. Copied data types and POUs are copied unchanged, without a marker. The logic is not touched. The identity checks remove exactly that line and nothing else before comparing, and a draft without it is refused. A source comment or documentation that already holds the marker is refused, so the marker cannot be confused with an engineer's own text; a comment that only resembles it is kept whole after it |
+| Residual: the Claude Code plugin installs from the repository root, so its copy holds `rungstone/experimental/` | Stated in `docs/no-ai-mode.md`. A new test fails if any skill, command, reference or manifest text in any edition (the plugin, the directory edition, the `.skill`, Codex and Grok packages) mentions the experimental writers |
+
+Real files after these changes (read in memory, deleted afterwards):
+- PLCopen: 34 POUs written, every one schema-valid against the official XSD, with the whole-POU identity check
+  passing once the marker is removed; the same 4 defective sources are refused.
+- L5X: rung text is exact on the 5 real rung exports; Watchdog 3 of 3, NTP 2 of 2, `ex1` 4 of 5 ignoring spaces,
+  and L5Sharp's `Test.L5X` 19 of 19 across its 5 ladder routines; no module reference was left undetermined in
+  these files.
 
 ## Rockwell L5X rungs: verification table
 
