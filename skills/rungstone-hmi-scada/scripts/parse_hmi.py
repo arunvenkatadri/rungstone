@@ -244,15 +244,17 @@ def add_relative_refs(sc, text, folder):
                 sc[key].append("[~]" + res)
 
 
-def ign_tags_json(path, data, tag_map, warnings):
-    """Ignition tag JSON export -> (tags, alarms, scripts, gaps) in the shared HMI record shape."""
-    got = ignition.read_tags(path, data)
+def ign_tags_json(path, data, tag_map, warnings, types=None):
+    """Ignition tag JSON export -> (tags, alarms, scripts, gaps) in the shared HMI record shape.
+    types: UDT definitions from every tag export of the run (ignition.collect_types)."""
+    got = ignition.read_tags(path, data, types)
     tags, alarms, scripts = [], [], []
     for g in got["tags"]:
         full = g["name"]
-        if g.get("tag_type") == "UdtInstance":
-            tags.append(hc_compact({"name": full, "platform": "Ignition", "file": path, "tag_type": "UdtInstance",
-                                    "udt_type": g.get("udt_type"), "parameters": g.get("parameters")}))
+        if g.get("tag_type") in ("UdtInstance", "UdtType"):
+            tags.append(hc_compact({"name": full, "platform": "Ignition", "file": path, "tag_type": g["tag_type"],
+                                    "udt_type": g.get("udt_type"), "udt_definition": g.get("udt_definition"),
+                                    "parent_type": g.get("parent_type"), "parameters": g.get("parameters")}))
             continue
         plc = ign_opc(g["opc_item_path"]) if g.get("opc_item_path") else None
         if plc:
@@ -263,7 +265,8 @@ def ign_tags_json(path, data, tag_map, warnings):
              "access": "read" if ro else "read/write", "plc_ref": plc, "udt_instance": g.get("udt_instance"),
              "opc_item_path_binding": g.get("opc_item_path_binding"), "opc_unresolved": g.get("opc_unresolved"),
              "source_tag": g.get("source_tag"), "expression": g.get("expression"), "query": g.get("query"),
-             "notes": g.get("notes"), "tag_enabled": g.get("tag_enabled")}
+             "notes": g.get("notes"), "tag_enabled": g.get("tag_enabled"), "udt_definition": g.get("udt_definition"),
+             "definition_binding": g.get("definition_binding")}
         tags.append(hc_compact(t))
         for a in g.get("alarms", []):
             alarms.append(hc_compact({
@@ -272,11 +275,15 @@ def ign_tags_json(path, data, tag_map, warnings):
                 "priority": a.get("priority"), "message": a.get("label") or a.get("display_path") or a.get("name"),
                 "notes": a.get("notes"), "deadband": a.get("deadband"), "on_delay_s": a.get("on_delay_s"),
                 "off_delay_s": a.get("off_delay_s"), "bound": a.get("bound"), "disabled": a.get("disabled"),
-                "disabled_basis": a.get("disabled_basis"), "disabled_state": a.get("disabled_state")}))
+                "disabled_basis": a.get("disabled_basis"), "disabled_state": a.get("disabled_state"),
+                "udt_definition": g.get("udt_definition")}))
         for ev in g.get("event_scripts", []):
             sc = script_summary(ev["script"], "tag %s %s" % (full, ev.get("event")), "python")
             sc.update({"file": path, "lines": ev["script"].count("\n") + 1, "tag": full, "event": ev.get("event")})
-            add_relative_refs(sc, ev["script"], g.get("folder", ""))
+            if g.get("udt_definition"):
+                sc["udt_definition"] = g["udt_definition"]  # [.] paths are relative to each instance, not resolved
+            else:
+                add_relative_refs(sc, ev["script"], g.get("folder", ""))
             scripts.append(sc)
     return tags, alarms, scripts, got["gaps"]
 
@@ -330,9 +337,9 @@ def ign_view(path, data, warnings, name=None):
             obj["label"], obj["label_source"] = label, "props.text"
         bindings = []
         writer = any(w in ctype for w in IGN_WRITE_COMPONENTS)
-        for prop, cfg in (c.get("propConfig") or {}).items():
-            b = (cfg or {}).get("binding")
-            if not b:
+        for prop, cfg in (c.get("propConfig") or {}).items() if isinstance(c.get("propConfig"), dict) else []:
+            b = cfg.get("binding") if isinstance(cfg, dict) else None
+            if not isinstance(b, dict):
                 continue
             btype = b.get("type")
             conf = b.get("config", {}) or {}
@@ -348,8 +355,8 @@ def ign_view(path, data, warnings, name=None):
             else:
                 bindings.append({"property": prop, "binding": btype, "config": conf, "access": "read"})
         actions = []
-        for evgroup in (c.get("events") or {}).values():
-            for evname, h in (evgroup or {}).items():
+        for evgroup in (c.get("events") or {}).values() if isinstance(c.get("events"), dict) else []:
+            for evname, h in (evgroup.items() if isinstance(evgroup, dict) else []):
                 for hh in (h if isinstance(h, list) else [h]):
                     t = (hh or {}).get("type")
                     conf = (hh or {}).get("config", {}) or {}
@@ -371,10 +378,64 @@ def ign_view(path, data, warnings, name=None):
             else "indicator" if bindings else "static text" if label else "container" if c.get("children") else "graphic"
         objects.append(hc_compact(obj))
         for ch in c.get("children", []) or []:
-            comp(ch, obj["name"])
+            if isinstance(ch, dict):
+                comp(ch, obj["name"])
 
     comp(data.get("root", {}), None)
-    return {"name": name, "file": path, "platform": "Ignition Perspective", "objects": objects}
+    return {"name": name, "file": path, "platform": "Ignition Perspective", "objects": objects,
+            "_scripts": view_scripts(path, name, data)}
+
+
+VIEW_SCRIPT_READING = ("experimental: the script kind (property change script, script transform, message handler, "
+                       "custom method) is named in the Perspective manual, but the view.json keys it is read from are "
+                       "not shown there")
+
+
+def view_scripts(path, view, data):
+    """Perspective scripts other than component event scripts (those are read as actions): property change
+    scripts (propConfig.<prop>.onChange.script), script transforms (binding.transforms[].code), message handlers
+    and custom methods (scripts.messageHandlers / scripts.customMethods), and any other string under a key named
+    script or code. Read as Python text, marked experimental."""
+    out = []
+
+    def where(stack):
+        return "/".join(str(x) for x in stack)
+
+    def walk(o, stack, comp):
+        if isinstance(o, dict):
+            if isinstance(o.get("meta"), dict) and o["meta"].get("name"):
+                comp = o["meta"]["name"]
+            for k, v in o.items():
+                st = stack + [k]
+                if isinstance(v, str) and k in ("script", "code") and v.strip():
+                    if "events" in stack:
+                        continue  # component event scripts: read in ign_view as actions
+                    if "onChange" in stack:
+                        kind = "property change script on %s" % stack[stack.index("onChange") - 1]
+                    elif "transforms" in stack:
+                        kind = "script transform on %s" % stack[stack.index("binding") - 1] if "binding" in stack \
+                            else "script transform"
+                    elif "messageHandlers" in stack:
+                        kind = "message handler %s" % o.get("messageType", "")
+                    elif "customMethods" in stack:
+                        kind = "custom method %s" % o.get("name", "")
+                    else:
+                        kind = "script at %s" % where(st)
+                    sc = script_summary(v, "%s:%s %s" % (view, comp or "root", kind.strip()), "python")
+                    sc.update({"file": path, "lines": v.count("\n") + 1, "status": "experimental",
+                               "reading": VIEW_SCRIPT_READING, "pointer": where(st),
+                               "kind": next((k for k in ("property change script", "script transform",
+                                                         "message handler", "custom method") if kind.startswith(k)),
+                                            "other view script")})
+                    out.append(sc)
+                else:
+                    walk(v, st, comp)
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                walk(v, stack + [i], comp)
+
+    walk(data, [], None)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -624,8 +685,8 @@ def parse_paths(paths):
             projects.append(p)
         elif os.path.isdir(p):
             for dp, dns, fns in os.walk(p):
-                dns.sort()
-                if "project.json" in fns and dp != p:
+                dns[:] = sorted(d for d in dns if not d.startswith("."))
+                if "project.json" in fns and dp != p and ignition.is_project(dp):
                     projects.append(dp)
                     dns[:] = []
                     continue
@@ -643,8 +704,31 @@ def parse_paths(paths):
            "aveva": [], "warnings": [], "gaps": []}
     tag_map = {}
     deferred_views = []
+    tag_exports = []  # (file, data): Ignition tag JSON, read after every UDT definition of the run is known
+    json_cache = {}
     for p in projects:
-        add_ignition_project(res, p, deferred_views)
+        tag_exports.extend(add_ignition_project(res, p, deferred_views))
+    for f in files:
+        if f.lower().endswith(".json"):
+            try:
+                json_cache[f] = json.loads(hc.read_text(f))
+            except ValueError as e:
+                json_cache[f] = e
+            if not isinstance(json_cache[f], Exception) and ignition.is_tag_export(json_cache[f]) and not (
+                    isinstance(json_cache[f], dict) and isinstance(json_cache[f].get("root"), dict)):
+                tag_exports.append((f, json_cache[f]))
+    ign_types = {}
+    for f, data in tag_exports:
+        ignition.collect_types(data, ign_types)
+    for f, data in tag_exports:
+        if f in json_cache:
+            continue
+        t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
+        res["tags"].extend(t)
+        res["alarms"].extend(a)
+        res["scripts"].extend(sc)
+        res["gaps"].extend(gaps)
+        res["files"].append({"file": f, "kind": "ignition-tags"})
     for f in files:
         ext = os.path.splitext(f)[1].lower()
         kind = "unknown"
@@ -670,12 +754,14 @@ def parse_paths(paths):
                 res["tags"].extend(t)
                 res["alarms"].extend(a)
             elif ext == ".json":
-                data = json.loads(hc.read_text(f))
+                data = json_cache[f]
+                if isinstance(data, Exception):
+                    raise data
                 if isinstance(data, dict) and isinstance(data.get("root"), dict) and str(data["root"].get("type", "")).startswith("ia."):
                     deferred_views.append((f, data, None))
                     kind = "ignition-view"
-                elif "tagType" in json.dumps(data)[:200000]:
-                    t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"])
+                elif ignition.is_tag_export(data):
+                    t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"], ign_types)
                     res["tags"].extend(t)
                     res["alarms"].extend(a)
                     res["scripts"].extend(sc)
@@ -717,7 +803,14 @@ def parse_paths(paths):
             res["warnings"].append("%s: %s" % (f, e))
         res["files"].append({"file": f, "kind": kind})
     for f, data, name in deferred_views:
-        res["screens"].append(ign_view(f, data, res["warnings"], name))
+        try:
+            sc = ign_view(f, data, res["warnings"], name)
+        except (AttributeError, TypeError, KeyError) as e:
+            res["gaps"].append("%s: Perspective view not read, its layout differs from the one Rungstone reads (%s: %s)"
+                               % (f, type(e).__name__, e))
+            continue
+        res["scripts"].extend(sc.pop("_scripts"))
+        res["screens"].append(sc)
     resolve_reference_tags(res, tag_map)
 
     # resolve Ignition tag paths -> PLC refs
@@ -823,6 +916,7 @@ def add_ignition_project(res, path, deferred_views):
         "note": "A project export holds no gateway tags; pass the tag export (JSON) in the same run to resolve "
                 "tag paths to PLC addresses."})
     res["files"].append({"file": path, "kind": "ignition-project"})
+    return proj["tag_exports"]
 
 
 def aggregate(res):

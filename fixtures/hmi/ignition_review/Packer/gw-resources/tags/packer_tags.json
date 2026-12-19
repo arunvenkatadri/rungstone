@@ -1,0 +1,11 @@
+{
+  "name": "Packer",
+  "tagType": "Folder",
+  "tags": [
+    {"name": "Count", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Int4", "opcItemPath": "ns=1;s=[Logix]Pack_Count"},
+    {"name": "StopCmd", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Boolean", "opcItemPath": "ns=1;s=[Logix]Pack_Stop"},
+    {"name": "Mode", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Int4", "opcItemPath": "ns=1;s=[Logix]Pack_Mode"},
+    {"name": "Rate", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4", "opcItemPath": "ns=1;s=[Logix]Pack_Rate",
+     "alarms": [{"name": "RateLow", "mode": "BelowValue", "setpointA": 10, "priority": "Medium"}]}
+  ]
+}

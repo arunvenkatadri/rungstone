@@ -425,6 +425,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/hmi/aveva` | InTouch DBDump and System Platform Galaxy dump CSV for a fill line, written by hand from AVEVA's public format documentation | authored for Rungstone |
 | `fixtures/hmi/ignition_project` | Ignition UDT tag export and project folder (zipped by the tests), written from the Ignition manual | authored for Rungstone |
+| `fixtures/hmi/ignition_review` | Ignition nested UDTs, split definition and instance files, a project with named queries, view scripts and gateway-resource tags, and folders that are not projects; reproduce patterns seen in public exports, none copied | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |
 

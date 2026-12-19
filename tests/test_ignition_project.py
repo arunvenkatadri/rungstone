@@ -84,7 +84,9 @@ class TagJson(unittest.TestCase):
         self.assertEqual(self.tags["Line3/Fill/TimerPreset"]["opc_item_path"], "ns=1;s=[FILL_PLC]Fill_Timer.PRE")
         self.assertEqual(self.tags["Line3/Fill/Active"]["opc_item_path_binding"], "ns=1;s=[{Device}]{Prefix}_Active")
         self.assertEqual(self.tags["Line3/Fill/Active"]["udt_instance"], "Line3/Fill")
-        self.assertNotIn("_types_/FillStation/Active", self.tags)
+        d = self.tags["_types_/FillStation/Active"]  # the definition itself, bindings unfilled
+        self.assertEqual(d["udt_definition"], "FillStation")
+        self.assertNotIn("opc_item_path", d)
 
     def test_missing_parameter_is_a_gap_not_a_guess(self):
         t = self.tags["Line3/Fill/Station"]
@@ -93,7 +95,7 @@ class TagJson(unittest.TestCase):
         self.assertTrue(any("Line3/Fill/Station" in g for g in self.got["gaps"]))
 
     def test_missing_definition_is_a_gap_and_instance_members_are_still_read(self):
-        self.assertTrue(any("Pumps/Transfer" in g and "not in this export" in g for g in self.got["gaps"]))
+        self.assertTrue(any("Pumps/Transfer" in g and "not in the supplied tag exports" in g for g in self.got["gaps"]))
         self.assertEqual(self.tags["Line3/Pump/Running"]["opc_item_path"], "ns=1;s=[PUMP_PLC]Pump_Run")
 
     def test_bound_alarm_properties(self):
@@ -209,7 +211,7 @@ class ProjectExport(unittest.TestCase):
     def test_every_unread_file_is_a_gap(self):
         gaps = "\n".join(self.folder["gaps"])
         for f in ("thumbnail.png: binary", "window.bin: binary", "data.bin: binary", "lists layout.bin",
-                  "README.txt: text resource", "timer-scripts/config.json: JSON resource",
+                  "not project resources (no resource.json), not read: README.txt", "timer-scripts/config.json: JSON resource",
                   "session-props/props.json: JSON resource"):
             self.assertIn(f, gaps)
 
@@ -298,7 +300,7 @@ class CommandsOnIgnition(unittest.TestCase):
 
     def test_inventory(self):
         sm = self.inv["summary"]
-        self.assertEqual((sm["screens"], sm["tags"], sm["alarms"], sm["gaps"]), (1, 16, 5, 13))
+        self.assertEqual((sm["screens"], sm["tags"], sm["alarms"], sm["gaps"]), (1, 22, 6, 13))  # 6 of the tags and 1 alarm are the FillStation definition itself
         kinds = dict((os.path.basename(f["file"]), f["kind"]) for f in self.inv["files"])
         self.assertEqual(kinds["FillLine.zip"], "ignition-project")
         tags = dict((t["name"], t) for t in self.inv["tags"])
@@ -346,6 +348,147 @@ class CommandsOnIgnition(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "rungstone"), "deps", "--plc", FILL_L5X,
                             "--hmi", TAGS, self.zip], capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+
+
+REV = os.path.join(ROOT, "fixtures", "hmi", "ignition_review")
+
+
+def parse(*paths):
+    return json.loads(run(os.path.join(HMI, "parse_hmi.py"), *paths))
+
+
+def by_name(items, key="name"):
+    return dict((x[key], x) for x in items)
+
+
+class ReviewFixesPR36(unittest.TestCase):
+    """Review of PR #36 on real open-licence Ignition exports; fixtures in fixtures/hmi/ignition_review reproduce
+    the shapes found there (none is copied). Each test failed on bd96ee6."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.nested = parse(os.path.join(REV, "tags_nested.json"))
+        cls.tags = by_name(cls.nested["tags"])
+
+    # B1: a nested instance's parameter bound to the parent's parameter, through every level
+    def test_nested_parameter_chain(self):
+        self.assertEqual(self.tags["Area1/Skid7/V1/Open"]["plc_ref"]["path"], "DB50,X120.0")
+        # the instance overrides one parameter of the member: the definition's other values stay
+        self.assertEqual(self.tags["Area1/Skid8/V1/Open"]["plc_ref"]["path"], "DB51,X200.0")
+        # a null parameter: not resolved, never a wrong address
+        t = self.tags["Area1/Skid9/V1/Open"]
+        self.assertNotIn("plc_ref", t)
+        self.assertIn("BaseOffset", t["opc_unresolved"])
+        self.assertTrue(any("Skid9/V1/Open" in g for g in self.nested["gaps"]))
+
+    # M4: offsets, the expression language, formats and the built-in parameters (UDT Parameters page)
+    def test_offsets_formats_builtins(self):
+        self.assertEqual(self.tags["Area1/Skid7/V1/Position"]["plc_ref"]["path"], "DB50,INT122")
+        self.assertEqual(self.tags["Area1/Skid7/Speed"]["plc_ref"]["path"], "DB60,REAL012")
+        self.assertEqual(ignition._resolve("DataPoint{BaseAddress+2|000}", {"BaseAddress": "98"}), ("DataPoint100", []))
+        self.assertEqual(ignition._resolve("tag{B+(P*M)|0000}", {"B": "5", "P": "8", "M": "2"})[0], "tag0021")
+        doc = {"tags": [{"name": "_types_", "tagType": "Folder", "tags": [
+            {"name": "T", "tagType": "UdtType", "tags": [
+                {"name": "M", "tagType": "AtomicTag", "valueSource": "opc",
+                 "opcItemPath": {"bindType": "parameter", "binding": "[D]{RootInstanceName}.{TagName}@{PathToTag}"}}]}]},
+            {"name": "F", "tagType": "Folder", "tags": [{"name": "I", "tagType": "UdtInstance", "typeId": "T"}]}]}
+        got = dict((t["name"], t) for t in ignition.read_tags("x.json", doc)["tags"])
+        self.assertEqual(got["F/I/M"]["opc_item_path"], "[D]I.M@F/I/M")
+
+    # B2: an alarm override on an instance member is merged onto the definition's alarm, property by property
+    def test_alarm_override_merged(self):
+        al = dict(((a["tag"], a["name"]), a) for a in self.nested["alarms"])
+        hi = al[("Area1/Skid7/Speed", "HiSpeed")]
+        self.assertEqual((hi["condition"], hi["setpoint"], hi["priority"], hi.get("disabled")),
+                         ("AboveValue", 1800, "High", True))
+        self.assertIn(("Area1/Skid7/Speed", "LoSpeed"), al)
+        tmp = tempfile.mkdtemp()
+        try:
+            run(os.path.join(HMI, "migrate_tags.py"), "--hmi", os.path.join(REV, "tags_nested.json"), "--to",
+                "ignition-json", "--out", tmp, "-o", os.path.join(tmp, "r.json"))
+            found = {}
+
+            def walk(o, path):
+                for a in o.get("alarms", []):
+                    found[(path, a["name"])] = a
+                for c in o.get("tags", []):
+                    walk(c, path + "/" + c["name"])
+            walk(load(os.path.join(tmp, "DRAFT_tags_ignition.json")), "")
+            self.assertIs(found[("/Area1/Skid7/Speed", "HiSpeed")]["enabled"], False)
+            self.assertFalse([k for k in found if "_types_" in k[0]])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # B3: a file holding only definitions is read, and definitions in another file of the run are used
+    def test_definitions_only_and_split_files(self):
+        d = parse(os.path.join(REV, "udt_split", "line_udts.json"))
+        names = set(t["name"] for t in d["tags"])
+        self.assertIn("_types_/line_core/Line/Pressure", names)
+        self.assertEqual([a["name"] for a in d["alarms"]], ["High pressure"])
+        both = parse(os.path.join(REV, "udt_split"))
+        t = by_name(both["tags"])
+        self.assertEqual(t["Line2/Running"]["plc_ref"]["path"], "Line[2].Running")
+        self.assertFalse([g for g in both["gaps"] if "not in the supplied tag exports" in g])
+
+    # M1: named-query metadata in resource.json, QueryString parameters, stored procedures
+    def test_named_query_metadata(self):
+        d = parse(os.path.join(REV, "Packer"))
+        q = by_name(d["ignition_projects"][0]["named_queries"])
+        self.assertEqual(q["Packing/ByColumn"]["querystring_parameters"], ["column"])
+        self.assertEqual(q["Packing/ByColumn"]["metadata"]["type"], "Query")
+        self.assertIn("experimental", q["Packing/ByColumn"]["metadata"]["status"])
+        self.assertIs(q["Packing/Archive"]["writes_database"], True)
+        self.assertEqual(q["Packing/Purge"]["sql"], "not in the export")
+        self.assertEqual(ignition.named_query("p", "EXEC dbo.x")["writes_database"], "unknown")
+        self.assertEqual(ignition.named_query("c", "WITH new_u AS (SELECT 1) SELECT * FROM new_u JOIN users u ON 1=1")
+                         ["tables"], ["users"])
+
+    # M2: a project on positive evidence only; tag exports inside a project are read; other files one gap a folder
+    def test_project_detection(self):
+        self.assertFalse(ignition.is_project(os.path.join(REV, "web")))
+        self.assertTrue(ignition.is_project(os.path.join(REV, "Packer")))
+        d = parse(os.path.join(REV, "web"))
+        self.assertEqual(sorted(t["name"] for t in d["tags"]), ["Boiler/Run", "Boiler/Temp"])
+        self.assertFalse([s for s in d["scripts"] if "tsconfig" in s.get("file", "")])
+        d = parse(os.path.join(REV, "Packer"))
+        self.assertIn("Packer/Rate", set(t["name"] for t in d["tags"]))
+        docker = [g for g in d["gaps"] if "docker/" in g]
+        self.assertEqual(len(docker), 1)
+        self.assertIn("2 file(s)", docker[0])
+
+    # M3: Perspective scripts outside component events are read (experimental), with their tag writes
+    def test_view_scripts(self):
+        d = parse(os.path.join(REV, "Packer"))
+        sc = [s for s in d["scripts"] if s.get("pointer")]
+        kinds = sorted(s["kind"] for s in sc)
+        self.assertEqual(kinds, ["custom method", "message handler", "property change script", "script transform"])
+        self.assertTrue(all(s["status"] == "experimental" for s in sc))
+        writes = sorted(r["path"] for s in sc for r in s.get("plc_writes", []))
+        self.assertEqual(writes, ["Pack_Count", "Pack_Mode", "Pack_Stop"])
+
+    # minors
+    def test_minor_cases(self):
+        self.assertFalse([g for g in self.nested["gaps"] if "Label" in g])  # memory tag, opcItemPath ""
+        doc = {"tags": [{"name": "I", "tagType": "UdtInstance", "typeId": "Gone",
+                         "tags": [{"name": "Sp", "tagType": "AtomicTag", "documentation": "x"}]},
+                        {"name": "_types_", "tagType": "Folder", "tags": [
+                            {"name": "P", "tagType": "UdtType", "tags": [
+                                {"name": "A", "tagType": "AtomicTag", "valueSource": "opc",
+                                 "opcItemPath": "ns=1;s=[{DeviceName}]Tag"}]}]},
+                        {"name": "J", "tagType": "UdtInstance", "typeId": "P"}]}
+        got = ignition.read_tags("m.json", doc)
+        t = dict((x["name"], x) for x in got["tags"])
+        self.assertEqual(t["I/Sp"]["value_source"], "not stated")
+        self.assertIn("not as a parameter binding", t["J/A"]["opc_unresolved"])
+
+
+    # Corpus run: a view whose propConfig, events and children hold plain strings stopped the whole run
+    def test_view_with_string_entries(self):
+        out = parse(os.path.join(REV, "odd_view"))
+        self.assertEqual(len(out["screens"]), 1)
+        refs = [b.get("tag") or b.get("path") or json.dumps(b) for s in out["screens"] for o in s["objects"]
+                for b in o.get("bindings", [])]
+        self.assertTrue(any("Area/Level" in r for r in refs), refs)
 
 
 if __name__ == "__main__":

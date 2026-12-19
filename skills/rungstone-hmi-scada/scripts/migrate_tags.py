@@ -283,7 +283,18 @@ def main(argv=None):
     tags = []
     seen = set()
     grouped = {}
+    udt_skipped = [t.get("name") for t in inv["tags"] if t.get("tag_type") in ("UdtType", "UdtInstance") or
+                   t.get("udt_definition")]
+    if udt_skipped:
+        report["review"].append({"tags": udt_skipped, "risk": "medium", "issue": "not written",
+                                 "detail": "%d Ignition UDT definition(s), definition member(s) and instance record(s) "
+                                           "are not written as tags: instances are written as folders of their "
+                                           "members with addresses filled in; rebuild the UDTs in the target by hand"
+                                           % len(udt_skipped)})
+    inv["alarms"] = [a for a in inv["alarms"] if not a.get("udt_definition")]
     for t in inv["tags"]:
+        if t.get("tag_type") in ("UdtType", "UdtInstance") or t.get("udt_definition"):
+            continue
         key = (t.get("name") or "").lower()
         if key in seen:
             continue

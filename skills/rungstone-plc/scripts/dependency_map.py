@@ -736,13 +736,17 @@ def scan_xml(path_, text, known):
     return out
 
 
+IGN_TYPES = {}  # UDT definitions of every tag export in the run (scan_hmi_files fills it first)
+
+
 def scan_ign_tags(path_, data, ign_map, known):
-    """Ignition tag export through the shared reader: UDT parameter bindings, reference tags, tag event scripts."""
-    got = ignition.read_tags(path_, data)
+    """Ignition tag export through the shared reader: UDT parameter bindings, reference tags, tag event scripts.
+    Definitions (and their members, whose bindings are filled per instance) give no address."""
+    got = ignition.read_tags(path_, data, IGN_TYPES)
     out = [{"error": g} for g in got["gaps"]]
     base = os.path.basename(path_)
     for t in got["tags"]:
-        if t.get("tag_type") == "UdtInstance":
+        if t.get("tag_type") in ("UdtInstance", "UdtType") or t.get("udt_definition"):
             continue
         full = t["name"]
         lab = t.get("documentation") or t.get("tooltip")
@@ -776,6 +780,10 @@ def scan_project(path_, known, ign_map):
     """Ignition project export or folder: views, .py scripts and experimental JSON picks; the rest are gaps."""
     proj = ignition.read_project(path_)
     out = [{"error": g} for g in proj["gaps"]]
+    for where, data in proj["tag_exports"]:
+        for g in scan_ign_tags(where, data, ign_map, known):
+            g["file"] = where
+            out.append(g)
     for name, where, data in proj["views"]:
         for g in scan_json(where, json.dumps(data), ign_map, known):
             g["file"] = where
@@ -819,8 +827,9 @@ def scan_json(path_, text, ign_map, known=None):
                             "label": lab, "where": "%s binding %s" % (os.path.basename(path_), tp)})
             sub = folder + [name] if o.get("tagType") == "Folder" and name else folder
             for k, v in o.items():
-                if k == "script" and isinstance(v, str):
-                    # Perspective event script (view.json events ... {"type": "script", "config": {"script": ...}})
+                if k in ("script", "code") and isinstance(v, str):
+                    # Perspective scripts: event scripts, property change scripts, message handlers, custom methods
+                    # (key script) and script transforms (key code)
                     for g in scan_script(path_, v, known or set()):
                         if "where" in g:
                             g["where"] = "%s script %s" % (os.path.basename(path_), g["where"].split(" ", 1)[-1])
@@ -864,6 +873,18 @@ def scan_script(path_, text, known):
 def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
+    IGN_TYPES.clear()
+    for f in files:  # UDT definitions first, so an instance can use a definition exported in another file
+        try:
+            if ignition.is_project(f):
+                for _, data in ignition.read_project(f)["tag_exports"]:
+                    ignition.collect_types(data, IGN_TYPES)
+            elif f.lower().endswith(".json"):
+                data = json.loads(pp.read_text(f))
+                if ignition.is_tag_export(data):
+                    ignition.collect_types(data, IGN_TYPES)
+        except (ValueError, OSError):
+            pass
     for f in files:
         if ignition.is_project(f):
             for g in scan_project(f, known, ign_map):

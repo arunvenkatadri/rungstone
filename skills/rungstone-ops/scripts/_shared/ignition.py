@@ -41,6 +41,8 @@ PARAM_RE = re.compile(r"\{\{|\}\}|\{([^{}]+)\}")
 SQL_PARAM_RE = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
 SQL_VERB_RE = re.compile(r"(?im)^\s*(select|insert|update|delete|merge|with|exec|execute|call|create|drop|alter|truncate)\b")
 SQL_TABLE_RE = re.compile(r"(?i)\b(?:from|join|into|update)\s+([A-Za-z_][\w.\[\]\"`]*)")
+SQL_WRITE_ANY_RE = re.compile(r"(?i)\b(insert(?=\s+into\b)|update(?=\s+[\w.\[\]\"`]+\s+set\b)|delete(?=\s+from\b)|"
+                              r"merge(?=\s+into\b)|create|drop|alter|truncate)\b")
 SQL_WRITE_VERBS = {"insert", "update", "delete", "merge", "create", "drop", "alter", "truncate"}
 
 
@@ -48,25 +50,154 @@ SQL_WRITE_VERBS = {"insert", "update", "delete", "merge", "create", "drop", "alt
 # Tag JSON
 # --------------------------------------------------------------------------
 
-def _param_value(p):
-    if isinstance(p, dict):
-        if "bindType" in p:
-            return None
-        return p.get("value")
-    return p
+class Unresolved(object):
+    """A parameter whose value the export does not give (or a binding that cannot be filled)."""
+
+    def __init__(self, why):
+        self.why = why
+
+    def __repr__(self):
+        return "Unresolved(%r)" % self.why
 
 
-def _params(node):
+def _params(node, scope):
+    """Parameters set on a definition or instance: {name: text or Unresolved}.
+
+    A value bound to a parameter ({"bindType": "parameter", "binding": "{BaseOffset}"}) is filled from scope, the
+    parameters of the enclosing instance (UDT Parameters page: a nested instance's parameters are passed from the
+    parent). A null value is not filled (the manual: a reference to a null parameter stays as written)."""
     out = {}
     for k, v in (node.get("parameters") or {}).items():
-        val = _param_value(v)
-        if val is not None and not isinstance(val, (dict, list)):
+        val = v.get("value") if isinstance(v, dict) and "bindType" not in v else v
+        if isinstance(val, dict) and "bindType" in val:
+            got, note = bound_value(val, scope)
+            out[k] = Unresolved(note) if got is None else str(got)
+        elif val is None:
+            out[k] = Unresolved("parameter %s has no value (null or not in the export)" % k)
+        elif isinstance(val, (dict, list)):
+            out[k] = Unresolved("parameter %s has a structured value, not read" % k)
+        elif isinstance(val, bool):
+            out[k] = "true" if val else "false"
+        else:
             out[k] = str(val)
     return out
 
 
+EXPR_TOKEN = re.compile(r'\s*(?:(\d+\.\d*|\.\d+|\d+)|"([^"]*)"|([A-Za-z_][\w ]*?(?=\s*[-+*/%^()|]|\s*$))|([-+*/%^()]))')
+
+
+def _num(text):
+    try:
+        f = float(text)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f == int(f) and re.match(r"^\s*-?\d+\s*$", str(text)) else f
+
+
+def _eval(expr, params):
+    """The UDT parameter expression language (UDT Parameters page: ( ) ^ unary - * / % + -).
+    Returns (number, None) or (None, why)."""
+    toks, pos = [], 0
+    while pos < len(expr):
+        if not expr[pos:].strip():
+            break
+        m = EXPR_TOKEN.match(expr, pos)
+        if not m or m.end() == pos:
+            return None, "expression %r not read" % expr
+        pos = m.end()
+        if m.group(1) is not None:
+            toks.append(("n", _num(m.group(1))))
+        elif m.group(2) is not None or m.group(3) is not None:
+            name = (m.group(2) if m.group(2) is not None else m.group(3)).strip()
+            v = params.get(name)
+            if isinstance(v, Unresolved):
+                return None, v.why
+            if v is None:
+                return None, "parameter {%s} is not in the export" % name
+            n = _num(v)
+            if n is None:
+                return None, "parameter {%s} is %r, not a number" % (name, v)
+            toks.append(("n", n))
+        else:
+            toks.append(("o", m.group(4)))
+    i = [0]
+
+    def peek():
+        return toks[i[0]] if i[0] < len(toks) else (None, None)
+
+    def take():
+        i[0] += 1
+        return toks[i[0] - 1]
+
+    def atom():
+        k, v = peek()
+        if k == "o" and v == "(":
+            take()
+            r = addsub()
+            if peek() != ("o", ")"):
+                raise ValueError("missing )")
+            take()
+            return r
+        if k == "o" and v == "-":
+            take()
+            return -power()
+        if k == "n":
+            take()
+            return v
+        raise ValueError("unexpected %r" % (v,))
+
+    def power():
+        b = atom()
+        if peek() == ("o", "^"):
+            take()
+            return b ** power()
+        return b
+
+    def muldiv():
+        r = power()
+        while peek()[0] == "o" and peek()[1] in "*/%":
+            op = take()[1]
+            x = power()
+            r = r * x if op == "*" else (r / float(x) if op == "/" else r % x)
+        return r
+
+    def addsub():
+        r = muldiv()
+        while peek()[0] == "o" and peek()[1] in "+-":
+            op = take()[1]
+            x = muldiv()
+            r = r + x if op == "+" else r - x
+        return r
+
+    try:
+        r = addsub()
+        if i[0] != len(toks):
+            raise ValueError("trailing text")
+    except (ValueError, ZeroDivisionError, OverflowError) as e:
+        return None, "expression %r not read (%s)" % (expr, e)
+    return r, None
+
+
+def _format(n, pattern):
+    """numberFormat-style pattern of 0 and # (UDT Parameters page): required and optional digits."""
+    if not re.match(r"^[0#]*(\.[0#]*)?$", pattern):
+        return None
+    whole, _, frac = pattern.partition(".")
+    req_frac, opt_frac = frac.count("0"), frac.count("#")
+    text = ("%%.%df" % (req_frac + opt_frac)) % n
+    if opt_frac:
+        a, _, b = text.partition(".")
+        b = b[:req_frac] + b[req_frac:].rstrip("0")
+        text = a + ("." + b if b else "")
+    neg = text.startswith("-")
+    a, dot, b = text.lstrip("-").partition(".")
+    a = a.zfill(whole.count("0")) if whole.count("0") else (a if a != "0" or not whole else a)
+    return ("-" if neg else "") + a + (dot + b if dot else "")
+
+
 def _resolve(text, params):
-    """Replace {Param} in a bound property.  Returns (text, [missing parameter names])."""
+    """Fill {Param}, {Param+offset}, {expression|format} in a bound property (UDT Parameters page).
+    Returns (text, [reasons a reference could not be filled])."""
     missing = []
 
     def sub(m):
@@ -74,11 +205,32 @@ def _resolve(text, params):
             return "{"
         if m.group(0) == "}}":
             return "}"
-        name = m.group(1)
-        if name in params:
-            return params[name]
-        missing.append(name)
-        return m.group(0)
+        inner = m.group(1)
+        v = params.get(inner)
+        if isinstance(v, Unresolved):
+            missing.append("{%s}: %s" % (inner, v.why))
+            return m.group(0)
+        if v is not None:
+            return v
+        expr, bar, fmt = inner.rpartition("|") if "|" in inner else (inner, "", "")
+        if not re.search(r"[-+*/%^()|]", inner) and inner.strip() not in params:
+            missing.append("{%s}: no value in the export" % inner)
+            return m.group(0)
+        n, why = _eval(expr, params)
+        if why:
+            missing.append("{%s}: %s" % (inner, why))
+            return m.group(0)
+        if bar:
+            out = _format(n, fmt)
+            if out is None:
+                missing.append("{%s}: format %r not read" % (inner, fmt))
+                return m.group(0)
+            return out
+        if isinstance(n, float) and n != int(n):
+            missing.append("{%s}: gives %r, and how Ignition writes a fraction without a format is not documented"
+                           % (inner, n))
+            return m.group(0)
+        return str(int(n))
 
     return PARAM_RE.sub(sub, text), missing
 
@@ -86,16 +238,16 @@ def _resolve(text, params):
 def bound_value(v, params):
     """A tag property as stored in the export.
 
-    Returns (value, note): value is the plain value, the parameter binding resolved where every parameter has a
-    value in the export, or None; note says why a value is not plain (expression binding, missing parameter)."""
+    Returns (value, note): value is the plain value, the parameter binding filled where every reference can be
+    filled from the export, or None; note says why a value is not plain (expression binding, a parameter the
+    export does not give)."""
     if not isinstance(v, dict):
         return v, None
     bt = str(v.get("bindType", "")).lower()
     if bt == "parameter":
         text, missing = _resolve(str(v.get("binding", "")), params)
         if missing:
-            return None, "bound to parameter(s) %s with no value in the export: %s" % (
-                ", ".join("{%s}" % m for m in missing), v.get("binding"))
+            return None, "not resolved: %s (binding %s)" % ("; ".join(missing), v.get("binding"))
         return text, None
     if bt == "expression":
         return None, "expression binding: %s" % v.get("value")
@@ -124,9 +276,11 @@ def relative_path(path, folder):
 
 
 class TagReader(object):
-    def __init__(self, file):
+    def __init__(self, file, types=None):
         self.file = file
-        self.tags, self.gaps, self.types = [], [], {}
+        self.tags, self.gaps = [], []
+        self.types = types if types is not None else {}
+        self.own_types = []
         self.unread_tag, self.unread_alarm, self.paths = {}, {}, {}
 
     def gap(self, msg):
@@ -145,13 +299,14 @@ class TagReader(object):
             key = "/".join([p for p in path + [name] if p])
             self.types[key] = node
             self.types.setdefault(name, node)
+            self.own_types.append((key, node))
             return
         sub = path
         now_types = in_types
         if tt == "Folder":
             if name == "_types_":
                 now_types, sub = True, []
-            elif in_types:
+            else:
                 sub = path + [name]
         for c in node.get("tags") or []:
             self.collect_types(c, sub, now_types)
@@ -160,22 +315,24 @@ class TagReader(object):
         """Members and parameters of a UDT definition, with its parent definition's first (typeId on a definition)."""
         if not type_id or depth > 8:
             return {}, {}
-        t = self.types.get(type_id) or self.types.get(type_id.split("/")[-1])
+        t = self.types.get(type_id)
+        if t is None and "/" not in type_id:
+            t = self.types.get(type_id.split("/")[-1])
         if t is None:
             return None, None
         members, params = self.type_members(t.get("typeId"), depth + 1) if t.get("typeId") else ({}, {})
         members = dict(members or {})
         params = dict(params or {})
-        params.update(_params(t))
+        params.update(_params(t, {}))
         for m in t.get("tags") or []:
             if isinstance(m, dict) and m.get("name"):
                 members[m["name"]] = _merge(members.get(m["name"]), m)
         return members, params
 
-    def walk(self, node, folder, params, instance):
+    def walk(self, node, folder, params, instance, inherited=False):
         if isinstance(node, list):
             for c in node:
-                self.walk(c, folder, params, instance)
+                self.walk(c, folder, params, instance, inherited)
             return
         if not isinstance(node, dict):
             return
@@ -187,30 +344,38 @@ class TagReader(object):
             self.walk(node.get("tags"), folder, params, instance)
             return
         if tt == "Folder":
-            self.walk(node.get("tags") or [], folder + [name] if name else folder, params, instance)
+            self.walk(node.get("tags") or [], folder + [name] if name else folder, params, instance, inherited)
             return
         if tt == "UdtType":
             return
         if tt == "UdtInstance":
             self.instance(node, folder, params)
             return
-        if tt == "AtomicTag" or "valueSource" in node or "opcItemPath" in node:
-            self.atomic(node, folder, params, instance)
+        if tt == "AtomicTag" or "valueSource" in node or "opcItemPath" in node or (inherited and name):
+            self.atomic(node, folder, params, instance, inherited)
             return
         for c in node.get("tags") or []:
-            self.walk(c, folder, params, instance)
+            self.walk(c, folder, params, instance, inherited)
 
     def instance(self, node, folder, outer_params):
+        """A UDT instance: the definition's members (with its parent definition's), the instance's overrides merged
+        onto them property by property, alarms and event scripts merged by name (Exporting and Importing Tags:
+        "complex structures like Event Scripts and Alarm configurations will be merged with inherited
+        definitions"). Parameters: the definition's defaults, then the instance's own values, a value bound to a
+        parameter being filled from the enclosing instance; outer parameters are not visible otherwise."""
         name = node.get("name") or ""
         members, tparams = self.type_members(node.get("typeId"))
-        if members is None:
-            self.gap("UDT instance %s: its definition %s is not in this export, so members the instance does not "
-                     "override are not read" % ("/".join(folder + [name]), node.get("typeId")))
+        missing_def = members is None
+        if missing_def:
+            self.gap("UDT instance %s: its definition %s is not in the supplied tag exports, so members the instance "
+                     "does not override are not read, and the properties of the ones it does are only what the "
+                     "instance changes" % ("/".join(folder + [name]), node.get("typeId")))
             members, tparams = {}, {}
-        params = dict(outer_params)
-        params.update(tparams)
-        params.update(_params(node))
+        params = dict(tparams)
+        own = _params(node, outer_params)
+        params.update(own)
         params["ParentInstanceName"] = outer_params.get("InstanceName", "")
+        params["RootInstanceName"] = outer_params.get("RootInstanceName") or name
         params["InstanceName"] = name
         params["PathToParentFolder"] = "/".join(folder)
         for m in node.get("tags") or []:
@@ -218,26 +383,61 @@ class TagReader(object):
                 members[m["name"]] = _merge(members.get(m["name"]), m)
         path = folder + [name]
         tag = {"name": "/".join(path), "tag_type": "UdtInstance", "udt_type": node.get("typeId"),
-               "parameters": dict((k, v) for k, v in _params(node).items())}
+               "parameters": dict((k, v if not isinstance(v, Unresolved) else "not resolved: " + v.why)
+                                  for k, v in own.items())}
         self.tags.append(tag)
         for mname in members:
-            self.walk(members[mname], path, params, "/".join(path))
+            self.walk(members[mname], path, params, "/".join(path), missing_def)
 
-    def atomic(self, node, folder, params, instance):
+    def definitions(self):
+        """Every UDT definition in this file, as written: members with their bindings unfilled (a definition's
+        parameters are filled per instance), alarms with their properties."""
+        for key, node in self.own_types:
+            folder = ["_types_"] + key.split("/")
+            self.tags.append({"name": "/".join(folder), "tag_type": "UdtType", "udt_definition": key,
+                              "parent_type": node.get("typeId"),
+                              "parameters": dict((k, v if not isinstance(v, Unresolved) else None)
+                                                 for k, v in _params(node, {}).items())})
+            self.def_walk(node.get("tags") or [], folder, key)
+
+    def def_walk(self, nodes, folder, key):
+        for m in nodes:
+            if not isinstance(m, dict):
+                continue
+            tt = m.get("tagType")
+            if tt == "Folder":
+                self.def_walk(m.get("tags") or [], folder + [m.get("name") or ""], key)
+            elif tt == "UdtInstance":
+                self.tags.append({"name": "/".join(folder + [m.get("name") or ""]), "tag_type": "UdtInstance",
+                                  "udt_type": m.get("typeId"), "udt_definition": key})
+            else:
+                self.atomic(m, folder, None, None, definition=key)
+
+    def atomic(self, node, folder, params, instance, inherited=False, definition=None):
         name = node.get("name") or ""
         path = folder + [name]
         full = "/".join(path)
         tag = {"name": full, "tag_type": node.get("tagType") or "AtomicTag", "folder": "/".join(folder)}
+        if definition:
+            tag["udt_definition"] = definition
+            params = {}
+        else:
+            params = dict(params, TagName=name, PathToTag=full)
         if full.lower() in self.paths:
             self.gap("tag path %s appears more than once; each is kept as written" % full)
         self.paths[full.lower()] = True
+
+        def bound(v):
+            if definition and isinstance(v, dict) and str(v.get("bindType", "")).lower() == "parameter":
+                return None, "UDT definition member: bound to %s, filled per instance" % v.get("binding")
+            return bound_value(v, params)
         for k in node:
             if k not in TAG_KEYS_READ:
                 self.unread_tag[k] = self.unread_tag.get(k, 0) + 1
         off = []
         for key, what in (("enabled", "the tag's enabled property"), ("alarmEvalEnabled", "alarm evaluation on the tag")):
             if key in node:
-                val, note = bound_value(node[key], params)
+                val, note = bound(node[key])
                 if val is False or str(val).lower() == "false":
                     off.append(("off", "%s is false" % what))
                     if key == "enabled":
@@ -246,35 +446,52 @@ class TagReader(object):
                     off.append(("unknown", "%s is %s" % (what, note)))
                 elif val is not True and str(val).lower() != "true":
                     off.append(("unknown", "%s is %r" % (what, val)))
-        vs = node.get("valueSource") or ("opc" if "opcItemPath" in node else "memory")
-        tag["value_source"] = vs
-        if vs not in VALUE_SOURCES:
-            self.gap("tag %s: value source %r is not one of the documented codes" % (full, vs))
+        vs = node.get("valueSource") or ("opc" if node.get("opcItemPath") else None)
+        if vs is None and inherited:
+            tag["value_source"] = "not stated"
+            tag.setdefault("notes", []).append("value source not in the export: inherited from a UDT definition "
+                                               "that is not in the supplied tag exports")
+        else:
+            vs = vs or "memory"
+            tag["value_source"] = vs
+            if vs not in VALUE_SOURCES:
+                self.gap("tag %s: value source %r is not one of the documented codes" % (full, vs))
         if instance:
             tag["udt_instance"] = instance
         for key, out in (("dataType", "data_type"), ("documentation", "documentation"), ("tooltip", "tooltip"),
                          ("readOnly", "read_only"), ("expression", "expression"), ("query", "query"),
                          ("datasource", "datasource"), ("opcServer", "opc_server")):
             if key in node:
-                val, note = bound_value(node[key], params)
+                val, note = bound(node[key])
                 if val is not None:
                     tag[out] = val
                 elif note:
                     tag.setdefault("notes", []).append("%s %s" % (key, note))
-        if "opcItemPath" in node:
-            val, note = bound_value(node["opcItemPath"], params)
-            if val:
+        if node.get("opcItemPath") not in (None, ""):
+            raw = node["opcItemPath"]
+            val, note = bound(raw)
+            if isinstance(raw, dict):
+                tag["opc_item_path_binding"] = raw.get("binding")
+            if val and not isinstance(raw, dict) and PARAM_RE.search(val) and (instance or definition):
                 tag["opc_item_path"] = val
-                if isinstance(node["opcItemPath"], dict):
-                    tag["opc_item_path_binding"] = node["opcItemPath"].get("binding")
+                tag["opc_unresolved"] = ("written as plain text containing %s, not as a parameter binding; Ignition "
+                                         "reads such text as written (UDT Parameters page), so no address is taken "
+                                         "from it" % ", ".join(sorted(set(m.group(0) for m in PARAM_RE.finditer(val)))))
+                self.gap("tag %s: OPC item path %s" % (full, tag["opc_unresolved"]))
+            elif val:
+                tag["opc_item_path"] = val
+            elif definition:
+                tag["definition_binding"] = note
             else:
                 tag["opc_unresolved"] = note
                 self.gap("tag %s: OPC item path %s" % (full, note))
         if "sourceTagPath" in node:
-            val, note = bound_value(node["sourceTagPath"], params)
+            val, note = bound(node["sourceTagPath"])
             if val:
                 tag["source_tag_path"] = val
                 tag["source_tag"] = relative_path(val, folder)
+            elif definition:
+                tag["definition_binding"] = note
             else:
                 self.gap("tag %s: source tag path %s" % (full, note))
         scripts = []
@@ -297,7 +514,7 @@ class TagReader(object):
                              ("timeOffDelaySeconds", "off_delay_s"), ("enabled", "enabled"),
                              ("activePipeline", "active_pipeline")):
                 if key in a:
-                    val, note = bound_value(a[key], params)
+                    val, note = bound(a[key])
                     if val is not None:
                         rec[out] = val
                     elif note:
@@ -325,19 +542,36 @@ class TagReader(object):
         self.tags.append(tag)
 
 
+MERGE_BY = {"tags": "name", "alarms": "name", "eventScripts": "eventid"}
+
+
 def _merge(base, override):
+    """An instance's (or child definition's) member merged onto the definition's: each property the override
+    states replaces the inherited one; members, alarms and event scripts are merged item by item by name (event
+    scripts by event), and parameters value by value, so nothing the override does not restate is lost."""
     if base is None:
         return override
     if not isinstance(base, dict) or not isinstance(override, dict):
         return override
     out = dict(base)
     for k, v in override.items():
-        if k == "tags" and isinstance(v, list) and isinstance(base.get("tags"), list):
-            by = dict((c.get("name"), c) for c in base["tags"] if isinstance(c, dict))
+        key = MERGE_BY.get(k)
+        if key and isinstance(v, list) and isinstance(base.get(k), list):
+            order, by = [], {}
+            for c in base[k]:
+                if isinstance(c, dict):
+                    order.append(c.get(key))
+                    by[c.get(key)] = c
             for c in v:
                 if isinstance(c, dict):
-                    by[c.get("name")] = _merge(by.get(c.get("name")), c)
-            out["tags"] = list(by.values())
+                    if c.get(key) not in by:
+                        order.append(c.get(key))
+                    by[c.get(key)] = _merge(by.get(c.get(key)), c)
+            out[k] = [by[n] for n in order]
+        elif k == "parameters" and isinstance(v, dict) and isinstance(base.get(k), dict):
+            merged = dict(base[k])
+            merged.update(v)
+            out[k] = merged
         else:
             out[k] = v
     return out
@@ -347,11 +581,23 @@ def is_tag_export(data):
     return isinstance(data, (dict, list)) and "tagType" in json.dumps(data)[:400000]
 
 
-def read_tags(file, data):
-    """Tags of an Ignition tag JSON export.  Returns {"tags": [...], "gaps": [...]}."""
-    r = TagReader(file)
+def collect_types(data, types=None):
+    """UDT definitions of a tag export, by path (and by bare name), for read_tags across several files."""
+    r = TagReader("", types)
+    r.collect_types(data, [], False)
+    return r.types
+
+
+def read_tags(file, data, types=None):
+    """Tags of an Ignition tag JSON export.  Returns {"tags": [...], "gaps": [...]}.
+
+    types: UDT definitions from every tag export of the run (collect_types), so an instance can use a definition
+    exported in another file. The file's own definitions are also returned as tag_type UdtType records with their
+    members, bindings unfilled."""
+    r = TagReader(file, dict(types) if types else None)
     r.collect_types(data, [], False)
     r.walk(data, [], {}, None)
+    r.definitions()
     for what, d in (("tag", r.unread_tag), ("alarm", r.unread_alarm)):
         if d:
             r.gap("%s properties not read (history, scaling, security, pipelines and the like): %s" % (
@@ -363,14 +609,46 @@ def read_tags(file, data):
 # Project export (.zip) or project folder
 # --------------------------------------------------------------------------
 
+PROJECT_KEYS = ("title", "parent", "inheritable", "enabled", "description")
+
+
+def _ignition_project_json(data):
+    """project.json of an Ignition project: an object whose keys are the manual's project.json fields."""
+    try:
+        pj = json.loads(data.decode("utf-8-sig") if isinstance(data, bytes) else data)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(pj, dict) and bool(pj) and any(k in pj for k in ("title", "inheritable", "parent")) and \
+        all(k in PROJECT_KEYS for k in pj)
+
+
 def is_project(path):
+    """An Ignition project folder or export, on positive evidence: a project.json with the manual's fields, or
+    resource folders (resource.json) under a com.inductiveautomation.* or ignition module folder. A project.json of
+    another tool (Nx, for example) is not enough."""
     if os.path.isdir(path):
-        return os.path.isfile(os.path.join(path, "project.json"))
+        pj = os.path.join(path, "project.json")
+        if os.path.isfile(pj):
+            with open(pj, "rb") as f:
+                if _ignition_project_json(f.read(MAX_FILE_BYTES)):
+                    return True
+        for d in os.listdir(path) if os.path.isfile(pj) else []:
+            if (d.startswith("com.inductiveautomation.") or d == "ignition") and os.path.isdir(os.path.join(path, d)):
+                for _, _, fns in os.walk(os.path.join(path, d)):
+                    if "resource.json" in fns:
+                        return True
+        return False
     if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
         try:
             with zipfile.ZipFile(path) as z:
-                return any(n.rsplit("/", 1)[-1] in ("project.json", "resource.json") for n in z.namelist())
-        except (zipfile.BadZipFile, OSError):
+                names = z.namelist()
+                for n in names:
+                    if n.rsplit("/", 1)[-1] == "project.json" and z.getinfo(n).file_size < MAX_FILE_BYTES and \
+                            _ignition_project_json(z.read(n)):
+                        return True
+                return any(n.endswith("/resource.json") and re.match(r"^(?:[^/]+/)?(com\.inductiveautomation\.[^/]+|"
+                                                                     r"ignition)/", n) for n in names)
+        except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error):
             return False
     return False
 
@@ -425,15 +703,53 @@ def _text(data):
         return None
 
 
-def named_query(name, sql):
+NQ_META = ("experimental: read from the resource.json attributes; the names match the manual's Named Query "
+           "settings (Query Type, Database Connection, Enabled, Parameters of type Value, QueryString or Database), "
+           "the JSON layout is not shown in the manual")
+NQ_QUERY_TYPES = {"Query": False, "ScalarQuery": False, "UpdateQuery": True}
+
+
+def named_query(name, sql, attrs=None):
+    """A named query: SQL text read by pattern, plus the resource.json attributes (experimental)."""
+    sql = sql or ""
     verbs = [m.group(1).lower() for m in SQL_VERB_RE.finditer(sql)]
     code = re.sub(r"'(?:[^']|'')*'", "''", re.sub(r"(?s)/\*.*?\*/|--[^\n]*", " ", sql))
     params = sorted(set(SQL_PARAM_RE.findall(code)))
-    tables = sorted(set(t.strip("\"`[]") for t in SQL_TABLE_RE.findall(code)))
-    return {"name": name, "statements": verbs, "parameters": params, "tables": tables,
-            "writes_database": any(v in SQL_WRITE_VERBS for v in verbs),
-            "reading": "SQL text read by pattern: statement keywords, :name parameters, table names after "
-                       "FROM/JOIN/INTO/UPDATE; not a SQL parser"}
+    # QueryString parameters are written {name} (Named Query Parameters page), also inside quotes
+    qs = sorted(set(re.findall(r"\{([A-Za-z_]\w*)\}", re.sub(r"(?s)/\*.*?\*/|--[^\n]*", " ", sql))))
+    ctes = set(n.lower() for n in re.findall(r"(?i)(?:\bwith(?:\s+recursive)?|,)\s*([A-Za-z_]\w*)\s+as\s*\(", code))
+    tables = sorted(set(t.strip("\"`[]") for t in SQL_TABLE_RE.findall(code)) - set(
+        t for t in (x.strip("\"`[]") for x in SQL_TABLE_RE.findall(code)) if t.lower() in ctes))
+    wr = sorted(set(m.group(1).lower() for m in SQL_WRITE_ANY_RE.finditer(code)))
+    if wr:
+        writes, basis = True, "a statement that writes (%s)" % ", ".join(wr)
+    elif re.search(r"(?i)\b(exec|execute|call)\b", code):
+        writes, basis = "unknown", "calls a stored procedure, whose effect is not in the export"
+    else:
+        writes, basis = False, "only reading statements" if verbs else "no statement found"
+    q = {"name": name, "statements": verbs, "parameters": params, "querystring_parameters": qs, "tables": tables,
+         "writes_database": writes, "writes_basis": basis,
+         "reading": "SQL text read by pattern: statement keywords, :name and {name} parameters, table names after "
+                    "FROM/JOIN/INTO/UPDATE (WITH names left out); not a SQL parser"}
+    if attrs:
+        meta = {"status": NQ_META}
+        for k in ("type", "database", "enabled"):
+            if k in attrs:
+                meta[k] = attrs[k]
+        decl = [p for p in attrs.get("parameters") or [] if isinstance(p, dict)]
+        if decl:
+            meta["parameters"] = [{"name": p.get("identifier"), "type": p.get("type"), "sql_type": p.get("sqlType")}
+                                  for p in decl]
+        q["metadata"] = meta
+        if NQ_QUERY_TYPES.get(attrs.get("type")) is True and writes is not True:
+            q["writes_database"], q["writes_basis"] = True, "query type UpdateQuery (experimental metadata)"
+        named = set(p.get("identifier") for p in decl)
+        used = set(params).union(qs)
+        if decl and sql:
+            q["declared_not_used"] = sorted(n for n in named - used if n and not any(
+                p.get("identifier") == n and p.get("type") == "Database" for p in decl))
+            q["used_not_declared"] = sorted(used - named)
+    return q
 
 
 def scan_json(obj, pointer=""):
@@ -476,7 +792,7 @@ def read_project(path):
         if not n.startswith(root):
             gaps.append("%s: %s is outside the project folder, not read" % (path, n))
     out = {"file": path, "project": {}, "resources": [], "views": [], "scripts": [], "named_queries": [],
-           "experimental": [], "gaps": gaps}
+           "experimental": [], "gaps": gaps, "tag_exports": []}
     if "project.json" in files:
         t = _text(files["project.json"])
         try:
@@ -501,6 +817,7 @@ def read_project(path):
         for k in ("scope", "version", "restricted", "overridable", "files"):
             if k in meta:
                 res[k] = meta[k]
+        res["_attrs"] = meta.get("attributes") if isinstance(meta.get("attributes"), dict) else {}
         lm = (meta.get("attributes") or {}).get("lastModification")
         if isinstance(lm, dict):
             res["last_modification"] = dict((k, lm[k]) for k in ("actor", "timestamp") if k in lm)
@@ -515,11 +832,31 @@ def read_project(path):
             owned.add(n)
             kind = _read_file(out, path, n, files[n], res)
             res["read"].append({"file": n[len(d):], "as": kind})
+        if res["type"] == "named-query" and not any(r["as"] == "named query SQL" for r in res["read"]):
+            q = named_query(res["name"], None, res["_attrs"])
+            q.update({"file": "%s!%s" % (path, d + "resource.json"), "sql": "not in the export"})
+            out["named_queries"].append(q)
+        res.pop("_attrs", None)
         out["resources"].append(res)
+    outside = {}
     for n in sorted(files):
         if n in owned or n == "project.json" or n.endswith("/resource.json") or n == "resource.json":
             continue
-        _read_file(out, path, n, files[n], {"module": n.split("/")[0] if "/" in n else "", "type": "", "name": n})
+        # not a project resource (no resource.json): a tag export is read as one, anything else is counted per folder
+        if n.lower().endswith(".json") and not any(seg.startswith(".") for seg in n.split("/")):
+            t = _text(files[n])
+            try:
+                obj = json.loads(t) if t else None
+            except ValueError:
+                obj = None
+            if obj is not None and is_tag_export(obj) and not (isinstance(obj, dict) and isinstance(obj.get("root"), dict)):
+                out["tag_exports"].append(("%s!%s" % (path, n), obj))
+                continue
+        top = n.split("/")[0] + "/" if "/" in n else "(project folder)"
+        outside.setdefault(top, []).append(n)
+    for top, names in sorted(outside.items()):
+        gaps.append("%s: %d file(s) in %s are not project resources (no resource.json), not read%s" % (
+            path, len(names), top, ": " + ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")))
     return out
 
 
@@ -544,7 +881,7 @@ def _read_file(out, path, n, data, res):
                                "resource": _label(res)})
         return "python script text"
     if ext == ".sql" and res.get("type") == "named-query":
-        q = named_query(res.get("name") or n, text)
+        q = named_query(res.get("name") or n, text, res.get("_attrs"))
         q["file"] = where
         out["named_queries"].append(q)
         return "named query SQL"

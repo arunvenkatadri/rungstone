@@ -187,6 +187,9 @@ PATCHES = {
          "type and the resource name, for example `com.inductiveautomation.perspective/views/Fill/Overview`.",
          "The resource folder path gives the module folder (Perspective, Vision, or the core `ignition` folder), the\n"
          "resource type and the resource name, for example `views/Fill/Overview` in the Perspective module folder."),
+        # Same reason: project detection names the module folders by their reverse domain prefix.
+        ('`com.inductiveautomation.*` or `ignition`. A `project.json` from another tool (an Nx workspace, for example) does not make a folder a',
+         'an Inductive Automation module folder or `ignition`. A `project.json` from another tool (an Nx workspace, for example) does not make a folder a'),
     ],
     "skills/rungstone-hmi-scada/references/alarm-management.md": [
         ("## Nuisance categories (as detected by `alarm_analysis.py`)", "## Nuisance categories"),
