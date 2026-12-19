@@ -2,7 +2,8 @@
 
 Reproduces the misreads found on main at a66a90f: a STEP 7 STL source (.awl) was parsed as SCL, a Rockwell .L5K
 as IEC Structured Text, IEC Instruction List bodies as ST, and an instruction/mnemonic list as Rockwell ladder.
-Each test fails on that revision. The fixtures in fixtures/plc/not_read/ are written for Rungstone.
+STL source and L5K now have their own readers (tests/test_stl_l5k.py); here they must never come out as SCL or
+ST. The fixtures are written for Rungstone.
 
 python3 -m unittest discover -s tests -p 'test_*.py'
 """
@@ -21,8 +22,8 @@ PLC = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 OPS = os.path.join(ROOT, "skills", "rungstone-ops", "scripts")
 FIX = os.path.join(ROOT, "fixtures", "plc")
 NR = os.path.join(FIX, "not_read")
-AWL = os.path.join(NR, "Conveyor_STL.awl")
-L5K = os.path.join(NR, "Line.L5K")
+AWL = os.path.join(FIX, "stl", "Conveyor_STL.awl")
+L5K = os.path.join(FIX, "l5k", "Packer.L5K")       # read, except its AOI and its FBD routine
 IL_ST = os.path.join(NR, "Dosing_IL.st")
 IL_XML = os.path.join(NR, "Dosing_IL_PLCopen.xml")
 MNEMONIC = os.path.join(NR, "Press_mnemonics.txt")
@@ -60,13 +61,22 @@ class MisreadTests(unittest.TestCase):
     def test_stl_source_is_not_read_as_scl(self):
         # was: format siemens-scl, routine FC "language": "SCL" with the STL statements as SCL lines
         pr = project(AWL)
-        self.assert_not_read(pr, "siemens-stl-source", ["STL", "not read as SCL"])
+        self.assertEqual(pr["format"], "siemens-stl")
         self.assertNotIn('"SCL"', json.dumps(pr))
+        for r in pr["routines"]:
+            self.assertEqual(r["language"], "STL")
+            self.assertNotIn("lines", r)
+            self.assertTrue(r["networks"])
 
     def test_l5k_is_not_read_as_st(self):
         # was: format iec-st, PROGRAM MainProgram read as a Structured Text program
         pr = project(L5K)
-        self.assert_not_read(pr, "rockwell-l5k", ["L5K", "not read as Structured Text", ".L5X"])
+        self.assertEqual(pr["format"], "rockwell-l5k")
+        r = dict((x["name"], x) for x in pr["routines"])
+        self.assertEqual(r["Count_Products"]["language"], "RLL")
+        self.assertNotIn("Packing", r)            # the program is not a routine
+        self.assertEqual(r["Speed_Calc"]["language"], "ST")
+        self.assertEqual(r["Speed_Calc"]["lines"][0]["text"], "IF Case.Full THEN")
 
     def test_l5k_found_by_content_and_extension(self):
         with tempfile.TemporaryDirectory() as d:
@@ -85,7 +95,10 @@ class MisreadTests(unittest.TestCase):
             p = os.path.join(d, "noNetwork.awl")
             with open(p, "w") as f:
                 f.write(src)
-            self.assertEqual(project(p)["format"], "siemens-stl-source")
+            pr = project(p)
+            self.assertEqual(pr["format"], "siemens-stl")
+            self.assertEqual([(x["tag"], x["access"]) for x in pr["routines"][0]["networks"][0]["refs"]],
+                             [("%I0.0", "read"), ("%Q4.0", "write")])
 
     def test_scl_st_and_ladder_text_still_read(self):
         scl = project(os.path.join(FIX, "two_tank", "sim", "FB_TwoTank.scl"))
@@ -173,8 +186,9 @@ class MisreadTests(unittest.TestCase):
             self.assertIn("addData", nr["FB_DoseIL"])
 
     def test_parse_output_lists_not_read(self):
-        out = parse(AWL, L5K, IL_ST)
-        self.assertEqual(sorted(x["item"] for x in out["not_read"]), ["Conveyor_STL.awl", "FB_DoseIL", "Line.L5K"])
+        out = parse(MNEMONIC, L5K, IL_ST)
+        self.assertEqual(sorted(x["item"] for x in out["not_read"]),
+                         ["AOI Valve_2Pos", "FB_DoseIL", "Packing/Trim", "Press_mnemonics.txt"])
         self.assertIn("not_read", out["note"])
 
 
@@ -195,30 +209,32 @@ class EveryCommandTests(unittest.TestCase):
             return f.read()
 
     def test_dependency_map(self):
-        code, out, err = run(os.path.join(PLC, "dependency_map.py"), "--plc", AWL, L5K, IL_XML, "--md", self.path("d.md"))
+        code, out, err = run(os.path.join(PLC, "dependency_map.py"), "--plc", MNEMONIC, L5K, IL_XML, "--md",
+                             self.path("d.md"))
         self.assertEqual(code, 0, err)
         res = json.loads(out)
-        self.assertEqual(sorted(x["item"] for x in res["not_read"]), ["Conveyor_STL.awl", "FB_DoseIL", "Line.L5K"])
-        self.assertEqual(res["summary"]["not_read"], 3)
+        self.assertEqual(sorted(x["item"] for x in res["not_read"]),
+                         ["AOI Valve_2Pos", "FB_DoseIL", "Packing/Trim", "Press_mnemonics.txt"])
+        self.assertEqual(res["summary"]["not_read"], 4)
         tags = set(t["tag"] for t in res["tags"])
-        self.assertFalse({"Motor_Run", "Start_PB", "#Run", "Run", "Q 4.0", "Valve"} & tags, tags)
+        self.assertFalse({"X0", "Y0", "D0", "Valve"} & tags, tags)
         md = self.read("d.md")
         self.assertIn("## Not read", md)
-        self.assertIn("Line.L5K", md)
+        self.assertIn("Press_mnemonics.txt", md)
         self.assertIn("not read", err)
 
     def test_lint(self):
-        code, out, err = run(os.path.join(PLC, "lint.py"), AWL, IL_ST, "--md", self.path("l.md"))
+        code, out, err = run(os.path.join(PLC, "lint.py"), MNEMONIC, IL_ST, "--md", self.path("l.md"))
         self.assertEqual(code, 0, err)
         res = json.loads(out)
-        self.assertEqual(sorted(x["item"] for x in res["not_read"]), ["Conveyor_STL.awl", "FB_DoseIL"])
+        self.assertEqual(sorted(x["item"] for x in res["not_read"]), ["FB_DoseIL", "Press_mnemonics.txt"])
         self.assertIn("## Not read", self.read("l.md"))
 
     def test_diff_and_review(self):
         old, new = self.path("old"), self.path("new")
         for d in (old, new):
             os.makedirs(d)
-            shutil.copy(AWL, d)
+            shutil.copy(MNEMONIC, os.path.join(d, "Press.rll"))   # .txt is not searched in a folder; .rll is
             shutil.copy(IL_XML, d)
         with open(os.path.join(new, "Dosing_IL_PLCopen.xml"), encoding="utf-8") as f:
             x = f.read()
@@ -227,9 +243,9 @@ class EveryCommandTests(unittest.TestCase):
         code, out, err = run(os.path.join(PLC, "diff_exports.py"), old, new, "--md", self.path("diff.md"))
         self.assertEqual(code, 0, err)
         res = json.loads(out)
-        self.assertEqual([x["item"] for x in res["not_read"]["new"]], ["Conveyor_STL.awl", "FB_DoseIL"])
+        self.assertEqual([x["item"] for x in res["not_read"]["new"]], ["FB_DoseIL", "Press.rll"])
         md = self.read("diff.md")
-        self.assertIn("Not read (old version) Conveyor_STL.awl", md)
+        self.assertIn("Not read (old version) Press.rll", md)
         self.assertIn("IL body changed", md)
         self.assertNotIn("Graphical (IL)", md)
         code, out, err = run(os.path.join(PLC, "review_change.py"), old, new, "--md", self.path("r.md"))
@@ -241,11 +257,11 @@ class EveryCommandTests(unittest.TestCase):
     def test_graphics_estimate_portability(self):
         code, out, err = run(os.path.join(PLC, "graphics.py"), L5K, IL_XML, "-o", self.path("g"))
         self.assertEqual(code, 0, err)
-        self.assertEqual(len(json.loads(out)["not_read"]), 2)
+        self.assertEqual(len(json.loads(out)["not_read"]), 3)
         self.assertIn("## Not read", self.read(os.path.join("g", "index.md")))
-        code, out, err = run(os.path.join(PLC, "estimate.py"), AWL, "--tokens-only")
+        code, out, err = run(os.path.join(PLC, "estimate.py"), MNEMONIC, "--tokens-only")
         self.assertEqual(code, 0, err)
-        self.assertIn("Not read (not counted): Conveyor_STL.awl", out)
+        self.assertIn("Not read (not counted): Press_mnemonics.txt", out)
         code, out, err = run(os.path.join(PLC, "portability.py"), IL_XML, "--md", self.path("p.md"), "-o", self.path("p.json"))
         self.assertEqual(code, 0, err)
         self.assertIn("## Not read", self.read("p.md"))
@@ -253,7 +269,7 @@ class EveryCommandTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         md = self.read("p2.md")
         self.assertIn("not available", md)
-        self.assertIn("Line.L5K", md)
+        self.assertIn("Packing/Trim", md)
 
     def test_simulate_and_tests_refuse(self):
         sc = self.path("sc.json")
@@ -267,19 +283,19 @@ class EveryCommandTests(unittest.TestCase):
         self.assertIn("was not read", err)
 
     def test_logic_trace_and_pid_block(self):
-        code, out, err = run(os.path.join(OPS, "logic_trace.py"), "--plc", L5K, "--tag", "Motor_Run")
+        code, out, err = run(os.path.join(OPS, "logic_trace.py"), "--plc", L5K, MNEMONIC, "--tag", "Pusher")
         self.assertEqual(code, 0, err)
         res = json.loads(out)
-        self.assertEqual(res["not_read"][0]["item"], "Line.L5K")
+        self.assertIn("Press_mnemonics.txt", [x["item"] for x in res["not_read"]])
         self.assertTrue(any("Not read, so not traced" in n for n in res["notes"]))
-        for f, word in ((L5K, "L5K"), (AWL, "STL")):
+        for f, words in ((L5K, "tag data values of an .L5X"), (AWL, "not read from STEP 7 STL source")):
             code, out, err = run(os.path.join(OPS, "pid_block.py"), f)
             self.assertNotEqual(code, 0)
-            self.assertIn("%s is not read" % ("Rockwell .L5K" if word == "L5K" else "STEP 7 STL source"), err)
+            self.assertIn(words, err)
 
     def test_command_line(self):
         from rungstone import cli
-        for f in (AWL, L5K, MNEMONIC):
+        for f in (MNEMONIC,):
             o, e = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
                 c = cli.main(["check", f])
@@ -287,19 +303,23 @@ class EveryCommandTests(unittest.TestCase):
             self.assertIn("is not a supported PLC file", e.getvalue())
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
-            c = cli.main(["parse", AWL, IL_ST])
+            c = cli.main(["parse", MNEMONIC, IL_ST])
         self.assertEqual(c, 0, e.getvalue())
         self.assertIn("## Not read", o.getvalue())
         self.assertIn("FB_DoseIL", o.getvalue())
-        # a folder: the STL source is picked up and listed, not skipped
+        # a folder: the mnemonic list is picked up and listed, not skipped
         d = self.path("proj")
         os.makedirs(d)
-        shutil.copy(AWL, d)
+        shutil.copy(MNEMONIC, d)
+        with open(os.path.join(d, "Press_mnemonics.txt"), encoding="utf-8") as f:
+            body = f.read()
+        with open(os.path.join(d, "Press.rll"), "w", encoding="utf-8") as f:
+            f.write(body)
         shutil.copy(os.path.join(FIX, "two_tank", "sim", "FB_TwoTank.scl"), d)
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
             c = cli.main(["check", d])
-        self.assertIn("Conveyor_STL.awl", o.getvalue())
+        self.assertIn("Press.rll", o.getvalue())
 
 
 if __name__ == "__main__":

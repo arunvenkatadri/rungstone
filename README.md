@@ -151,9 +151,9 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | In | Out |
 |---|---|
-| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) | S7-1500 SCL source (`.scl`) + tag table rows |
+| Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) and `.L5K` (ladder and ST routines, tags, UDTs, modules, tasks: see [STL source and L5K](#stl-source-and-l5k)) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
-| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs) and SCL source `.scl` | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
+| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs), SCL source `.scl`, and STEP 7 Classic STL source `.awl` (see [STL source and L5K](#stl-source-and-l5k)) | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
 | PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT `.TcPOU/.TcGVL/.TcDUT/.TcTTO` and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
@@ -165,12 +165,34 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
 
-Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), Rockwell `.L5K`,
-Instruction List (IL) bodies, and vendor mnemonic lists. Rungstone never analyses them as another
-language. Every command lists them, and any routine or block it could not read, under "Not read", so a
-gap in the input is a visible gap in the output. How each of these is recognised, and the documentation it was checked
-against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two checks are experimental: vendor
-mnemonic lists and CODESYS V2.3 graphical bodies.
+Some text formats are recognised but not read: Instruction List (IL) bodies and vendor mnemonic lists. Rungstone
+never analyses them as another language. Every command lists them, and any routine or block it could not read,
+under "Not read", so a gap in the input is a visible gap in the output. How each of these is recognised, and the
+documentation it was checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two
+checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
+
+### STL source and L5K
+
+Both readers were tested on files written for Rungstone only, not on real project exports. Each format detail they
+rely on was checked against the vendor's own documentation: see
+[fixtures/plc/stl/README.md](fixtures/plc/stl/README.md) and [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md),
+which also list what could not be confirmed.
+
+| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` |
+|---|---|---|
+| parse | blocks, properties, declarations, UDTs, DBs, networks (title, comment, statements), CALL parameters | same model as the `.L5X` reader: controller, UDTs, modules, tags (aliases, descriptions, member comments), programs, ladder and ST routines, tasks |
+| dependency map, cross-reference, logic trace | yes: each operand is read or written by its instruction; a CALL parameter takes its direction from the called block when that block is in the same file, otherwise it is "unknown" | yes, as for `.L5X` |
+| diff and review | yes, network by network; review questions come from what each network reads and writes | yes, as for `.L5X` |
+| lint (`check`) | no: STL blocks are listed under Limits as not checked | yes, as for `.L5X` |
+| simulate, unit tests | no: refused with the reason | simulate as for `.L5X` ladder and ST; unit tests are for ST/SCL blocks |
+| translate, lock-in report | no | as for `.L5X` |
+| graphics | nothing to draw (a text language) | rungs drawn as for `.L5X` |
+
+Not read, and listed as not read: blocks with the `KNOW_HOW_PROTECT` property, L5K FBD and SFC routines, ST
+routines with online edits, add-on instruction definitions, and every program of a GuardLogix controller (excluded
+as possible safety logic, because the documentation read does not say how safety programs are marked in L5K). Tag
+data values are not read from either format. STL indirect addressing (`A I [MD 2]`) is not followed: it is listed
+as a warning and gives no reference.
 
 ## Install
 
@@ -429,7 +451,9 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
-| `fixtures/plc/not_read` | STEP 7 STL source, Rockwell L5K, IL bodies (IEC text and PLCopen) and a mnemonic list, all reported as not read | authored for Rungstone |
+| `fixtures/plc/not_read` | IL bodies (IEC text and PLCopen) and a mnemonic list, reported as not read | authored for Rungstone |
+| `fixtures/plc/stl` | STEP 7 Classic STL sources: a conveyor FB with its OB, and two versions of a mixer (UDT, FC, FB, DBs, OB) for diff and review | authored for Rungstone |
+| `fixtures/plc/l5k` | Rockwell L5K: the Fill_Station project of `timers_hmi` transcribed to L5K, a case packer (UDT bit members, ST and FBD routines, an AOI), a GuardLogix controller | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |

@@ -1,9 +1,9 @@
 """
-textsniff.py - recognise PLC text formats that no Rungstone reader understands yet.
+textsniff.py - recognise PLC text formats that look like another language.
 
-A text file that is not read must be reported as "not read", never handed to the
-reader of a language that merely looks similar.  These checks run before the
-IEC/SCL and ladder-text readers:
+A text file must go to the reader of its own language, or be reported as "not read",
+never be handed to the reader of a language that merely looks similar.  These checks
+run before the IEC/SCL and ladder-text readers:
 
   * STEP 7 (V5.x) STL source (.awl): the block keywords look like SCL, but the
     code section is a list of STL statements.  The format is described in
@@ -27,7 +27,7 @@ import re
 COMMENT_RE = re.compile(r"//[^\n]*|\(\*.*?\*\)", re.S)
 
 # STEP 7 STL mnemonics, English (international) and German (SIMATIC), as the first word of a statement.
-# Only used to tell an STL code section from SCL; it is not an STL reader.
+# Only used to tell an STL code section from SCL; the STL reader is skills/rungstone-plc/scripts/stl_source.py.
 STL_OPS = {
     "A", "AN", "O", "ON", "X", "XN", "U", "UN", "=", "S", "R", "SET", "CLR", "NOT", "SAVE", "FP", "FN",
     "L", "T", "LAR1", "LAR2", "TAR1", "TAR2", "CAR", "TAK", "PUSH", "POP", "ENT", "LEAVE", "INC", "DEC",

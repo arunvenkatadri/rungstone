@@ -82,6 +82,18 @@ def idents(lines):
     return out
 
 
+def stl_idents(lines):
+    """Operands an STL network's statements use (mnemonics and labels are not conditions)."""
+    import stl_source
+    out = set()
+    for l in lines:
+        for stmt in (l.get("text") or "").split("\n"):
+            stmt = stl_source.LABEL_RE.sub("", stmt.strip().rstrip(";").strip())
+            refs, _ = stl_source.statement_refs(stmt, {}, set(), [], "")
+            out.update(r["tag"].lstrip("#") for r in refs)
+    return out
+
+
 def where(routine, h):
     nums = [x["number"] for x in (h.get("new") or h.get("old") or []) if x.get("number") is not None]
     if not nums:
@@ -287,7 +299,8 @@ def review_logic(rv, res, outputs):
                 continue
             w = where(r, h)
             ev = snippet(h)
-            old_ids, new_ids = idents(h.get("old") or []), idents(h.get("new") or [])
+            ids = stl_idents if (c.get("language") or "").upper() == "STL" else idents
+            old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])
             writes = set(h.get("writes") or [])
             gone = sorted(i for i in old_ids - new_ids if i not in writes and i.split(".")[0] not in writes)
             touched = sorted(i for i in old_ids.union(new_ids) if pp.SAFETY_NAME_RE.search(i))
@@ -532,9 +545,18 @@ def review(res):
             "not_read": res.get("not_read"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
-            "not_looked_at": (res.get("not_compared") or []) + [
+            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [
                 "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
                 "or a test on the machine under the site's procedure."]}
+
+
+def stl_not_looked(res):
+    stl = sorted(c["routine"] for c in res["routines"]["changed"] if (c.get("language") or "").upper() == "STL")
+    if not stl:
+        return []
+    return ["STEP 7 STL blocks (%s): questions come from the operands each network reads and writes. The rules that "
+            "read ST or ladder text (a condition removed from one assignment, timer presets in an instruction) do not "
+            "read STL, so read the diff." % ", ".join(stl)]
 
 
 def change_lines(res):

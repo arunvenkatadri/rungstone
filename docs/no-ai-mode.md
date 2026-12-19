@@ -120,8 +120,7 @@ When a command returns 1:
 | `git-setup --check` | the repository is not set up |
 | `parse`, `deps`, `lockin`, `tests`, `workbench` | never |
 
-A file Rungstone recognises but has no reader for (STEP 7 STL source `.awl`, Rockwell `.L5K`, a vendor
-mnemonic list) is an input error when you name it. In a folder it is skipped by the analysis and listed under
+A file Rungstone recognises but has no reader for (a vendor mnemonic list) is an input error when you name it. In a folder it is skipped by the analysis and listed under
 "Not read" (`not_read` in `--json`), with any routine or block that could not be read, such as an IL body.
 A diff with anything not read on either side returns 1, since a change in it would not be shown.
 

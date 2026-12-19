@@ -25,7 +25,7 @@ versions; when something here disagrees with the file in front of you, trust the
 | SCL blocks as text | Program blocks > select > right-click **Generate source from blocks** -> `.scl` (exact text, best input) |
 | LAD/FBD/STL, DBs, tag tables, UDTs | TIA Openness export or Version Control Interface -> SimaticML `.xml` (one file per object) |
 | PLC tag table | PLC tags > tag table > Export -> `.xlsx` (convert to CSV or read with openpyxl) or SimaticML |
-| S7-300/400 classic (STEP 7 v5.x) | `.scl` source export; symbol table `.sdf`/`.asc`. STL source (`.awl`) is recognised but not read: `parse_project.py` lists it under "Not read" and never reads it as SCL. An `.awl` that holds only DBs or UDTs is read. |
+| S7-300/400 classic (STEP 7 v5.x) | `.scl` source export; STL source `.awl` (Generate Source / Export Source File; section 3, "STL source files"); symbol table `.sdf`/`.asc` (not read) |
 | `.ap17`…`.ap20` / `.zap` archives | Binary project — ask for the exports above |
 
 ## 2. SimaticML structure
@@ -87,6 +87,19 @@ END_FUNCTION_BLOCK
 Blocks: `FUNCTION_BLOCK`, `FUNCTION "x" : Void|Int|...`, `ORGANIZATION_BLOCK`, `DATA_BLOCK`
 (`"FB" ` for instance DBs, `NON_RETAIN`/`RETAIN` keywords), `TYPE ... STRUCT ... END_STRUCT END_TYPE`.
 `#` marks locals, `"..."` marks global symbols. `REGION name ... END_REGION` groups code.
+
+### STL source files (STEP 7 Classic `.awl`)
+
+Same block frame, declarations and DBs as above (STEP 7 V5.4 manual, A5E00706944-01, chapter 13), but the
+code section is STL: `NETWORK`, an optional `TITLE =` and `//` comments, then statements each ended by `;`
+(several may share a line), labels up to four characters (`ERR: L -1;`), and source-file calls
+`CALL FC1 (p1 := I0.0, p2 := I0.1);` or `CALL FB10, DB100 (...);`, which may run over several lines.
+`parse_project.py` reads each logic block into `networks`, each with its statements (`text`), `title`,
+`comment`, the `refs` it reads and writes, and its `calls`. Absolute addresses come out in the SimaticML
+form (`%I0.1`, `%MW20`, `%DB40.DBW0`). A CALL parameter's direction comes from the called block when it is
+in the same file; otherwise its access is `unknown`. Indirect addressing is not followed (a warning).
+A block with `KNOW_HOW_PROTECT` is not read: report it as "cannot be read" and stop there. Lint, simulate,
+unit tests and translation do not handle STL. Tested on authored files only.
 
 ## 4. S7-1500 conventions for generated code
 

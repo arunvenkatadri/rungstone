@@ -71,6 +71,14 @@ def items_of(r):
         out = []
         for x in r["networks"]:
             if not x.get("graph"):
+                if x.get("refs") is not None or x.get("language") == "STL":
+                    # a text network that carries its own references (STL): use them, not an ST reading of its text
+                    rs = x.get("refs") or []
+                    reads = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] == "read")
+                    writes = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] in ("write", "unknown"))
+                    out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title"),
+                                (reads, writes)))
+                    continue
                 out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")))
                 continue
             # a graphical network: one item per statement of its exact text, with the references the graph gives
@@ -217,6 +225,10 @@ def diff_declarations(old_objs, new_objs, context):
 OUTPUT_ADDR_RE = re.compile(r"^%Q|^O:|:O[.:]|^Q\d|^A\d|^%A", re.I)
 
 
+# a Siemens absolute output address as the STL and SimaticML readers write it: %Q4.0, %QW256, %PQW256 (%A, %PA German)
+SIEMENS_OUT_ABS_RE = re.compile(r"%p?[qa][xbwd]?\d+(?:\.\d+)?", re.I)
+
+
 def classify_outputs(written, projects, res):
     """Which written tags are physical outputs (output address or an output I/O link) or FB outputs."""
     phys, fb_out = set(), set()
@@ -244,7 +256,7 @@ def classify_outputs(written, projects, res):
         # a bare name that is also an FB's own VAR_OUTPUT is read as that output (the FB writes its own outputs)
         if k in fb_out:
             out.append({"tag": t, "kind": "function block output"})
-        elif k in phys or k.split("[")[0] in phys:
+        elif k in phys or k.split("[")[0] in phys or SIEMENS_OUT_ABS_RE.fullmatch(k):
             out.append({"tag": t, "kind": "physical output"})
     return out
 

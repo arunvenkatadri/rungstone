@@ -626,7 +626,16 @@ def analyse(projects):
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
-                       "Findings are things to check, not proof of a bug. Nothing was run."]}
+                       "Findings are things to check, not proof of a bug. Nothing was run."] + stl_limit(projects)}
+
+
+def stl_limit(projects):
+    """STL code is read (networks, statements, references) but none of these rules check it: say so."""
+    stl = sorted(r["id"] for pr in projects for r in pr.get("routines", []) if r.get("language") == "STL")
+    if not stl:
+        return []
+    return ["STEP 7 STL blocks are not checked by these rules (no finding about them means nothing was checked): "
+            + ", ".join(stl) + ". Their references are in the dependency map."]
 
 
 def cell(s):

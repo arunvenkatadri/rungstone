@@ -23,7 +23,7 @@ Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 | `.ACD` (Studio 5000 binary) | File > Save As > `.L5X`. Or right-click a program/routine/AOI > Export for a partial `.L5X`. |
 | `.RSS` (RSLogix 500 binary) | File > Save As > `.SLC` (ASCII library) or Report > print ladder + data table + address/symbol database to text. A `.CSV` of the address/symbol/description database is the I/O map. |
 | `.RSP` (RSLogix 5) | Save As `.PC5` (ASCII) or a ladder report. |
-| `.L5K` (Logix text export) | Recognised but not read yet: it is listed under "Not read" and never read as Structured Text. Ask for File > Save As > `.L5X`. |
+| `.L5K` (Logix text export) | Read into the same model as `.L5X` (see "L5K" below). For a GuardLogix controller, FBD/SFC routines or AOIs, ask for File > Save As > `.L5X`. |
 | Screenshots | Usable, but transcription errors are likely; say so and ask for an export. |
 
 `parse_project.py` refuses binaries and explains how to export.
@@ -56,6 +56,19 @@ setpoint *was*, read just that tag's `<Data>` on purpose and say where the value
 
 **Source protection:** a `<Routine>` or AOI containing `<EncodedData>` is source-protected.
 You cannot read it. Report it as unreadable; do not guess its behavior from its name.
+
+### L5K
+
+The ASCII export (1756-RM084K-EN-P, IE_VER 2.6): optional `(* ... *)` header, `IE_VER := 2.6;`, then
+`CONTROLLER name (attributes)` with `DATATYPE`, `MODULE`, `TAG`, `PROGRAM` (with `TAG`, `ROUTINE`,
+`ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE`) and `TASK` components, each closed by its `END_` keyword.
+Rungs are `N: neutral text;` with `RC: "comment";` before them; ST lines start with `'`.
+`parse_project.py` reads it into the same model as an L5X (format `rockwell-l5k`), so every script treats it
+like an L5X. Not read, and listed: FBD and SFC routines, ST routines with online edits (`LOGIC` blocks),
+AOI definitions, module I/O point comments, tag data values. A GuardLogix controller's programs are
+excluded as possible safety logic, because the documentation read does not say how L5K marks safety
+programs: ask for an `.L5X`. Task `Rate` is in microseconds for IE_VER 2.6; for other versions it is kept
+as written. Tested on authored files only.
 
 ## 3. Rung neutral text
 

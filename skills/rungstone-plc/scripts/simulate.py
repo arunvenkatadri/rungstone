@@ -662,13 +662,13 @@ class Program(object):
         self.pr = pr
         fmt = pr["format"]
         self.fmt = fmt
-        if fmt in ("rockwell-l5x", "ladder-text"):
+        if fmt in ("rockwell-l5x", "rockwell-l5k", "ladder-text"):
             self.platform = "rockwell"
         elif fmt.startswith("siemens"):
             self.platform = "siemens"
         else:
             self.platform = "iec"
-        self.div_mode = "slc" if fmt == "ladder-text" else ("logix" if fmt == "rockwell-l5x" else "iec")
+        self.div_mode = "slc" if fmt == "ladder-text" else ("logix" if fmt in ("rockwell-l5x", "rockwell-l5k") else "iec")
         self.types, self.init, self.retain, self.fb_kind, self.decl_inputs = {}, {}, set(), {}, set()
         self.excluded = set()
         for e in pr.get("excluded_safety", []):
@@ -707,6 +707,12 @@ class Program(object):
             self.entries, self.startup = [], []
             self.load_error = e
         not_read = pp.not_read_items([pr])
+        stl = [r["id"] for r in pr.get("routines", []) if r.get("language") == "STL"
+               or any(n.get("language") == "STL" for n in r.get("networks") or [])]
+        if stl and self.load_error is None:
+            self.entries, self.startup = [], []
+            self.load_error = NotRun("not simulated: the simulator does not run STEP 7 STL (statement list) "
+                                     "logic (%s)" % ", ".join(stl))
         if not_read and self.load_error is None:
             # a scan that skipped logic which was never read would look like a result; refuse instead
             self.entries, self.startup = [], []
@@ -779,7 +785,7 @@ class Program(object):
                 if r["id"].lower() == entry.lower() or r["name"].lower() == entry.lower():
                     return [r["id"].lower()]
             raise NotRun("entry %s not found" % entry)
-        if self.fmt == "rockwell-l5x":
+        if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
             progs = []
             for t in self.pr.get("tasks", []):
                 for p in t.get("programs", []):
@@ -826,7 +832,7 @@ class Program(object):
     # ---- initial values (read for simulation only; never placed in context) ----
     def read_initial_values(self):
         try:
-            if self.fmt == "rockwell-l5x":
+            if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
                 root = safe_xml.fromstring(pp.read_text(self.path))
                 self._l5x_values(root)
             elif self.fmt == "plcopen-xml":
@@ -929,7 +935,7 @@ class Program(object):
                             lines.append({"number": "%s.%d" % (n["number"], i + 1), "text": l})
                 text = "\n".join(l["text"] for l in lines)
                 try:
-                    body = parse_st(text, logix=(self.fmt == "rockwell-l5x"))
+                    body = parse_st(text, logix=(self.fmt in ("rockwell-l5x", "rockwell-l5k")))
                 except NotRun as e:
                     ln = lines[e.where]["number"] if isinstance(e.where, int) and e.where < len(lines) else "?"
                     raise NotRun("%s (%s line %s)" % (e.reason, r["id"], ln), "%s line %s" % (r["id"], ln))

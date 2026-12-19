@@ -353,7 +353,7 @@ def source_platform(projects):
             return "codesys"
         if fmt in ("rockwell-l5x", "l5x", "ladder-text", "rockwell-l5k"):
             return "rockwell"
-        if fmt in ("simaticml", "siemens-scl", "siemens-simaticml"):
+        if fmt in ("simaticml", "siemens-scl", "siemens-simaticml", "siemens-stl"):
             return "siemens"
     fmts = {pr.get("format") for pr in projects}
     if any(f and "l5x" in f for f in fmts):
