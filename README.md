@@ -168,12 +168,14 @@ Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone e
 Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), S7-200 (Micro/WIN)
 statement lists, Rockwell `.L5K`, Instruction List (IL) bodies, textual SFC, vendor mnemonic lists, and alarm or
 event logs saved as CSV. Rungstone never analyses them as another language. A text body is analysed as
-Structured Text or SCL only on positive evidence: its statements must parse as ST/SCL statements (assignments,
-calls, IF/CASE/FOR/WHILE/REPEAT, RETURN and the like) with at most one in ten not recognised; otherwise it is
-reported as not read, whatever it turns out to be. Ladder text is read only when every rung is RSLogix 500
+Structured Text or SCL only on positive evidence: Rungstone's own ST/SCL reader, the one the simulator runs,
+must read its statements, with at most one in ten it cannot read; otherwise it is reported as not read,
+whatever it turns out to be. Ladder text is read only when every rung is RSLogix 500
 ASCII (`SOR ... EOR`) or Rockwell neutral text. Every command lists what it did not read under "Not read" and
 says at the top of its report when nothing, or not everything, was analysed; the command line's exit code says
-it too (3 for nothing, at least 1 for part). How each of these is recognised, and the documentation it was
+it too (3 for nothing, at least 1 for part). For any pass or fail gate (a CI job, a merge check, a script), use
+the command line, `python3 -m rungstone`, and its exit code: the skill scripts list what was not read in their
+output but return 0 whenever they ran. How each of these is recognised, and the documentation it was
 checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two checks are
 experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
 

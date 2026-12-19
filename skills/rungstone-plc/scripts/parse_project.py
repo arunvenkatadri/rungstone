@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
+import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
 
 # --------------------------------------------------------------------------
 # Safety detection
@@ -126,7 +127,8 @@ LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDr
 # Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
 # command lists it so that nothing is silently left out or analysed as a different language.
 NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "siemens-stl-source", "rockwell-l5k",
-                    "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv")
+                    "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv",
+                    "codesys-library-list")
 
 
 def mark_not_read(project, item, reason):
@@ -200,9 +202,16 @@ def coverage_md(cov):
     if not cov or cov.get("status") == "complete":
         return []
     if cov["status"] == "none":
-        return ["**Nothing was analysed.** %d of the %d input file(s) could not be read and nothing else gave any "
-                "logic or tags to analyse, so this report covers nothing: an empty result here does not mean "
-                "there is nothing to find. See Not read below." % (cov["files_not_read"], cov["files"]), ""]
+        read = cov["files"] - cov["files_not_read"]
+        if not read:
+            what = "None of the %d input file(s) could be read" % cov["files"]
+        else:
+            what = "%d input file(s) were read, but no block in them could be read, so they gave no logic or tags " \
+                   "to analyse" % read
+            if cov["files_not_read"]:
+                what += "; the other %d could not be read at all" % cov["files_not_read"]
+        return ["**Nothing was analysed.** %s, so this report covers nothing: an empty result here does not mean "
+                "there is nothing to find. See Not read below." % what, ""]
     return ["**Not everything was analysed.** %d file(s) or object(s) were not read (listed under Not read); "
             "nothing in this report covers them." % cov["items_not_read"], ""]
 
@@ -220,9 +229,14 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
                      "check, not checked against a document): Rungstone does "
                      "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
                      "Export the chart as PLCopen XML, which is read, or check it in the vendor tool.")
-NOT_ST_NOT_READ = ("Body not recognised as %s: %d of its %d statements are not %s statements (for example: %s), so "
-                   "its logic was not read rather than analysed in part. If it is another language, export it in a "
-                   "form Rungstone reads.")
+NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
+                   "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
+                   "export it in a form Rungstone reads.")
+UNIT_RE = re.compile(r"^\s*UNIT\s+(\w+)\s*;", re.I | re.M)
+UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
+                 "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
+                 "what the unit itself declares (its uses and interface) was not read. The functions and function "
+                 "blocks in it are read as Structured Text where the ST reader can read them.")
 IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
                "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
@@ -1166,21 +1180,31 @@ def parse_configuration(project, text):
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     text = parse_configuration(project, text)
-    starts = list(BLOCK_START_RE.finditer(text))
+    # headers are found outside comments: a comment that says "Function Block : Name" is not a block
+    starts = list(BLOCK_START_RE.finditer(st_reader.blank_comments(text)))
     if not starts:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
     else:
         starts_text = []
+        # each block starts at the start of its header's line (the match can begin at blank lines above it)
+        line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
         for i, m in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[m.start():end], text.count("\n", 0, m.start()) + 1))
+            begin = line_starts[i]
+            end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
+            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[begin:end], text.count("\n", 0, begin) + 1))
     for kind, name, chunk, first_line in starts_text:
         decls = parse_decls(chunk)
         if kind == "TYPE":
             project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
-                                                  "members": [d for _, d in decls],
+                                                  "members": [d for s, d in decls if not s.startswith("VAR_GLOBAL")],
                                                   "pragmas": decl_meta(chunk).get("pragmas")}))
+            for s, d in decls:
+                if s.startswith("VAR_GLOBAL"):
+                    # globals declared after the type, before the next block header
+                    t = dict(d)
+                    t["scope"] = "global:" + name
+                    project["tags"].append(t)
             continue
         if kind == "DATA_BLOCK":
             for _, d in decls:
@@ -1242,25 +1266,32 @@ def parse_iec_text(path_, text, ctx, fmt):
             entry.pop("lines", None)
             mark_not_read(project, name, SFC_TEXT_NOT_READ)
         else:
-            # Positive evidence: the body is analysed only when its statements parse as ST/SCL statements.
+            # Positive evidence: the body is analysed only when the ST/SCL reader (st_reader, the one simulate.py
+            # runs) reads its statements, so a body the reader can read is never refused here.
             body_text = "\n".join(b["text"] for b in body)
             profiled = body_text
-            if body_start == 0:
+            if body_start == 0 and kind != "BODY":
                 # no declarations, so the body runs from the block header: leave the header and its block
                 # attribute lines out of the statement count
-                rest = [b["text"] for b in body][1:]
+                rest = [b["text"] for b in body]
+                while rest and not rest[0].strip():
+                    rest = rest[1:]  # the header match starts at the blank lines before it
+                rest = rest[1:]
                 while rest and HEADER_ATTR_RE.match(rest[0]):
                     rest = rest[1:]
                 profiled = "\n".join(rest)
-            known, unknown, samples = textsniff.st_profile(profiled)
-            if not textsniff.is_st_body(profiled):
+            known, unknown, samples = st_reader.read_statements(profiled)
+            if not st_reader.reads_as_st(profiled):
                 lang = entry["language"]
                 entry["language"] = "unrecognised"
                 entry["content_digest"] = text_digest(body_text)
                 entry.pop("lines", None)
-                mark_not_read(project, name, NOT_ST_NOT_READ % (lang, unknown, known + unknown, lang,
+                mark_not_read(project, name, NOT_ST_NOT_READ % (lang, lang, unknown, known + unknown,
                                                                 "; ".join("'%s'" % x for x in samples)))
         project["routines"].append(compact(entry))
+    unit = UNIT_RE.search(st_reader.blank_comments(text))
+    if unit and re.search(r"^\s*IMPLEMENTATION\b", text, re.I | re.M):
+        mark_not_read(project, unit.group(1), UNIT_NOT_READ)
     return project
 
 
@@ -1890,6 +1921,9 @@ L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader
 S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
                   "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
                   "it, so nothing in this file was read or analysed (it is not read as SCL).")
+LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
+                        "checked against a document): it lists the library's POU names only, with no code or "
+                        "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
 MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
                      "documentation). One instruction per line, with no SOR ... EOR rungs and no "
                      "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
@@ -1966,11 +2000,17 @@ def _parse_file(p, ctx):
         return not_read_project(p, "rockwell-l5k", L5K_NOT_READ)
     if textsniff.is_s7200_stl(text):
         return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
-    if BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I):
+    # a POU source: a block header and its END_xxx, or (a declarations-only export) a header and a VAR section
+    if BLOCK_START_RE.search(text) and (
+            re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I)
+            or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M)):
         if textsniff.is_stl_source(text):
             return not_read_project(p, "siemens-stl-source", STL_NOT_READ)
         fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
+    if re.match(r"\s*LIBRARY\b", text) and re.search(r"^\s*NumOfPOUs\s*:", text, re.M) and \
+            re.search(r"^\s*END_LIBRARY\b", text, re.M):
+        return not_read_project(p, "codesys-library-list", LIBRARY_LIST_NOT_READ)
     if LADDER_HINT_RE.search(text):
         if not any(textsniff.ROCKWELL_LADDER_RE.search(l) for l in text.splitlines()):
             return not_read_project(p, "instruction-list-text", MNEMONIC_NOT_READ)

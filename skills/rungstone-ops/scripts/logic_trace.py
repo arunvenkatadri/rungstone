@@ -33,6 +33,7 @@ if not os.path.isdir(PLC_SCRIPTS):
 sys.path.insert(0, PLC_SCRIPTS)
 import parse_project as pp  # noqa: E402
 import dependency_map as dm  # noqa: E402
+import diff_exports as de  # noqa: E402  (folders searched for PLC files the same way every command does)
 
 REQUIRES = {"XIC": "must be 1 (TRUE)", "XIO": "must be 0 (FALSE)", "Contact": "must be 1 (TRUE)",
             "contact": "must be 1 (TRUE)", "EQU": "compare =", "NEQ": "compare <>", "GRT": "compare >",
@@ -150,12 +151,16 @@ def trace(base, sym, refs, items, depth, seen):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--plc", nargs="+", required=True)
+    ap.add_argument("--plc", nargs="+", required=True, help="PLC exports, folders of them, or parse_project.py JSON")
     ap.add_argument("--tag", required=True, action="append", help="tag to trace (repeatable)")
     ap.add_argument("--depth", type=int, default=3)
     ap.add_argument("--allow-suspected", action="append", default=[])
     a = ap.parse_args(argv)
-    projects = dm.load_projects(a.plc, a.allow_suspected)
+    files = de.expand(a.plc)
+    if not files:
+        sys.stdout.write(json.dumps({"error": "no PLC project files found in %s" % ", ".join(a.plc)}) + "\n")
+        sys.exit(2)
+    projects = dm.load_projects(files, a.allow_suspected)
     sym, refs = collect(projects)
     items = item_index(projects)
     out = {"tool": "rungstone/logic_trace", "traces": [],
@@ -163,6 +168,7 @@ def main(argv=None):
            "notes": ["Static read of the supplied project; the controller may run a different version. Confirm the "
                      "project matches what was running at the time of the event.",
                      "Safety logic is excluded and never traced."]}
+    out["coverage"] = dm.pp.coverage(projects)
     not_read = dm.pp.not_read_items(projects)
     if not_read:
         out["not_read"] = not_read
