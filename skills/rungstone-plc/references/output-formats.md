@@ -28,7 +28,7 @@ statements in narrative text.
 
 **Not read** — whenever a script returns a non-empty `not_read` list (a file Rungstone has no
 reader for, such as STEP 7 STL source, `.L5K`, IL or a mnemonic list, or a routine or block it could
-not read), add a `## Not read` section listing each item and why, near the top. Any statement that
+not read), add a `## Not read` section listing each item and why, near the top. When `coverage.status` is `none`, the answer's first line is "Nothing was analysed" and no finding, count or "nothing found" is reported; when it is `partial`, the first line is "Not everything was analysed". Any statement that
 a tag is unused, unwritten or unchanged covers only what was read; say so.
 
 **Location references** — `Program/Routine rung N`, `Routine line N`, `Block network N`,

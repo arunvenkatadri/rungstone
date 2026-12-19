@@ -707,11 +707,13 @@ class Program(object):
             self.entries, self.startup = [], []
             self.load_error = e
         not_read = pp.not_read_items([pr])
-        if not_read and self.load_error is None:
-            # a scan that skipped logic which was never read would look like a result; refuse instead
+        if not_read:
+            # a scan that skipped logic which was never read would look like a result; refuse instead. This
+            # comes before any entry-point error, which would hide the reason.
             self.entries, self.startup = [], []
-            self.load_error = NotRun("not simulated: part of this program was not read (%s)" % "; ".join(
-                "%s: %s" % (x["item"], x["reason"]) for x in not_read))
+            self.load_error = NotRun("not simulated: %s was not read (%s)" % (
+                "this file" if fmt in pp.NOT_READ_FORMATS else "part of this program", "; ".join(
+                    "%s: %s" % (x["item"], x["reason"]) for x in not_read)))
         self.read_initial_values()
         for k, t in list(self.types.items()):
             if "." not in k and t.lower() in self.user_fbs:
@@ -1989,7 +1991,8 @@ def compress(trace, scan_ms):
 def cmd_run(args):
     prog = Program(args.program, args.entry)
     res = {"tool": "rungstone/simulate", "label": LABEL, "program": os.path.basename(args.program),
-           "format": prog.fmt, "approximations": APPROXIMATIONS, "scenarios": []}
+           "format": prog.fmt, "approximations": APPROXIMATIONS, "scenarios": [],
+           "coverage": pp.coverage([prog.pr]), "not_read": pp.not_read_items([prog.pr])}
     for sc in load_scenarios(args.scenarios):
         trace, err = run_scenario(prog, sc)
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
@@ -2065,7 +2068,9 @@ def cmd_compare(args):
            "source": os.path.basename(args.source), "target": os.path.basename(args.target),
            "mapping": os.path.basename(args.mapping), "tolerance": args.tolerance}
     res.update(head)
-    res.update(approximations=APPROXIMATIONS, runs=[])
+    res.update(approximations=APPROXIMATIONS, runs=[],
+               coverage=pp.merge_coverage(pp.coverage([src.pr]), pp.coverage([tgt.pr])),
+               not_read=pp.not_read_items([src.pr, tgt.pr]))
     for sc in load_scenarios(args.scenarios):
         r = {"id": sc.get("id"), "name": sc.get("name"), "category": sc.get("category"), "label": LABEL}
         names = set(sc.get("observe", [])).union(sc.get("initial", {})).union(
