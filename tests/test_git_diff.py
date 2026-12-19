@@ -500,7 +500,7 @@ class GraphicalTests(unittest.TestCase):
                 md = f.read()
         self.assertIn("## Graphical logic not shown as text", md)
         self.assertIn("`FB_ConvLD`", md)
-        self.assertIn("graphical (LD/FBD) logic", md)
+        self.assertIn("graphical (LD/FBD/IL) logic", md)
         self.assertNotIn("(NWL)", md)
 
     def test_plcopen_cfc_layout_change_detected(self):

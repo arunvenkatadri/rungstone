@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_Spare" Id="{9abcdef0-1234-4151-8ab2-3456789abcde}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_Spare
+VAR_OUTPUT
+	bOut : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bOut := TRUE;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

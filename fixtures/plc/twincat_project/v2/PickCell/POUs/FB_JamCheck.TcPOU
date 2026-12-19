@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_JamCheck" Id="{bcdef012-3456-4373-8cd4-56789abcdef0}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_JamCheck
+VAR_INPUT
+	bEye : BOOL; // Jam photo eye, TRUE = blocked
+	bRunning : BOOL;
+END_VAR
+VAR_OUTPUT
+	bJam : BOOL;
+END_VAR
+VAR
+	tJam : TON;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[tJam(IN := bEye AND bRunning, PT := T#2S);
+bJam := tJam.Q;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

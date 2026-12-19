@@ -51,9 +51,8 @@ import plc_text  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
 # folder searches (too common); name them directly to include them.
-PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tcpou", ".tcgvl", ".tcdut", ".tctto",
-           ".tcio", ".tsproj", ".xti", ".fbt", ".rll", ".lad")
-SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
+PLC_EXT = dm.pp.PLC_EXT          # one list for folder mode, git mode and parse_project.py
+SKIP_DIRS = dm.pp.SKIP_DIRS
 DROP_FORMATS = ("unknown", "unknown-xml")
 
 
@@ -249,6 +248,46 @@ def classify_outputs(written, projects, res):
     return out
 
 
+def listing_index(projects):
+    """TwinCAT .plcproj facts: {"files": {path: status}, "libraries": {name: entry}, "not_listed": set}."""
+    out = {"files": {}, "libraries": {}, "not_listed": set()}
+    for pr in projects:
+        pl = pr.get("project_listing")
+        if not pl:
+            continue
+        for f in pl.get("files") or []:
+            out["files"][f["path"].lower()] = (f["path"], f.get("status"))
+        for lib in pl.get("libraries") or []:
+            out["libraries"][lib["name"].lower()] = lib
+        out["not_listed"].update(pl.get("not_listed") or [])
+    return out
+
+
+def diff_listing(old_projects, new_projects):
+    """What changed in the TwinCAT project file: files added to or dropped from the project, libraries added,
+    removed or resolved to another version, files in the folder the project does not list."""
+    a, b = listing_index(old_projects), listing_index(new_projects)
+    out = {"files_added": [], "files_removed": [], "libraries_added": [], "libraries_removed": [],
+           "libraries_changed": [], "not_listed_added": [], "not_listed_removed": []}
+    for k in sorted(set(b["files"]) - set(a["files"])):
+        out["files_added"].append({"path": b["files"][k][0], "status": b["files"][k][1]})
+    for k in sorted(set(a["files"]) - set(b["files"])):
+        out["files_removed"].append({"path": a["files"][k][0], "status": a["files"][k][1]})
+    for k in sorted(set(b["libraries"]) - set(a["libraries"])):
+        out["libraries_added"].append(b["libraries"][k])
+    for k in sorted(set(a["libraries"]) - set(b["libraries"])):
+        out["libraries_removed"].append(a["libraries"][k])
+    for k in sorted(set(a["libraries"]) & set(b["libraries"])):
+        la, lb = a["libraries"][k], b["libraries"][k]
+        ch = {f: {"old": la.get(f), "new": lb.get(f)} for f in ("kind", "resolution", "resolution_set", "namespace")
+              if la.get(f) != lb.get(f)}
+        if ch:
+            out["libraries_changed"].append({"name": lb["name"], "changes": ch})
+    out["not_listed_added"] = sorted(b["not_listed"] - a["not_listed"])
+    out["not_listed_removed"] = sorted(a["not_listed"] - b["not_listed"])
+    return {k: v for k, v in out.items() if v}
+
+
 def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None, context_projects=None):
     ro, to, dto, tko, eo, tpo = index(old_projects)
     rn, tn, dtn, tkn, en, tpn = index(new_projects)
@@ -326,6 +365,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         else:
             res["io_links"]["changed"].append({"plc": k, "old": a, "new": b})
     res["declarations"] = diff_declarations(old_objs, new_objs, context)
+    res["project_listing"] = diff_listing(old_projects, new_projects)
     for k in sorted(set(eo).union(en), key=str):
         if k not in eo:
             res["safety"].append({"name": k, "change": "added", "reason": en[k].get("reason")})
@@ -381,11 +421,15 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                       "data_types_changed": sum(len(v) for v in res["data_types"].values()),
                       "declarations_changed": len(res["declarations"]),
                       "io_links_changed": sum(len(v) for v in res["io_links"].values()),
+                      "project_listing_changed": sum(len(v) for v in res["project_listing"].values()),
                       "safety_items": len(res["safety"])}
     res["not_compared"] = ["Safety logic (excluded from both versions).",
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
-                           "LD/FBD/SFC/CFC implementations (only a content fingerprint is compared; export the POUs as "
-                           "PLCopen XML for a graph diff) and anything listed under a network's gaps.",
+                           "LD/FBD/IL, CFC, UML and SFC chart implementations (only a content fingerprint is compared; "
+                           "export the POUs as PLCopen XML for a graph diff) and anything listed under a network's gaps.",
+                           "TwinCAT objects other than POUs, GVLs, DUTs, interfaces and tasks (visualizations, text "
+                           "lists and the like), and object files a .plcproj does not list (folder mode reads only the "
+                           "listed ones; in git mode every changed object file is read).",
                            "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
                            "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
@@ -395,7 +439,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
 
 
 # TwinCAT's element names for graphical implementations, as engineers know them
-GRAPHICAL_LABELS = {"NWL": "LD/FBD", "LD": "LD", "FBD": "FBD", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
+GRAPHICAL_LABELS = {"NWL": "LD/FBD/IL", "LD": "LD", "FBD": "FBD", "SFC": "SFC", "CFC": "CFC", "UML": "UML"}
 
 
 def graphical_label(lang):
@@ -511,6 +555,25 @@ def to_markdown(res, old_name, new_name):
         for x in io["changed"]:
             out.append("| moved | %s | %s -> %s |" % (x["plc"], "; ".join(x["old"]), "; ".join(x["new"])))
         out.append("")
+    pl = res.get("project_listing") or {}
+    if pl:
+        out += ["## TwinCAT project file", ""]
+        for x in pl.get("files_added", []):
+            out.append("- Now part of the project: %s (%s)" % (x["path"], x.get("status") or "?"))
+        for x in pl.get("files_removed", []):
+            out.append("- No longer part of the project: %s" % x["path"])
+        for x in pl.get("libraries_added", []):
+            out.append("- Library added: %s (%s)" % (x["name"], x.get("resolution_set") or x.get("resolution") or "?"))
+        for x in pl.get("libraries_removed", []):
+            out.append("- Library removed: %s" % x["name"])
+        for x in pl.get("libraries_changed", []):
+            out.append("- Library %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (f.replace("_", " "), v["old"], v["new"])
+                                                                  for f, v in sorted(x["changes"].items()))))
+        for x in pl.get("not_listed_added", []):
+            out.append("- In the folder but not listed in the project (not compiled, not read): %s" % x)
+        for x in pl.get("not_listed_removed", []):
+            out.append("- No longer an unlisted file: %s" % x)
+        out.append("")
     if res.get("declarations"):
         out += ["## Declarations", "", "Line-level changes in POU, GVL and DUT declarations, initial values and comments included.", ""]
         for d in res["declarations"]:
@@ -528,21 +591,14 @@ def to_markdown(res, old_name, new_name):
 
 
 def expand(paths):
-    """Files to read for one side: files as given, folders searched for PLC project files."""
-    out = []
-    for p in paths:
-        if os.path.isdir(p):
-            for dp, dns, fns in os.walk(p):
-                dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
-                out += [os.path.join(dp, f) for f in sorted(fns) if f.lower().endswith(PLC_EXT)]
-        else:
-            out.append(p)
-    return out
+    """Files to read for one side: files as given, folders searched for PLC project files (below a TwinCAT
+    .plcproj, only the files it lists; see parse_project.expand_inputs)."""
+    return dm.pp.expand_inputs(paths)
 
 
-def load_side(files, allow):
+def load_side(files, allow, listing_only=False):
     """(projects, text-view objects) for a list of files; files no reader recognises are left out."""
-    projects = [pr for pr in dm.load_projects(files, allow) if pr.get("format") not in DROP_FORMATS]
+    projects = [pr for pr in dm.load_projects(files, allow, listing_only) if pr.get("format") not in DROP_FORMATS]
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
@@ -799,10 +855,12 @@ def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new")):
-    po, oo = load_side(old_files, allow)
-    pn, on = load_side(new_files, allow)
-    cp = [pr for pr in dm.load_projects(ctx_files, allow) if pr.get("format") not in DROP_FORMATS] if ctx_files else None
+def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), listing_only=False):
+    """listing_only: the files were copied out of git without their whole project folder (see pp.Ctx)."""
+    po, oo = load_side(old_files, allow, listing_only)
+    pn, on = load_side(new_files, allow, listing_only)
+    cp = [pr for pr in dm.load_projects(ctx_files, allow, listing_only) if pr.get("format") not in DROP_FORMATS] \
+        if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
     mark_safety_changes(res, oo, on)
     drawings = res.pop("_drawings", [])
@@ -869,7 +927,8 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-diff-")
         try:
             of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp)
-            res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"))
+            res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
+                      listing_only=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing

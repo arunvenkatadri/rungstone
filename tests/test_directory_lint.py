@@ -82,6 +82,9 @@ ALLOWED_LINES = {
         "to git; git_safe.py is not in the directory edition",
     ("skills/rungstone-plc/scripts/git_safe.py", 'TRANSPORTS = ("file", "git", "http", "https", "ssh", "ext", "fd")'):
         "git transport names, as data: each gets protocol.<name>.allow=never so git refuses it; nothing is run",
+    ("docs/git-diff-review.md", '| Which files are part of the project, and libraries with their versions | `.plcproj` (folder mode reads only the files it lists; files in the folder it does not list are reported) | not in a PLCopen export |'):
+        "a Markdown table cell ending in the noun 'export' (a PLCopen export file), not the shell builtin; docs/ "
+        "is not part of the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

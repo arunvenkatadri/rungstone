@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="PRG_Sequence" Id="{456789ab-cdef-4c0c-95cd-ef0123456789}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM PRG_Sequence
+VAR
+	bGripCmd : BOOL;
+	tGrip : TON;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <SFC>
+        <XmlArchive>
+          <Data>
+            <o xml:space="preserve" t="SFCImplementationObject">
+              <v n="Comment">"Pick, grip, place"</v>
+            </o>
+          </Data>
+          <TypeList>
+            <Type n="SFCImplementationObject">{00000000-0000-0000-0000-000000000002}</Type>
+          </TypeList>
+        </XmlArchive>
+      </SFC>
+    </Implementation>
+    <Action Name="A_Grip" Id="{56789abc-def0-4d1d-a6de-f0123456789a}">
+      <Implementation>
+        <ST><![CDATA[bGripCmd := TRUE;
+GVL_IO.bGripValve := bGripCmd;
+tGrip(IN := GVL_IO.bGripClosed, PT := T#200MS);]]></ST>
+      </Implementation>
+    </Action>
+    <Action Name="A_Release" Id="{6789abcd-ef01-4e2e-b7ef-0123456789ab}">
+      <Implementation>
+        <CFC>
+          <XmlArchive>
+            <Data>
+              <o xml:space="preserve" t="CFCImplementationObject">
+                <v n="Comment">"Open the gripper"</v>
+              </o>
+            </Data>
+            <TypeList>
+              <Type n="CFCImplementationObject">{00000000-0000-0000-0000-000000000003}</Type>
+            </TypeList>
+          </XmlArchive>
+        </CFC>
+      </Implementation>
+    </Action>
+    <Transition Name="T_Gripped" Id="{789abcde-f012-4f3f-88f0-123456789abc}">
+      <Implementation>
+        <ST><![CDATA[tGrip.Q AND GVL_IO.bGripClosed]]></ST>
+      </Implementation>
+    </Transition>
+  </POU>
+</TcPlcObject>
