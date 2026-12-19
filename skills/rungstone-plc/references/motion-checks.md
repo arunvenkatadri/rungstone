@@ -264,10 +264,11 @@ than wrong on real code.
 - The fixes made after the third real-file run (same name in another block, declarations listed as
   not read) and the corrected MC_Jog row are tested on authored files built from the real patterns,
   not yet re-run on the real projects.
-- Declarations are read one per line. A motion block declared in a comma list (`mvA, mvB :
-  MC_MoveAbsolute;`) or on the same line as `VAR` or as another declaration (`VAR pw : MC_Power;
-  END_VAR`) has no known type and is not reviewed. Each such declaration found in the file's text is
-  listed under "Not assessed" with its file and line.
+- A motion block declared in a comma list (`mvA, mvB : MC_MoveAbsolute;`) has no known type and is not
+  reviewed. Each such declaration found in the file's text is listed under "Not assessed" with its file
+  and line. A declaration on the same line as `VAR` or as another declaration (`VAR pw : MC_Power;
+  END_VAR`) is read like one on its own line (the shared parser reads one-line declaration blocks since
+  PR #38).
   None of the 460 motion declarations in the 8 real projects used these forms.
 - No Siemens or Rockwell real project with motion code was available; those paths are tested on
   authored files only, and every Rockwell row is unconfirmed.
