@@ -1,0 +1,70 @@
+{
+  "name": "",
+  "tagType": "Provider",
+  "tags": [
+    {
+      "name": "_types_",
+      "tagType": "Folder",
+      "tags": [
+        {
+          "name": "Valve",
+          "tagType": "UdtType",
+          "parameters": {
+            "DB": {"dataType": "Integer", "value": 1},
+            "ByteOffset": {"dataType": "Integer", "value": 0}
+          },
+          "tags": [
+            {"name": "Open", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Boolean",
+             "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[S7]DB{DB},X{ByteOffset}.0"}},
+            {"name": "Closed", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Boolean",
+             "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[S7]DB{DB},X{ByteOffset}.1"}},
+            {"name": "Position", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Int2",
+             "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[S7]DB{DB},INT{ByteOffset+2}"}},
+            {"name": "Label", "tagType": "AtomicTag", "valueSource": "memory", "dataType": "String",
+             "opcItemPath": "", "value": {"bindType": "parameter", "binding": "{RootInstanceName} {TagName}"}}
+          ]
+        },
+        {
+          "name": "Skid",
+          "tagType": "UdtType",
+          "parameters": {
+            "BaseOffset": {"dataType": "Integer", "value": 0},
+            "Unit": {"dataType": "Integer", "value": 0}
+          },
+          "tags": [
+            {"name": "V1", "tagType": "UdtInstance", "typeId": "Valve",
+             "parameters": {
+               "ByteOffset": {"dataType": "Integer", "value": {"bindType": "parameter", "binding": "{BaseOffset}"}},
+               "DB": {"dataType": "Integer", "value": 50}
+             }},
+            {"name": "Speed", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4",
+             "opcItemPath": {"bindType": "parameter", "binding": "ns=1;s=[S7]DB60,REAL{Unit*4|000}"},
+             "alarms": [
+               {"name": "HiSpeed", "mode": "AboveValue", "setpointA": 1750, "priority": "High", "enabled": false},
+               {"name": "LoSpeed", "mode": "BelowValue", "setpointA": 100, "priority": "Low"}
+             ]}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Area1",
+      "tagType": "Folder",
+      "tags": [
+        {"name": "Skid7", "tagType": "UdtInstance", "typeId": "Skid",
+         "parameters": {"BaseOffset": {"dataType": "Integer", "value": 120}, "Unit": {"dataType": "Integer", "value": 3}},
+         "tags": [
+           {"name": "V1", "tagType": "UdtInstance"},
+           {"name": "Speed", "tagType": "AtomicTag", "alarms": [{"name": "HiSpeed", "setpointA": 1800}]}
+         ]},
+        {"name": "Skid8", "tagType": "UdtInstance", "typeId": "Skid",
+         "parameters": {"BaseOffset": {"dataType": "Integer", "value": 200}},
+         "tags": [
+           {"name": "V1", "tagType": "UdtInstance", "parameters": {"DB": {"dataType": "Integer", "value": 51}}}
+         ]},
+        {"name": "Skid9", "tagType": "UdtInstance", "typeId": "Skid",
+         "parameters": {"BaseOffset": {"dataType": "Integer", "value": null}}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "custom": {},
+  "params": {},
+  "props": {
+    "defaultSize": {
+      "width": 800,
+      "height": 480
+    }
+  },
+  "root": {
+    "type": "ia.container.coord",
+    "meta": {
+      "name": "root"
+    },
+    "children": [
+      {
+        "type": "ia.display.label",
+        "meta": {
+          "name": "lblPreset"
+        },
+        "position": {
+          "x": 20,
+          "y": 20,
+          "width": 200,
+          "height": 32
+        },
+        "props": {
+          "text": "Fill time setpoint (ms)"
+        }
+      },
+      {
+        "type": "ia.input.numeric-entry-field",
+        "meta": {
+          "name": "nefPreset"
+        },
+        "position": {
+          "x": 230,
+          "y": 20,
+          "width": 120,
+          "height": 32
+        },
+        "propConfig": {
+          "props.value": {
+            "binding": {
+              "type": "tag",
+              "config": {
+                "tagPath": "[default]Line3/Fill/TimerPreset",
+                "bidirectional": true
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "ia.display.label",
+        "meta": {
+          "name": "valBatches"
+        },
+        "position": {
+          "x": 230,
+          "y": 60,
+          "width": 120,
+          "height": 32
+        },
+        "propConfig": {
+          "props.text": {
+            "binding": {
+              "type": "tag",
+              "config": {
+                "tagPath": "[default]Line3/BatchCountRef"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "ia.input.button",
+        "meta": {
+          "name": "btnReset"
+        },
+        "position": {
+          "x": 20,
+          "y": 110,
+          "width": 160,
+          "height": 32
+        },
+        "props": {
+          "text": "Reset batch count"
+        },
+        "events": {
+          "component": {
+            "onActionPerformed": {
+              "type": "script",
+              "scope": "G",
+              "config": {
+                "script": "\tsystem.tag.writeBlocking(['[default]Line3/ResetCmd'], [True])\n\tsystem.db.runNamedQuery('Batches/Insert', {'line': 3, 'count': 0})"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

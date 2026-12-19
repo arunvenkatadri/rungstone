@@ -44,7 +44,7 @@ import sys
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _shared import safe_xml  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
@@ -2303,20 +2303,14 @@ def parse_csv_map(path_, text, ctx, rows=None):
 # --------------------------------------------------------------------------
 
 def read_text(p):
-    with open(p, "rb") as f:
-        data = f.read()
-    # UTF-16 only with a byte-order mark or the NUL bytes every ASCII character carries in it: any even-length
-    # byte string decodes as UTF-16, so trying it blindly turns a Windows-1252 or Latin-1 file into noise
-    head = data[:400]
-    encs = ["utf-8-sig"]
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or (head and head.count(b"\x00") * 4 >= len(head)):
-        encs.append("utf-16")
-    for enc in encs + ["cp1252"]:
-        try:
-            return lone_cr(data.decode(enc))
-        except UnicodeDecodeError:
-            continue
-    return lone_cr(data.decode("latin-1"))
+    """File text; see _shared/textdecode.py for the encoding order (UTF-16 only with a BOM or its byte pattern)."""
+    return lone_cr(textdecode.read_text(p))
+
+
+def read_text_enc(p):
+    """(text, encoding used)."""
+    text, enc = textdecode.read_text_enc(p)
+    return lone_cr(text), enc
 
 
 def lone_cr(text):
@@ -2337,8 +2331,9 @@ MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnem
 
 
 def parse_file(p, ctx):
-    """The project read from one file, with every block, AOI and data type named (see name_unnamed) and every
-    block whose body was not read listed under not_read."""
+    """_parse_file, then: every block, AOI and data type the export gives no name gets a placeholder name (see
+    name_unnamed), every routine body that no reader read is marked not read, and a warning is added when the
+    file's encoding had to be guessed (see _shared/textdecode.py)."""
     pr = name_unnamed(_parse_file(p, ctx))
     marked = set(n.get("item") for n in pr.get("not_read") or [])
     for r in pr.get("routines", []):
@@ -2352,6 +2347,9 @@ def parse_file(p, ctx):
         else:
             mark_not_read(pr, rid, "%s body: Rungstone has no reader for it, so its logic was not read (a content "
                                    "fingerprint shows when it changes)." % (r.get("language") or "This"))
+    w = textdecode.not_utf8_warning(p)
+    if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
+        pr["warnings"].append(w)
     return pr
 
 
@@ -2521,6 +2519,7 @@ def main(argv=None):
                     help="release a name-heuristic safety exclusion after an engineer confirmed it is NOT safety-rated "
                          "(exact program/routine/block name; repeatable). Vendor-flagged safety cannot be released.")
     args = ap.parse_args(argv)
+    textdecode.reset()  # encoding warnings are per run
     ctx = Ctx(args.allow_suspected)
     projects = []
     for f in args.files:

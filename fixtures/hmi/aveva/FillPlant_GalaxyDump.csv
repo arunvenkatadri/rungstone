@@ -1,0 +1,12 @@
+; Created on: 12/18/2026 9:00:00 AM from Galaxy: FillPlant
+; Written for Rungstone's tests by hand, following the Galaxy dump layout in AVEVA's System Platform documentation.
+; The UDAs, Extensions and CmdData cells are placeholders: AVEVA does not document their XML.
+
+:TEMPLATE=$FillTank
+:Tagname,Area,SecurityGroup,Container,ContainedName,AliasName,IODevice,ShortDesc,ExecutionRelatedObject,ExecutionRelativeOrder,Level.InputSource,Level.HiHi.Alarmed,Level.HiHi.Limit,Level.HiHi.Priority,Level.HiHi.DescAttrName,Level.Hi.Alarmed,Level.Hi.Limit,Level.Hi.Priority,Level.Lo.Alarmed,Level.Lo.Limit,Level.Lo.Priority,Level.LoLo.Alarmed,Level.LoLo.Limit,Level.LoLo.Priority,HighSwitch.InputSource,HighSwitch.ActiveAlarmState,HighSwitch.Priority,HighSwitch.DescAttrName,HighSwitch.Category,ValveCmd.OutputDest,Preset.InputSource,Preset.OutputDest,HiHiText,AutoClose.ExecuteText,AutoClose.Expression,AutoClose.TriggerType,UDAs,Extensions,CmdData
+FillTank3,Line3,Default,,,,,Fill tank 3,,None,FILL_DI.Fast.Tank_Level,true,95.0,50,me.HiHiText,true,85.0,300,false,15.0,300,true,5.0,50,FILL_DI.Fast.Tank_Full,true,100,Fill tank high level switch LSH-301,Process,FILL_DI.Fast.Fill_Valve,FILL_DI.Fast.Fill_Timer.PRE,FILL_DI.Fast.Fill_Timer.PRE,Tank 3 level high high,"' Close the fill valve when the tank is high\nIF Me.Level > Me.Level.HiHi.Limit OR Me.HighSwitch THEN\n    Me.ValveCmd = false;\n    LogMessage(""FillTank high: valve closed"");\nENDIF;",Me.Level,OnTrue,<UDAInfo></UDAInfo>,<ExtensionInfo></ExtensionInfo>,<CmdData></CmdData>
+FillTank4,Line3,Default,,,,FILL_DI.Fast,Fill tank 4,,None,<IODevice>.FillTank4.Level.InputSource,true,95.0,50,,,,,,,,,,,---Auto---,true,100,,Process,---Auto---,,,,,,,<UDAInfo></UDAInfo>,<ExtensionInfo></ExtensionInfo>,<CmdData></CmdData>
+
+:TEMPLATE=$TransferPump
+:Tagname,Area,SecurityGroup,Container,ContainedName,AliasName,IODevice,ShortDesc,ExecutionRelatedObject,ExecutionRelativeOrder,∞Running.Priority,Running.InputSource,Running.ActiveAlarmState,Running.DescAttrName,Interlock.InputSource,StartCmd.OutputDest,Speed.InputSource
+Pump3,Line3,Default,FillTank3,Pump,,,Transfer pump 3,,None,400,FILL_DI.Fast.Fill_Active,false,Transfer pump stopped during fill,FillTank3.HighSwitch,FILL_DI.Fast.Start_PB,PUMP_DI.Slow.N7:10
