@@ -1031,5 +1031,101 @@ class Round4TracingTests(Base):
             self.trace("XIC(b)MSG(Msg1);", modules=self.SAFE, ctrl_tags=Round3FindingTests.message(None, "Adapter, 1, 2"))
 
 
+class Round5Tests(Base):
+    """Fifth review of PR #29 (59d5733). P1: "known standard" must be positive evidence, not a family prefix; gate
+    hardening; two note wordings. Each test failed before its fix."""
+
+    src = RereviewFindingTests.src
+    gated = Round4GateTests.gated
+    base = Round4GateTests.base
+    notes = Round4EvidenceTests.notes
+
+    SAFETY_SHAPED = ("1756-L73SXT", "1768-L43S", "1768-L45S", "1756-L84ESK", "1756-L83ESK", "1756-LSP", "1756-L7SP",
+                     "1756-L8SPK", "1769-L33ERMS", "1769-L36ERMOS", "5069-L330ERMS2", "5069-L320ERS2K", "1756-IB16ISOE",
+                     "1769-IQ16S", "1756-ZZ9S", "1734-IB8S/A", "5094-IB16SXT", "1756-L99SZ", "1715-OB8DE",
+                     "1757-IB16", "MVI56E-MCM", "2198-H008-ERS2", "")
+    STANDARD = ("1756-L83E", "1756-L71", "1756-L73XT", "1756-EN2T", "1756-EN2TR", "1756-IF16", "1756-OB16E",
+                "1734-AENTR", "1734-IB8", "1734-IE4C", "1769-L33ER", "1769-IQ16", "5069-L330ER", "5094-AEN2TR",
+                "5094-IB16", "1794-AENT", "1756-IB16/A", "1783-BMS10CGL")
+
+    # P1: known standard is a positive match that excludes every safety form
+    def test_safety_shaped_and_unknown_catalogs_are_not_known_standard(self):
+        for cat in self.SAFETY_SHAPED:
+            self.assertFalse(dr.known_standard_catalog(cat), cat)
+
+    def test_listed_standard_catalogs_are_known_standard(self):
+        for cat in self.STANDARD:
+            self.assertTrue(dr.known_standard_catalog(cat), cat)
+
+    def test_safety_controllers_from_the_review_are_refused_by_the_gate(self):
+        for cat in ("1756-L73SXT", "1768-L43S", "1768-L45S", "1756-L84ESK", "1756-LSP"):
+            self.gated(self.base().replace('<Controller Use="Target" Name="C">',
+                                           '<Controller Use="Target" Name="C" ProcessorType="%s">' % cat), cat)
+            self.gated(self.base(modules=STD_MODS + module("GL2", cat, "Local", "8")), cat)
+
+    def test_a_safety_shaped_catalog_the_gate_does_not_know_is_not_established(self):
+        notes, _ = self.notes("XIC(Odd:I.Data.0)OTE(b);", modules=STD_MODS + module("Odd", "1769-IQ16S", "Local", "3"))
+        self.assertIn("1769-IQ16S", notes["Odd:I"])
+        notes, _ = self.notes("GSV(Module,Odd,FaultCode,b);",
+                              modules=STD_MODS + module("Odd", "1756-IB16ISOE", "Local", "3"))
+        self.assertIn("1756-IB16ISOE", notes["Odd"])
+
+    # gate hardening
+    def test_safety_enabled_in_any_case(self):
+        for v in ("True", "TRUE"):
+            self.gated(self.base(modules=STD_MODS + module("Odd", "1734-IB8", "Adapter", "2",
+                                                            ' SafetyEnabled="%s"' % v)), "SafetyEnabled")
+
+    def test_lowercase_safety_class(self):
+        self.gated(self.base().replace('<Program Name="Q" MainRoutineName="M">',
+                                       '<Program Name="Q" MainRoutineName="M" Class="safety">'), "Program Q")
+
+    def test_lowercase_safety_instruction_in_another_routine(self):
+        self.gated(self.base().replace("<![CDATA[NOP();]]>", "<![CDATA[estop(E1,x);]]>"), "estop")
+
+    def test_safety_tag_map(self):
+        self.gated(self.base().replace("<DataTypes>", "<SafetyTagMap> StdA=SafeA </SafetyTagMap><DataTypes>"),
+                   "SafetyTagMap")
+
+    # protected content: real Rockwell library exports carry EncodedData with no Class at all (raC_Tec_* in the
+    # corpus), so protected content is not refused whole; a safety-class one is, and a rung that uses a protected
+    # add-on instruction not marked standard is not established
+    ENC = ('<EncodedData EncodedType="AddOnInstructionDefinition" Name="Prot"%s EncryptionConfig="2">AAAA'
+           '</EncodedData>')
+
+    def with_protected(self, cls="", rung="XIC(b)OTE(b);"):
+        text = param_export(rung, modules=STD_MODS,
+                            ctrl_tags='<Tag Name="PI" TagType="Base" DataType="Prot" ExternalAccess="None"/>\n')
+        self.assertIn("<AddOnInstructionDefinitions>", text)
+        return text.replace("<AddOnInstructionDefinitions>", "<AddOnInstructionDefinitions>" + self.ENC % cls, 1)
+
+    def test_safety_class_protected_content_is_refused(self):
+        for cls in (' Class="Safety"', ' Class="safety"'):
+            self.gated(self.with_protected(cls), "EncodedData Prot")
+
+    def test_a_rung_using_protected_content_not_marked_standard_is_not_established(self):
+        res = dr.roundtrip(self.src(self.with_protected(rung="XIC(PI.Done)OTE(b);"), "pa.L5X"), "P/R", self.out("a.L5X"))
+        notes = dict((x["reference"], x["why"]) for x in res["not_established"])
+        self.assertIn("source-protected", notes.get("PI", ""))
+        res = dr.roundtrip(self.src(self.with_protected(' Class="Standard"', "XIC(PI.Done)OTE(b);"), "pb.L5X"),
+                           "P/R", self.out("b.L5X"))
+        self.assertNotIn("PI", [x["reference"] for x in res["not_established"]])
+
+    def test_protected_content_the_rungs_do_not_use_does_not_stop_the_draft(self):
+        res = dr.roundtrip(self.src(self.with_protected()), "P/R", self.out())
+        self.assertEqual(res["not_established"], [])
+
+    # note wording
+    def test_slot_of_a_listed_module_says_the_export_does_not_say_which_module(self):
+        notes, _ = self.notes("XIC(Adapter:6:I.Data.0)OTE(b);")
+        self.assertIn("does not say which module is in slot 6 of Adapter", notes["Adapter:6:I"])
+        notes, _ = self.notes("XIC(Nope:6:I.Data.0)OTE(b);")
+        self.assertIn("no module Nope", notes["Nope:6:I"])
+
+    def test_event_argument_is_a_task_name(self):
+        notes, _ = self.notes("XIC(b)EVENT(EvTask);")
+        self.assertNotIn("EvTask", notes)
+
+
 if __name__ == "__main__":
     unittest.main()

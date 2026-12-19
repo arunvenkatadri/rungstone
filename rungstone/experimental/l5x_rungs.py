@@ -398,7 +398,8 @@ EXPRESSION_WORDS = set(dm.CPT_FUNCS) | {"ATAN", "ASIN", "ACOS", "EXP", "EXPT", "
 
 # Arguments that name a routine, a label or a system object rather than a tag. JSR's first argument is the routine;
 # the rest (the input count, then input and return parameters) are operands.
-NON_TAG_ARGS = {"JSR": [0], "JMP": [0], "LBL": [0], "GSV": [0, 1, 2], "SSV": [0, 1, 2], "TND": "all"}
+NON_TAG_ARGS = {"JSR": [0], "JMP": [0], "LBL": [0], "GSV": [0, 1, 2], "SSV": [0, 1, 2], "TND": "all",
+                "EVENT": [0]}   # EVENT's argument is a task name
 
 
 def operand_names(nets):
@@ -424,6 +425,8 @@ def operand_names(nets):
 
 SAFETY_GATE = ("refused: Rungstone does not write drafts from projects that contain safety content; this export contains: %s. "
                "Nothing was written.")
+# Studio 5000 writes safety instructions in upper case; a generated file may not
+SAFETY_INSTR_ANY_CASE_RE = re.compile(pp.ROCKWELL_SAFETY_RE.pattern, re.I)
 SAFETY_INFO_CONTROLLER = ("SafetyLevel", "SafetyLocked", "SignatureRunModeProtect", "ConfigureSafetyIOAlways")
 
 
@@ -438,10 +441,12 @@ def safety_gate(src_text, pr):
         a = el.attrib
         tag = el.tag if isinstance(el.tag, str) else ""
         where = ("%s %s" % (tag, a["Name"])) if a.get("Name") else tag
-        if a.get("Class") == "Safety":
-            found.append("%s is safety-class (Class=\"Safety\")" % where)
-        if a.get("SafetyEnabled") == "true":
-            found.append("%s has SafetyEnabled=\"true\"" % where)
+        if (a.get("Class") or "").lower() == "safety":
+            found.append("%s is safety-class (Class=\"%s\")" % (where, a["Class"]))
+        if (a.get("SafetyEnabled") or "").strip().lower() == "true":
+            found.append("%s has SafetyEnabled=\"%s\"" % (where, a["SafetyEnabled"]))
+        if tag == "SafetyTagMap":
+            found.append("a safety tag map (SafetyTagMap)")
         for k in ("ProcessorType", "CatalogNumber"):
             m = pp.SAFETY_MODULE_RE.search(a.get(k, ""))
             if m:
@@ -457,7 +462,7 @@ def safety_gate(src_text, pr):
             if re.search(r"[1-9A-Fa-f]", a.get("SafetySignature", "").replace("16#", "")):
                 found.append("a safety signature (%s)" % a["SafetySignature"])
         if tag in ("Text", "Line") and el.text:
-            m = pp.ROCKWELL_SAFETY_RE.search(el.text)
+            m = SAFETY_INSTR_ANY_CASE_RE.search(el.text)
             if m:
                 found.append("the safety instruction %s in its logic" % m.group(1))
     for e in pr.get("excluded_safety", []):
@@ -486,9 +491,9 @@ def source_modules(src_text):
         why = None
         if pp.SAFETY_MODULE_RE.search(a.get("CatalogNumber", "")):
             why = "safety I/O module (catalog %s)" % a.get("CatalogNumber")
-        elif a.get("SafetyEnabled") == "true":
+        elif (a.get("SafetyEnabled") or "").strip().lower() == "true":
             why = "safety-enabled module (SafetyEnabled=\"true\")"
-        elif a.get("Class") == "Safety":
+        elif (a.get("Class") or "").lower() == "safety":
             why = "safety-class module (Class=\"Safety\")"
         elif pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")):
             why = "its definition names safety I/O (%s)" % pp.SAFETY_MODULE_RE.search(raw.replace("_", "-")).group(0)
@@ -501,10 +506,30 @@ def source_modules(src_text):
 PROG_REF_RE = re.compile(r"\\([A-Za-z_]\w*)\.([A-Za-z_]\w*)")   # \Program.Tag: another program's tag or parameter
 PARAM_USAGES = ("Input", "Output", "InOut", "Public")
 STATUS_FLAGS = ("FS", "N", "Z", "V", "C", "MINOR")   # S:FS and the like: controller status flags, not a module S
-# Module families whose catalog numbers Rungstone knows as standard (with no safety catalog and no SafetyEnabled):
-# ControlLogix, POINT I/O, CompactLogix 1769, FLEX I/O, Compact 5000 I/O, FLEX 5000 I/O, ArmorBlock, ArmorPOINT,
-# 1719, 1715, Stratix. Drives and third-party modules are not on it.
-STANDARD_CATALOG_RE = re.compile(r"(?i)^(1756|1734|1769|1794|5069|5094|5032|1732E|1738|1719|1715|1783|1768)-")
+# Known standard catalog numbers: positive evidence, incomplete by design. Families: Rockwell's ControlLogix (1756),
+# POINT I/O (1734), CompactLogix 1769, FLEX I/O (1794), Compact 5000 I/O (5069), FLEX 5000 I/O (5094), 5032,
+# ArmorBlock (1732E), ArmorPOINT (1738), 1719 Ex I/O, Stratix (1783), CompactLogix 1768: the families seen in the real
+# exports Rungstone was checked against. In Rockwell's catalog numbering the safety form of a part carries an S in the
+# suffix, after the number (1734-IB8S, 1756-L73SXT, 1768-L43S, 5069-L330ERMS2), and the GuardLogix partners are
+# 1756-LSP, L7SP and L8SP. So a catalog counts as known standard only when it is in one of these families, is not
+# matched by the safety pattern, has no S after its first digit and, for a controller (body starting with L), no S
+# at all. Anything else, including drives, third-party modules, 1715 redundant I/O (sold for SIL-rated systems) and
+# any family not listed, is not established.
+STANDARD_FAMILIES = ("1756", "1734", "1769", "1794", "5069", "5094", "5032", "1732E", "1738", "1719", "1783", "1768")
+
+
+def known_standard_catalog(catalog):
+    c = re.sub(r"/[A-Z]$", "", (catalog or "").strip().upper())   # a series letter, 1756-IB16/A
+    m = re.match(r"^(\d{4}E?)-([A-Z0-9]+)$", c)
+    if not m or m.group(1) not in STANDARD_FAMILIES or pp.SAFETY_MODULE_RE.search(c):
+        return False
+    body = m.group(2)
+    if body.startswith("L") and "S" in body:
+        return False
+    d = re.search(r"\d", body)
+    return not (d and "S" in body[d.start():])
+
+
 SUBROUTINE_ARGS = ("SBR", "RET")
 
 
@@ -543,6 +568,9 @@ class SourceIndex(object):
             for c in ctrl.iter("ParameterConnection"):
                 self.conns.append((endpoint(c.attrib.get("EndPoint1"), None), endpoint(c.attrib.get("EndPoint2"), None)))
         self.modules = source_modules(src_text)
+        # source-protected add-on instructions and routines not marked standard: their logic is not visible
+        self.protected = set(e.attrib.get("Name", "").lower() for e in root.iter("EncodedData")
+                             if (e.attrib.get("Class") or "").lower() != "standard")
 
     def tag(self, scope, name):
         """(scope the tag is defined in, element) or (None, None); program scope first, as Logix resolves names."""
@@ -591,14 +619,18 @@ def io_seeds(nets):
 
 
 SAFETY_CHECK = ("Safety I/O check: Rungstone does not write drafts from exports that show safety content anywhere (a "
-                "safety controller, task, program, routine, tag, data type or add-on instruction, a safety signature, a "
-                "safety module, catalog or partner, SafetyEnabled, a safety instruction). For the rest, a name a rung "
-                "uses is listed under \"Not established\" unless it resolves, in this export, to a tag of standard "
-                "class or to the I/O of a module whose catalog Rungstone knows as standard, following aliases, "
-                "program parameter connections, other programs' tags, message paths and axis-to-drive links. This is "
-                "a reading of what the export says. It does not follow data that reaches a tag through other logic, "
-                "another controller, or anything the export does not describe, so a routine with nothing listed has "
-                "not been shown to be free of safety data; the engineer decides.")
+                "safety controller, task, program, routine, tag, data type or add-on instruction, a safety signature or "
+                "tag map, a safety module, catalog or partner, SafetyEnabled, a safety instruction, in any letter case). "
+                "For the rest, a name a rung uses is listed under \"Not "
+                "established\" unless it resolves, in this export, to a tag of standard class or to the I/O of a module "
+                "whose catalog number Rungstone positively recognises as a standard part (an instance or call of protected "
+                "content not marked standard is listed), following aliases, program "
+                "parameter connections, other programs' tags, message paths and axis-to-drive links. That list is "
+                "short and incomplete by design: Rockwell families seen in real exports, with every catalog that has an "
+                "S in the safety position left out, so any other part is listed. This is a reading of what the export "
+                "says. It does not follow data that reaches a tag through other logic, another controller, or anything "
+                "the export does not describe, so a routine with nothing listed has not been shown to be free of safety "
+                "data; the engineer decides.")
 
 
 def refuse_safety_io(src_text, nets, program=None):
@@ -624,12 +656,18 @@ def refuse_safety_io(src_text, nets, program=None):
         if not hits:
             if modules is None:
                 return "the source export has no Modules section, so module %s is not described in it" % label
+            parts = ref.split(":")
+            if label.startswith("slot ") and any(m["name"].lower() == parts[0].lower() for m in modules):
+                return "the source export does not say which module is in slot %s of %s" % (parts[1], parts[0])
+            if label.startswith("slot "):
+                return "the source export's Modules section has no module %s (the rungs use its slot %s)" % (
+                    parts[0], parts[1])
             return "the source export's Modules section has no module %s" % label
         m = hits[0]
         if not m["catalog"]:
             return "module %s is listed in the export only by name (Use=\"Reference\"), with no catalog number" % label
-        if not STANDARD_CATALOG_RE.search(m["catalog"]):
-            return "module %s has catalog %s, which is not one Rungstone knows as standard" % (label, m["catalog"])
+        if not known_standard_catalog(m["catalog"]):
+            return "module %s has catalog %s, which is not one Rungstone recognises as a standard part" % (label, m["catalog"])
         return None
 
     def path_ok(path, origin, route):
@@ -684,7 +722,7 @@ def refuse_safety_io(src_text, nets, program=None):
             return "%s is not defined in this export" % ref
         a = el.attrib
         name = a.get("Name", ref)
-        if a.get("Class") not in (None, "Standard"):
+        if (a.get("Class") or "Standard").lower() != "standard":
             return "%s has class %s" % (name, a.get("Class"))
         alias = a.get("AliasFor")
         if alias:
@@ -720,6 +758,9 @@ def refuse_safety_io(src_text, nets, program=None):
         if a.get("TagType") == "Produced":
             return "%s is a produced tag: other controllers, which this export does not describe, consume it" % name
         dt = a.get("DataType", "").upper()
+        if dt.lower() in idx.protected:
+            return ("%s is an instance of %s, which is source-protected (EncodedData) and not marked "
+                    "Class=\"Standard\": its logic is not visible in this export" % (name, a.get("DataType")))
         if dt == "MESSAGE":
             mp = el.find(".//MessageParameters")
             path = (mp.attrib.get("ConnectionPath") or mp.attrib.get("Path") or "") if mp is not None else ""
@@ -738,6 +779,12 @@ def refuse_safety_io(src_text, nets, program=None):
                 return "axis %s runs on %s: %s" % (name, mm, why)
         return None
 
+    for net in nets:
+        for n in net.get("nodes", []):
+            t = n.get("type") or ""
+            if idx is not None and t.lower() in idx.protected:
+                note(t, "add-on instruction %s is source-protected (EncodedData) and not marked Class=\"Standard\": "
+                        "its logic is not visible in this export" % t)
     for scope, ref, sub in io_seeds(nets):
         origin = ref if scope in (None, "#module") else "\\%s.%s" % (scope, ref)
         if origin in notes:

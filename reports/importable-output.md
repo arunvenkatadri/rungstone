@@ -163,6 +163,35 @@ L5X corpus run after these changes (`/tmp/rungstone-corpus.EoYxlj`, read in plac
 | Routines refused | 91: 69 add-on instruction logic, 11 with no rungs, 5 safety names, 2 with no instructions, 2 not read completely, 1 with localized comments, 1 in RSLogix 500 branch keywords |
 | Crashes | 0 |
 
+## Fifth review of `59d5733`: known standard as positive evidence
+
+The fifth review confirmed the round-4 counts and fixes and found one major gap. Each fix below has a test that failed
+first.
+
+| Finding | Fix |
+|---|---|
+| **P1** "Known standard" was 13 family prefixes, so 1756-L73SXT, 1768-L43S and 1768-L45S counted as standard and passed the gate's controller check | A catalog counts as a known standard part only when all of these hold: it is in one of 12 Rockwell families seen in the real exports Rungstone was checked against; the safety pattern does not match it; it has no S after its first digit (Rockwell's safety suffix position: 1734-IB8S, 1756-L73SXT, 1768-L43S, 5069-L330ERMS2); and, for a controller, it has no S at all (partners 1756-LSP, L7SP, L8SP). Anything else is not established. 1715 redundant I/O (sold for SIL-rated systems) was dropped from the families. The list is incomplete by design, and the docs and the report paragraph say where it comes from. The gate's safety pattern now also catches 1756-L…S with a suffix (L73SXT, L84ESK), 1756-LSP and 1768-L4xS |
+| `SafetyEnabled="True"`, `Class="safety"` | Compared in any letter case, in the gate and in the module check |
+| A lowercase safety instruction in another routine | The gate matches safety instruction names in any letter case |
+| `SafetyTagMap` | A safety marker |
+| `EncodedData` | A safety-class one is refused by the gate. A real Rockwell library export in the corpus (raC_Tec_* add-on instructions) and two others carry protected add-on instructions with no `Class`, so refusing all protected content would refuse ordinary standard projects. Instead, a rung that calls a protected add-on instruction, or uses an instance of one, not marked `Class="Standard"` is listed as not established |
+| "has no module slot 1 of X" when X is listed | "the source export does not say which module is in slot 1 of X"; when X itself is missing, "has no module X (the rungs use its slot 1)" |
+| `EVENT(Task)` noted as an undefined tag | `EVENT`'s argument is a task name |
+| Refusals counted per file for gated exports | Counted per routine below |
+
+L5X corpus run after these changes (same corpus, every RLL routine of every program and add-on instruction, counted
+per routine; the reviewer's count of routines in gated files differs because it left out routines with no rungs):
+
+| | Count |
+|---|---|
+| Files | 120: 87 with ladder routines, 29 with none, 4 not read as L5X |
+| Refused by the gate | 2 files, the same two GuardLogix exports, holding 45 routines |
+| Routines written | 117: 75 with no note, 42 with notes |
+| Not established | 254 references: 150 names not defined in the export, 62 slots of adapters the export does not describe, 23 message paths, 9 consumed tags, 8 other module references, 2 instances of protected add-on instructions |
+| Catalogs no longer counted as standard | 0 in the corpus: no module a written rung reaches lost its standard status, and the 75/42 split is unchanged |
+| Routines refused | 136: 69 add-on instruction logic, 45 by the gate, 11 with no rungs, 5 safety names, 2 with no instructions, 2 not read completely, 1 with localized comments, 1 in RSLogix 500 branch keywords |
+| Crashes | 0 |
+
 ## Rockwell L5X rungs: verification table
 
 Real exports compared (all MIT-licensed):
