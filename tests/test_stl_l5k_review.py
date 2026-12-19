@@ -277,6 +277,20 @@ class StlTests(unittest.TestCase):
         self.assertFalse(any("DBB" in t for t, _ in refs[2]))
         self.assertTrue(any("DBB 0" in w and "not known" in w for w in pr["warnings"]), pr["warnings"])
 
+    def test_fully_qualified_access_leaves_the_open_db_not_determined(self):
+        # Round 2 blocker: OPN DB 20; L DB11.DBD 0; T DBD 4 was reported as a write to DB20.DBD4. The STL
+        # reference (A5E41492943-AA, 04/2017) documents OPN (5.2, p.72) but not what a fully qualified access
+        # does to the DB register, so after one the open DB is not determined: a warning, never a wrong DB.
+        for qualified in ("DB11.DBD 0", '"DB_Motor".Speed'):
+            with self.subTest(qualified):
+                src = ('FUNCTION FC 5 : VOID\nBEGIN\nNETWORK\nTITLE =\n      OPN   DB 20;\n'
+                       '      L     %s;\n      T     DBD 4;\nEND_FUNCTION\n' % qualified)
+                pr = parse(self.write("fc5.awl", src))["projects"][0]
+                refs = [(r["tag"], r["access"]) for r in pr["routines"][0]["networks"][0].get("refs", [])]
+                self.assertFalse(any("DB20.DBD4" in t for t, _ in refs), refs)
+                self.assertTrue(any("DBD 4" in w and "not determined" in w for w in pr["warnings"]),
+                                pr["warnings"])
+
     def test_status_word_bits_are_not_tags(self):
         pr, nets = self.nets()
         tags = [r["tag"] for r in nets[3].get("refs", [])]

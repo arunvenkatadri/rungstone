@@ -15,7 +15,9 @@ Sources the format details were checked against:
 
 What this does not do: it does not follow indirect addressing ("A I [MD 2]", "L DBW [AR1,P#0.0]") or the
 address registers, so an operand reached that way gives a warning and no reference. The open data block is
-followed only within a block, from an "OPN DB n" (or "OPN "symbol"") to the next call, label or CDB: a
+followed only within a block, from an "OPN DB n" (or "OPN "symbol"") to the next call, label, CDB or fully
+qualified DB access (DB11.DBD 0, "DB_Motor".x; the reference manual A5E41492943-AA, 04/2017, documents OPN in
+5.2 on p.72 but not what such an access does to the DB register, so the open DB is then not determined): a
 DBX/DBB/DBW/DBD access there is a tag of that DB ("%DB10.DBX0.0"); anywhere else, and for every DIX/DIB/DIW/DID
 access, which DB it reaches is not known, so it gives a warning and no reference.
 It never runs or simulates the code.
@@ -44,6 +46,7 @@ ABS_RE = re.compile(r"^(%s)\s*(\d+(?:\.\d+)?)$" % AREA, re.I)
 DB_ABS_RE = re.compile(r"^DB\s*(\d+)\s*\.\s*(DB[XBWD])\s*(\d+(?:\.\d+)?)$", re.I)
 BLOCK_RE = re.compile(r"^(OB|FB|FC|DB|DI|SFB|SFC|UDT)\s*(\d+)$", re.I)
 SYMBOL_RE = re.compile(r'^"[^"]+"(?:\.[#"\w.\[\], ]+)?$')
+QUALIFIED_SYMBOL_RE = re.compile(r'^"[^"]+"\s*\.')
 LOCAL_RE = re.compile(r"^#[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 NAME_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 CONST_RE = re.compile(
@@ -236,14 +239,20 @@ def statement_refs(stmt, interfaces, local_names, problems, where, state=None):
         return [], None
     tok, kind = operand(rest, local_names, state.get("db"))
     if kind == "db-unknown":
-        problems.append("%s: %s %s: which data block is open is not known here (no OPN DB before it in this block, "
-                        "or a call or label in between), so it gives no reference." % (where, op, tok))
+        problems.append("%s: %s %s: the open data block is not determined here (not known: no OPN DB before it in "
+                        "this block, or a call, a label or a fully qualified DB access in between), so it gives no "
+                        "reference." % (where, op, tok))
         return [], None
     if kind == "indirect":
         problems.append("%s: %s %s uses indirect addressing; its target is not known." % (where, op, tok))
         return [], None
     if kind != "tag":
         return [], None
+    if DB_ABS_RE.match(re.sub(r"\s+", " ", rest.strip())) or QUALIFIED_SYMBOL_RE.match(rest.strip()):
+        # A fully qualified DB access (DB11.DBD 0, "DB_Motor".x). The STL reference documents OPN (5.2) but not
+        # what such an access does to the DB register, so from here the open DB is not determined: a later
+        # DBX/DBB/DBW/DBD access gives a warning, never a reference to a DB that may be the wrong one.
+        state["db"] = None
     if op in READ_OPS:
         return [{"tag": tok, "access": "read", "instr": op}], None
     if op in WRITE_OPS:

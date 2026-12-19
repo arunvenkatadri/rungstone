@@ -26,9 +26,13 @@ tested on these files only.
 - Indirect addressing (`A I [MD 2]`, `L DBW [AR1,P#0.0]`) and the address registers are not followed. A
   statement that uses them is listed as a warning and gives no reference.
 - The open data block is followed only within a block, from `OPN DB n` (or a quoted DB symbol) to the next
-  CALL, UC, CC, CDB or jump label: `A DBX 0.0` there is `%DB10.DBX0.0`. Anywhere else, after `OPN DB [...]`,
-  and for every `DIX`/`DIB`/`DIW`/`DID` access, the DB is not known: a warning, and no reference. That a call
-  or a label leaves the DB register unknown is Rungstone's own conservative rule.
+  CALL, UC, CC, CDB, jump label or fully qualified DB access (`L DB11.DBD 0`, `A "DB_Motor".Stop`): `A DBX 0.0`
+  there is `%DB10.DBX0.0`. Anywhere else, after `OPN DB [...]`, and for every `DIX`/`DIB`/`DIW`/`DID` access,
+  the open DB is not determined: a warning, and no reference, never a reference to a DB that may be the wrong
+  one. That a call, a label or a fully qualified access leaves the DB register not determined is Rungstone's own
+  conservative rule: the reference manual (A5E41492943-AA, 04/2017) documents `OPN` (5.2, p.72) and that a
+  block end re-opens the caller's data blocks (`BEU`, 10.4, p.156), but not what a fully qualified access does
+  to the DB register.
 - Status word bits read by bit logic (`A OV`, `O OS`, `AN BR`, `A ==0`) are not tags.
 - A CALL parameter takes its direction (read, write) from the called block only when that block is in the
   same file. Otherwise the direction is "unknown", and the dependency map treats it as a possible write.
