@@ -1,0 +1,86 @@
+variant,level,attempt,round,tests_passed,tests_total,compiled,outcome,wall_s,input_tokens,output_tokens,first_error
+plain,1,1,0,0,15,no,did not compile,49.4,1937,2465,"unexpected character: ->?<- at offset: 2777, skipped 1 characters."
+plain,1,1,1,0,15,no,did not compile,61.5,4511,2535,"unexpected character: ->?<- at offset: 3057, skipped 1 characters."
+plain,1,1,2,0,15,no,did not compile,62.8,4581,2482,"unexpected character: ->?<- at offset: 2851, skipped 1 characters."
+plain,1,1,3,0,15,no,did not compile,58.3,4528,2482,"unexpected character: ->?<- at offset: 2851, skipped 1 characters."
+plain,1,2,0,0,15,no,did not compile,43.3,1937,2244,'TON' has no member 'T'
+plain,1,2,1,0,15,no,did not compile,56.2,4329,2433,'TON' has no member 'T'
+plain,1,2,2,0,15,no,did not compile,58.2,4518,2520,'TON' has no member 'T'
+plain,1,2,3,0,15,no,did not compile,60.9,4601,2621,'TON' has no member 'TON'
+plain,1,3,0,3,15,yes,compiled,51.7,1937,2469,
+plain,1,3,1,3,15,yes,compiled,60.6,4770,2393,
+plain,1,3,2,3,15,yes,compiled,63.8,4693,2398,
+plain,1,3,3,3,15,yes,compiled,59.8,4699,2437,
+plain,1,4,0,0,15,no,did not compile,37.7,1937,1904,Undeclared variable 'I'
+plain,1,4,1,0,15,no,did not compile,48.8,4347,2074,Undeclared variable 'I'
+plain,1,4,2,2,15,yes,compiled,48.4,4517,2083,
+plain,1,4,3,3,15,yes,compiled,51.4,4395,2275,
+plain,1,5,0,0,15,no,did not compile,44.5,1937,2317,"Expected `END_IF`, found identifier `ELSEIF`."
+plain,1,5,1,6,15,yes,compiled,52.0,4716,2174,
+plain,1,5,2,7,15,yes,compiled,48.6,4403,2228,
+plain,1,5,3,4,15,yes,compiled,61.0,4428,2699,
+plain,2,1,0,0,34,no,did not compile,172.9,5110,6977,"Expected `END_FUNCTION_BLOCK`, found `FUNCTION_BLOCK`."
+plain,2,1,1,0,34,no,did not compile,215.7,12208,7051,"Expected `END_FUNCTION_BLOCK`, found `FUNCTION_BLOCK`."
+plain,2,1,2,0,34,no,did not compile,232.4,12279,7051,"Expected `END_FUNCTION_BLOCK`, found `FUNCTION_BLOCK`."
+plain,2,1,3,0,34,no,did not compile,216.4,12279,7079,"Expected `END_FUNCTION_BLOCK`, found `FUNCTION_BLOCK`."
+plain,2,2,0,0,34,no,did not compile,125.6,5110,4931,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,2,1,0,34,no,did not compile,158.0,10209,4931,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,2,2,0,34,no,did not compile,133.3,10209,4931,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,2,3,0,34,no,did not compile,395.9,10209,4931,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,3,0,0,34,no,did not compile,199.1,5110,6887,"Expected `END_CASE`, found `:`."
+plain,2,3,1,0,34,no,did not compile,260.4,12180,6925,"Expected `END_CASE`, found `:`."
+plain,2,3,2,0,34,no,did not compile,242.1,12218,6925,"Expected `END_CASE`, found `:`."
+plain,2,3,3,0,34,no,did not compile,209.3,12218,6925,"Expected `END_CASE`, found `:`."
+plain,2,4,0,0,34,no,did not compile,115.2,5110,4781,"Expected `THEN`, found identifier `IN`."
+plain,2,4,1,0,34,no,did not compile,145.1,10063,4825,"Expected `END_CASE`, found `:`."
+plain,2,4,2,0,34,no,did not compile,140.8,10126,4745,"Expected `END_CASE`, found `:`."
+plain,2,4,3,0,34,no,did not compile,141.0,10046,4711,"Expected `END_CASE`, found `:`."
+plain,2,5,0,0,34,no,did not compile,169.4,5110,6602,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,5,1,0,34,no,did not compile,218.9,11880,6602,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,5,2,0,34,no,did not compile,196.5,11880,6602,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,2,5,3,0,34,no,did not compile,211.6,11880,6649,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,3,1,0,0,44,no,did not compile,290.6,8907,8637,"Expected `RParen`, found `;`."
+plain,3,1,1,16,44,yes,compiled,368.6,17649,8735,
+plain,3,1,2,16,44,yes,compiled,593.2,18561,8783,
+plain,3,1,3,16,44,yes,compiled,331.8,18609,8763,
+plain,3,2,0,16,44,yes,compiled,283.5,8907,8560,
+plain,3,2,1,16,44,yes,compiled,305.3,18389,8560,
+plain,3,2,2,16,44,yes,compiled,317.6,18389,8607,
+plain,3,2,3,16,44,yes,compiled,334.2,18436,8607,
+plain,3,3,0,15,44,yes,compiled,288.8,8907,8808,
+plain,3,3,1,0,44,no,did not compile,384.4,18656,8808,"Expected `RParen`, found `;`."
+plain,3,3,2,15,44,yes,compiled,305.6,17820,8808,
+plain,3,3,3,15,44,yes,compiled,643.3,18656,8808,
+plain,3,4,0,16,44,yes,compiled,244.7,8907,8503,
+plain,3,4,1,0,44,no,did not compile,320.4,18330,8503,"Expected `RParen`, found `;`."
+plain,3,4,2,16,44,yes,compiled,313.2,17515,8503,
+plain,3,4,3,0,44,no,did not compile,350.8,18330,8503,"Expected `RParen`, found `;`."
+plain,3,5,0,0,44,no,did not compile,254.4,8907,8651,"Expected `RParen`, found `;`."
+plain,3,5,1,11,44,yes,compiled,316.9,17681,8651,
+plain,3,5,2,0,44,no,did not compile,311.5,18624,8677,"Expected `RParen`, found `;`."
+plain,3,5,3,11,44,yes,compiled,490.6,17689,8677,
+plain,4,1,0,0,39,no,did not compile,184.6,7906,6022,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,1,1,0,39,no,did not compile,213.7,14096,6072,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,1,2,0,39,no,did not compile,207.5,14146,6072,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,1,3,0,39,no,did not compile,187.8,14146,6072,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,2,0,0,39,no,did not compile,151.3,7906,5073,Unexpected identifier `CELL_INIT` after `END_VAR` while parsing a statement.
+plain,4,2,1,0,39,no,did not compile,240.0,13153,6719,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,2,2,0,39,no,did not compile,276.6,14793,6637,'CTU' has no input or output 'IN'
+plain,4,2,3,3,39,yes,compiled,242.1,14755,6628,
+plain,4,3,0,0,39,no,did not compile,128.1,7906,4847,
+plain,4,3,1,0,39,no,did not compile,353.5,13262,4860,
+plain,4,3,2,0,39,no,did not compile,199.8,13275,4860,
+plain,4,3,3,0,39,no,did not compile,182.4,13275,5126,
+plain,4,4,0,0,39,no,did not compile,168.5,7906,6014,"Expected `END_IF`, found `ELSE`."
+plain,4,4,1,0,39,no,did not compile,258.9,14390,6382,
+plain,4,4,2,0,39,no,did not compile,249.2,14789,6382,
+plain,4,4,3,0,39,no,did not compile,239.4,14789,6404,
+plain,4,5,0,0,39,no,did not compile,140.7,7906,5285,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,5,1,0,39,no,did not compile,206.1,13359,5452,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,5,2,0,39,no,did not compile,209.9,13526,5452,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plain,4,5,3,0,39,no,did not compile,197.6,13526,5527,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plugin,1,1,0,0,15,no,did not compile,407.6,118312,5730,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plugin,1,2,0,0,15,no,did not compile,380.2,104181,8264,Unexpected identifier `CONST` after `END_VAR` while parsing a statement.
+plugin,2,1,0,0,34,no,"died (1,800 s timeout, no answer)",1800.1,0,0,
+plugin,2,2,0,0,34,no,did not compile,872.1,131294,11922,Unexpected identifier `BEGIN` after `END_VAR` while parsing a statement.
+plugin,3,1,0,0,44,no,"died (1,800 s timeout, no answer)",1800.1,0,0,
