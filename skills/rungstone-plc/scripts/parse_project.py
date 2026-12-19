@@ -57,54 +57,103 @@ import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidenc
 # Safety detection
 # --------------------------------------------------------------------------
 
-# Names that suggest a safety function.  Matched against program, routine,
-# POU, block and AOI names (not against every tag - standard logic that merely
-# reads an "EStop_OK" status bit is normal and stays in scope, flagged).
-SAFETY_NAME_RE = re.compile(
-    r"(?i)(e[-_ ]?stop|emerg|safety|safe[-_ ]?(torque|stop|guard|zone)|"
-    r"(?:^|[^a-z])sto(?:[^a-z]|$)|light[-_ ]?curtain|guard[-_ ]?(door|switch|lock|monitor)|"
-    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_(?!trig(?:_?\d+)?$)|^f-)"
+# Safety exclusion by name.  A heuristic on top of the structural signals below (safety programs and tasks, safety
+# signatures, F-blocks, safety instructions, modules and data types): a block that is safety-rated is usually marked
+# that way in the export, and its name is only a second signal.  Matched against program, routine, POU, block and
+# AOI names (not against every tag: standard logic that reads an "EStop_OK" status bit stays in scope, flagged).
+#
+# A name is split into words at _ - . spaces, digits and case changes (FB_NotAus_Kreis -> fb not aus kreis,
+# SLSMonitor -> sls monitor, SS1 -> ss 1); words are lower-cased, with ae/oe/ue for umlauts and ss for sharp s.
+# Every term below is written as words.  It matches those words, written apart or run together
+# (Not_Halt, NotHalt, Nothalt), starting at a word start and ending at a word end, so LineStop is not e-stop and
+# Datensicherheit is not Sicherheit.  A term ending in "+" may also continue when it is written as one word
+# (Zweihandbedienung, Notabschaltungen); one ending in "*" may continue its last word however it is written
+# (GuardLocking).  A word may hold a regular-expression group for inflection (sicher(e|er|es|en)?).
+SAFETY_TERMS = (
+    {"source": "ISO 13850 emergency stop; IEC 60204-1 emergency switching off (English)",
+     "terms": ("e stop+", "emergency+", "emerg", "safety+")},
+    {"source": "IEC 61800-5-2 drive safety functions, English names",
+     "terms": ("safe torque off*", "safe torque*", "safe stop+", "safe operating stop+", "safe(ly)? limited speed+",
+               "safe(ly)? limited position+", "safe(ly)? limited acceleration+", "safe(ly)? limited torque+",
+               "safe(ly)? limited increment+", "safe brake control+", "safe brake test+", "safe direction+",
+               "safe speed monitor*", "safe speed range+", "safe acceleration range+", "safe torque range+",
+               "safe motor temperature+", "safe cam+")},
+    {"source": "IEC 61800-5-2 abbreviations, as whole words. Left out because they are also ordinary PLC words: "
+               "SSR (solid-state relay), SAR (shift arithmetic right), STR (string), SLT, SLI, SMT, SCA, SSM",
+     "terms": ("sto", "ss 1", "ss 2", "sos", "sls", "slp", "sdi", "sbc", "sbt", "sla")},
+    {"source": "ISO 13849-1, IEC 60204-1, IEC 61496 and ISO 13856 protective and control devices (English)",
+     "terms": ("light curtain+", "light grid+", "laser scanner+", "area scanner+", "pressure mat+", "two hand+",
+               "enabling switch+", "enabling device+", "enable switch+", "dead man+", "pull cord+", "pull wire+",
+               "rope switch+", "rope pull+", "guard door+", "guard switch+", "guard lock*", "guard monitor*",
+               "guard interlock+", "door interlock+", "edm", "muting+", "safe relay+", "safe guard+", "safe zone+",
+               "f runtime+")},
+    {"source": "ISO 13850 Not-Halt, IEC 60204-1 Not-Aus (German)",
+     "terms": ("not aus+", "not halt+", "not stop+", "not stopp+", "not abschaltung+", "sicherheit+")},
+    {"source": "ISO 13849-1, IEC 60204-1, IEC 61496 and ISO 13856 devices (German): Zweihandschaltung, "
+               "Zustimmeinrichtung, Seilzug, druckempfindliche und trennende Schutzeinrichtungen",
+     "terms": ("zwei hand+", "zustimm taster+", "zustimm schalter+", "zustimm einrichtung+",
+               "zustimmung(s)? (taster|schalter|einrichtung)+", "seil zug+", "reiss leine+", "schalt matte+",
+               "tritt matte+", "schalt leiste+", "licht gitter+", "licht vorhang+", "schutz tuer+", "schutz gitter+",
+               "schutz zaun+", "schutz haube+", "schutz einrichtung+", "tuer verriegelung+", "zuhaltung+",
+               "stillstands? ueberwachung+")},
+    {"source": "IEC 61800-5-2 drive safety functions, German names (DIN EN 61800-5-2)",
+     "terms": ("sicher(e|er|es|en)? abgeschaltet(e|er|es|en)? moment+", "sicher(e|er|es|en)? stopp?+",
+               "sicher(e|er|es|en)? halt+", "sicher(e|er|es|en)? betriebshalt+",
+               "sicher(e|er|es|en)? begrenzt(e|er|es|en)? (geschwindigkeit|position|beschleunigung|moment|schrittmass)+",
+               "sicher(e|er|es|en)? (geschwindigkeits|beschleunigungs|momenten)bereich+",
+               "sicher(e|er|es|en)? brems*", "sicher(e|er|es|en)? bewegungsrichtung+",
+               "sicher(e|er|es|en)? geschwindigkeitsueberwachung+", "sicher(e|er|es|en)? motortemperatur+",
+               "sicher(e|er|es|en)? nocken+")},
 )
-# ^f_ is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
-# falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.
-# The same list without the F_ / F- prefix.  In Siemens code (STEP 7 Safety) an F_ or F- name marks a
-# fail-safe block; in TwinCAT and CODESYS F_ is the ordinary prefix for any FUNCTION (an independent run over
-# real TwinCAT projects found it excluded every ordinary function).  Formats that are not Siemens use this one.
-_F_PREFIX_ALT = r"|^f_(?!trig(?:_?\d+)?$)|^f-)"
-assert SAFETY_NAME_RE.pattern.endswith(_F_PREFIX_ALT), "SAFETY_NAME_RE changed: update _F_PREFIX_ALT"
-SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern[:-len(_F_PREFIX_ALT)] + ")")
+# Words that start with a term but are ordinary (Notausgang: emergency exit; Sicherheitskopie: backup copy;
+# Sicherheitsabfrage: confirmation prompt; safety factor: a design margin in a calculation).
+SAFETY_TERMS_NOT = r"notausgang|notausstieg|notausgabe|sicherheits?(kopie|abfrage|faktor|frage)|safety ?factor"
 
-# German safety terms, matched on the words of a name: a name is split at _ - . spaces, digits and lower-to-upper
-# case changes (FB_NotAus_Kreis -> fb not aus kreis; NOTAUS_KREIS -> notaus kreis), ü/ä/ö written ue/ae/oe.
-# A term is found as one word or as consecutive words (Not_Halt, Not-Halt, NotHalt, Nothalt), and the compounds
-# that start with it in one word (Nothaltkreis, Sicherheitstuer, Zweihandbedienung). Positive evidence only: a word that
-# merely contains a term (Datensicherheit, Notausgang, Schutzturm, AnnotAusgabe) is not matched.
-GERMAN_SAFETY_TERMS = ("notaus", "nothalt", "notstop", "notstopp", "sicherheit", "zweihand", "lichtgitter", "lichtvorhang",
-                       "schutztuer", "schutzgitter", "tuerverriegelung", "zuhaltung")
-# compounds of a term that are not safety functions (Notausgang: emergency exit; Notausstieg: escape hatch)
-GERMAN_SAFETY_NOT = ("notausgang", "notausstieg", "notausgabe")
-_NAME_WORD_RE = re.compile(r"[A-ZÄÖÜ]+(?![a-zäöüß])|[A-ZÄÖÜ]?[a-zäöüß]+")
+_NAME_WORD_RE = re.compile(r"[A-ZÄÖÜ]+(?![a-zäöüß])|[A-ZÄÖÜ]?[a-zäöüß]+|\d+")
 
 
-def german_safety_term(name):
-    """The German safety term a block or tag name holds as words (see GERMAN_SAFETY_TERMS), or None. Over
-    several words a term must match exactly (Not + Halt); one word may also continue it (Zweihandbedienung)."""
-    words = [w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe")
-             for w in _NAME_WORD_RE.findall(name or "")]
-    for i, w in enumerate(words):
-        if not w.startswith(GERMAN_SAFETY_NOT):
-            for t in GERMAN_SAFETY_TERMS:
-                if w.startswith(t):
-                    return t
-        joined = w
-        for nxt in words[i + 1:i + 3]:
-            joined += nxt
-            if joined in GERMAN_SAFETY_TERMS:
-                return joined
-    return None
+def _term_rx(term):
+    mode = term[-1] if term[-1] in "+*" else ""
+    words = term.rstrip("+*").split()
+    apart = " ?".join(words)
+    if mode == "*":
+        return apart
+    exact = "(?:%s)(?= |$)" % apart
+    return exact + ("|" + "".join(words) if mode == "+" else "")
 
 
-class _GermanTerm(object):
+_TERMS_RX = re.compile(r"(?:^| )(%s)" % "|".join("(?:%s)" % _term_rx(t) for g in SAFETY_TERMS for t in g["terms"]))
+_TERMS_NOT_RX = re.compile(SAFETY_TERMS_NOT)
+
+
+def name_words(name):
+    """The words of a name, lower-cased and folded as SAFETY_TERMS expects, joined by single spaces."""
+    words = _NAME_WORD_RE.findall(name or "")
+    return " ".join(w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe").replace("ß", "ss") for w in words)
+
+
+def safety_term(name):
+    """The safety term (see SAFETY_TERMS) a block name holds, as the words matched, or None."""
+    s = name_words(name)
+    pos = 0
+    while True:
+        m = _TERMS_RX.search(s, pos)
+        if not m:
+            return None
+        if not _TERMS_NOT_RX.match(s, m.start(1)):
+            return m.group(1)
+        pos = m.start(1) + 1
+
+
+# ^f_ / ^f- is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
+# falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.  In Siemens code (STEP 7
+# Safety) an F_ or F- name marks a fail-safe block; in TwinCAT and CODESYS F_ is the ordinary prefix for any FUNCTION
+# (an independent run over real TwinCAT projects found it excluded every ordinary function), so formats that are not
+# Siemens use SAFETY_NAME_NO_F_RE, which leaves the prefix out.
+F_PREFIX_RE = re.compile(r"(?i)^f_(?!trig(?:_?\d+)?$)|^f-")
+
+
+class _Term(object):
     def __init__(self, term):
         self.term = term
 
@@ -113,22 +162,22 @@ class _GermanTerm(object):
 
 
 class _SafetyNames(object):
-    """SAFETY_NAME_RE's English and F-prefix patterns, plus the German terms matched as words."""
+    """search(name) -> an object whose group(0) is the term found, or None (the interface of a compiled regex)."""
 
-    def __init__(self, rx):
-        self.rx = rx
-        self.pattern = rx.pattern
+    def __init__(self, f_prefix):
+        self.f_prefix = f_prefix
 
     def search(self, name):
-        m = self.rx.search(name)
-        if m:
-            return m
-        t = german_safety_term(name)
-        return _GermanTerm(t) if t else None
+        if self.f_prefix:
+            m = F_PREFIX_RE.search(name or "")
+            if m:
+                return m
+        t = safety_term(name)
+        return _Term(t) if t else None
 
 
-SAFETY_NAME_RE = _SafetyNames(SAFETY_NAME_RE)
-SAFETY_NAME_NO_F_RE = _SafetyNames(SAFETY_NAME_NO_F_RE)
+SAFETY_NAME_RE = _SafetyNames(True)
+SAFETY_NAME_NO_F_RE = _SafetyNames(False)
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.

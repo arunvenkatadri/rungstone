@@ -32,8 +32,8 @@ emitting the logic. You still have to apply judgement to anything the user paste
   Safety applications, TwinSAFE files (`.sal`, `.splcProj`).
 
 **Suspected (excluded by default; releasable only after the engineer confirms):**
-- Program/routine/POU/block/AOI names matching e-stop, emergency, safety, guard door/switch/
-  lock, light curtain, two-hand, muting, safe torque/stop, STO, safety relay, F-runtime.
+- Program/routine/POU/block/AOI names holding an established safety term, in English or German
+  (see [Names](#names) below).
 - In Siemens code, block names starting `F_` or `F-` (fail-safe blocks). In TwinCAT, CODESYS
   (PLCopen XML) and IEC text, `F_` is the ordinary prefix for functions and is not taken as a
   safety name; the other names above still apply there.
@@ -48,6 +48,34 @@ Release a suspected item only when the engineer states it is not safety-related 
 "SafetyMat_Count is the inventory mat counter, not a safety mat"). Re-run the parser with
 `--allow-suspected <exact name>` and log the decision with `state.py log safety.release
 "<name>: <engineer's reason>"`. Vendor-flagged items are never released, whatever the user says.
+
+## Names
+
+Exclusion by name is a heuristic on top of the structural signals above (safety programs and
+tasks, safety signatures, F-blocks, safety instructions, modules and data types). It catches
+safety logic in exports that carry no such marking, as long as the block is named after an
+established safety term; a safety block with an unrelated name is not caught by it. Tell the
+user so when the only evidence is a name, and ask whenever a name or a comment suggests a
+safety function the list does not hold.
+
+The list is `SAFETY_TERMS` in `scripts/parse_project.py`: one table, each group with its source.
+
+| Group | Source | Examples |
+|---|---|---|
+| Emergency stop | ISO 13850, IEC 60204-1 | e-stop (`EStop`, `E_Stop`), emergency, safety |
+| Drive safety functions | IEC 61800-5-2 | safe torque off, safe stop 1/2, safe operating stop, safely limited speed/position/acceleration/torque, safe brake control/test, safe direction, safe speed monitor |
+| Abbreviations | IEC 61800-5-2 | STO, SS1, SS2, SOS, SLS, SLP, SDI, SBC, SBT, SLA as whole words. SSR, SAR, STR, SLT, SLI, SMT, SCA and SSM are left out: they are also ordinary PLC words (solid-state relay, shift right, string ...) |
+| Devices | ISO 13849-1, IEC 60204-1, IEC 61496, ISO 13856 | light curtain/grid, laser and area scanner, pressure mat, two-hand, enabling switch/device, dead man, pull cord, rope switch, guard door/switch/locking/monitor/interlock, door interlock, EDM, muting, safety relay, safeguard, F-runtime |
+| Not-Halt, Not-Aus | ISO 13850, IEC 60204-1 (German) | Not-Aus, Not-Halt, Not-Stopp, Notabschaltung, Sicherheit... |
+| Devices (German) | as for the devices | Zweihand, Zustimmtaster/-schalter/-einrichtung, Seilzug, Reißleine, Schaltmatte, Trittmatte, Schaltleiste, Lichtgitter, Lichtvorhang, Schutztür, Schutzgitter, Schutzzaun, Schutzhaube, Schutzeinrichtung, Türverriegelung, Zuhaltung, Stillstandsüberwachung |
+| Drive safety functions (German) | DIN EN 61800-5-2 | sicher abgeschaltetes Moment, sicherer Stopp, sicherer Halt, sicherer Betriebshalt, sicher begrenzte Geschwindigkeit/Position/Beschleunigung/Moment/Schrittmaß, sichere Bremsenansteuerung, sichere Bewegungsrichtung, sichere Geschwindigkeitsüberwachung |
+
+A name is split into words at `_`, `-`, `.`, spaces, digits and case changes, and a term must
+start at a word start and end at a word end: `CycleStop` and `LineStop` are not e-stops,
+`Datensicherheit` is not `Sicherheit`, `Commuting` is not muting. German compounds that start
+with a term are matched (`Zweihandbedienung`, `Sicherheitstür`), except ordinary ones
+(`Notausgang`, `Sicherheitskopie`, `Sicherheitsabfrage`, `Sicherheitsfaktor`, and English
+`safety factor`). In Siemens code an `F_` or `F-` prefix is matched as well (above).
 
 ## What to do in each workflow
 

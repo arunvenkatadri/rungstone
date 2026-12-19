@@ -61,6 +61,11 @@ These rules hold in every skill, command and script:
 2. **Safety logic is excluded.** Safety-rated logic is detected and excluded from every workflow,
    with a visible notice. That covers e-stops, safety relays, GuardLogix safety tasks and `Class="Safety"`,
    Siemens F-blocks, PLCopen `SF_*` blocks and TwinSAFE. Standard logic that reads a safety status is kept and flagged.
+   Those structural signals (safety programs and tasks, safety signatures, F-blocks, safety instructions, modules
+   and data types) come first. Names are a second, heuristic signal: a block named after an established safety term
+   in English or German (IEC 61800-5-2 drive safety functions, ISO 13850 emergency stop, ISO 13849 devices) is also
+   excluded, and a safety block with an unrelated name and no structural marking can be missed
+   ([the term list](skills/rungstone-plc/references/safety-exclusion.md#names)).
 3. **No unearned "verified".** Behavior is never called "verified" unless a simulation actually ran.
    Every result is labelled **"simulated, not hardware-tested."**
 4. **Every meaning is labelled** `confirmed`, `comment`, `io_map`, `inferred` or `unknown`. A guess
@@ -490,7 +495,7 @@ version, and the files are named in that review's report, which is kept with the
 | Siemens SimaticML SCL | **Experimental.** Calls are read with their parameters, in the V17 and later form too. 16 files hold SCL and 6 of them hold calls. | in the 171 / 2 |
 | Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines are read with the block and parameter names (5 files hold them); GRAPH interlocks and supervisions are read; GRAPH alarm settings are not read (a warning says so). | in the 171 / 3 |
 | Siemens SCL source | Statements are read, with data type `STRUCT` members; REGION titles are not taken as code. 265 files read in full, 2 in part, 4 not read. `check` gives 41 high findings, not sampled by hand (see below). | 271 (32) / 5 |
-| Siemens STL / AWL source | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). 33 of the 51 files are read; 18 are listed as not read (7 S7-200 statement lists, 6 know-how-protected, 4 of a format Rungstone could not identify, 1 other). Indirect addressing is listed as a warning, not followed (643 warnings). `check` does not run on STL. | 51 (7) / none since #35 |
+| Siemens STL / AWL source | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). 33 of the 51 files are read; 18 are listed as not read (7 S7-200 statement lists, 6 know-how-protected, 4 of a format Rungstone could not identify, 1 other). Indirect addressing is listed as a warning, not followed: 632 warnings, 584 for indirect operands and 48 for an `OPN DB[…]` or `OPN DI[…]` that opens a block not known from the file (the other 11 of the 643 warnings say why a file was not read). `check` does not run on STL. | 51 (7) / none since #35 |
 | PLCopen XML (CODESYS, Beremiz) | 103 files read in full, 2 with Instruction List bodies reported as not read, 6 not read (2 name a DTD and are refused, 3 are not well-formed XML, 1 holds no logic or tags). In the review, graphical element counts matched the export on all but 4 of the PLCopen and OpenPLC files (compared automatically on all 187), and LD, FBD and SFC matched on the files read by hand. `check` gives 29 high findings. | 111 (20) / 3 |
 | OpenPLC / Beremiz `plc.xml` | Same as PLCopen XML; 70 read in full, 6 with Instruction List bodies reported as not read. `check` gives 6 high findings. | 76 (16) / 3 |
 | TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | 213 files read in full, 13 in part, 77 not read (47 POUs whose only body is a native graphical one, listed as a gap; 28 `.tsproj`, `.TcTTO` and `.xti` files, which hold no logic; 2 others); the 39 project folders are read natively, 33 in full and 6 with parts listed as not read. In the review, ST matched the export line for line (compared automatically on 163 `.TcPOU` files). Native graphical POUs are not read (above). `check` gives 24 high findings. | 303 and 39 folders (26) / 5 |
