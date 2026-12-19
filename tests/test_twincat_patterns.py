@@ -179,16 +179,16 @@ class SafetyChangeTests(unittest.TestCase):
         with open(p, "ab") as f:
             f.write(b"<!-- changed -->\r\n")
 
-    def check_outputs(self, args, names):
+    def check_outputs(self, args, names, expect=1):
+        """expect: the exit code, pinned per case (1: a change was found). Never 0."""
         rc, out, err = cli("diff", "--json", *args)
         res = json.loads(out)
         self.assertGreater(res["summary"]["safety_changed"], 0)
-        # never exit 0: 1 for a change, or 3 (the command line's "nothing analysed") when the input on both sides
-        # was only excluded safety content
-        expect = 3 if res["coverage"]["status"] == "none" else 1
         self.assertEqual(rc, expect, err)
+        self.assertNotEqual(res["coverage"]["status"], "none")
         rc, out, err = cli("diff", *args)
         self.assertEqual(rc, expect, out + err)
+        self.assertNotIn("Nothing was analysed", out)
         for n in names:
             self.assertIn(n, out)
         self.assertIn("bytes differ", out)
@@ -199,6 +199,7 @@ class SafetyChangeTests(unittest.TestCase):
             self.assertIn(n, out)
         self.assertNotIn("No questions came up", out)
         self.assertNotIn("no differences", out)
+        self.assertNotIn("asks nothing", out)
         self.assertIn("safety-related content changed", out)
 
     def test_folder_mode(self):
@@ -208,11 +209,28 @@ class SafetyChangeTests(unittest.TestCase):
             shutil.copytree(V1, a)
             shutil.copytree(V1, b)
             self.edit_sal(b)
-            self.check_outputs([a, b], ["CellSafety/SafetyLogic.sal"])
+            self.check_outputs([a, b], ["CellSafety/SafetyLogic.sal"], expect=1)
             # unchanged safety content is said to be unchanged, and nothing else differs: exit 0
             rc, out, err = cli("diff", a, a)
             self.assertEqual(rc, 0, out + err)
             self.assertIn("same bytes", out)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_unchanged_twinsafe_only_folder(self):
+        # a folder holding only the TwinSAFE project, unchanged: compared by fingerprint, nothing differs: exit 0
+        # (not 3, "nothing analysed", which could not be told apart from a changed one)
+        d = tempfile.mkdtemp()
+        try:
+            a, b = os.path.join(d, "a", "CellSafety"), os.path.join(d, "b", "CellSafety")
+            shutil.copytree(os.path.join(V1, "Cell", "CellSafety"), a)
+            shutil.copytree(os.path.join(V1, "Cell", "CellSafety"), b)
+            rc, out, err = cli("diff", a, b)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("same bytes", out)
+            with open(os.path.join(b, "SafetyLogic.sal"), "ab") as f:
+                f.write(b"<!-- changed -->\r\n")
+            self.check_outputs([a, b], ["CellSafety/SafetyLogic.sal"], expect=1)   # and changed: exit 1
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -231,18 +249,53 @@ class SafetyChangeTests(unittest.TestCase):
             git("commit", "-qm", "v1")
             self.edit_sal(repo)
             git("commit", "-qam", "safety logic only")
-            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/SafetyLogic.sal"])
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/SafetyLogic.sal"], expect=1)
             # an alias-device file (.sds) added in the safety folder
             write(os.path.join(repo, "Cell", "CellSafety", "Alias.sds"), "<Alias/>\n")
             git("add", "-A")
             git("commit", "-qm", "alias device")
-            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/Alias.sds"])
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["Cell/CellSafety/Alias.sds"], expect=1)
             # the .splcproj itself
             p = os.path.join(repo, "Cell", "CellSafety", "CellSafety.splcProj")
             with open(p, "ab") as f:
                 f.write(b"<!-- x -->")
             git("commit", "-qam", "safety project file")
-            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["CellSafety.splcProj"])
+            self.check_outputs(["--git", "HEAD~1", "HEAD", "--repo", repo], ["CellSafety.splcProj"], expect=1)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+
+@unittest.skipUnless(shutil.which("git"), "git not installed")
+class PlcprojOnlyChangeTests(unittest.TestCase):
+    """A commit that changes only the .plcproj (a library version) is a change found: exit 1 on diff and review,
+    the change shown and asked about, never "nothing was analysed"."""
+
+    def test_library_version_only(self):
+        import subprocess
+        repo = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                "-c", "core.autocrlf=false"] + list(a), cwd=repo, check=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            git("init", "-q")
+            shutil.copytree(os.path.join(FIX, "twincat_project", "v1", "PickCell"), os.path.join(repo, "PickCell"))
+            git("add", "-A")
+            git("commit", "-qm", "v1")
+            p = os.path.join(repo, "PickCell", "PickCell.plcproj")
+            write(p, read(p).replace("Tc2_MC2, 3.3.48.0", "Tc2_MC2, 3.3.52.0"))
+            git("commit", "-qam", "library version only")
+            args = ["--git", "HEAD~1", "HEAD", "--repo", repo]
+            rc, out, err = cli("diff", *args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("3.3.52.0", out)
+            self.assertNotIn("Nothing was analysed", out)
+            self.assertNotIn("nothing was analysed", err)
+            rc, out, err = cli("review", *args)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("Tc2_MC2", out)
+            self.assertNotIn("asks nothing", out)
+            self.assertNotIn("Nothing was analysed", out)
         finally:
             shutil.rmtree(repo, ignore_errors=True)
 

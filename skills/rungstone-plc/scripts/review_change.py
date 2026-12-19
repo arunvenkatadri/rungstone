@@ -328,6 +328,107 @@ def review_logic(rv, res, outputs):
                         "every mode (auto, manual, fault, restart)?" % (outputs[t], t)
                 rv.ask("output", w, q, ev)
             review_timers(rv, w, h, ev)
+            if h.get("kind") == "line":
+                review_st_conditions(rv, w, h, ev, (c.get("language") or "").upper() == "SCL")
+
+
+ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"
+                         r"'[^']*'|(:=|[()&;,]|<>|<=|>=|[<>=+\-*/])|"
+                         r"(#?[A-Za-z_][\w]*(?:\.[A-Za-z_#\"][\w\"]*)*(?:\[[^\]]*\])?)")
+BOOL_OPS = {"AND", "AND_THEN", "&", "OR", "OR_ELSE", "XOR"}
+CONST_WRITE_RE = re.compile(r"(?i)^\s*(%s)\s*:=\s*(TRUE|FALSE)\s*;" % de.plc_text.ST_NAME)
+
+
+def operand_forms(lines, scl=False):
+    """{identifier: set of (negated, joining operator)} for each identifier a run of structured-text lines reads.
+    The joining operator is the AND/OR/XOR on its left, else the one on its right, else '' (an operand on its own)."""
+    out = {}
+    for x in lines:
+        text = re.sub(r"//.*$|\(\*.*?\*\)", "", x.get("text") or "")
+        text = TIME_RE.sub(" ", text)
+        m = re.match(r"^\s*%s\s*:=" % de.plc_text.ST_NAME, text)
+        if m:
+            text = text[m.end():]
+        toks = []
+        for t in ST_TOKEN_RE.finditer(text):
+            # in SCL a double-quoted token is a global or DB name; in IEC structured text it is a string
+            word, op, ident = t.group(1), t.group(3), t.group(4) or (t.group(2) if scl else None)
+            toks.append(("op", word.upper()) if word else ("op", op) if op else ("id", ident) if ident else ("lit", t.group(0)))
+        for i, (k, v) in enumerate(toks):
+            if k != "id" or v.upper() in ST_KEYWORDS or (i + 1 < len(toks) and toks[i + 1] == ("op", "(")):
+                continue
+            j = i - 1
+            negated = False
+            while j >= 0 and toks[j] == ("op", "NOT"):
+                negated = not negated
+                j -= 1
+            if j >= 0 and toks[j] == ("op", "(") and j > 0 and toks[j - 1] == ("op", "NOT"):
+                negated, j = not negated, j - 2
+            k = i + 1
+            # x = FALSE and x <> TRUE read x inverted, as NOT x does
+            if k + 1 < len(toks) and toks[k] in (("op", "="), ("op", "<>")) and toks[k + 1][0] == "id" and \
+                    toks[k + 1][1].upper() in ("TRUE", "FALSE"):
+                if (toks[k][1] == "=") != (toks[k + 1][1].upper() == "TRUE"):
+                    negated = not negated
+                k += 2
+            join = toks[j][1] if j >= 0 and toks[j][0] == "op" and toks[j][1] in BOOL_OPS else ""
+            if not join and k < len(toks) and toks[k][0] == "op" and toks[k][1] in BOOL_OPS:
+                join = toks[k][1]
+            out.setdefault(v, set()).add((negated, {"AND_THEN": "AND", "&": "AND", "OR_ELSE": "OR"}.get(join, join)))
+    return out
+
+
+def review_st_conditions(rv, w, h, ev, scl=False):
+    """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped (NOT,
+    or a compare with FALSE), an AND that became an OR, a target the new version assigns again at top level
+    (overriding an earlier write), and a top-level write of a constant TRUE/FALSE. Statements inside IF, CASE
+    and loops are left to the other questions (there a second write or a constant is ordinary branch code),
+    except a new write in a branch to a target a top-level line already writes: on the scans where the branch
+    runs it overrides that write, as a maintenance or test bypass does.
+    Rule based: a change written another way can still pass without a question."""
+    writes = sorted(set(h.get("writes") or []))
+    tname = ", ".join("`%s`" % t for t in writes)
+    in_what = "in the logic that writes %s" % tname if writes else "in this logic"
+    if h["op"] == "changed":
+        a, b = operand_forms(h.get("old") or [], scl), operand_forms(h.get("new") or [], scl)
+        joins = {}
+        for n in sorted(set(a).intersection(b)):
+            if a[n] == b[n]:
+                continue
+            na, nb = set(x[0] for x in a[n]), set(x[0] for x in b[n])
+            if len(na) == 1 and len(nb) == 1 and na != nb:
+                rv.ask("interlock", w, "`%s` is now read %s %s (it was read %s). Is the inverted condition intended, "
+                       "and what happens now when `%s` is in its normal state?"
+                       % (n, "inverted (NOT, or compared with FALSE)" if True in nb else "without NOT", in_what,
+                          "inverted" if True in na else "without NOT", n), ev)
+            ja, jb = set(x[1] for x in a[n]), set(x[1] for x in b[n])
+            if len(ja) == 1 and len(jb) == 1 and ja != jb and "" not in ja and "" not in jb:
+                joins.setdefault((list(ja)[0], list(jb)[0]), []).append(n)
+        for (oa, ob), ns in sorted(joins.items()):
+            names = ", ".join("`%s`" % n for n in ns)
+            extra = (" With OR, %s can now be TRUE without every one of them." % tname) if ob == "OR" and writes else \
+                (" With OR, the expression can now be TRUE without every one of them." if ob == "OR" else "")
+            rv.ask("interlock", w, "%s %s now joined with %s instead of %s %s.%s Was that intended?"
+                   % (names, "is" if len(ns) == 1 else "are", ob, oa, in_what, extra), ev)
+    for t in h.get("assigned_again") or []:
+        rv.ask("interlock", w, "`%s` is now assigned on more than one top-level line of this POU (outside IF, CASE "
+               "and loops). The later assignment overrides the earlier one on every scan, so from that line on "
+               "`%s` no longer depends on the earlier one's conditions. Which assignment is meant to win?" % (t, t), ev)
+    for t in h.get("written_in_branch") or []:
+        rv.ask("interlock", w, "`%s` is now written again inside an IF, CASE or loop, after a top-level line that "
+               "already writes it. On the scans where that branch runs, the new write overrides the top-level one "
+               "and its conditions. Is this a bypass (maintenance, test, manual), and what limits when it can run?"
+               % t, ev)
+    if h["op"] in ("added", "changed"):
+        top = h.get("top_level")
+        old_const = set(m.group(1) for m in (CONST_WRITE_RE.match(x.get("text") or "") for x in h.get("old") or []) if m)
+        for x in h.get("new") or []:
+            m = CONST_WRITE_RE.match(x.get("text") or "")
+            if m and m.group(1) not in old_const and (top is None or x.get("number") in top):
+                v = m.group(2).upper()
+                rv.ask("interlock", w, "`%s` is now set to the constant %s here, outside any IF, CASE or loop, so on "
+                       "every scan it is %s from this line until something later writes it. Was that intended?"
+                       % (m.group(1), v, v), ev)
 
 
 ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")
@@ -616,7 +717,9 @@ def change_lines(res):
 def to_markdown(rv, res):
     cov = rv.get("coverage") or {}
     out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
-           ("Rungstone could not read this change, so it asks nothing about it." if cov.get("status") == "none" else
+           (("Rungstone could not read the logic in this change; the questions below come only from what it "
+             "could compare (file fingerprints and project file entries)." if rv.get("questions") else
+             "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
             "Rungstone read this change and lists what an engineer would usually ask about it.") +
            " These are questions, not findings: nothing here says the change is right or wrong. The engineer who "
            "owns the change answers them and decides.", "", "## The change", ""]

@@ -1274,11 +1274,27 @@ def analyse(projects):
     uniq.sort(key=lambda f: (SEV_ORDER[f["severity"]], f["rule"], f["where"]))
     excluded = [e for pr in projects for e in pr.get("excluded_safety", [])]
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
+    # what the readers left out, plus the TwinCAT parts only other_gaps names (a visualization, a file the
+    # .plcproj does not list), counted once each as deps does
+    not_read = dm.pp.not_read_items(projects)
+    marked = {(x["file"], x["item"]) for x in not_read}
+    gaps = other_gaps(projects)
+    added = set()
+    for pr in projects:
+        f = os.path.basename(pr.get("file") or "")
+        for g in other_gaps([pr]):
+            if (f, g["name"]) not in marked and (f, g["name"], g["reason"]) not in added:
+                added.add((f, g["name"], g["reason"]))
+                not_read.append({"file": f, "item": g["name"], "reason": g["reason"]})
+    cov = dm.pp.coverage(projects)
+    extra = len(not_read) - cov["items_not_read"]
+    if extra > 0:
+        cov = dict(cov, items_not_read=len(not_read), status="partial" if cov["status"] == "complete" else cov["status"])
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
-            "not_read": dm.pp.not_read_items(projects),
-            "coverage": dm.pp.coverage(projects),
+            "not_read": not_read,
+            "coverage": cov,
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason"), "why": "safety"} for e in excluded] +
-                            [dict(g, why="not read") for g in graph_gaps + other_gaps(projects)],
+                            [dict(g, why="not read") for g in graph_gaps + gaps],
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Findings are things to check, not proof of a bug. Nothing was run."]}
@@ -1294,7 +1310,10 @@ def to_markdown(res, title):
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
     out += dm.pp.coverage_md(res.get("coverage"))
     safety = [x for x in res["not_assessed"] if x.get("why", "safety") == "safety"]
-    unread = [x for x in res["not_assessed"] if x.get("why") == "not read"]
+    # parts not read that the "Not read" list below does not already name (each is listed once)
+    listed = {(x.get("item") or "").replace("/", ".") for x in res.get("not_read") or []}
+    unread = [x for x in res["not_assessed"] if x.get("why") == "not read" and
+              (x.get("name") or "").replace("/", ".") not in listed]
     if safety:
         out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in safety), ""]
     if unread:

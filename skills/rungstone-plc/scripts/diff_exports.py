@@ -20,11 +20,13 @@ binary or noisy in version control, this gives a readable review of a change:
   parameters, steps, transitions and wires added, removed or changed, and with --svg-dir a side-by-side
   SVG redrawing per changed network is written into that folder (and nowhere else).
 
-Safety logic is excluded from both versions and never compared: if anything safety-related was
-added, removed or may have changed, say so and hand it to the safety team.
+Safety logic is excluded from both versions and its content never compared: a fingerprint of it (or of
+its file's bytes) says only whether it changed. If anything safety-related was added, removed or changed,
+say so and hand it to the safety team.
 
-Not compared: tag data values held outside declarations (L5X tag data, DB start values), HMI files,
-device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
+Not compared: tag data values held outside declarations (L5X tag data, SimaticML DB start values), HMI
+files, device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
+Initial values written in declarations (TwinCAT, PLCopen, ST and SCL source) are compared.
 
 Usage:
   python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1] [--svg-dir DIR]
@@ -115,21 +117,32 @@ def refs(text, kind, language, known_types):
 
 
 def index(projects):
-    routines, tags, types, tasks, excluded, third = {}, {}, {}, {}, {}, {}
-    for pr in projects:
-        for r in pr.get("routines", []):
-            routines[rid(r)] = r
-        for t in pr.get("tags", []):
-            tags[(t.get("scope") or "") + "::" + (t.get("name") or "")] = t
-        for d in pr.get("data_types", []):
-            types[d.get("name")] = d
-        for t in pr.get("tasks", []):
-            tasks["%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name")] = t
-        for e in pr.get("excluded_safety", []):
-            excluded[e.get("name")] = e
-        for e in pr.get("third_party", []):
-            third[e.get("name")] = e
-    return routines, tags, types, tasks, excluded, third
+    """Routines, tags, types, tasks, safety exclusions and library items of one side, by name. A name defined in
+    more than one file of the same side (a POU in a backup copy, two exports of the same block) gets the file
+    added to its key, "Main [old/Main.st]", so no definition silently replaces another."""
+    getters = (
+        lambda pr: [(rid(r), r) for r in pr.get("routines", [])],
+        lambda pr: [((t.get("scope") or "") + "::" + (t.get("name") or ""), t) for t in pr.get("tags", [])],
+        lambda pr: [(d.get("name"), d) for d in pr.get("data_types", [])],
+        lambda pr: [("%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name"), t)
+                    for t in pr.get("tasks", [])],
+        lambda pr: [(e.get("name"), e) for e in pr.get("excluded_safety", [])],
+        lambda pr: [(e.get("name"), e) for e in pr.get("third_party", [])],
+    )
+    out = []
+    for get in getters:
+        files_of = {}
+        for pr in projects:
+            for k, _ in get(pr):
+                files_of.setdefault(k, set()).add(id(pr))
+        d = {}
+        for pr in projects:
+            for k, v in get(pr):
+                if len(files_of[k]) > 1:
+                    k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
+                d[k] = v
+        out.append(d)
+    return tuple(out)
 
 
 def iface(r):
@@ -140,10 +153,73 @@ def iface(r):
     return out
 
 
+ST_ASSIGN_RE = re.compile(r"^\s*(%s)\s*:=" % plc_text.ST_NAME)
+
+
+ST_WORD_RE = re.compile(r"[A-Za-z_]\w*")
+ST_OPENERS = {"IF", "CASE", "FOR", "WHILE", "REPEAT"}
+ST_CLOSERS = {"END_IF", "END_CASE", "END_FOR", "END_WHILE", "END_REPEAT"}
+
+
+def branch_numbers(items, scl=False):
+    """Numbers of structured-text lines inside IF, CASE, FOR, WHILE or REPEAT (or opening one): statements
+    there run only on some scans, or many times in one. Keywords count only as whole words of code: comments
+    (also across lines and nested), strings and pragmas are blanked first."""
+    out, depth = set(), 0
+    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items], scl)):
+        words = [w.upper() for w in ST_WORD_RE.findall(re.sub(r'"[^"]*"', " ", code))]  # a quoted name is no keyword
+        opens = sum(1 for w in words if w in ST_OPENERS)
+        closes = sum(1 for w in words if w in ST_CLOSERS)
+        if depth > 0 or opens:
+            out.add(x[0])
+        depth = max(0, depth + opens - closes)
+    return out
+
+
+def st_writes(items, scl=False):
+    """[(index, number, target, top level)] for each structured-text assignment, read from code only."""
+    branch = branch_numbers(items, scl)
+    out = []
+    for k, (x, code) in enumerate(zip(items, plc_text.st_code_lines([x[1] for x in items], scl))):
+        for m in re.finditer(r"(?:^|;|\bTHEN\b|\bELSE\b|\bDO\b|:(?!=))\s*(%s)\s*:=" % plc_text.ST_NAME, code, re.I):
+            t = m.group(1)
+            if t.upper() not in ST_OPENERS and t.upper() != "FOR":
+                out.append((k, x[0], t, x[0] not in branch))
+    return out
+
+
+def assigned_twice(items, scl=False):
+    """Targets that more than one top-level structured-text line of a routine assigns (outside IF, CASE and
+    loops): there the later assignment overrides the earlier one on every scan."""
+    seen, twice = set(), set()
+    for _, _, t, top in st_writes(items, scl):
+        if top:
+            (twice if t in seen else seen).add(t)
+    return twice
+
+
+def written_after_top(items, scl=False):
+    """{target: line numbers} of writes inside a branch that come after a top-level write of the same target:
+    on the scans where the branch runs, they override the top-level write (a maintenance or test bypass)."""
+    first_top, out = {}, {}
+    for k, num, t, top in st_writes(items, scl):
+        if top:
+            first_top.setdefault(t, k)
+        elif t in first_top:
+            out.setdefault(t, []).append(num)
+    return out
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
     lang = new.get("language") or old.get("language")
+    scl = (lang or "").upper() == "SCL"  # Siemens SCL: "..." is a name, not a string
+    newly_twice = (assigned_twice(b, scl) - assigned_twice(a, scl)) if kind == "line" else set()
+    branch_b = branch_numbers(b, scl) if kind == "line" else set()
+    code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
+    over_a = written_after_top(a, scl) if kind == "line" else {}
+    over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
     sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -164,6 +240,20 @@ def diff_routine(old, new, context, known_types):
                       "old": old_items, "new": new_items, "context_before": before,
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
                       "writes_removed": sorted(wo - wn), "writes_added": sorted(wn - wo)})
+        if kind == "line":
+            # top-level lines that hold code (not a comment or blank line), for the constant-write rule
+            hunks[-1]["top_level"] = [x["number"] for x in new_items
+                                      if x["number"] not in branch_b and code_b.get(x["number"], "").strip()]
+            nums = set(x["number"] for x in new_items)
+            again_in_branch = sorted(t for t, ns in over_b.items() if nums.intersection(ns))
+            if again_in_branch:
+                hunks[-1]["written_in_branch"] = again_in_branch
+        again = sorted(set(m.group(1) for m in (ST_ASSIGN_RE.match(code_b.get(x["number"], "")) for x in new_items
+                                                if x["number"] not in branch_b) if m) & newly_twice)
+        if again:
+            # a target the new version assigns on more than one line, and the old one did not: the later
+            # assignment overrides the earlier one each scan unless they sit in different branches
+            hunks[-1]["assigned_again"] = again
     io, inew = iface(old), iface(new)
     iface_changes = []
     for n in sorted(set(io).union(inew), key=str):
@@ -185,10 +275,17 @@ def io_index(projects):
 
 
 def decl_index(objs):
+    """Declarations by "KIND name"; a name declared in two files gets the file added, as in index()."""
+    objs = [o for o in objs or [] if not o.get("excluded") and o.get("declaration")]
+    files_of = {}
+    for o in objs:
+        files_of.setdefault("%s %s" % (o["kind"], o["name"]), set()).add(o.get("_file"))
     out = {}
-    for o in objs or []:
-        if not o.get("excluded") and o.get("declaration"):
-            out["%s %s" % (o["kind"], o["name"])] = o["declaration"]
+    for o in objs:
+        k = "%s %s" % (o["kind"], o["name"])
+        if len(files_of[k]) > 1:
+            k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
+        out[k] = o["declaration"]
     return out
 
 
@@ -399,11 +496,15 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             res["safety"].append({"name": k, "change": "removed", "reason": eo[k].get("reason")})
         else:
             entry = {"name": k, "change": "present in both (not compared)", "reason": en[k].get("reason")}
+            fa, fb = eo[k].get("fingerprint"), en[k].get("fingerprint")
             if eo[k].get("files") is not None and en[k].get("files") is not None:
-                # byte fingerprints only (as the what-changed report does): which files changed, never what
+                # byte fingerprints per file (a TwinSAFE folder): which files changed, never what
                 entry["files"] = safety_file_changes(eo[k], en[k])
                 entry["change"] = "changed (content not compared)" if any(
                     f["change"] != "same bytes" for f in entry["files"]) else "unchanged (content not compared)"
+            elif fa and fb:
+                # the parser keeps a fingerprint of excluded content (never the content): it says whether it changed
+                entry["change"] = "changed (content not compared)" if fa != fb else "unchanged (content not compared)"
             res["safety"].append(entry)
     for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):
@@ -426,11 +527,17 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         dep = dm.analyse(context_projects or new_projects, [])
         readers = {t["tag"].lower(): t.get("readers") or [] for t in dep["tags"]}
         readers.update({t.get("key", "").lower(): t.get("readers") or [] for t in dep["tags"]})
+        # a name the map files under its base (GVL.bPump under GVL) carries the readers of the whole base
+        keyed = {t["tag"].lower(): (t.get("key") or t["tag"]).lower() for t in dep["tags"]}
+        idx = dm.build_index(context_projects or new_projects)
         for tag, srcs in sorted(written.items()):
-            cands = [tag] + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
+            # a qualified global (GVL_IO.bX) is filed under the variable itself: look there first
+            base, mem = idx.resolve(tag, [""])
+            resolved = [base + ("." + mem if mem else "")] if base != tag.split(".")[0] or not mem else []
+            cands = [tag] + resolved + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
             rd = next((readers[c] for c in cands if readers.get(c)), [])
             member = tag[len(tag.split(".")[0]):]
-            if member and not readers.get(tag):
+            if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
                 # fell back to the base name: keep readers of the whole thing or of this member only
                 rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
             res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
@@ -464,11 +571,15 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "TwinCAT objects other than POUs, GVLs, DUTs, interfaces and tasks (visualizations, text "
                            "lists and the like), and object files a .plcproj does not list (folder and git mode read "
                            "only the listed ones; skipped files are named in the file list).",
-                           "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
-                           "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
+                           "Tag values held outside declarations: L5X tag data, the start values of DBs in a TIA "
+                           "SimaticML export, timer presets in tag data. Initial values written in declarations "
+                           "(TwinCAT, PLCopen, ST and SCL source, including SCL DB start values) are compared under "
+                           "Declarations.",
                            "TwinCAT project options and other .plcproj settings (ProjectExtensions, PropertyGroup "
                            "values other than compiler defines): a change is named under TwinCAT project file, its "
                            "content is not compared. Library parameters and compiler defines are compared.",
+                           "Whitespace inside a line: lines are compared with runs of spaces and tabs folded to one, "
+                           "including inside string literals ('A  B' and 'A B' compare equal).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
@@ -664,11 +775,15 @@ def expand(paths):
     return dm.pp.expand_inputs(paths)
 
 
-def load_side(files, allow, not_read=None, covs=None, listing_only=False):
+def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=False):
     """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
     comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
-    side's coverage (parse_project.coverage) when the side has files. listing_only: see pp.Ctx."""
+    side's coverage (parse_project.coverage) when the side has files. seen, when given, receives every parsed
+    file, including the ones left out of the comparison (for a report of what was not read). listing_only:
+    see pp.Ctx."""
     loaded = dm.load_projects(files, allow, listing_only)
+    if seen is not None:
+        seen.extend(loaded)
     if not_read is not None:
         not_read.extend(dm.pp.not_read_items(loaded))
     if covs is not None and loaded:
@@ -678,7 +793,11 @@ def load_side(files, allow, not_read=None, covs=None, listing_only=False):
     objs = []
     for f in files:
         try:
-            objs += plc_text.objects(f, ctx)[1] or []
+            got = plc_text.objects(f, ctx)[1]
+            got = got if got is not None else (plc_text.text_objects(f, ctx) or [])
+            for o in got:
+                o["_file"] = f
+            objs += got
         except Exception:  # the declaration view is extra detail; the main comparison does not depend on it
             pass
     return projects, objs
@@ -781,10 +900,10 @@ def similar(a, b, threshold=0.5):
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 
-def git_changes(repo, rev_old, rev_new, paths, keep=None):
+def git_changes(repo, rev_old, rev_new, paths, wanted=wanted):
     """[(status, old path or None, new path or None)] for PLC project files that differ between two revisions
-    (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs."""
-    keep = keep or wanted
+    (rev_new None: the working tree, untracked files included). Revisions must be resolved SHAs. wanted picks
+    the files (default: PLC project files, as in folder mode)."""
     out = []
     if rev_new:
         args = ["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M", rev_old, rev_new, "--"] + list(paths)
@@ -798,7 +917,7 @@ def git_changes(repo, rev_old, rev_new, paths, keep=None):
             else:
                 a = b = parts[i + 1]
                 i += 2
-            if not (keep(a) or keep(b)):
+            if not (wanted(a) or wanted(b)):
                 continue
             out.append({"A": ("added", None, b), "D": ("removed", a, None)}.get(st[0], ("renamed" if st[0] == "R" else "changed", a, b)))
         return out
@@ -808,11 +927,11 @@ def git_changes(repo, rev_old, rev_new, paths, keep=None):
     # similar; untracked files are listed as added.
     fmt = git_safe.object_format(repo)
     modes = file_mode_tracked(repo)
-    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if keep(n)}
+    old = {n: v for n, v in tree_blobs(repo, rev_old, paths).items() if wanted(n)}
     tracked, others = worktree_files(repo, paths)
-    tracked = [n for n in tracked if keep(n)]
-    untracked = [n for n in others if keep(n) and n not in old]
-    present = set(tracked).union(n for n in others if keep(n))
+    tracked = [n for n in tracked if wanted(n)]
+    untracked = [n for n in others if wanted(n) and n not in old]
+    present = set(tracked).union(n for n in others if wanted(n))
     removed = [n for n in sorted(old) if n not in present]
     added = []
     for n in sorted(present):
@@ -1015,7 +1134,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     safe.update(safety_dirs(top, rev_new))
     # every changed file inside a TwinSAFE folder, whatever its type (.sal, .sds, configuration): named, and
     # whether its bytes differ; never copied or read
-    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, keep=lambda n: bool(in_safety(safe, n)))]
+    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(in_safety(safe, n)))]
     changes = [c for c in changes if not (in_safety(safe, c[1]) or in_safety(safe, c[2]))]
     # files whose content did not change but which entered or left a project's file list
     seen = {x for _, a, b in changes for x in (a, b) if x}
@@ -1070,11 +1189,25 @@ def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), listing_only=False):
-    """listing_only: the files were copied out of git without their whole project folder (see pp.Ctx)."""
+def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
+        roots=None, listing_only=False):
+    """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
+    each side, including the ones left out of the comparison (for a report of what was not read). roots (the
+    two input folders) name files by their path inside the input when a name is defined in two files.
+    listing_only: the files were copied out of git without their whole project folder (see pp.Ctx)."""
     nr_old, nr_new, covs = [], [], []
-    po, oo = load_side(old_files, allow, nr_old, covs, listing_only)
-    pn, on = load_side(new_files, allow, nr_new, covs, listing_only)
+    po, oo = load_side(old_files, allow, nr_old, covs, seen[0] if seen else None, listing_only)
+    pn, on = load_side(new_files, allow, nr_new, covs, seen[1] if seen else None, listing_only)
+    for projects, root in zip((po, pn), roots or (None, None)):
+        for pr in projects:
+            f = pr.get("file") or ""
+            pr["rel"] = os.path.relpath(f, root).replace("\\", "/") if root and os.path.isdir(root) \
+                else os.path.basename(f)
+    for objs, root in zip((oo, on), roots or (None, None)):
+        for o in objs:
+            f = o.get("_file") or ""
+            o["rel"] = os.path.relpath(f, root).replace("\\", "/") if root and os.path.isdir(root) \
+                else os.path.basename(f)
     cp = [pr for pr in dm.load_projects(ctx_files, allow, listing_only) if pr.get("format") not in DROP_FORMATS] \
         if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)

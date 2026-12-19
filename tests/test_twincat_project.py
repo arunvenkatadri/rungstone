@@ -318,8 +318,19 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(all(w == "not read" for w in why.values()))
         md = lint.to_markdown(res, "v1")
         self.assertNotIn("safety logic, excluded", md)              # nothing here is safety logic
-        self.assertIn("**Not assessed (not read, so no rule ran on it):**", md)
+        # every part not read is listed once, under Not read (main's list), the unlisted file included
+        self.assertIn("## Not read", md)
         self.assertIn("FB_Spare.TcPOU", md)
+
+    def test_check_counts_every_unread_part_once(self):
+        res = lint.analyse(load(CELL1))
+        md = lint.to_markdown(res, "x")
+        items = " ".join("%s %s" % (x["item"], x["reason"]) for x in res["not_read"])
+        self.assertIn("Visu_Cell", items)          # the visualization
+        self.assertIn("FB_Spare.TcPOU", items)     # the file the .plcproj does not list
+        self.assertEqual(res["coverage"]["items_not_read"], len(res["not_read"]))
+        for body in ("LD/FBD/IL network", "SFC implementation", "CFC implementation"):
+            self.assertEqual(md.count("TwinCAT stores this %s" % body), 1, body)
 
     def test_check_keeps_safety_and_unread_apart(self):
         d = tempfile.mkdtemp()
@@ -332,7 +343,9 @@ class CommandTests(unittest.TestCase):
             res = lint.analyse(load(f, os.path.join(CELL1, "POUs", "FB_StackLamp.TcPOU")))
             md = lint.to_markdown(res, "x")
             self.assertIn("**Not assessed (safety logic, excluded):** FB_EStopLatch", md)
-            self.assertIn("- FB_StackLamp: TwinCAT stores this LD/FBD/IL", md)
+            # the unread LD body is listed once, under Not read (not also under Not assessed)
+            self.assertIn("- **FB_StackLamp.TcPOU: FB_StackLamp**: TwinCAT stores this LD/FBD/IL", md)
+            self.assertEqual(md.count("TwinCAT stores this LD/FBD/IL"), 1)
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

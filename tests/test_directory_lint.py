@@ -96,6 +96,10 @@ ALLOWED_LINES = {
     ("skills/rungstone-plc/scripts/diff_exports.py", 'for k in sorted(set(a) | set(b), key=str.lower):'):
         "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
         "is run; the .py scripts are not in the directory edition",
+    ("docs/review-ai-changes.md",
+     "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
+        "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
+        "editor), not the shell builtin; nothing is run; docs/ is not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

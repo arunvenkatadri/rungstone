@@ -355,6 +355,39 @@ def cmd_review(a):
     return covered(ATTENTION if res.get("questions") and not a.exit_zero else OK, res)
 
 
+def report_has_findings(res):
+    """A what-changed report needs a person when anything changed, anything needs attention, or anything could
+    not be read or compared."""
+    sm = res.get("summary", {})
+    g = sm.get("gaps", {})
+    return bool(sm.get("changed") or sm.get("attention") or g.get("not_read") or g.get("partly_read")
+                or g.get("safety_excluded"))
+
+
+def cmd_what_changed(a):
+    argv = diff_inputs(a, a._error)
+    inputs = [a.repo] if a.git else [a.old, a.new]
+    cr = _module("change_report")
+    svg = a.svg_dir
+    if not svg and a.output:
+        svg = os.path.splitext(a.output)[0] + "-drawings"
+    try:
+        for what, p in (("-o", a.output), ("--svg-dir", svg)):
+            if p:
+                cr.outside_inputs(p, inputs, what)
+    except SystemExit as e:
+        raise CliError(INPUT, str(e.code))
+    if svg:
+        argv += ["--svg-dir", svg]
+    link_base = os.path.dirname(os.path.abspath(a.output)) if a.output else os.getcwd()
+    with Scratch() as s:
+        call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json"),
+                                      "--md", s.path("report.md"), "--link-base", link_base])
+        res, md = s.read("report.json", True), s.read("report.md")
+    emit(a, md, res)
+    return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
+
+
 def cmd_deps(a):
     need_files(a.hmi + ([a.mapping] if a.mapping else []))
     argv = ["--plc"] + plc_files(a.plc, json_ok=True)
@@ -615,6 +648,9 @@ def self_tests():
                                    "--svg-dir", "{tmp}/svg", "--exit-zero"]),
         ("review", ["review", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
                     "--exit-zero"]),
+        ("what-changed (mixed, with gaps)", ["what-changed", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
+                                             os.path.join(ROOT, "fixtures", "plc", "ai_change", "after"),
+                                             "--svg-dir", "{tmp}/what-changed", "--exit-zero"]),
         ("deps", ["deps", "--plc", f("timers_hmi", "Fill_Station.L5X"), "--hmi", f("timers_hmi", "FTView_Fill_tags.csv")]),
         ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "sim", "Fill_Station.st"),
                           "--scenarios", f("timers_hmi", "sim", "scenarios.json")]),
@@ -803,6 +839,24 @@ def build_parser():
     p.add_argument("--diff", metavar="FILE", help="review a saved `rungstone diff --json` result")
     _suspected_flag(p)
     _exit_zero(p, "there are questions")
+    _out_flags(p)
+
+    p = add("what-changed", "one report of what changed between a before and an after export, for review",
+            cmd_what_changed, aliases=("change-report",),
+            desc="One review report for a change (by an AI assistant, a colleague or yourself) between two exports, "
+                 "two project folders or two git revisions: what needs the engineer's attention first (interlocks, "
+                 "permissives, stops, guards, safety-related items), textual and graphical logic changes with "
+                 "before/after drawings, tags, types, declarations, tasks and I/O, what else the change can reach, "
+                 "the review questions, and every file or part that could not be read or compared. It describes "
+                 "the change and never says it is right. Inputs are only read; with -o and no --svg-dir, drawings "
+                 "go to a folder next to the output. Exit 1 when anything changed, needs attention or could not be "
+                 "read or compared.")
+    _diff_inputs(p)
+    p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side before/after SVG of each changed graphical "
+                                                    "network here (default with -o: <output name>-drawings)")
+    p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
+    _suspected_flag(p)
+    _exit_zero(p, "something changed, needs attention or could not be read")
     _out_flags(p)
 
     p = add("deps", "dependency map: readers, writers and conflicts for every tag across PLC and HMI files",
