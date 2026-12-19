@@ -768,5 +768,48 @@ class ReviewFixesPR36Round5(unittest.TestCase):
                 self.assertTrue(a2 and "UDT" in a2[0]["detail"], rep["review"])
 
 
+class ReviewFixesPR36Round6(unittest.TestCase):
+    """Re-review 6 of PR #36 (086111f). Each test failed on 086111f."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HMI)
+        import migrate_tags
+        cls.mt = migrate_tags
+
+    migrate_inv = ReviewFixesPR36Round5.migrate_inv
+
+    # n1: stub names differing only in case must not overwrite each other on a case-insensitive file system
+    def test_stub_names_case_insensitive(self):
+        scr = {"file": "/x/lib.py", "language": "python", "reads": [], "writes": [], "side_effects": [], "lines": 1}
+        inv = {"files": [], "screens": [], "warnings": [], "gaps": [], "tags": [], "alarms": [],
+               "scripts": [dict(scr, name="Foo", text="first = 1"), dict(scr, name="foo", text="second = 2"),
+                           dict(scr, name="FOO", text="third = 3")]}
+        rep = self.migrate_inv(inv, "ignition-json")
+        stubs = [f for f in rep["files"] if "DRAFT_scripts" in f]
+        self.assertEqual(len(stubs), 3)
+        self.assertEqual(len(set(f.lower() for f in stubs)), 3, stubs)
+        texts = sorted(open(f, encoding="utf-8").read().split("(not executed) ----\n")[1].strip() for f in stubs)
+        self.assertEqual(texts, ["first = 1", "second = 2", "third = 3"])
+        rep2 = self.migrate_inv(inv, "ignition-json")  # same names on every run
+        self.assertEqual([os.path.basename(f) for f in stubs],
+                         [os.path.basename(f) for f in rep2["files"] if "DRAFT_scripts" in f])
+
+    # n2: an event handler that is not read is a review item, not only a warning
+    def test_unread_handler_is_review_item(self):
+        view = os.path.join(tempfile.mkdtemp(), "view.json")
+        with open(view, "w") as f:
+            json.dump({"root": {"type": "ia.container.coord", "meta": {"name": "root"}, "children": [
+                {"type": "ia.input.button", "meta": {"name": "Btn"},
+                 "events": {"onClick": {"script": {"value": "system.tag.writeBlocking(['[default]A'], [1])"}}}}]}}, f)
+        for to in ("ignition-json", "wincc-csv", "factorytalk-csv"):
+            rep = json.loads(run(os.path.join(HMI, "migrate_tags.py"), "--hmi", view, "--to", to,
+                                 "--out", tempfile.mkdtemp()))
+            items = [r for r in rep["review"] if r.get("issue") == "event handler not read"]
+            self.assertEqual(len(items), 1, (to, rep["review"]))
+            self.assertIn("Btn", items[0]["detail"])
+            self.assertEqual(items[0]["risk"], "high")
+
+
 if __name__ == "__main__":
     unittest.main()

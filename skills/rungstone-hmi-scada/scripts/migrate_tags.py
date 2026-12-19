@@ -526,6 +526,7 @@ def main(argv=None):
     if inv["scripts"]:
         sd = os.path.join(args.out, "DRAFT_scripts")
         os.makedirs(sd, exist_ok=True)
+        stub_names = set()
         for s in inv["scripts"]:
             body, why = script_source(s)
             if body is None:
@@ -547,10 +548,13 @@ def main(argv=None):
             lines += ["", "---- original (not executed) ----", body]
             fn = os.path.join(sd, "%s__%s.txt" % (re.sub(r"\W+", "_", os.path.basename(s.get("file") or "script")),
                                                   re.sub(r"\W+", "_", s.get("name") or "script")[:120]))
-            k = 2
-            while fn in report["files"]:
-                fn = re.sub(r"(_\d+)?\.txt$", "_%d.txt" % k, fn)
+            # names are compared lower-cased: on a case-insensitive file system (macOS, Windows) Foo and foo
+            # are one file; the first keeps its name, the next ones are numbered in inventory order
+            stem, k = fn[:-len(".txt")], 2
+            while fn.lower() in stub_names:
+                fn = "%s_%d.txt" % (stem, k)
                 k += 1
+            stub_names.add(fn.lower())
             open(fn, "w", encoding="utf-8").write("\n".join(lines) + "\n")
             report["files"].append(fn)
 
@@ -596,6 +600,15 @@ def main(argv=None):
             open(base + ".html", "w", encoding="utf-8").write("\n".join(h))
             report["files"] += [base + ".md", base + ".html"]
 
+    unread = ["%s: %s %s" % (sc.get("name"), o.get("name"), a.get("event")) for sc in inv["screens"]
+              for o in sc.get("objects", []) for a in o.get("actions", []) or []
+              if isinstance(a, dict) and a.get("kind") == "handler not read"]
+    if unread:
+        report["review"].append({"issue": "event handler not read", "risk": "high",
+                                 "detail": "%d screen event handler(s) are not in the handler layout Rungstone reads "
+                                           "(type and config), so a script or navigation in them is not in this "
+                                           "draft: %s. Read each in the source and port it by hand"
+                                           % (len(unread), "; ".join(unread[:20]) + ("; ..." if len(unread) > 20 else ""))})
     flush_groups(report)
     readme = ["# DRAFT migration output (Rungstone)", "",
               "Target: %s. Generated from: %s." % (args.to, ", ".join(sorted(set(f["file"] for f in inv["files"])))), "",
