@@ -413,6 +413,11 @@ class Pages(Base):
         self.assertIn("rung 2: not compared element by element: its rung text was not read", md)
         self.assertNotRegex(md, r"(?i)rung [0-3] removed|removed rung")
 
+    def test_removed_empty_rung(self):
+        page = self.two([("XIC(a)OTE(y);", None), (";", None)], [("XIC(a)OTE(y);", None)])
+        self.assertIn("an empty rung removed", page)
+        self.assertNotIn("0 elements", page)
+
     def test_change_list_has_one_source(self):
         """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reports changed contacts and
         "input ... now comes from" lines; the card lists only what the element matching found."""

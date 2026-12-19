@@ -728,7 +728,7 @@ def exact_marks(o, n):
             if x["kind"] not in RAILS:
                 res[side][x["id"]] = st
         res[side + "_wires"] = dict((i, st) for i in range(len(net.get("wires", []))))
-        res["counts"] = {st: len(res[side])}
+        res["counts"] = {st: len(res[side])} if res[side] else {}
         res["lines"] = ["%s %s" % (st, element_label(x)) for x in in_order(net) if x["kind"] not in RAILS]
         return res
     pairs, changed = pair_elements(o, n)
@@ -1113,6 +1113,8 @@ def summary(d, m):
         return "connections changed"
     if not c and m["moved"]:
         return "layout only (elements moved, nothing else changed)"
+    if not c and d.get("status") in ("added", "removed"):
+        return "an empty rung %s" % d["status"] if d.get("language") == "RLL" else "an empty network %s" % d["status"]
     return ", ".join("%d element%s %s" % (v, "" if v == 1 else "s", k) for k, v in sorted(c.items())) or \
         "no element or connection changes"
 
