@@ -6,8 +6,14 @@ Reads (format detected from content):
     connections, animations, button actions (momentary/maintained/latched,
     numeric input, goto display, ME press/release commands)
   * Ignition: tag exports (tags.json, or 7.x/8.x tag XML), alarm configs on
-    tags, Perspective view.json (components, tag/expression bindings, event
-    scripts, navigation), Vision window XML (generic scan)
+    tags, UDT instances with parameter-bound OPC paths, reference/derived
+    source tags, tag event scripts, Perspective view.json (components,
+    tag/expression bindings, event scripts, navigation), Vision window XML
+    (generic scan), and the project export (.zip, or the project folder):
+    project.json, resource.json, views, .py scripts, named-query SQL.  Binary
+    or serialized resources (Vision windows, data.bin) are listed as gaps;
+    other JSON resources are scanned for tag paths and scripts, marked
+    experimental.
   * WinCC (Comfort/Advanced/Unified) tag and alarm exports as CSV or XLSX
     (HMI tags, discrete/analog alarms), generic WinCC/Openness XML (scan)
   * generic tag database CSVs (FactoryTalk tag export, etc.)
@@ -15,7 +21,8 @@ Reads (format detected from content):
 
 Output: {"screens": [...], "tags": [...], "alarms": [...], "scripts": [...],
          "refs": [...aggregated PLC references with readers/writers...],
-         "warnings": [...]}
+         "warnings": [...], "gaps": [...everything not read, with the reason...],
+         "ignition_projects": [...], "experimental": [...]}
 
 Every PLC reference is reported as {device, path, norm}.  Ignition tag paths
 used by views/scripts are resolved through any tag export passed in the same
@@ -33,7 +40,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
-from _shared import safe_xml  # noqa: E402
+from _shared import ignition, safe_xml  # noqa: E402
 
 FT_WRITERS = {
     "momentarypushbutton": "momentary (1 while pressed, 0 on release)",
@@ -201,44 +208,70 @@ def ft_display(path, root, warnings):
 # Ignition
 # --------------------------------------------------------------------------
 
+OPC_FULL_RE = re.compile(r"^\s*(?:ns=\d+;s=)?(?:\[([^\]]+)\])?(.+?)\s*$")
+
+
+def ign_opc(item):
+    """PLC reference of an OPC item path; the whole path after ns=N;s=[Device] is the address (it may hold spaces)."""
+    m = OPC_FULL_RE.match(item or "")
+    if not m or not m.group(2):
+        return None
+    if not item.strip().startswith("ns=") and not m.group(1):
+        return {"device": None, "path": item.strip(), "norm": hc.norm_path(item.strip())}
+    return {"device": m.group(1), "path": m.group(2), "norm": hc.norm_path(m.group(2))}
+
+
+def add_relative_refs(sc, text, folder):
+    """Tag event scripts may use [.] and [~] paths (Ignition Tag Paths page): resolve them against the tag's folder."""
+    for line in text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        write = bool(hc.WRITE_LINE_RE.search(line))
+        for m in re.finditer(r"[\"']\[[.~]\]([^\"']*)[\"']", line):
+            raw = m.group(0)[1:-1]
+            res = ignition.relative_path(raw, folder.split("/") if folder else [])
+            key = "writes" if write else "reads"
+            if res is None:
+                sc.setdefault("non_plc_or_unresolved", []).append(raw)
+            elif "[~]" + res not in sc[key]:
+                sc[key].append("[~]" + res)
+
+
 def ign_tags_json(path, data, tag_map, warnings):
-    tags, alarms = [], []
-
-    def walk(o, folder):
-        if isinstance(o, dict):
-            name = o.get("name")
-            ttype = o.get("tagType")
-            if ttype in ("AtomicTag", "UdtInstance") or ("opcItemPath" in o) or (ttype is None and o.get("valueSource")):
-                full = "/".join([f for f in folder + [name or ""] if f])
-                plc = None
-                if o.get("opcItemPath"):
-                    r = hc.OPC_RE.search(str(o["opcItemPath"]))
-                    plc = {"device": r.group(1), "path": r.group(2)} if r else {"device": None, "path": str(o["opcItemPath"])}
-                    plc["norm"] = hc.norm_path(plc["path"])
-                    tag_map[full.lower()] = plc
-                ro = bool(o.get("readOnly")) or "read_only" in str(o.get("accessRights", "")).lower()
-                t = {"name": full, "platform": "Ignition", "file": path, "data_type": o.get("dataType"),
-                     "value_source": o.get("valueSource"), "description": o.get("documentation") or o.get("tooltip"),
-                     "access": "read" if ro else "read/write", "plc_ref": plc}
-                tags.append(hc_compact(t))
-                for a in o.get("alarms", []) or []:
-                    alarms.append(hc_compact({
-                        "name": a.get("name"), "tag": full, "plc_ref": plc, "platform": "Ignition", "file": path,
-                        "condition": a.get("mode"), "setpoint": a.get("setpointA", a.get("setpoint")),
-                        "setpoint_b": a.get("setpointB"), "priority": a.get("priority"),
-                        "message": a.get("label") or a.get("displayPath") or a.get("name"),
-                        "notes": a.get("notes"), "deadband": a.get("deadband"),
-                        "on_delay_s": a.get("timeOnDelaySeconds"), "off_delay_s": a.get("timeOffDelaySeconds")}))
-                return
-            sub = folder + [name] if (ttype in ("Folder",) and name) else folder
-            for v in o.values():
-                walk(v, sub)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v, folder)
-
-    walk(data, [])
-    return tags, alarms
+    """Ignition tag JSON export -> (tags, alarms, scripts, gaps) in the shared HMI record shape."""
+    got = ignition.read_tags(path, data)
+    tags, alarms, scripts = [], [], []
+    for g in got["tags"]:
+        full = g["name"]
+        if g.get("tag_type") == "UdtInstance":
+            tags.append(hc_compact({"name": full, "platform": "Ignition", "file": path, "tag_type": "UdtInstance",
+                                    "udt_type": g.get("udt_type"), "parameters": g.get("parameters")}))
+            continue
+        plc = ign_opc(g["opc_item_path"]) if g.get("opc_item_path") else None
+        if plc:
+            tag_map[full.lower()] = plc
+        ro = bool(g.get("read_only"))
+        t = {"name": full, "platform": "Ignition", "file": path, "data_type": g.get("data_type"),
+             "value_source": g.get("value_source"), "description": g.get("documentation") or g.get("tooltip"),
+             "access": "read" if ro else "read/write", "plc_ref": plc, "udt_instance": g.get("udt_instance"),
+             "opc_item_path_binding": g.get("opc_item_path_binding"), "opc_unresolved": g.get("opc_unresolved"),
+             "source_tag": g.get("source_tag"), "expression": g.get("expression"), "query": g.get("query"),
+             "notes": g.get("notes"), "tag_enabled": g.get("tag_enabled")}
+        tags.append(hc_compact(t))
+        for a in g.get("alarms", []):
+            alarms.append(hc_compact({
+                "name": a.get("name"), "tag": full, "plc_ref": plc, "platform": "Ignition", "file": path,
+                "condition": a.get("mode"), "setpoint": a.get("setpoint"), "setpoint_b": a.get("setpoint_b"),
+                "priority": a.get("priority"), "message": a.get("label") or a.get("display_path") or a.get("name"),
+                "notes": a.get("notes"), "deadband": a.get("deadband"), "on_delay_s": a.get("on_delay_s"),
+                "off_delay_s": a.get("off_delay_s"), "bound": a.get("bound"), "disabled": a.get("disabled"),
+                "disabled_basis": a.get("disabled_basis"), "disabled_state": a.get("disabled_state")}))
+        for ev in g.get("event_scripts", []):
+            sc = script_summary(ev["script"], "tag %s %s" % (full, ev.get("event")), "python")
+            sc.update({"file": path, "lines": ev["script"].count("\n") + 1, "tag": full, "event": ev.get("event")})
+            add_relative_refs(sc, ev["script"], g.get("folder", ""))
+            scripts.append(sc)
+    return tags, alarms, scripts, got["gaps"]
 
 
 def ign_tags_xml(path, root, tag_map):
@@ -272,8 +305,8 @@ def ign_tags_xml(path, root, tag_map):
     return tags
 
 
-def ign_view(path, data, warnings):
-    name = os.path.splitext(os.path.basename(path))[0]
+def ign_view(path, data, warnings, name=None):
+    name = name or os.path.splitext(os.path.basename(path))[0]
     if name == "view":
         name = os.path.basename(os.path.dirname(os.path.abspath(path))) or name
     objects = []
@@ -536,19 +569,33 @@ SCRIPT_EXT = (".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js")
 
 
 def parse_paths(paths):
-    files = []
+    files, projects = [], []
     for p in paths:
-        if os.path.isdir(p):
-            for dp, _, fns in os.walk(p):
+        if ignition.is_project(p):
+            projects.append(p)
+        elif os.path.isdir(p):
+            for dp, dns, fns in os.walk(p):
+                dns.sort()
+                if "project.json" in fns and dp != p:
+                    projects.append(dp)
+                    dns[:] = []
+                    continue
                 for fn in sorted(fns):
-                    if not fn.startswith("."):
-                        files.append(os.path.join(dp, fn))
+                    full = os.path.join(dp, fn)
+                    if fn.startswith("."):
+                        continue
+                    if fn.lower().endswith(".zip") and ignition.is_project(full):
+                        projects.append(full)
+                    else:
+                        files.append(full)
         else:
             files.append(p)
     res = {"tool": "rungstone/parse_hmi", "files": [], "screens": [], "tags": [], "alarms": [], "scripts": [],
-           "warnings": []}
+           "warnings": [], "gaps": []}
     tag_map = {}
     deferred_views = []
+    for p in projects:
+        add_ignition_project(res, p, deferred_views)
     for f in files:
         ext = os.path.splitext(f)[1].lower()
         kind = "unknown"
@@ -574,12 +621,14 @@ def parse_paths(paths):
             elif ext == ".json":
                 data = json.loads(hc.read_text(f))
                 if isinstance(data, dict) and isinstance(data.get("root"), dict) and str(data["root"].get("type", "")).startswith("ia."):
-                    deferred_views.append((f, data))
+                    deferred_views.append((f, data, None))
                     kind = "ignition-view"
                 elif "tagType" in json.dumps(data)[:200000]:
-                    t, a = ign_tags_json(f, data, tag_map, res["warnings"])
+                    t, a, sc, gaps = ign_tags_json(f, data, tag_map, res["warnings"])
                     res["tags"].extend(t)
                     res["alarms"].extend(a)
+                    res["scripts"].extend(sc)
+                    res["gaps"].extend(gaps)
                     kind = "ignition-tags"
                 else:
                     res["warnings"].append("%s: JSON not recognised as Ignition tags or Perspective view" % f)
@@ -616,13 +665,15 @@ def parse_paths(paths):
         except ValueError as e:
             res["warnings"].append("%s: %s" % (f, e))
         res["files"].append({"file": f, "kind": kind})
-    for f, data in deferred_views:
-        res["screens"].append(ign_view(f, data, res["warnings"]))
+    for f, data, name in deferred_views:
+        res["screens"].append(ign_view(f, data, res["warnings"], name))
+    resolve_reference_tags(res, tag_map)
 
     # resolve Ignition tag paths -> PLC refs
     def resolve_ign(tp):
         key = re.sub(r"^\[[^\]]*\]", "", tp or "").lower()
-        return tag_map.get(key)
+        r = tag_map.get(key)
+        return dict(r) if r else None
 
     for sc in res["screens"]:
         for o in sc["objects"]:
@@ -644,7 +695,7 @@ def parse_paths(paths):
         for key in ("reads", "writes"):
             plc = []
             for x in s[key]:
-                ign = hc.IGN_PATH_RE.fullmatch(x.strip()) and "/" in x
+                ign = (hc.IGN_PATH_RE.fullmatch(x.strip()) and "/" in x) or x.startswith("[~]")
                 r = resolve_ign(x) if ign else None
                 if r:
                     plc.append(r)
@@ -654,11 +705,70 @@ def parse_paths(paths):
                     plc.extend({"device": d["device"], "path": d["path"], "norm": d["norm"]} for d in ref_dicts(x, key))
             s["plc_" + key] = plc
 
+    for e in res.get("experimental", []):
+        if e.get("kind") == "tag-path" and resolve_ign(e["value"]):
+            e["plc_ref"] = resolve_ign(e["value"])
+    for s in res["scripts"]:
+        if s.get("status") == "experimental":
+            for key in ("plc_reads", "plc_writes"):
+                for r in s.get(key, []):
+                    r["status"] = "experimental"
     res["refs"] = aggregate(res)
     res["summary"] = {"files": len(res["files"]), "screens": len(res["screens"]),
                       "objects": sum(len(s["objects"]) for s in res["screens"]), "tags": len(res["tags"]),
-                      "alarms": len(res["alarms"]), "scripts": len(res["scripts"]), "plc_refs": len(res["refs"])}
+                      "alarms": len(res["alarms"]), "scripts": len(res["scripts"]), "plc_refs": len(res["refs"]),
+                      "gaps": len(res["gaps"])}
     return res
+
+
+def resolve_reference_tags(res, tag_map):
+    """Reference and derived tags read and write their source tag (Ignition Tag Properties, sourceTagPath)."""
+    by_name = dict((t["name"].lower(), t) for t in res["tags"] if t.get("platform") == "Ignition")
+    for _ in range(8):
+        changed = False
+        for t in res["tags"]:
+            src = t.get("source_tag")
+            if not src or t.get("plc_ref"):
+                continue
+            plc = tag_map.get(src.lower())
+            if plc:
+                t["plc_ref"] = dict(plc)
+                t["plc_ref_via"] = src
+                tag_map[t["name"].lower()] = plc
+                for a in res["alarms"]:
+                    if a.get("tag") == t["name"] and not a.get("plc_ref"):
+                        a["plc_ref"] = dict(plc)
+                changed = True
+            elif src.lower() not in by_name and not t.get("source_unresolved"):
+                t["source_unresolved"] = "source tag %s is not in the supplied tag exports" % src
+                res["gaps"].append("%s: tag %s reads %s, which is not in the supplied tag exports" % (
+                    t["file"], t["name"], src))
+        if not changed:
+            break
+
+
+def add_ignition_project(res, path, deferred_views):
+    proj = ignition.read_project(path)
+    for name, where, data in proj["views"]:
+        deferred_views.append((where, data, name))
+    for sc in proj["scripts"]:
+        for s in parse_script_file(sc["file"] + ".py" if not sc["file"].endswith(".py") else sc["file"], sc["text"]):
+            s["file"] = sc["file"]
+            s["resource"] = sc["resource"]
+            if sc["status"] == "experimental":
+                s["name"] = sc["name"] if s["name"] == "(file)" else "%s %s" % (sc["name"], s["name"])
+                s["status"] = "experimental"
+                s["reading"] = ignition.EXPERIMENTAL_JSON
+            res["scripts"].append(s)
+    res["gaps"].extend(proj["gaps"])
+    res.setdefault("experimental", []).extend(proj["experimental"])
+    res.setdefault("ignition_projects", []).append({
+        "file": path, "project": proj["project"], "named_queries": proj["named_queries"],
+        "resources": [hc_compact(dict((k, r.get(k)) for k in ("path", "module", "type", "name", "scope", "files",
+                                                               "last_modification", "read"))) for r in proj["resources"]],
+        "note": "A project export holds no gateway tags; pass the tag export (JSON) in the same run to resolve "
+                "tag paths to PLC addresses."})
+    res["files"].append({"file": path, "kind": "ignition-project"})
 
 
 def aggregate(res):

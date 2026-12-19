@@ -7,9 +7,9 @@ Read when the SCADA/HMI is Ignition 8.x (Perspective or Vision) or 7.9.
 | Want | Ask for |
 |---|---|
 | Tags + tag alarms | Tag Browser > select provider/folder > Export > JSON (8.x) or XML (7.9). |
-| Perspective screens | Project export (`.zip` of the project) or the `com.inductiveautomation.perspective/views/<View>/view.json` files. |
-| Vision windows | Project export; Vision windows are serialized XML inside the project - scanned generically (references found, roles inferred). |
-| Scripts | Project library (`script-python/<pkg>/code.py`), gateway event scripts, tag event scripts - all text. |
+| Perspective screens, project scripts, named queries | Project export: Gateway Config > Projects > More > Export (the whole project as `.zip`), or Designer File > Export. Give the `.zip` as it is, or the project folder. Tags are not in a project export: ask for the tag export as well. |
+| Vision windows | Project export. Vision windows are stored as binary or serialized files; Rungstone lists them as gaps and does not read them. Ask for screenshots plus object lists. |
+| Scripts | In the project export (`.py` files) and on tags (tag event scripts, in the tag export) - all text. |
 | Alarm history | Alarm Journal query export (CSV) or the journal database table - see `alarm-management.md`. |
 
 ## Tags
@@ -21,14 +21,49 @@ Read when the SCADA/HMI is Ignition 8.x (Perspective or Vision) or 7.9.
     absolute addressing (`[Dev]DB10,INT2`, `[Dev]I0.0`). Syntax depends on the driver and its version - confirm
     before import; Rungstone writes the mapping symbol as given and flags it.
   - Modbus driver: `[Dev]HR1` style addresses; zero/one-based offsets per device setting.
-- `valueSource`: `opc` (PLC), `memory`, `expression`, `derived`, `reference`, `query`. Only `opc` (and `derived`/
-  `reference` resolving to an opc tag) touch the PLC. Memory tags are HMI-internal - list as `not_plc`.
+- `valueSource` codes in the JSON: `opc` (OPC), `memory`, `expr` (Expression), `db` (Query), `derived`,
+  `reference`. Only `opc` tags, and `derived`/`reference` tags whose `sourceTagPath` leads to an OPC tag, touch
+  the PLC. Memory, expression and query tags are HMI-internal - listed as `not_plc`. Any other code is a gap.
 - `readOnly` / security on the tag decides whether screens can write.
-- UDT definitions/instances: parameters like `{InstanceName}` appear in OPC paths — resolve from the instance
-  parameters or report "unresolved parameter".
+- **UDTs.** Definitions sit in the `_types_` folder (`tagType` `UdtType`); instances (`UdtInstance`) name their
+  definition in `typeId` and carry `parameters`. A bound property is written
+  `{"bindType": "parameter", "binding": "ns=1;s=[{Device}]{Prefix}_Active"}`. Rungstone takes the members from the
+  definition (and its parent definition), lets the instance's own members override them, and fills each
+  `{Parameter}` from the instance, then the definition's default, then the built-ins `InstanceName`,
+  `ParentInstanceName` and `PathToParentFolder`. `{{` and `}}` are literal braces. A parameter with no value in
+  the export, or a definition that is not in the export, is reported as a gap: the address is never guessed.
+- **Reference and derived tags** read (and write) the tag in `sourceTagPath`. Relative paths are resolved:
+  `[.]` is the tag's own folder, `..` goes up one folder, `[~]` is the provider root.
+- **Bound alarm properties** (`{"bindType": "Expression", "value": "{[.]HI SP}"}` on `setpointA`, for example)
+  are kept as text under `bound`; the setpoint is not computed.
+- **Enabled state.** An alarm whose `enabled` is false, or whose tag has `enabled` or `alarmEvalEnabled` false,
+  is marked `disabled` with the reason; a bound or unexpected `enabled` value is marked `disabled_state` (not
+  settled). An alarm `mode` the manual does not list, a tag or alarm property Rungstone does not read, and a tag
+  path defined twice are reported as gaps.
+- **Tag event scripts** (`eventScripts`: `eventid` such as `valueChanged`, and `script`) are read as Python text,
+  with `[.]` and `[~]` paths resolved against the tag's folder.
 
 Retargeting = rewrite `opcItemPath` (and the device name). Views and scripts that use `[default]...` paths do not
 change when the Ignition tag keeps its name.
+
+## Project export
+
+A project export holds the project's resources, not the gateway's: no tags, devices or database connections.
+Rungstone reads the `.zip` in memory (nothing is extracted or written) or the project folder:
+
+| File | Read as |
+|---|---|
+| `project.json` | title, description, parent project, enabled, inheritable |
+| `resource.json` in each resource folder | scope (G gateway, C client, A all), version, restricted, overridable, the files it lists, last modification (actor, time). A listed file missing from the export is a gap. |
+| `view.json` under `com.inductiveautomation.perspective` | Perspective view: components, bindings, event scripts, navigation (as below) |
+| `.py` files | Python script text (project library, and event scripts in 8.3) |
+| `.sql` in a `named-query` folder | Named query: statements, `:name` parameters, tables, and whether it writes the database. Read by pattern, not a SQL parser. |
+| any other JSON resource | **Experimental**: the manual does not describe these layouts. Only tag paths (`[provider]Folder/Tag`) and string values under keys ending in `script` are picked out, each marked experimental; the file is also listed as a gap. |
+| binary or serialized files (`data.bin`, Vision windows, images), and other text files | Gap, not read |
+
+The resource folder path gives the module (`com.inductiveautomation.perspective`, `ignition`, ...), the resource
+type and the resource name, for example `com.inductiveautomation.perspective/views/Fill/Overview`. Pass the tag
+export in the same run so that tag paths in views and scripts resolve to PLC addresses.
 
 ## Perspective view.json
 
@@ -58,3 +93,25 @@ Journal export columns typically include `eventtime`, `source`, `displaypath`, `
 Jython 2.7. Read as text. Flag side effects that matter for migration and safety review: `system.db.*`
 (database writes), `system.net.*`, `system.util.execute` (runs programs), `system.file.write*`,
 `system.opc.write*` (direct OPC writes that bypass tags).
+
+## How each part was checked
+
+Each part was checked against the Ignition 8.1 and 8.3 user manual (page names in the table) and tested only on
+files written for Rungstone from it (`fixtures/hmi/ignition_project`). None was checked against a real gateway
+export.
+
+| Part | Checked against |
+|---|---|
+| `valueSource` codes, `opcItemPath`, `sourceTagPath`, `readOnly`, `typeId`, `parameters`, `eventScripts` (`eventid`, `script`) | Manual: Tag Properties, User Defined Types - UDTs; authored files |
+| Bound properties (`bindType` `parameter` / `Expression`), `_types_` folder, UDT instance with `parameters` | Manual: Exporting and Importing Tags (JSON example), system.tag.configure examples; authored files and the manual's own JSON example |
+| Built-in parameters, `{{ }}` escapes | Manual: UDT Parameters (pre-defined parameters), Tag Properties (OPC Item Path) |
+| Instance members overriding definition members, parent definitions | Manual: User Defined Types - UDTs (Parent Data Type; Override Instance Properties: an instance inherits the definition's members and properties, may override property values, and cannot add members). Whether an export writes only the overridden properties on an instance member is not stated; the reader merges property by property, which gives the same result either way |
+| Relative paths `[.]`, `..`, `[~]` | Manual: Tag Paths |
+| Alarm `enabled`, tag `enabled` and `alarmEvalEnabled`, alarm `mode` names | Manual: Tag Properties (General: `enabled`, Alarms: `alarmEvalEnabled`), Alarm Properties (`enabled`, `mode`); authored files. That a disabled tag's alarms are not evaluated is read from the `enabled` description ("will not return a value"), not stated for alarms |
+| What a project export contains, tags not included | Manual: Project Export and Import |
+| `project.json` and `resource.json` fields | Manual: resource.json File; field spelling from the manual's 8.3 `resource.json` examples |
+| `view.json` file name | Manual (8.3): version control guidance naming `view.json` and `session-props/props.json`; the reading of views is the existing reader, unchanged |
+| `.py` script files | Manual (8.3): 8.1 to 8.3 Upgrade Guide, event scripts stored as `.py` files |
+| Named queries stored as SQL and JSON, `:paramName` | Manual: Named Queries (Named Query File Location), Named Query Workspace. The file names inside the folder are not documented: any `.sql` file there is read; the JSON metadata is treated as an undocumented JSON resource |
+| Other JSON resources (alarm pipelines, transaction groups, session properties, ...) | **Experimental**: layouts not documented; tag paths and script text picked out by pattern only |
+| Vision windows, `data.bin`, images | Not documented as text: listed as gaps, not read |

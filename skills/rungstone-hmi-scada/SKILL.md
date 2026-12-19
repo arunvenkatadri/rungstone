@@ -67,7 +67,7 @@ tab shows it, and record generated tag or alarm databases with `state.py output 
 | Situation | Read |
 |---|---|
 | FactoryTalk View / PanelView files | `references/factorytalk-view.md` |
-| Ignition tags, views, scripts, alarm journal | `references/ignition.md` |
+| Ignition tags (UDTs, reference tags, tag event scripts), project export `.zip`, views, scripts, named queries, alarm journal | `references/ignition.md` |
 | WinCC (TIA panels, Unified, V7/V8) | `references/wincc.md` |
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
 | Writing any deliverable | `references/output-formats.md` (exact formats) |
@@ -135,5 +135,7 @@ DINT tag). Put each finding in the conflicts table with evidence, then open ques
 - Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`) cannot be
   parsed - ask for an export or screenshots plus object lists.
 - Generic XML (Vision windows, WinCC Openness screens) is scanned for references; object roles are inferred.
+- In an Ignition project export, binary or serialized resources (Vision windows, `data.bin`) are listed as gaps,
+  and JSON resources whose layout the Ignition manual does not describe are scanned only experimentally.
 - Scripts are never executed; their behavior is described from reading them.
 - No live monitoring; this version analyses exported files only.

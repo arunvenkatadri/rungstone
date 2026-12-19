@@ -180,11 +180,13 @@ PATCHES = {
     "skills/rungstone-hmi-scada/references/ignition.md": [
         ("`system.net.*`,", "network calls (the `net` functions of `system`),"),
         ("`alarm_analysis.py` maps the numeric event types.", "Map the numeric event types as listed."),
-        ("or the `com.inductiveautomation.perspective/views/<View>/view.json` files.",
-         "or each view's `view.json` file (in the project's Perspective views folder)."),
-        ("Project library (`script-python/<pkg>/code.py`),",
-         "Project library (the Python code file of each script module in the project's script-python folder),"),
         ("meta.name, props.text, position,", "meta: {name}, props: {text}, position,"),
+        # The Perspective module's folder name is a reverse domain name; this edition names the folder instead.
+        ("| `view.json` under `com.inductiveautomation.perspective` |", "| `view.json` in the Perspective module folder |"),
+        ("The resource folder path gives the module (`com.inductiveautomation.perspective`, `ignition`, ...), the resource\n"
+         "type and the resource name, for example `com.inductiveautomation.perspective/views/Fill/Overview`.",
+         "The resource folder path gives the module folder (Perspective, Vision, or the core `ignition` folder), the\n"
+         "resource type and the resource name, for example `views/Fill/Overview` in the Perspective module folder."),
     ],
     "skills/rungstone-hmi-scada/references/alarm-management.md": [
         ("## Nuisance categories (as detected by `alarm_analysis.py`)", "## Nuisance categories"),

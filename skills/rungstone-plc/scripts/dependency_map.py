@@ -42,7 +42,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
-from _shared import safe_xml  # noqa: E402
+from _shared import ignition, safe_xml  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Instruction knowledge (Logix 5000 and SLC/PLC-5)
@@ -734,12 +734,71 @@ def scan_xml(path_, text, known):
     return out
 
 
-def scan_json(path_, text, ign_map):
+def scan_ign_tags(path_, data, ign_map, known):
+    """Ignition tag export through the shared reader: UDT parameter bindings, reference tags, tag event scripts."""
+    got = ignition.read_tags(path_, data)
+    out = [{"error": g} for g in got["gaps"]]
+    base = os.path.basename(path_)
+    for t in got["tags"]:
+        if t.get("tag_type") == "UdtInstance":
+            continue
+        full = t["name"]
+        lab = t.get("documentation") or t.get("tooltip")
+        if t.get("opc_item_path"):
+            item = t["opc_item_path"]
+            r = hmi_ref(item) or (None, item)
+            m = re.match(r"^\s*ns=\d+;s=(?:\[([^\]]+)\])?(.+?)\s*$", item)
+            if m:
+                r = (m.group(1), m.group(2))
+            ign_map[full.lower()] = r
+            out.append({"device": r[0], "path": r[1], "access": "read" if t.get("read_only") else "may_write",
+                        "label": lab, "hmi_name": full, "where": "%s tag %s" % (base, full)})
+        elif t.get("source_tag"):
+            out.append({"ignition_path": "[~]" + t["source_tag"], "access": "read" if t.get("read_only") else "may_write",
+                        "label": lab, "hmi_name": full, "alias": full,
+                        "where": "%s tag %s (%s of %s)" % (base, full, t.get("value_source"), t["source_tag"])})
+        for ev in t.get("event_scripts", []):
+            folder = t.get("folder", "")
+            text = re.sub(r"([\"'])\[[.~]\]([^\"']*)\1",
+                          lambda m: m.group(1) + "[~]" + (ignition.relative_path(m.group(0)[1:-1],
+                                                                                 folder.split("/") if folder else [])
+                                                          or m.group(0)[1:-1]) + m.group(1), ev["script"])
+            for g in scan_script(path_, text, known):
+                if "where" in g:
+                    g["where"] = "%s tag %s %s script %s" % (base, full, ev.get("event"), g["where"].split(" ", 1)[-1])
+                out.append(g)
+    return out
+
+
+def scan_project(path_, known, ign_map):
+    """Ignition project export or folder: views, .py scripts and experimental JSON picks; the rest are gaps."""
+    proj = ignition.read_project(path_)
+    out = [{"error": g} for g in proj["gaps"]]
+    for name, where, data in proj["views"]:
+        for g in scan_json(where, json.dumps(data), ign_map, known):
+            g["file"] = where
+            out.append(g)
+    for sc in proj["scripts"]:
+        for g in scan_script(sc["file"], sc["text"], known):
+            if sc["status"] == "experimental" and "where" in g:
+                g["where"] += " (experimental: script picked from an undocumented JSON resource)"
+            g["file"] = sc["file"]
+            out.append(g)
+    for e in proj["experimental"]:
+        out.append({"ignition_path": e["value"], "access": "read", "label": None, "file": e["file"],
+                    "where": "%s %s (experimental: tag path picked from an undocumented JSON resource; direction "
+                             "not known)" % (os.path.basename(e["file"]), e["pointer"])})
+    return out
+
+
+def scan_json(path_, text, ign_map, known=None):
     out = []
     try:
         data = json.loads(text)
     except ValueError as e:
         return [{"error": "JSON parse error in %s: %s" % (path_, e)}]
+    if ignition.is_tag_export(data) and not (isinstance(data, dict) and isinstance(data.get("root"), dict)):
+        return scan_ign_tags(path_, data, ign_map, known or set())
 
     def walk(o, folder, label):
         if isinstance(o, dict):
@@ -758,6 +817,13 @@ def scan_json(path_, text, ign_map):
                             "label": lab, "where": "%s binding %s" % (os.path.basename(path_), tp)})
             sub = folder + [name] if o.get("tagType") == "Folder" and name else folder
             for k, v in o.items():
+                if k == "script" and isinstance(v, str):
+                    # Perspective event script (view.json events ... {"type": "script", "config": {"script": ...}})
+                    for g in scan_script(path_, v, known or set()):
+                        if "where" in g:
+                            g["where"] = "%s script %s" % (os.path.basename(path_), g["where"].split(" ", 1)[-1])
+                        out.append(g)
+                    continue
                 walk(v, sub, lab)
         elif isinstance(o, list):
             for v in o:
@@ -775,6 +841,11 @@ def scan_script(path_, text, known):
         write = bool(SCRIPT_WRITE_RE.search(line))
         for m in re.finditer(r"\"([^\"]+)\"|'([^']+)'", line):
             s = m.group(1) or m.group(2)
+            if re.match(r"^\[[^\]]*\][^\s\[\]]*/[^\s\[\]]*$", s.strip()) or re.match(r"^\[[.~]\]\S", s.strip()):
+                # an Ignition tag path ([provider]Folder/Tag): resolved through the tag exports, not read as a PLC address
+                out.append({"ignition_path": s.strip(), "access": "write" if write else "read",
+                            "where": "%s line %d" % (os.path.basename(path_), n)})
+                continue
             r = hmi_ref(s)
             if r is None and (SLC_RE.fullmatch(s.strip()) or s.strip().lower() in known):
                 r = (None, s.strip())
@@ -792,12 +863,22 @@ def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
     for f in files:
+        if ignition.is_project(f):
+            for g in scan_project(f, known, ign_map):
+                g.setdefault("file", f)
+                if "error" in g:
+                    errors.append(g["error"])
+                elif "ignition_path" in g:
+                    pending_ign.append(g)
+                else:
+                    refs.append(g)
+            continue
         text = pp.read_text(f)
         ext = os.path.splitext(f)[1].lower()
         if ext == ".csv":
             got = scan_csv(f, text)
         elif ext == ".json":
-            got = scan_json(f, text, ign_map)
+            got = scan_json(f, text, ign_map, known)
         elif text.lstrip().startswith("<"):
             got = scan_xml(f, text, known)
         elif ext in SCRIPT_EXT or True:
@@ -810,9 +891,20 @@ def scan_hmi_files(files, known):
                 pending_ign.append(g)
             else:
                 refs.append(g)
+    aliases = [g for g in pending_ign if g.get("alias")]
+    for _ in range(8):
+        found = False
+        for g in aliases:
+            r = ign_map.get(re.sub(r"^\[[^\]]*\]", "", g["ignition_path"]).lower())
+            if r and g["alias"].lower() not in ign_map:
+                ign_map[g["alias"].lower()] = r
+                found = True
+        if not found:
+            break
     for g in pending_ign:
         tp = re.sub(r"^\[[^\]]*\]", "", g["ignition_path"]).lower()
         r = ign_map.get(tp)
+        g.pop("alias", None)
         if r:
             g = dict(g, device=r[0], path=r[1])
             refs.append(g)
