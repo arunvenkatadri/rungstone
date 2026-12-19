@@ -402,7 +402,7 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
 | Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
 | Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
-| Siemens SimaticML | GRAPH | partly | element names for pre/post operations are not checked against real TIA exports; anything else not recognised is a gap |
+| Siemens SimaticML | GRAPH | partly | interlocks, supervisions and pre/post operations read in the form real TIA exports use; supervision alarm texts are compared as part of the step; alarm settings are not read; anything else not recognised is a gap |
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
@@ -433,6 +433,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |
+| `fixtures/plc/siemens_export_forms` | SimaticML blocks in the forms real TIA Portal exports use: SCL and STL calls with parameters, STL instruction names, an LAD call with an InOut parameter, a box with an automatically typed input, GRAPH interlocks, supervisions and pre-operations in their wrappers | authored for Rungstone |
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |

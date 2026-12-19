@@ -41,8 +41,9 @@ SUPPORT = [
     ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand (absolute "
                                                           "addresses, slices and indexes included), label, jump and Wire. No positions in the export, so the layout is computed."),
     ("Siemens SimaticML", "GRAPH", "partial", "Steps, transitions (conditions as LAD/FBD networks), branches, connections, "
-                                              "jumps, actions, interlocks and supervisions. Pre/post operation names are "
-                                              "not checked against real TIA exports; anything not recognised is a gap."),
+                                              "jumps, actions, interlocks, supervisions and pre/post operations, in the "
+                                              "wrappers real TIA exports use. Alarm settings are not read; anything not "
+                                              "recognised is a gap."),
     ("PLCopen XML", "LD, FBD", "full", "All TC6 elements, pin negation and edges, routed wire points. Execution order "
                                       "only when every executing element has its own distinct executionOrderId."),
     ("PLCopen XML", "SFC", "partial", "Steps, macro steps with their bodies, transitions (inline ST, referenced, wired or "

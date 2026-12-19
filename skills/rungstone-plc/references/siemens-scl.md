@@ -59,6 +59,21 @@ Document
 PLC tag tables: `SW.Tags.PlcTagTable` > `ObjectList` > `SW.Tags.PlcTag` with `Name`, `DataTypeName`,
 `LogicalAddress` (`%I0.0`, `%IW64`, `%Q4.1`, `%MW10`) and a `Comment` — this is the I/O map.
 
+Calls (`Access Scope="Call"`) come in two forms, and the parser reads both:
+
+- SCL: `<Instruction>` (named for instructions such as `NORM_X`; unnamed after an FB instance operand) or
+  `<CallInfo Name>` (blocks), with `Token`, `Blank`, `NewLine` and `<Parameter Name>` children that hold each
+  argument. The export gives no parameter section here, so an argument passed to an InOut parameter is
+  counted as read only.
+- STL: `CALL` followed by `<Instruction>` or `<CallInfo>` whose `<Parameter Name Section>` each hold one operand.
+  Outputs (and `Ret_Val` of instructions) are shown with `=>` and counted as written; InOut as read and written.
+- Any other call form is shown as `?<element>#<fingerprint>()` and listed as not read exactly.
+
+STL statements are `<StlStatement>` with `<StlToken Text>` naming the instruction (`Assign` is `=`, `Rise` and
+`Fall` are `FP` and `FN`) and the operand as `<Access>`; `EMPTY_LINE` and `COMMENT` only mark blank or
+comment-only lines. Each operand is a read or a write by instruction (`A`, `O`, `X`, `L` read; `=`, `S`, `R`,
+`T` write; `FP`/`FN` both); an instruction outside these groups gets access "unknown".
+
 The parser reconstructs SCL text from tokens and reads LAD/FBD networks (and GRAPH
 sequences) as an exact graph of parts, pins and wires: see `graphical-logic.md` for what is
 read and what each network's gaps mean. SimaticML holds no element positions, so redrawings
