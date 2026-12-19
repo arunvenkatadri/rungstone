@@ -43,7 +43,6 @@ import json
 import os
 import re
 import sys
-import unicodedata
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -58,96 +57,14 @@ import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidenc
 # Safety detection
 # --------------------------------------------------------------------------
 
-# Safety exclusion by name.  A heuristic on top of the structural signals below (safety programs and tasks, safety
-# signatures, F-blocks, safety instructions, modules and data types): a block that is safety-rated is usually marked
-# that way in the export, and its name is only a second signal.  Matched against program, routine, POU, block and
-# AOI names (not against every tag: standard logic that reads an "EStop_OK" status bit stays in scope, flagged).
-#
-# A name is split into words at _ - . spaces, digits and case changes (FB_NotAus_Kreis -> fb not aus kreis,
-# SLSMonitor -> sls monitor, SS1 -> ss 1); words are lower-cased, with ae/oe/ue for
-# umlauts, ss for sharp s and other accents dropped.
-# Every term below is written as words.  It matches those words, written apart or run together
-# (Not_Halt, NotHalt, Nothalt), starting at a word start and ending at a word end, so LineStop is not e-stop and
-# Datensicherheit is not Sicherheit.  A term ending in "+" may also continue when it is written as one word
-# (Zweihandbedienung, Notabschaltungen); one ending in "*" may continue its last word however it is written
-# (GuardLocking).  A word may hold a regular-expression group for inflection (sicher(e|er|es|en)?).
-SAFETY_TERMS = (
-    {"source": "ISO 13850 emergency stop; IEC 60204-1 emergency switching off (English; emerg also takes "
-               "emergencia, emergenza and other languages' words for emergency)",
-     "terms": ("e stop+", "emerg+", "safety+")},
-    {"source": "IEC 61800-5-2 drive safety functions, English names",
-     "terms": ("safe torque off*", "safe torque*", "safe stop+", "safe operating stop+", "safe(ly)? limited speed+",
-               "safe(ly)? limited position+", "safe(ly)? limited acceleration+", "safe(ly)? limited torque+",
-               "safe(ly)? limited increment+", "safe brake control+", "safe brake test+", "safe direction+",
-               "safe speed monitor*", "safe speed range+", "safe acceleration range+", "safe torque range+",
-               "safe motor temperature+", "safe cam+")},
-    {"source": "IEC 61800-5-2 abbreviations, as whole words. Left out because they are also ordinary PLC words: "
-               "SSR (solid-state relay), SAR (shift arithmetic right), STR (string), SLT, SLI, SMT, SCA, SSM",
-     "terms": ("sto", "ss 1", "ss 2", "sos", "sls", "slp", "sdi", "sbc", "sbt", "sla")},
-    {"source": "ISO 13849-1, IEC 60204-1, IEC 61496 and ISO 13856 protective and control devices (English)",
-     "terms": ("light curtain+", "light grid+", "laser scanner+", "area scanner+", "pressure mat+", "two hand+",
-               "enabling switch+", "enabling device+", "enable switch+", "dead man+", "pull cord+", "pull wire+",
-               "rope switch+", "rope pull+", "guard door+", "guard switch+", "guard lock*", "guard monitor*",
-               "guard interlock+", "door interlock+", "edm", "muting+", "safe relay+", "safe guard+", "safe zone+",
-               "f runtime+")},
-    {"source": "ISO 13850 Not-Halt, IEC 60204-1 Not-Aus (German)",
-     "terms": ("not aus+", "not halt+", "not stop+", "not stopp+", "not abschaltung+", "sicherheit+")},
-    {"source": "ISO 13849-1, IEC 60204-1, IEC 61496 and ISO 13856 devices (German): Zweihandschaltung, "
-               "Zustimmeinrichtung, Seilzug, druckempfindliche und trennende Schutzeinrichtungen",
-     "terms": ("zwei hand+", "zustimm taster+", "zustimm schalter+", "zustimm einrichtung+",
-               "zustimmung(s)? (taster|schalter|einrichtung)+", "seil zug+", "reiss leine+", "schalt matte+",
-               "tritt matte+", "schalt leiste+", "licht gitter+", "licht vorhang+", "schutz tuer+", "schutz gitter+",
-               "schutz zaun+", "schutz haube+", "schutz einrichtung+", "tuer verriegelung+", "zuhaltung+",
-               "stillstands? ueberwachung+")},
-    {"source": "IEC 61800-5-2 drive safety functions, German names (DIN EN 61800-5-2)",
-     "terms": ("sicher(e|er|es|en)? abgeschaltet(e|er|es|en)? moment+", "sicher(e|er|es|en)? stopp?+",
-               "sicher(e|er|es|en)? halt+", "sicher(e|er|es|en)? betriebshalt+",
-               "sicher(e|er|es|en)? begrenzt(e|er|es|en)? (geschwindigkeit|position|beschleunigung|moment|schrittmass)+",
-               "sicher(e|er|es|en)? (geschwindigkeits|beschleunigungs|momenten)bereich+",
-               "sicher(e|er|es|en)? brems*", "sicher(e|er|es|en)? bewegungsrichtung+",
-               "sicher(e|er|es|en)? geschwindigkeitsueberwachung+", "sicher(e|er|es|en)? motortemperatur+",
-               "sicher(e|er|es|en)? nocken+")},
-)
-# Words that start with a term but are ordinary (Notausgang: emergency exit; Sicherheitskopie: backup copy;
-# Sicherheitsabfrage: confirmation prompt; safety factor: a design margin in a calculation; emergent, emerging).
-SAFETY_TERMS_NOT = (r"notausgang|notausstieg|notausgabe|sicherheits?(kopie|abfrage|faktor|frage)|safety ?factor|"
-                    r"emergence|emergent|emerging|emerge[ds]?(?= |$)")
-
-_NAME_WORD_RE = re.compile(r"[A-ZÀ-ÖØ-Þ]+(?![a-zß-öø-ÿ])|[A-ZÀ-ÖØ-Þ]?[a-zß-öø-ÿ]+|\d+")
-
-
-def _term_rx(term):
-    mode = term[-1] if term[-1] in "+*" else ""
-    words = term.rstrip("+*").split()
-    apart = " ?".join(words)
-    if mode == "*":
-        return apart
-    exact = "(?:%s)(?= |$)" % apart
-    return exact + ("|" + "".join(words) if mode == "+" else "")
-
-
-_TERMS_RX = re.compile(r"(?:^| )(%s)" % "|".join("(?:%s)" % _term_rx(t) for g in SAFETY_TERMS for t in g["terms"]))
-_TERMS_NOT_RX = re.compile(SAFETY_TERMS_NOT)
-
-
-def name_words(name):
-    """The words of a name, lower-cased and folded as SAFETY_TERMS expects, joined by single spaces."""
-    words = _NAME_WORD_RE.findall(name or "")
-    s = " ".join(w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe").replace("ß", "ss") for w in words)
-    return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))   # emergência -> emergencia
-
-
-def safety_term(name):
-    """The safety term (see SAFETY_TERMS) a block name holds, as the words matched, or None."""
-    s = name_words(name)
-    pos = 0
-    while True:
-        m = _TERMS_RX.search(s, pos)
-        if not m:
-            return None
-        if not _TERMS_NOT_RX.match(s, m.start(1)):
-            return m.group(1)
-        pos = m.start(1) + 1
+# Safety exclusion by name: the term table and matcher are shared by every skill (_shared/safety_names.py, which
+# explains both). A heuristic on top of the structural signals below (safety programs and tasks, safety signatures,
+# F-blocks, safety instructions, modules and data types). Matched against program, routine, POU, block and AOI names
+# (not against every tag: standard logic that reads an "EStop_OK" status bit stays in scope, flagged).
+from _shared import safety_names  # noqa: E402
+SAFETY_TERMS = safety_names.SAFETY_TERMS
+name_words = safety_names.name_words
+safety_term = safety_names.safety_term
 
 
 # ^f_ / ^f- is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard

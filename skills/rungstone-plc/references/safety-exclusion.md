@@ -53,29 +53,65 @@ Release a suspected item only when the engineer states it is not safety-related 
 
 Exclusion by name is a heuristic on top of the structural signals above (safety programs and
 tasks, safety signatures, F-blocks, safety instructions, modules and data types). It catches
-safety logic in exports that carry no such marking, as long as the block is named after an
-established safety term; a safety block with an unrelated name is not caught by it. Tell the
-user so when the only evidence is a name, and ask whenever a name or a comment suggests a
-safety function the list does not hold.
+safety logic in exports that carry no such marking, as long as the block is named after a
+safety term; a safety block with an unrelated name (or a name in a script other than Latin) is
+not caught by it. Tell the user so when the only evidence is a name, and ask whenever a name or
+a comment suggests a safety function the list does not hold.
 
-The list is `SAFETY_TERMS` in `scripts/parse_project.py`: one table, each group with its source.
+One table and one matcher serve every skill: `scripts/_shared/safety_names.py` (the PLC skill
+and the PID loop review in the ops skill use the same copy). A name is taken for safety when
+either of two nets catches it:
+
+1. **Words.** The name is split into words at `_`, `-`, `.`, spaces, digits and case changes,
+   and matched against the terms below, which must start at a word start and end at a word end,
+   with plural and inflected endings (`GuardDoors`, `EStopped`, `SchutzTueren`). German terms
+   that are usually compounded also match inside a longer word (`Hauptnotaus`, `Anlagennothalt`).
+2. **Letters.** The substring patterns Rungstone used before the word table are kept, so that
+   all-caps compounds (`MAINESTOP`, `PARADAEMERGENCIA`) and acronyms run into a term (`HMIEStop`)
+   are still caught. A hit of this net is set aside only for the four reasons in the allow-list
+   below.
 
 | Group | Source | Examples |
 |---|---|---|
-| Emergency stop | ISO 13850, IEC 60204-1 | e-stop (`EStop`, `E_Stop`), emerg (emergency, and emergencia, emergenza in other languages), safety |
-| Drive safety functions | IEC 61800-5-2 | safe torque off, safe stop 1/2, safe operating stop, safely limited speed/position/acceleration/torque, safe brake control/test, safe direction, safe speed monitor |
-| Abbreviations | IEC 61800-5-2 | STO, SS1, SS2, SOS, SLS, SLP, SDI, SBC, SBT, SLA as whole words. SSR, SAR, STR, SLT, SLI, SMT, SCA and SSM are left out: they are also ordinary PLC words (solid-state relay, shift right, string ...) |
-| Devices | ISO 13849-1, IEC 60204-1, IEC 61496, ISO 13856 | light curtain/grid, laser and area scanner, pressure mat, two-hand, enabling switch/device, dead man, pull cord, rope switch, guard door/switch/locking/monitor/interlock, door interlock, EDM, muting, safety relay, safeguard, F-runtime |
-| Not-Halt, Not-Aus | ISO 13850, IEC 60204-1 (German) | Not-Aus, Not-Halt, Not-Stopp, Notabschaltung, Sicherheit... |
-| Devices (German) | as for the devices | Zweihand, Zustimmtaster/-schalter/-einrichtung, Seilzug, Reißleine, Schaltmatte, Trittmatte, Schaltleiste, Lichtgitter, Lichtvorhang, Schutztür, Schutzgitter, Schutzzaun, Schutzhaube, Schutzeinrichtung, Türverriegelung, Zuhaltung, Stillstandsüberwachung |
-| Drive safety functions (German) | DIN EN 61800-5-2 | sicher abgeschaltetes Moment, sicherer Stopp, sicherer Halt, sicherer Betriebshalt, sicher begrenzte Geschwindigkeit/Position/Beschleunigung/Moment/Schrittmaß, sichere Bremsenansteuerung, sichere Bewegungsrichtung, sichere Geschwindigkeitsüberwachung |
+| Emergency stop | ISO 13850, IEC 60204-1; e-stop, emerg*, EmgStop, EmStop, ESTP, EMO, EPO are common practice | e-stop, emergency stop/off, protective stop, stop category 0/1 |
+| Emergency stop (German) | ISO 13850 Not-Halt, IEC 60204-1 Not-Aus; Not-Stopp, Notabschaltung, NA/NH-Kreis are common practice | Not-Halt, Not-Aus, Hauptnotaus, Anlagennothalt |
+| Emergency stop (French, Italian, Spanish, Portuguese) | national-language versions of ISO 13850 | arrêt d'urgence, emergenza, emergencia, urgencia |
+| Drive safety functions | IEC 61800-5-2 | safe torque off, safe stop 1/2, safe operating stop, safely limited speed/position/acceleration/torque/increment, safe brake control/test, safe direction, safe speed monitor |
+| Drive safety abbreviations | IEC 61800-5-2, whole words | STO, SS1, SS2, SOS, SLS, SLP, SDI, SBC, SBT, SLA |
+| Drive safety functions (German) | DIN EN 61800-5-2 | sicher abgeschaltetes Moment, sicherer Stopp, sicherer Betriebshalt, sicher begrenzte Geschwindigkeit, sichere Bremsenansteuerung |
+| Protective devices | IEC 61496, ISO 13856, IEC 60204-1, ISO 14119, ISO 12100, ISO 13849-1 | light curtain/grid, laser/area scanner, OSSD, muting, pressure mat/edge, enabling device, two-hand, guard locking/interlock, safeguard, EDM |
+| Protective devices, common practice | not a standard's term | enable switch, dead man, pull cord, rope switch, safe door/gate/brake/speed/motion/input/output, torque off, hold to run |
+| Protective devices (German) | German versions of the standards above; Seilzug, Reißleine, Schutzzaun, Schutzhaube, Stillstandsüberwachung, Si- abbreviations are common practice | Lichtgitter, Schaltmatte, Schaltleiste, Zustimmtaster, Zweihand, Zuhaltung, Schutztür, SiRelais |
+| Protective devices (other languages) | national-language versions of IEC 61496 | barrière immatérielle, rideau lumineux, barriera fotoelettrica, cortina de luz, barreira de luz |
+| General safety words | common practice, not a term from any one standard | safety (and SFTY, Safty, Saftey), Sicherheit, sécurité, sicurezza, seguridad, segurança |
+| Process safety | IEC 61511; burner management (NFPA 85/86, EN 746-2) | SIS, SIF, ESD, HIPPS, BMS, failsafe |
+| Vendor names | vendor products, not standard terms | Siemens F-Runtime, sicherer Halt (older SINAMICS name for STO), GuardLogix, Pilz PNOZ, F-Safe |
 
-A name is split into words at `_`, `-`, `.`, spaces, digits and case changes, and a term must
-start at a word start and end at a word end: `CycleStop` and `LineStop` are not e-stops,
-`Datensicherheit` is not `Sicherheit`, `Commuting` is not muting. German compounds that start
-with a term are matched (`Zweihandbedienung`, `Sicherheitstür`), except ordinary ones
-(`Notausgang`, `Sicherheitskopie`, `Sicherheitsabfrage`, `Sicherheitsfaktor`, and English
-`safety factor`, `emergent`, `emerging`). In Siemens code an `F_` or `F-` prefix is matched as well (above).
+**Allow-list.** A hit of the letters net is set aside only when:
+
+| Entry | Reason |
+|---|---|
+| e of another word before Stop | `LineStop`, `Line_Stop`, `cycle_stop`, `MachineStop`: a lower-case e inside a lower-case word, with a case change or a separator inside the e-stop letters, belongs to that word |
+| emerge as a verb | `Emergence`, `Emergent`, `EmergingFault`: the English verb, when the word visibly ends there |
+| commuting, transmuting | the English words, written with a lower-case m |
+| safety factor | `safety_factor`, `SafetyFactor`: a design margin in a calculation |
+
+Words that start with a term but are ordinary are not matched: `Notausgang`, `Notausstieg`,
+`Notausgabe`, `Sicherheitskopie`, `Sicherheitsabfrage`, `Sicherheitsfaktor`, `Sicherheitsfrage`.
+
+**Names that cannot be told apart are excluded.** `LINESTOP`, `linestop`, `LINE_STOP`, `Gestop`
+and `Westop` hold the letters of ESTOP with no case change to show they belong to another word,
+so they are taken for e-stops; `COMMUTING`, `AudioMuting` and `Anlagenmuting` hold muting. These
+also stay excluded although they often have an ordinary meaning, because the name alone does not
+say which: `Seilzug` (pull-cord switch or rope hoist), `SafetyStock`, `SafetyMargin`,
+`SafetyTime`, `Sicherheitsabstand`, `EmergencyLighting`, `SDI_Interface`, `SLS_Printer`,
+`SOS_Alarm`, `EDM_Machining`, `ESD_Bag`, `STO_Store`. Release them as described above
+(suspected items) once the engineer confirms.
+
+**Not on the list.** IEC 61800-5-2 abbreviations that are also ordinary PLC words (SSR
+solid-state relay, SAR shift right, STR string, SLT, SLI, SMT, SCA, SSM): their full names are on
+the list. Abbreviations too short or common to tell apart: AU (arrêt d'urgence), THC (two-hand
+control), E_Off, JogEnable.
 
 ## What to do in each workflow
 
