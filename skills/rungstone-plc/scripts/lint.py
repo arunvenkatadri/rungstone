@@ -271,26 +271,53 @@ GLOBAL_SECTIONS = ("VAR_GLOBAL", "VAR_EXTERNAL", "EXTERNALVARS", "GLOBAL")
 REACH_DEPTH = 4
 
 
+# a reference by path: a name with its member accesses (cfg.gStop, THIS^.Lamp, p^.x, #x); an index ends the path
+REF_RE = re.compile(r"(?<![\w.#\"'])(THIS\^|SUPER\^|#?[A-Za-z_]\w*)((?:\s*\^?\s*\.\s*[A-Za-z_]\w*)*)(?=(\s*\()?)", re.I)
+CTRL_RE = re.compile(r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|RETURN|EXIT|JMP|GOTO)\b",
+                     re.I)
+RLL_INSTR_RE = re.compile(r"([A-Za-z_]\w*)\(([^()]*)\)")
+RLL_WRITES = {"OTE": True, "OTL": False, "OTU": False}     # coil: writes on every scan of the rung / only when true
+
+
+def path_of(text):
+    """['this^', 'lamp'] for 'THIS^.Lamp', ['cfg', 'gstop'] for 'cfg . gStop', ['x'] for '#x' or 'x[i]'."""
+    text = re.sub(r"\s+", "", re.sub(r"\[[^\]]*\]", "", text)).lower()
+    this = re.match(r"(this|super)\^\.?", text)
+    rest = [p for p in text[this.end() if this else 0:].replace("^.", ".").rstrip("^").split(".") if p]
+    return ([this.group(1) + "^"] if this else []) + rest
+
+
 class Reach:
     """What a called block can reach, from the bodies in the project. A callee whose body is not in the project (a
     library, system or vendor function or block, known by name or not) reads only what it is passed. A callee whose
-    body is in the project reads a variable it is not passed only if that body, or a block it calls (to
-    REACH_DEPTH levels), names it where it can see it. A body that is in the project but cannot be read as text
-    (graphical, or a member of this block that the export does not hold) leaves the answer open."""
+    body is in the project makes the first value observable only if that body, or a block it calls (to
+    REACH_DEPTH levels), reads the variable by its full path, where it can see it, before any unconditional write
+    of it; a callee that only writes it is one more overwrite. A body that is in the project but cannot be read
+    as text (graphical, or a member of this block that the export does not hold) leaves the answer open."""
 
     def __init__(self, projects):
-        self.pous, self.members, self.globals, self.located, self.excluded = {}, {}, set(), set(), set()
+        self.pous, self.members, self.globals, self.located, self.excluded = {}, {}, set(), set(), {}
+        self.gqual, self.aois, self.types = set(), set(), set()
         self.rockwell = False
         for pr in projects:
             self.rockwell = self.rockwell or (pr.get("format") or "").startswith("rockwell")
             for t in pr.get("tags") or []:
                 if t.get("name"):
-                    self.globals.add(t["name"].split(".")[-1].lower())
+                    parts = t["name"].split(".")
+                    self.globals.add(parts[-1].lower())
+                    if len(parts) > 1:
+                        self.gqual.add(parts[-2].strip('"').lower())    # GVL_Main.gStop: the list's name
                     if t.get("address"):
-                        self.located.add(t["name"].split(".")[-1].lower())
+                        self.located.add(parts[-1].lower())
+            for a in pr.get("aois") or []:
+                if a.get("name"):
+                    self.aois.add(a["name"].upper())
+            for d in pr.get("data_types") or []:
+                if d.get("name"):
+                    self.types.add(d["name"].strip('"').lower())
             for x in pr.get("excluded_safety") or []:
                 if x.get("name"):
-                    self.excluded.add(x["name"].strip('"').upper())
+                    self.excluded[x["name"].strip('"').upper()] = x.get("reason") or "suspected safety logic"
             for r in pr.get("routines") or []:
                 if (r.get("kind") or "").lower() == "interface" or not r.get("name"):
                     continue
@@ -317,7 +344,9 @@ class Reach:
         if nm.startswith("QC__"):       # "FC_Log"(...) in SCL, kept by code_of
             nm = call = nm[4:]
         parts = nm.split(".")
-        if rockwell and nm.upper() in ("JSR", "SFR", "SFP"):
+        if rockwell and nm.upper() in ("SFR", "SFP"):     # resets or pauses a chart: runs none of its logic here
+            return None, False, None
+        if rockwell and nm.upper() == "JSR":
             target = re.match(r"\s*([A-Za-z_]\w*)", args or "")
             r = target and self.members.get((owner, target.group(1).upper()))
             return (r, True, None) if r else (None, False, "%s(%s) runs a routine that is not in the files given" % (
@@ -341,50 +370,131 @@ class Reach:
         if r:
             return r, True, None
         if nm.upper() in self.excluded:
-            return None, False, "%s is excluded as suspected safety logic, so its body was not read" % nm
+            return None, False, "%s is excluded as suspected safety logic: %s; its body was not read" % (
+                nm, self.excluded[nm.upper()])
         return self.pous.get(nm.upper()), False, None
 
+    def reads_globals(self, r, text, cvars):
+        """True if the body reads a variable it does not declare that may be a global (an in-out may stand for it)."""
+        if re.search(r'"[^"\n]+"(?!\s*\()', re.sub(r"\(\*.*?\*\)|//[^\n]*", "", self.body(r) or "", flags=re.S)):
+            return True     # an SCL "PLC tag" or "DB".member
+        code = "\n".join(code_of(text.splitlines()))
+        for m in REF_RE.finditer(code):
+            f = m.group(1).lower()
+            if m.group(3) or f.startswith("#") or f.upper() in KEYWORDS or f in cvars or f.endswith("^"):
+                continue
+            if code[m.end():m.end() + 1] == "#" or re.match(r"\s*:=", code[m.end():]):
+                continue
+            if f in self.globals or (not self.rockwell and f.upper() not in self.pous and f not in self.types
+                                     and not (m.group(2) and f in self.gqual) and f.upper() not in PURE_CALLS):
+                return True
+        return False
+
     def reads(self, r, n, cls, owner, member, rockwell, depth=0, seen=None):
-        """"yes", "no" or "open" (with why): does the body of r, or what it calls, read n?"""
+        """"yes", "no", "kill" (it writes n unconditionally before any read) or "open" (with why): does the body of
+        r, or what it calls, read n (a path: cfg.gStop) before writing it?"""
         seen = seen if seen is not None else set()
-        if id(r) in seen:
+        if (id(r), member) in seen:     # the same body reached as a member of this block and from elsewhere
             return "no", None
-        seen.add(id(r))
+        seen.add((id(r), member))
         text = self.body(r)
         if text is None:
             return "open", "the body of %s is not text (graphical) and was not read" % r.get("name")
-        text = "\n".join(code_of(text.splitlines()))
         cvars = var_types(r)
-        root = n.split(".")[0]
-        bare = re.search(r"(?<![\w.#])#?%s(?![\w])" % re.escape(root), text, re.I) and root not in cvars
-        qual = re.search(r"(?<![\w])([A-Za-z_]\w*|THIS\^)\.%s(?![\w])" % re.escape(root), text, re.I)
-        if member and (bare or (qual and qual.group(1).upper() in ("THIS^", owner))):
-            return "yes", None
-        if cls == "global" and (bare or qual):
-            return "yes", None
-        if cls == "own" and qual and qual.group(1).upper() == owner:
-            return "yes", None
-        if cls == "inout" and not member and any(
-                re.search(r"(?<![\w.#])%s(?![\w])" % re.escape(g), text, re.I) and g not in cvars for g in self.globals):
-            return "open", "%s reads global variables, and %s may stand for one of them" % (r.get("name"), n)
-        if depth >= REACH_DEPTH:
-            return ("open", "the calls go more than %d levels deep" % REACH_DEPTH) if outside_calls(text) else ("no", None)
-        cowner = (r.get("program") or r.get("name") or "").strip('"').upper()
-        ctypes = dict(cvars)
-        verdict = ("no", None)
-        for m in CALL_RE.finditer(text):
-            if m.group(1) not in outside_calls(m.group(0)):
-                continue
-            c, cm, why = self.resolve(m.group(1), text[m.end():m.end() + 80], ctypes, cowner, rockwell)
-            if c is None:
-                if why and cm:
-                    verdict = ("open", why) if member else verdict
-                continue
-            v = self.reads(c, n, cls, owner, member and cm and cowner == owner, rockwell, depth + 1, seen)
-            if v[0] == "yes":
-                return v
-            if v[0] == "open":
-                verdict = v
+        if cls == "inout" and not member and self.reads_globals(r, text, cvars):
+            return "open", "%s reads global variables, and {target} may stand for one of them" % r.get("name")
+        tpath = path_of(n)
+        # the block whose members it sees: its program, or FB_T for an action FB_T.Show written in ST source
+        cowner = (r.get("program") or (r.get("name") or "").split(".")[0]).strip('"').upper()
+
+        def mapped(path):
+            """The path in the caller's names, or None if it is not one of the caller's variables."""
+            f = path[0]
+            if f in ("this^", "super^"):
+                return path[1:] if member else None
+            if f.startswith("#"):
+                return [f[1:]] + path[1:] if member else None
+            if f in cvars:
+                return None
+            if len(path) > 1 and f.upper() == owner and (member or cls == "own"):
+                return path[1:]
+            if len(path) > 1 and f in self.gqual and cls == "global":
+                return path[1:]
+            return path if (member or cls == "global") else None
+
+        def overlap(p):
+            return bool(p) and (tpath[:len(p)] == p or p[:len(tpath)] == tpath)
+
+        events = []     # (position, order, kind, value)
+        if r.get("lines"):
+            code = "\n".join(code_of(text.splitlines()))
+            lines = code.split("\n")
+            parens, off, lhs = open_parens(lines), 0, []
+            for k, ln in enumerate(lines):
+                for pos, t, _ in line_assignments(ln, parens[k]):
+                    start = off + pos
+                    eq = code.find(":=", start)
+                    end = code.find(";", eq)
+                    lhs.append((start, eq))
+                    events.append((end if end >= 0 else len(code), 2, "write", path_of(t)))
+                off += len(ln) + 1
+            for m in CTRL_RE.finditer(code):
+                events.append((m.start(), 0, "kw", m.group(1).upper()))
+            for m in CALL_RE.finditer(code):
+                if m.group(1) in outside_calls(m.group(0)):
+                    events.append((m.start(), 1, "call", (m.group(1), code[m.end():m.end() + 80])))
+            for m in REF_RE.finditer(code):
+                if m.group(3) or m.group(1).upper() in KEYWORDS or any(a <= m.start() < b for a, b in lhs) \
+                        or re.match(r"\s*(:=|=>)", code[m.end():]):
+                    continue
+                events.append((m.start(), 1, "read", path_of(m.group(1) + m.group(2))))
+        else:           # ladder rungs: instructions left to right
+            off = 0
+            for rung in text.split("\n"):
+                for m in RLL_INSTR_RE.finditer(rung):
+                    ins, args = m.group(1).upper(), m.group(2)
+                    if ins in RLL_WRITES:
+                        events.append((off + m.start(), 2, "write" if RLL_WRITES[ins] else "cwrite", path_of(args)))
+                    elif ins in ("JSR", "SFR", "SFP"):
+                        events.append((off + m.start(), 1, "call", (m.group(1), args)))
+                    else:
+                        for x in REF_RE.finditer(args):
+                            events.append((off + m.start() + x.start(), 1, "read", path_of(x.group(1) + x.group(2))))
+                off += len(rung) + 1
+        verdict, nest, left = ("no", None), 0, False
+        for pos, _, kind, val in sorted(events, key=lambda e: (e[0], e[1])):
+            if kind == "kw":
+                if val in ("RETURN", "EXIT", "JMP", "GOTO"):
+                    if nest == 0 and val == "RETURN":
+                        return verdict
+                    left = True
+                elif val.startswith("END_"):
+                    nest = max(0, nest - 1)
+                else:
+                    nest += 1
+            elif kind == "read":
+                if overlap(mapped(val)):
+                    return "yes", None
+            elif kind == "write":
+                p = mapped(val)
+                if p and tpath[:len(p)] == p and nest == 0 and not left:
+                    return ("kill", None) if verdict[0] == "no" else verdict
+            elif kind == "call":
+                if depth >= REACH_DEPTH:
+                    verdict = ("open", "the calls go more than %d levels deep" % REACH_DEPTH)
+                    continue
+                c, cm, why = self.resolve(val[0], val[1], dict(cvars), cowner, rockwell)
+                if c is None:
+                    if why and cm and member:
+                        verdict = ("open", why)
+                    continue
+                v = self.reads(c, n, cls, owner, member and cm and cowner == owner, rockwell, depth + 1, seen)
+                if v[0] == "yes":
+                    return v
+                if v[0] == "open":
+                    verdict = v
+                if v[0] == "kill" and nest == 0 and not left:
+                    return ("kill", None) if verdict[0] == "no" else verdict
         return verdict
 
 
@@ -543,20 +653,26 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt="", reach=None,
             name = m.group(1)
             if name not in outside_calls(m.group(0)):
                 continue
+            if rockwell and name.upper() in ("SFR", "SFP"):     # resets or pauses a chart; runs none of its logic
+                continue
             c, member, why = reach.resolve(name, text[m.end():m.end() + 80], types, owner, rockwell)
             if c is None:
+                shown_name = name[4:] if name.startswith("QC__") else name
                 if why:
                     verdict = ("open", why)
-                elif clean(name.split(".")[0]) not in types:
-                    shown_name = name[4:] if name.startswith("QC__") else name
-                    if shown_name not in absent:
-                        absent.append(shown_name)
+                elif rockwell and shown_name.upper() in reach.aois:
+                    if (shown_name, "aoi") not in absent:
+                        absent.append((shown_name, "aoi"))
+                elif shown_name not in absent:
+                    absent.append(shown_name)
                 continue
             v = reach.reads(c, n, cls, owner, member, rockwell)
             if v[0] == "yes":
                 return v[0], v[1], absent
             if v[0] == "open":
                 verdict = v
+            if v[0] == "kill":      # the callee overwrites it: no later call can see the first value
+                break
         return verdict[0], verdict[1], absent
 
     # pointers and references to a variable (p := ADR(x), p := REF(x), r REF= x): passing p passes x
@@ -618,15 +734,25 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt="", reach=None,
                     if kept_result:
                         detail += " The first value is the result of a call: if the call runs only for its effect, " \
                                   "this is harmless; if the result matters, it is lost."
+                    aois = [x[0] for x in absent if isinstance(x, tuple)]
+                    absent = [x for x in absent if not isinstance(x, tuple)]
                     if absent:
                         detail += " %s between them %s no body in the files given, so %s taken to read only what " \
                                   "%s passed." % (", ".join(absent[:3]) + (" …" if len(absent) > 3 else ""),
                                                   "has" if len(absent) == 1 else "have",
                                                   "it was" if len(absent) == 1 else "they were",
                                                   "it is" if len(absent) == 1 else "they are")
+                    if aois:
+                        detail += " %s between them %s, which %s only %s operands." % (
+                            ", ".join(aois[:3]), "is an Add-On Instruction" if len(aois) == 1 else
+                            "are Add-On Instructions", "sees" if len(aois) == 1 else "see",
+                            "its" if len(aois) == 1 else "their")
                     if called == "open":
                         detail += " A call between them might read the first value; whether it does could not be " \
-                                  "determined (%s)." % open_why
+                                  "determined (%s)." % open_why.replace("{target}", target.lstrip("#"))
+                    if not private(n):
+                        detail += " The rule assumes that nothing outside the code given reads %s between the two " \
+                                  "assignments (another task, possibly on another core, or an HMI)." % target.lstrip("#")
                     out.append(finding("overwritten_assignment", "medium" if kept_result else "high", loc(i), detail))
             if depth_n == 0:
                 top_assign[n] = (i, stmt_end, rhs)

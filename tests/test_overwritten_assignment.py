@@ -372,5 +372,136 @@ class ReachFromBodies(unittest.TestCase):
         self.assertEqual(self.both(pou % "<ST><![CDATA[Update := bA;]]></ST>", "FB_T.TcPOU"), [("high", False)])
         self.assertEqual(self.both(pou % "<LD><Network/></LD>", "FB_T.TcPOU"), [("high", True)])   # body not text
 
+SUB = '<Routine Name="Sub" Type="%s">%s</Routine>'
+
+
+def l5x_sub(main, sub, kind="ST"):
+    """The L5X with a routine Sub in the same program (ST lines or RLL rungs)."""
+    if kind == "ST":
+        content = "<STContent>%s</STContent>" % "".join(
+            '<Line Number="%d"><![CDATA[%s]]></Line>' % (i, t) for i, t in enumerate(sub))
+    else:
+        content = "<RLLContent>%s</RLLContent>" % "".join(
+            '<Rung Number="%d" Type="N"><Text><![CDATA[%s]]></Text></Rung>' % (i, t) for i, t in enumerate(sub))
+    return l5x_st(main).replace("</Routines>", SUB % (kind, content) + "</Routines>")
+
+
+class ReadNotWriteByFullPath(unittest.TestCase):
+    """A callee makes the first value observable only by reading the target, by its full path in the callee's
+    scope, before any unconditional write of it. A callee that only writes it is another overwrite; a member of
+    another structure with the same name is another variable."""
+
+    GVL = "VAR_GLOBAL\n  gStop : BOOL;\n  cfg : ST_Cfg;\nEND_VAR\n"
+    TYPE = "TYPE ST_Cfg :\nSTRUCT\n  gStop : BOOL;\nEND_STRUCT\nEND_TYPE\n"
+    FN = "FUNCTION FC_W : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nVAR\n  t : BOOL;\nEND_VAR\n%s\nFC_W := 0;\nEND_FUNCTION\n"
+    PRG = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  n : INT;\nEND_VAR\ngStop := a;\nn := FC_W(1);\n"
+           "gStop := b;\nEND_PROGRAM\n")
+
+    def st(self, callee, prg=None):
+        return ReachFromBodies.both(self, self.TYPE + self.GVL + self.FN % callee + (prg or self.PRG))
+
+    def test_callee_that_only_writes_is_another_overwrite(self):
+        self.assertEqual([s for s, _ in self.st("gStop := x > 5;")], ["high"])
+        self.assertEqual([s for s, _ in self.st("IF x > 5 THEN gStop := TRUE; END_IF")], ["high"])
+        self.assertEqual([s for s, _ in self.st("gStop := x > 5;\nt := gStop;")], ["high"])   # its own value read
+
+    def test_callee_that_reads_before_writing(self):
+        self.assertEqual(self.st("gStop := gStop OR x > 5;"), [])
+        self.assertEqual(self.st("t := gStop;\ngStop := FALSE;"), [])
+        self.assertEqual(self.st("IF x > 5 THEN gStop := TRUE; END_IF\nt := gStop;"), [])   # write may not run
+        self.assertEqual(self.st("IF x > 5 THEN RETURN; END_IF\ngStop := TRUE;\nt := gStop;"), [])
+
+    def test_member_with_the_same_name_is_another_variable(self):
+        self.assertEqual([s for s, _ in self.st("t := cfg.gStop;")], ["high"])
+        self.assertEqual([s for s, _ in self.st("t := cfg . gStop;")], ["high"])
+        self.assertEqual(self.st("t := cfg.gStop AND gStop;"), [])
+
+    def test_a_write_in_one_callee_hides_nothing_from_a_later_reader(self):
+        prg = self.PRG.replace("n := FC_W(1);", "n := FC_W(1);\nc := FC_R(1);").replace("n : INT;", "n : INT;\n  c : INT;")
+        rd = "FUNCTION FC_R : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nIF gStop THEN FC_R := 1; END_IF\nEND_FUNCTION\n"
+        self.assertEqual([s for s, _ in self.st("gStop := x > 5;", rd + prg)], ["high"])
+        self.assertEqual(self.st("t := x > 5;", rd + prg), [])
+
+    def test_action_that_only_writes_or_reads_another_structure(self):
+        src = ("FUNCTION_BLOCK FB_T\nVAR\n  Lamp : BOOL;\n  a : BOOL;\n  b : BOOL;\n  st : ST_L;\nEND_VAR\nLamp := a;\n"
+               "Show();\nLamp := b;\nEND_FUNCTION_BLOCK\nACTION FB_T.Show:\n%s\nEND_ACTION\n")
+        typ = "TYPE ST_L :\nSTRUCT\n  Lamp : BOOL;\nEND_STRUCT\nEND_TYPE\n"
+        self.assertEqual([s for s, _ in ReachFromBodies.both(self, typ + src % "Lamp := FALSE;")], ["high"])
+        self.assertEqual([s for s, _ in ReachFromBodies.both(self, typ + src % "a := st.Lamp;")], ["high"])
+        self.assertEqual(ReachFromBodies.both(self, typ + src % "a := THIS^.Lamp;"), [])
+        self.assertEqual(ReachFromBodies.both(self, typ + src % "Lamp := Lamp AND a;"), [])
+
+    def test_same_callee_reached_first_from_another_instance(self):
+        # fbPeer.Show() reads the peer's Lamp; Show() reads this block's Lamp: the second must still be followed
+        src = ("FUNCTION_BLOCK FB_T\nVAR\n  Lamp : BOOL;\n  a : BOOL;\n  b : BOOL;\n  fbPeer : FB_T;\nEND_VAR\nLamp := a;\n"
+               "Both();\nLamp := b;\nEND_FUNCTION_BLOCK\nACTION FB_T.Both:\nfbPeer.Show();\nShow();\nEND_ACTION\n"
+               "ACTION FB_T.Show:\na := Lamp;\nEND_ACTION\n")
+        self.assertEqual(ReachFromBodies.both(self, src), [])
+
+    def test_logix_routine_that_only_writes(self):
+        main = ["Pump_Run := Start_PB;", "JSR(Sub, 0);", "Pump_Run := Level_OK;"]
+        for sub in (["Pump_Run := 0;"], ["IF Level_OK THEN Pump_Run := 0; END_IF;"]):
+            self.assertEqual(len(overwritten(l5x_sub(main, sub), "fill.L5X")), 1, sub)
+        self.assertEqual(overwritten(l5x_sub(main, ["Status := Pump_Run;", "Pump_Run := 0;"]), "fill.L5X"), [])
+        self.assertEqual(len(overwritten(l5x_sub(main, ["XIC(Level_OK)OTE(Pump_Run);"], "RLL"), "fill.L5X")), 1)
+        self.assertEqual(overwritten(l5x_sub(main, ["XIC(Pump_Run)OTE(Level_OK);"], "RLL"), "fill.L5X"), [])
+
+    def test_logix_member_with_the_tag_name(self):
+        main = ["Pump_Run := Start_PB;", "JSR(Sub, 0);", "Pump_Run := Level_OK;"]
+        self.assertEqual(len(overwritten(l5x_sub(main, ["Status := Conv.Pump_Run;"]), "fill.L5X")), 1)
+        self.assertEqual(len(overwritten(l5x_sub(main, ["XIC(Conv.Pump_Run)OTE(Level_OK);"], "RLL"), "fill.L5X")), 1)
+
+    def test_logix_sfr_runs_no_logic(self):
+        main = ["Pump_Run := Start_PB;", "SFR(Sub, Step1);", "Pump_Run := Level_OK;"]
+        self.assertEqual(len(overwritten(l5x_sub(main, ["Status := Pump_Run;"]), "fill.L5X")), 1)
+
+
+class NotesSayWhatWasAssumed(unittest.TestCase):
+    def test_shared_variable_names_the_assumption(self):
+        fn = "FUNCTION FC_M : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nFC_M := x;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  vDone : BOOL;\n  n : INT;\nEND_VAR\nvDone := FALSE;\nn := FC_M(1);\nvDone := TRUE;\n"
+               "END_PROGRAM\n")
+        found = overwritten(fn + prg)
+        self.assertEqual(len(found), 1)
+        self.assertIn("assumes that nothing outside the code given reads vDone between the two assignments", found[0])
+        tmp = "FUNCTION_BLOCK FB_T\nVAR_TEMP\n  k : INT;\nEND_VAR\nk := 1;\nk := 2;\nEND_FUNCTION_BLOCK\n"
+        self.assertNotIn("assumes", overwritten(tmp)[0])
+
+    def test_excluded_callee_says_why(self):
+        fn = "FUNCTION F_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nF_Check := x > 0;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := F_Check(1);\n"
+               "gStop := b;\nEND_PROGRAM\n")
+        self.assertIn("F_Check is excluded as suspected safety logic: name suggests a safety function", overwritten(fn + prg)[0])
+
+    def test_add_on_instruction_sees_only_its_operands(self):
+        aoi = ('<AddOnInstructionDefinitions><AddOnInstructionDefinition Name="MotorCtl" Revision="1.0"><Parameters>'
+               '<Parameter Name="Mtr" TagType="Base" DataType="BOOL" Usage="InOut" Required="true" Visible="true"/>'
+               '</Parameters><LocalTags/><Routines><Routine Name="Logic" Type="ST"><STContent><Line Number="0">'
+               '<![CDATA[Mtr := 1;]]></Line></STContent></Routine></Routines></AddOnInstructionDefinition>'
+               '</AddOnInstructionDefinitions>')
+        src = l5x_st(["Pump_Run := Start_PB;", "MotorCtl(MotorCtl_1, Status);", "Pump_Run := Level_OK;"])
+        found = overwritten(src.replace("<AddOnInstructionDefinitions/>", aoi), "fill.L5X")
+        self.assertEqual(len(found), 1)
+        self.assertIn("MotorCtl between them is an Add-On Instruction, which sees only its operands.", found[0])
+        self.assertNotIn("no body", found[0])
+
+    def test_instance_of_a_type_with_no_body(self):
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  StopOut : BOOL;\n  fbAxis : FB_Axis;\nEND_VAR\n"
+               "StopOut := a;\nfbAxis.Reset();\nfbO2(x := 1);\nStopOut := b;\nEND_PROGRAM\n")
+        found = overwritten(prg.replace("fbO2(x := 1);\n", ""))
+        self.assertIn("fbAxis.Reset between them has no body in the files given", found[0])
+
+    def test_in_out_and_a_callee_that_reads_globals(self):
+        fn = "FUNCTION FC_G : INT\nVAR_INPUT\n  x : INT;\nEND_VAR\nIF gStop THEN FC_G := 1; END_IF\nEND_FUNCTION\n"
+        fb = ("FUNCTION_BLOCK FB_T\nVAR_INPUT\n  a : BOOL;\n  b : BOOL;\nEND_VAR\nVAR_IN_OUT\n  ioStop : BOOL;\nEND_VAR\n"
+              "VAR\n  n : INT;\nEND_VAR\nioStop := a;\nn := FC_G(1);\nioStop := b;\nEND_FUNCTION_BLOCK\n")
+        self.assertEqual(ReachFromBodies.both(self, "VAR_GLOBAL\n  gStop : BOOL;\nEND_VAR\n" + fn + fb), [("high", True)])
+        scl = ('FUNCTION "FC_Log" : Void\nVAR_INPUT\n   x : Int;\nEND_VAR\nBEGIN\n   IF "Estop_Tag" THEN ; END_IF;\n'
+               'END_FUNCTION\nFUNCTION_BLOCK "FB_A"\nVAR_INPUT\n   a : Bool;\n   b : Bool;\nEND_VAR\nVAR_IN_OUT\n'
+               '   ioRun : Bool;\nEND_VAR\nBEGIN\n   #ioRun := #a;\n   "FC_Log"(x := 1);\n   #ioRun := #b;\n'
+               'END_FUNCTION_BLOCK\n')
+        self.assertEqual(ReachFromBodies.both(self, scl, "fb.scl"), [("high", True)])
+
+
 if __name__ == "__main__":
     unittest.main()
