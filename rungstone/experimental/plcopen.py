@@ -205,6 +205,13 @@ def pin_rel(n, size, pin, which, ins, outs):
     return [0 if which == "in" else w, h / 2.0 if h % 2 else h // 2]
 
 
+def without_rel(nets):
+    """The networks without the pins' connection-point offsets (rel): those are drawing data the reader keeps for
+    the visual page, and this writer adds the default offsets where an export left them out."""
+    return [dict(n, nodes=[dict(x, pins=[dict((k, v) for k, v in p.items() if k != "rel") for p in x.get("pins", [])])
+                           for x in n.get("nodes", [])]) for n in nets]
+
+
 def body_element(net, language, hints, ids=None, wire_points=False):
     """The <LD> or <FBD> element for one network. ids maps node id -> localId (identity when None). Wire points
     are written as the graph has them; wire_points=True draws a straight two-point wire where the graph has none."""
@@ -722,7 +729,7 @@ def roundtrip(src, pou_name, out, schema=None):
                          % (pou_name, lost))
     back, schema_result = check(doc, out, pou_name, schema)
     diffs = []
-    if gd.routine_graphs(back) != nets:
+    if without_rel(gd.routine_graphs(back)) != without_rel(nets):
         diffs.append("the body reads back as a different graph")
     if back.get("interface") != r.get("interface") or back.get("kind") != r.get("kind"):
         diffs.append("the interface or POU type reads back differently")
