@@ -46,6 +46,8 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
+import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
+import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
 
@@ -134,7 +136,10 @@ LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDr
 
 # Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
 # command lists it so that nothing is silently left out or analysed as a different language.
-NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "siemens-stl-source", "rockwell-l5k",
+# Rockwell Logix project formats: both give the same model (an .L5K is read into the L5X element tree).
+LOGIX_FORMATS = ("rockwell-l5x", "rockwell-l5k")
+
+NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "rockwell-l5k-unread",
                     "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv",
                     "codesys-library-list")
 
@@ -650,12 +655,78 @@ def parse_l5x(path_, root, ctx):
                     size="%d routines" % n_rt, content=p)
             continue
         routines = kid(p, "Routines")
+        if (p.attrib.get("UseAsFolder") or "").strip().lower() in ("1", "true"):
+            # RM014E p.197: the controller "does not execute any routines" of a program used as a folder
+            for rt in kids(routines, "Routine") if routines is not None else []:
+                mark_not_read(project, "%s/%s" % (pname, rt.attrib.get("Name")), FOLDER_NOT_READ % pname)
+            continue
         for rt in kids(routines, "Routine") if routines is not None else []:
             l5x_routine(project, rt, pname, "routine", ctx, None)
         if p.attrib.get("MainRoutineName"):
             for r in project["routines"]:
                 if r["program"] == pname and r["name"] == p.attrib["MainRoutineName"]:
                     r["main"] = True
+    return project
+
+
+
+
+FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
+                   "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
+
+
+L5K_NOTE = ("L5K reader: the format was checked against Rockwell's Import/Export manual (1756-RM014E, November "
+            "2026), and on two real exports the model matched the .L5X export of the same project. FBD and SFC "
+            "routines, add-on instruction definitions and online edits are read from .L5X only, so the .L5X "
+            "export is the fuller path.")
+
+
+def parse_l5k(path_, text, ctx):
+    """Rockwell .L5K: the text is turned into the element tree an .L5X export gives, then read by parse_l5x."""
+    try:
+        root, notes = l5k_source.to_l5x_tree(text, SAFETY_MODULE_RE)
+    except l5k_source.L5KError as e:
+        return not_read_project(path_, "rockwell-l5k-unread", "Rockwell .L5K that could not be read (%s), so nothing "
+                                "in it was read or analysed." % e)
+    project = parse_l5x(path_, root, ctx)
+    project["format"] = "rockwell-l5k"
+    project["target"].pop("type", None)
+    for t in project["tags"]:
+        if t.get("source") == "l5x":
+            t["source"] = "l5k"
+    if (project.get("controller") or {}).get("revision", "").endswith(".None"):
+        project["controller"]["revision"] = project["controller"]["revision"][:-5]
+    if notes.get("ie_ver"):
+        project["target"]["ie_ver"] = notes["ie_ver"]
+    # task rate: kept as written for every version. RM014E gives microseconds (p.313) but its safety task example
+    # is in milliseconds (p.315), so the unit is not certain and it is never converted.
+    for el, t in zip(root.iter("Task"), project["tasks"]):
+        raw = el.attrib.get("RateL5K")
+        if not raw:
+            continue
+        t.pop("rate_ms", None)
+        t["rate_raw"] = raw
+        project["warnings"].append("Task %s: Rate := %s is kept as written; its unit is not confirmed for IE_VER %s "
+                                   "(Rockwell 1756-RM014E gives microseconds on p.313 but milliseconds in an example on p.315)."
+                                   % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
+    project["warnings"].insert(0, L5K_NOTE)
+    excluded = set(e.get("name") for e in project["excluded_safety"])
+    for prog, item, lang, reason in notes["unread"]:
+        if prog and prog in excluded:
+            continue
+        rid = "%s/%s" % (prog, item) if prog else item
+        if lang:
+            project["routines"].append({"id": rid, "program": prog, "name": item, "language": lang, "kind": "routine"})
+        mark_not_read(project, rid, reason)
+    if notes.get("type_note"):
+        project["warnings"].append(notes["type_note"])
+    if notes.get("guardlogix"):
+        # every program of a (possible) safety controller is excluded, standard ones too: the safe side
+        for prog in notes["programs"]:
+            exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. Safety logic is never "
+                    "analysed, and this reader excludes every program, routine and tag of such a controller, "
+                    "standard ones included, rather than rely on each program's Class attribute (1756-RM014E "
+                    "p.196). Export it as .L5X for the standard programs." % notes.get("safety_reason"), "suspected")
     return project
 
 
@@ -1396,8 +1467,56 @@ def parse_configuration(project, text):
     return CONFIG_RE.sub(take, text)
 
 
+STL_BLOCK_NO_RE = re.compile(r"^(\s*(?:ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|TYPE)\s+)(OB|FB|FC|DB|UDT)\s+(\d+)\b",
+                             re.I | re.M)
+STL_LOGIC_KINDS = ("ORGANIZATION_BLOCK", "FUNCTION_BLOCK", "FUNCTION")
+
+
+def stl_interfaces(starts_text):
+    """{BLOCK: {PARAM: section}} for the FBs and FCs of an STL source, so CALL parameters get a direction."""
+    out = {}
+    for kind, name, chunk, _ in starts_text:
+        if kind in ("FUNCTION_BLOCK", "FUNCTION"):
+            out[name.upper()] = dict((d["name"].upper(), sec) for sec, d in parse_decls(chunk))
+            if kind == "FUNCTION":
+                out[name.upper()]["RET_VAL"] = "VAR_OUTPUT"   # a function's return value
+    return out
+
+
+def stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces):
+    """Code section of an OB/FB/FC in an STL source: networks with their statements and references."""
+    head = "\n".join(textsniff_strip(l) for l in lines[:body_start])
+    entry["language"] = "STL"
+    entry.pop("lines", None)
+    if re.search(r"^\s*KNOW_HOW_PROTECT\b", head, re.I | re.M):
+        entry["protected"] = True
+        mark_not_read(project, name, "has the KNOW_HOW_PROTECT block property, so it is treated as know-how "
+                                     "protected and its code was not read.")
+        return
+    body = []
+    for i, ln in enumerate(lines[body_start:], start=body_start):
+        if re.match(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK)\b", ln, re.I):
+            break
+        body.append({"number": first_line + i, "text": ln.rstrip()})
+    local = set()
+    for sec in entry.get("interface") or []:
+        for m in sec.get("members") or []:
+            local.add(m["name"].split(".")[0].upper())
+    if entry["kind"] == "function":
+        local.add("RET_VAL")
+    nets, problems = stl_source.networks(body, interfaces, local, name)
+    entry["networks"] = nets
+    project["warnings"].extend(problems)
+
+
+def textsniff_strip(line):
+    return stl_source.split_comment(line)[0]
+
+
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
+    if fmt == "siemens-stl":
+        text = STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     text = parse_configuration(project, text)
     # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
     # byte-order mark is not text before a header
@@ -1424,8 +1543,9 @@ def parse_iec_text(path_, text, ctx, fmt):
             begin = line_starts[i]
             end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
             starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[begin:end], text.count("\n", 0, begin) + 1))
+    interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
     for kind, name, chunk, first_line in starts_text:
-        decls = parse_decls(chunk)
+        decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
             project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
                                                   "members": [d for s, d in decls if not s.startswith("VAR_GLOBAL")],
@@ -1473,13 +1593,15 @@ def parse_iec_text(path_, text, ctx, fmt):
             if not s.startswith("VAR_GLOBAL"):
                 sections.setdefault(s, []).append(d)
         entry = {"id": name, "program": None, "name": name, "kind": kind.lower(),
-                 "language": "SCL" if fmt == "siemens-scl" else "ST",
+                 "language": "SCL" if fmt in ("siemens-scl", "siemens-stl") else "ST",
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()],
                  "lines": body}
         entry.update(decl_meta("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0]))
         if kind == "INTERFACE":
             entry.pop("lines", None)
-        elif fmt != "siemens-scl" and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
+        elif fmt == "siemens-stl" and kind in STL_LOGIC_KINDS:
+            stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces)
+        elif not fmt.startswith("siemens") and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
             m = next(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body if textsniff.CODESYS23_BODY_RE.match(b["text"]))
             entry["language"] = m.group(1).upper()
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
@@ -1487,7 +1609,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             mark_not_read(project, name, "%s body in a CODESYS V2.3 export (experimental check: the line %s is taken as its start; this layout is not publicly documented): Rungstone does not "
                                          "read this layout, so its logic was not read (not analysed as Structured "
                                          "Text). Check it in the vendor tool." % (entry["language"], m.group(0).strip()))
-        elif fmt != "siemens-scl" and textsniff.is_il_body([b["text"] for b in body]):
+        elif not fmt.startswith("siemens") and textsniff.is_il_body([b["text"] for b in body]):
             entry["language"] = "IL"
             entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
             entry.pop("lines", None)
@@ -2153,22 +2275,23 @@ def parse_csv_map(path_, text, ctx, rows=None):
 
 def read_text(p):
     """File text; see _shared/textdecode.py for the encoding order (UTF-16 only with a BOM or its byte pattern)."""
-    return textdecode.read_text(p)
+    return lone_cr(textdecode.read_text(p))
 
 
 def read_text_enc(p):
     """(text, encoding used)."""
-    return textdecode.read_text_enc(p)
+    text, enc = textdecode.read_text_enc(p)
+    return lone_cr(text), enc
 
 
-STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader yet, so nothing in this file was "
-                "read or analysed (it is not read as SCL). STL blocks exported from TIA Portal as SimaticML XML are read.")
-L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader yet, so nothing in this file was read "
-                "or analysed (it is not read as Structured Text). In Studio 5000, File > Save As with the .L5X type "
-                "writes the same project as XML, which is read.")
+def lone_cr(text):
+    """A file with CR-only line ends (classic Mac) reads like one with LF ends: the readers split lines at LF."""
+    return text.replace("\r", "\n") if "\r" in text and "\r\n" not in text else text
+
+
 S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
                   "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
-                  "it, so nothing in this file was read or analysed (it is not read as SCL).")
+                  "it, so nothing in this file was read or analysed (it is not read as SCL or as S7-300/400 STL).")
 LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
                         "checked against a document): it lists the library's POU names only, with no code or "
                         "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
@@ -2255,7 +2378,7 @@ def _parse_file(p, ctx):
     if ext == ".csv":
         return parse_csv_map(p, text, ctx)
     if ext == ".l5k" or textsniff.is_l5k(text):
-        return not_read_project(p, "rockwell-l5k", L5K_NOT_READ)
+        return parse_l5k(p, text, ctx)
     if textsniff.is_s7200_stl(text):
         return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
     # a POU source: a block header and its END_xxx, or (a declarations-only export) a header and a VAR section;
@@ -2265,7 +2388,7 @@ def _parse_file(p, ctx):
             or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M))) \
             or re.search(r"^\s*VAR_GLOBAL\b(?:.|\n)*?^\s*END_VAR\b", text, re.I | re.M):
         if textsniff.is_stl_source(text):
-            return not_read_project(p, "siemens-stl-source", STL_NOT_READ)
+            return parse_iec_text(p, text, ctx, "siemens-stl")
         fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
     if re.match(r"\s*LIBRARY\b", text) and re.search(r"^\s*NumOfPOUs\s*:", text, re.M) and \

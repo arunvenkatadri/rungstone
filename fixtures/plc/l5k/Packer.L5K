@@ -1,0 +1,86 @@
+(*********************************************
+
+  Import-Export
+  Version   := RSLogix 5000 v15.00
+  Owner     := Rungstone fixture
+
+  Authored for Rungstone in the L5K syntax of
+  publication 1756-RM084K-EN-P (IE_VER 2.6).
+
+**********************************************)
+IE_VER := 2.6;
+
+CONTROLLER Packer (Description := "Case packer$Nline 2",
+                   ProcessorType := 1756-L61,
+                   Major := 15,
+                   TimeSlice := 20)
+	DATATYPE CaseStatus (Description := "Status bits of one case",
+	                     FamilyType := NoFamily)
+		SINT ZZZZZZZZZZCaseStatu0 (Hidden := 1);
+		BIT Full ZZZZZZZZZZCaseStatu0 : 0 (Description := "Case is full");
+		BIT Rejected ZZZZZZZZZZCaseStatu0 : 1;
+		DINT Count (Description := "Products in the case");
+		TIMER Dwell[2];
+	END_DATATYPE
+	MODULE Local (Parent := Local,
+	              CatalogNumber := 1756-L61,
+	              Major := 15,
+	              Slot := 0)
+	END_MODULE
+	MODULE In_1 (Parent := Local,
+	             CatalogNumber := 1756-IB16,
+	             Major := 2,
+	             Slot := 1,
+	             Description := "Inputs, rack 0 slot 1")
+		CONNECTION StandardInput (Rate := 20000)
+		END_CONNECTION
+	END_MODULE
+	TAG
+		Case_Present OF Local:1:I.Data.0 (Description := "Photo eye PE-201");
+		Product_Pulse OF Local:1:I.Data.1 (Description := "Product counter eye");
+		Pusher OF Local:2:O.Data.0 (Description := "Case pusher solenoid");
+		Case : CaseStatus (Description := "Current case",
+		                   Comment.Count := "Reset by the pusher") := [0,0,[0,0,0],[0,0,0]];
+		Max_Count : DINT (Description := "Products per case$Q12$Q") := 12;
+		Line_Speed : REAL (Description := "Speed$Tm/min") := 0.0;
+	END_TAG
+
+	ADD_ON_INSTRUCTION_DEFINITION Valve_2Pos (Revision := 1.0)
+		PARAMETERS
+		END_PARAMETERS
+	END_ADD_ON_INSTRUCTION_DEFINITION
+
+	PROGRAM Packing (Main := Count_Products,
+	                 Description := "Counts products into cases")
+		TAG
+			Count_OS : BOOL := 0;
+		END_TAG
+		ROUTINE Count_Products
+			RC: "Count each product; the comment has a $; semicolon "
+			    "and a second string.";
+			N: XIC(Product_Pulse)ONS(Count_OS)ADD(Case.Count,1,Case.Count);
+			N: GEQ(Case.Count,Max_Count)OTE(Case.Full);
+			RC: "Push the case when it is full or the eye loses it";
+			N: XIC(Case.Full)[XIC(Case_Present) ,XIO(Case_Present) XIC(Case.Rejected) ]OTE(Pusher);
+			N: XIC(Pusher)CLR(Case.Count);
+			N: JSR(Speed_Calc,0);
+		END_ROUTINE
+		ST_ROUTINE Speed_Calc (Description := "Line speed from the product count")
+			(* comment block before the code *)
+			'IF Case.Full THEN
+			'    Line_Speed := Line_Speed * 0.9;
+			'END_IF;
+		END_ST_ROUTINE
+		FBD_ROUTINE Trim
+			SHEET (Name := "Sheet1")
+			END_SHEET
+		END_FBD_ROUTINE
+	END_PROGRAM
+
+	TASK Main (Type := PERIODIC,
+	           Rate := 10000,
+	           Priority := 10)
+		Packing;
+	END_TASK
+
+END_CONTROLLER

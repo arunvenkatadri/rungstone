@@ -1,0 +1,20 @@
+(* Authored for Rungstone: a GuardLogix controller in L5K form. *)
+IE_VER := 2.6;
+
+CONTROLLER Guard_Cell (ProcessorType := 1756-L61S,
+                       Major := 17)
+	TAG
+		Door_Closed : BOOL := 0;
+		Run_Permit : BOOL := 0;
+	END_TAG
+
+	PROGRAM Cell (Main := Main)
+		ROUTINE Main
+			N: XIC(Door_Closed)OTE(Run_Permit);
+		END_ROUTINE
+	END_PROGRAM
+
+	TASK MainTask (Type := CONTINUOUS)
+		Cell;
+	END_TASK
+END_CONTROLLER
