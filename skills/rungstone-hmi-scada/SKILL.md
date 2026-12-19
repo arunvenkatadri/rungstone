@@ -60,7 +60,7 @@ from HMI files only, or from a tag list the user gives.
 | Situation | Read |
 |---|---|
 | FactoryTalk View / PanelView files | `references/factorytalk-view.md` |
-| Ignition tags, views, scripts, alarm journal | `references/ignition.md` |
+| Ignition tags (UDTs, reference tags, tag event scripts), project export `.zip`, views, scripts, named queries, alarm journal | `references/ignition.md` |
 | WinCC (TIA panels, Unified, V7/V8) | `references/wincc.md` |
 | AVEVA InTouch DBDump, System Platform Galaxy dump (CSV) | `references/aveva.md` |
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
@@ -140,6 +140,8 @@ each finding in the conflicts table with evidence, then open questions.
 - Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`) cannot be
   read - ask for an export or screenshots plus object lists.
 - Generic XML (Vision windows, WinCC Openness screens) is scanned for references; object roles are inferred.
+- In an Ignition project export, binary or serialized resources (Vision windows, `data.bin`) are listed as gaps,
+  and JSON resources whose layout the Ignition manual does not describe are scanned only experimentally.
 - Scripts are never executed; their behavior is described from reading them.
 - Counts and traces are done by reading in this skill; nothing was simulated.
 - No live monitoring; this skill analyses exported files only.
