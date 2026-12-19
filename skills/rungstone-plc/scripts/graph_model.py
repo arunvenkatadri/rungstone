@@ -266,6 +266,9 @@ def rll_tokens(text):
     return toks
 
 
+RLL_MAX_DEPTH = 100   # deeper branch nesting is read as a gap, not by unbounded recursion
+
+
 def rll_graph(text, number, comment=None):
     """A Logix rung as a graph: a left rail, one node per instruction, a wire for each series step,
     branch start (fan-out) and branch end (fan-in). An empty branch leg is a wire straight across."""
@@ -280,15 +283,17 @@ def rll_graph(text, number, comment=None):
     pos = [0]
     count = [0]
 
-    def seq(sources, stop):
+    def seq(sources, stop, depth=0):
         cur = list(sources)
         while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
             t = toks[pos[0]]
             if t[0] == "[":
+                if depth >= RLL_MAX_DEPTH:
+                    raise ValueError("branches nested more than %d deep" % RLL_MAX_DEPTH)
                 pos[0] += 1
                 outs = []
                 while True:
-                    leg = seq(cur, (",", "]"))
+                    leg = seq(cur, (",", "]"), depth + 1)
                     outs += [x for x in leg if x not in outs]
                     if pos[0] >= len(toks):
                         raise ValueError("branch not closed")
@@ -978,7 +983,9 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
             ins.append((lid, "in", kid(el, "connectionPointIn")))
         elif n == "leftPowerRail":
             x = net.node(lid, "left_rail", **common)
-            names = [c.attrib.get("formalParameter") or "out" for c in kids(el, "connectionPointOut")] or ["out"]
+            # OpenPLC Editor and Beremiz give a rail one unnamed connection point per rung: all are the pin "out"
+            names = list(dict.fromkeys(c.attrib.get("formalParameter") or "out"
+                                       for c in kids(el, "connectionPointOut"))) or ["out"]
             for nm in names:
                 net.pin(x, nm, "out")
             outs_named[lid] = names

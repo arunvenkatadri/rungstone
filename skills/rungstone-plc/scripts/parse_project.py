@@ -57,8 +57,10 @@ import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content
 SAFETY_NAME_RE = re.compile(
     r"(?i)(e[-_ ]?stop|emerg|safety|safe[-_ ]?(torque|stop|guard|zone)|"
     r"(?:^|[^a-z])sto(?:[^a-z]|$)|light[-_ ]?curtain|guard[-_ ]?(door|switch|lock|monitor)|"
-    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_|^f-)"
+    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_(?!trig(?:_?\d+)?$)|^f-)"
 )
+# ^f_ is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
+# falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.
@@ -80,7 +82,13 @@ PLCOPEN_SAFETY_RE = re.compile(r"\bSF_[A-Za-z0-9_]+\b")
 SAFE_TYPE_RE = re.compile(r"\bSAFE(BOOL|INT|DINT|WORD|BYTE|DWORD|TIME|UINT|SINT|USINT|UDINT)\b", re.I)
 SAFETY_MODULE_RE = re.compile(
     r"(?i)(1734-[IO]B\d+S|1734-OBV\d+S|1732ES|1791DS|1791ES|1756-[IO]B\d+S|5069-[IO]B\d+S|"
-    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI)"
+    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI|"
+    # Guard I/O of every family (1734-IE4S, 1756-OBV8S, 5094-IB16S ...), safety partners (1756-L7SP, L8SP) and
+    # Kinetix integrated-safety drives (2198-...-ERS, ERS2, ERS3, ERS4)
+    r"(?:1734|1756|5069|5094|1732E?)-[A-Z]{2,4}\d+S(?:XT|K)?\b|1756-L\d+SP\w*|2198-[\w-]*?-?ERS\d?\b|"
+    # GuardLogix controllers with a suffix after the S (1756-L73SXT, 1756-L84ESK), the first GuardLogix partner
+    # (1756-LSP) and Compact GuardLogix 1768 (1768-L43S, L45S)
+    r"1756-L\d+[A-Z]*S[A-Z]*\b|1756-LSP\b|1768-L\d+[A-Z]*S\w*)"
 )
 
 
@@ -1008,9 +1016,15 @@ def nonzero_literal_init(line):
         return False
 
 
+def text_safety_match(body):
+    """The first PLCopen safety block, safety data type or Siemens safety instruction in a text, or None. The
+    experimental writers apply the same test to everything they copy."""
+    return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+
+
 def text_block_safety(project, ctx, kind, name, body):
     """Return True if this textual block must be excluded."""
-    m = PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+    m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged")
         return True

@@ -1,0 +1,38 @@
+{
+ "note": "A small model for the experimental PLCopen TC6 writer (plcopen_draft.py new). Original content for this repository.",
+ "name": "Conveyor_LD",
+ "pouType": "program",
+ "language": "LD",
+ "interface": {
+  "localVars": [
+   {"name": "Start_PB", "type": "BOOL"},
+   {"name": "Stop_PB", "type": "BOOL", "comment": "wired normally closed"},
+   {"name": "Conveyor_Run", "type": "BOOL"},
+   {"name": "Jam_Alarm", "type": "BOOL"},
+   {"name": "Run_Timer", "type": "TON"}
+  ]
+ },
+ "nodes": [
+  {"id": "rail", "kind": "left_rail"},
+  {"id": "start", "kind": "contact", "operand": "Start_PB"},
+  {"id": "seal", "kind": "contact", "operand": "Conveyor_Run"},
+  {"id": "stop", "kind": "contact", "operand": "Stop_PB"},
+  {"id": "run", "kind": "coil", "operand": "Conveyor_Run"},
+  {"id": "timer", "kind": "block", "type": "TON", "instance": "Run_Timer",
+   "pins": [{"name": "IN", "dir": "in"}, {"name": "PT", "dir": "in"}, {"name": "Q", "dir": "out"}, {"name": "ET", "dir": "out"}]},
+  {"id": "preset", "kind": "in_var", "expr": "T#30s"},
+  {"id": "jam", "kind": "coil", "operand": "Jam_Alarm", "storage": "set"},
+  {"id": "right", "kind": "right_rail"}
+ ],
+ "wires": [
+  {"from": ["rail", "out"], "to": ["start", "in"]},
+  {"from": ["rail", "out"], "to": ["seal", "in"]},
+  {"from": ["start", "out"], "to": ["stop", "in"]},
+  {"from": ["seal", "out"], "to": ["stop", "in"]},
+  {"from": ["stop", "out"], "to": ["run", "in"]},
+  {"from": ["run", "out"], "to": ["timer", "IN"]},
+  {"from": ["preset", "out"], "to": ["timer", "PT"]},
+  {"from": ["timer", "Q"], "to": ["jam", "in"]},
+  {"from": ["jam", "out"], "to": ["right", "in"]}
+ ]
+}

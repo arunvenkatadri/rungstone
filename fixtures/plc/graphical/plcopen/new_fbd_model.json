@@ -1,0 +1,42 @@
+{
+ "note": "A small model for the experimental PLCopen TC6 writer (plcopen_draft.py new). Original content for this repository.",
+ "name": "Heater_FBD",
+ "pouType": "functionBlock",
+ "language": "FBD",
+ "interface": {
+  "inputVars": [
+   {"name": "Enable", "type": "BOOL"},
+   {"name": "Temp", "type": "REAL"},
+   {"name": "Setpoint", "type": "REAL", "initial": "60.0"}
+  ],
+  "outputVars": [
+   {"name": "Heater_On", "type": "BOOL"}
+  ],
+  "localVars": [
+   {"name": "Settle", "type": "TON"}
+  ]
+ },
+ "nodes": [
+  {"id": "en", "kind": "in_var", "expr": "Enable"},
+  {"id": "t", "kind": "in_var", "expr": "Temp"},
+  {"id": "sp", "kind": "in_var", "expr": "Setpoint"},
+  {"id": "lt", "kind": "block", "type": "LT", "order": 1,
+   "pins": [{"name": "IN1", "dir": "in"}, {"name": "IN2", "dir": "in"}, {"name": "OUT", "dir": "out"}]},
+  {"id": "and", "kind": "block", "type": "AND", "order": 2,
+   "pins": [{"name": "IN1", "dir": "in"}, {"name": "IN2", "dir": "in"}, {"name": "OUT", "dir": "out"}]},
+  {"id": "settle", "kind": "block", "type": "TON", "instance": "Settle", "order": 3,
+   "pins": [{"name": "IN", "dir": "in"}, {"name": "PT", "dir": "in"}, {"name": "Q", "dir": "out"}, {"name": "ET", "dir": "out"}]},
+  {"id": "pt", "kind": "in_var", "expr": "T#2s"},
+  {"id": "out", "kind": "out_var", "expr": "Heater_On", "order": 4},
+  {"id": "note", "kind": "comment", "text": "Heat while below setpoint, after the enable has settled"}
+ ],
+ "wires": [
+  {"from": ["t", "out"], "to": ["lt", "IN1"]},
+  {"from": ["sp", "out"], "to": ["lt", "IN2"]},
+  {"from": ["en", "out"], "to": ["settle", "IN"]},
+  {"from": ["pt", "out"], "to": ["settle", "PT"]},
+  {"from": ["settle", "Q"], "to": ["and", "IN1"]},
+  {"from": ["lt", "OUT"], "to": ["and", "IN2"]},
+  {"from": ["and", "OUT"], "to": ["out", "in"]}
+ ]
+}

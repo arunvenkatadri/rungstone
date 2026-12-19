@@ -1,0 +1,29 @@
+{
+ "schema": "rungstone/graph@1",
+ "note": "A small model for the experimental rung-level .L5X writer (l5x_rung_draft.py new). Original content for this repository.",
+ "networks": [
+  {"number": 0, "kind": "rung", "language": "RLL",
+   "comment": "Conveyor run with seal-in; Stop_PB is wired normally closed",
+   "nodes": [
+    {"id": "rail", "kind": "left_rail"},
+    {"id": "start", "kind": "contact", "operand": "Start_PB"},
+    {"id": "seal", "kind": "contact", "operand": "Conveyor_Run"},
+    {"id": "stop", "kind": "contact", "operand": "Stop_PB"},
+    {"id": "run", "kind": "coil", "operand": "Conveyor_Run"}],
+   "wires": [
+    {"from": ["rail", "out"], "to": ["start", "in"]},
+    {"from": ["rail", "out"], "to": ["seal", "in"]},
+    {"from": ["start", "out"], "to": ["stop", "in"]},
+    {"from": ["seal", "out"], "to": ["stop", "in"]},
+    {"from": ["stop", "out"], "to": ["run", "in"]}]},
+  {"number": 1, "kind": "rung", "language": "RLL",
+   "comment": "Time the conveyor run",
+   "nodes": [
+    {"id": "rail", "kind": "left_rail"},
+    {"id": "running", "kind": "contact", "operand": "Conveyor_Run"},
+    {"id": "timer", "kind": "block", "type": "TON", "params": {"arg1": "Run_Timer", "arg2": "5000", "arg3": "0"}}],
+   "wires": [
+    {"from": ["rail", "out"], "to": ["running", "in"]},
+    {"from": ["running", "out"], "to": ["timer", "in"]}]}
+ ]
+}

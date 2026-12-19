@@ -322,6 +322,8 @@ class UsageTests(CliBase):
     def test_help_everywhere(self):
         for argv in ([], ["parse"], ["check"], ["diff"], ["review"], ["deps"], ["simulate"], ["simulate", "run"],
                      ["simulate", "compare"], ["tests"], ["lockin"], ["migrate"], ["git-setup"], ["workbench"],
+                     ["experimental-l5x-rungs"], ["experimental-l5x-rungs", "roundtrip"], ["experimental-l5x-rungs", "new"],
+                     ["experimental-plcopen"], ["experimental-plcopen", "roundtrip"], ["experimental-plcopen", "new"],
                      ["doctor"]):
             out, _ = self.ok(*(argv + ["--help"]))
             self.assertIn("usage: rungstone", out)
@@ -357,7 +359,7 @@ class DoctorTests(CliBase):
         self.assertEqual(res["network_attempts"], [])
         names = [c["check"] for c in res["checks"]]
         for want in ("parse", "check", "diff", "review", "deps", "simulate run", "simulate compare", "tests",
-                     "lockin", "migrate"):
+                     "lockin", "migrate", "experimental-l5x-rungs", "experimental-plcopen"):
             self.assertIn("Self-test: %s" % want, names)
         self.assertIn("Workbench binds to 127.0.0.1 only", names)
 
@@ -517,6 +519,137 @@ os._exit(0)
                 self.assertIn("diff --git A", res["codes"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ExperimentalWriterTests(CliBase):
+    """The experimental draft writers: no option may overwrite a file, and a release without the draft-only
+    modules offers no `new` mode."""
+
+    def copy(self, src, name):
+        dst = os.path.join(self.tmp, name)
+        shutil.copyfile(src, dst)
+        return dst
+
+    def sha(self, path):
+        import hashlib
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def cases(self):
+        l5x = self.copy(os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"), "Plant.L5X")
+        xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
+        return [(["experimental-l5x-rungs", "roundtrip", l5x, "--routine", "MainProgram/MainRoutine"], l5x, ".L5X"),
+                (["experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor"], xml, ".xml")]
+
+    def test_rereview_report_names_module_uncertainty_and_the_draft_marker(self):
+        """N1: a module reference the export does not establish is named in the report; m3: the report says where the
+        draft marker is."""
+        src = os.path.join(self.tmp, "Rung.L5X")
+        with open(os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"), encoding="utf-8-sig") as f:
+            text = f.read()
+        import re
+        text, n = re.subn(r"(<Text>\s*<!\[CDATA\[)", r"\1XIC(Rack:5:I.Data.0)", text, count=1)
+        self.assertEqual(n, 1)
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text)
+        c, out, err = rs("experimental-l5x-rungs", "roundtrip", src, "--routine", "MainProgram/MainRoutine",
+                         "--out", os.path.join(self.tmp, "d.L5X"))
+        self.assertEqual(c, 0, err)
+        self.assertIn("Not established", out)
+        self.assertIn("Rack:5:I", out)
+        # round 4: the report says in one paragraph what the check does and does not establish
+        self.assertIn("Safety I/O check:", out)
+        self.assertIn("has not been shown to be free of safety data", out)
+        self.assertIn("draft marker", out)
+        xml = self.copy(os.path.join(FIX, "graphical", "plcopen", "Batch_v1.xml"), "Plant.xml")
+        c, out, err = rs("experimental-plcopen", "roundtrip", xml, "--pou", "LD_Motor",
+                         "--out", os.path.join(self.tmp, "d.xml"))
+        self.assertEqual(c, 0, err)
+        self.assertIn("draft marker", out)
+
+    def test_round3_report_carries_the_sha256_and_escapes_names(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "sha" + ext)
+            c, md, err = rs(*(argv + ["--out", out]))
+            self.assertEqual(c, 0, err)
+            self.assertIn("sha256 `%s`" % self.sha(out), md)
+        l5x = self.cases()[0][1]
+        c, _, err = rs("experimental-l5x-rungs", "roundtrip", l5x, "--routine", "Evil\u202e\x1b[31m/R",
+                       "--out", os.path.join(self.tmp, "e.L5X"))
+        self.assertEqual(c, 3)
+        self.assertNotIn("\x1b", err)
+        self.assertNotIn("\u202e", err)
+
+    def test_round3_diff_of_a_draft_files_marker_comments_apart_from_logic(self):
+        l5x = self.cases()[0][1]
+        out = os.path.join(self.tmp, "cmp.L5X")
+        c, _, err = rs("experimental-l5x-rungs", "roundtrip", l5x, "--routine", "MainProgram/MainRoutine", "--out", out)
+        self.assertEqual(c, 0, err)
+        c, md, err = rs("diff", l5x, out)
+        self.assertIn("UNTESTED DRAFT produced by Rungstone", md)
+        self.assertNotIn("## Logic changes", md)
+        self.assertIn("## Comment-only changes", md)
+
+    def test_report_option_never_overwrites_the_source_export(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            out = os.path.join(self.tmp, "draft_a" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", src]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_option_never_overwrites_an_existing_file(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "report.md")
+            with open(report, "w") as f:
+                f.write("keep")
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_b" + ext), "-o", report]))
+            self.assertEqual(c, 3, err)
+            with open(report) as f:
+                self.assertEqual(f.read(), "keep")
+            os.remove(report)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks here")
+    def test_report_option_never_follows_a_link(self):
+        for argv, src, ext in self.cases():
+            before = self.sha(src)
+            link = os.path.join(self.tmp, "link_%s.md" % ext[1:])
+            os.symlink(src, link)
+            c, _, err = rs(*(argv + ["--out", os.path.join(self.tmp, "draft_c" + ext), "-o", link]))
+            self.assertEqual(c, 3, err)
+            self.assertEqual(self.sha(src), before)
+
+    def test_report_cannot_be_the_draft(self):
+        for argv, src, ext in self.cases():
+            out = os.path.join(self.tmp, "same" + ext)
+            c, _, err = rs(*(argv + ["--out", out, "-o", out]))
+            self.assertEqual(c, 3, err)
+            self.assertFalse(os.path.exists(out))
+
+    def test_report_to_a_new_file_still_works(self):
+        for argv, src, ext in self.cases():
+            report = os.path.join(self.tmp, "fresh_%s.md" % ext[1:])
+            self.ok(*(argv + ["--out", os.path.join(self.tmp, "draft_d" + ext), "-o", report]))
+            with open(report) as f:
+                self.assertIn("untested draft", f.read())
+
+    def test_a_release_without_the_draft_only_modules_has_no_new_mode(self):
+        import rungstone.experimental as ex
+        saved = dict((m, sys.modules.get("rungstone.experimental." + m)) for m in ex.DRAFT_ONLY)
+        try:
+            for m in ex.DRAFT_ONLY:
+                sys.modules["rungstone.experimental." + m] = None   # as if the file were left out
+            for cmd in ("experimental-l5x-rungs", "experimental-plcopen"):
+                c, _, _ = rs(cmd, "new", "--help")
+                self.assertEqual(c, 2)
+                self.ok(cmd, "roundtrip", "--help")
+        finally:
+            for m, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop("rungstone.experimental." + m, None)
+                else:
+                    sys.modules["rungstone.experimental." + m] = mod
 
 
 if __name__ == "__main__":
