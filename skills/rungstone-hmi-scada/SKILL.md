@@ -5,7 +5,8 @@ description: Understand, retarget, migrate, verify and clean up HMI and SCADA pr
 
 # Rungstone - HMI/SCADA
 
-Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC) and
+Rungstone works on **exported files** from HMI/SCADA projects (FactoryTalk View ME/SE, Ignition, WinCC,
+AVEVA InTouch and System Platform) and
 connects them to the PLC project analysed by the sibling skill `rungstone-plc`.
 
 ## Non-negotiable rules
@@ -67,8 +68,9 @@ tab shows it, and record generated tag or alarm databases with `state.py output 
 | Situation | Read |
 |---|---|
 | FactoryTalk View / PanelView files | `references/factorytalk-view.md` |
-| Ignition tags, views, scripts, alarm journal | `references/ignition.md` |
+| Ignition tags (UDTs, reference tags, tag event scripts), project export `.zip`, views, scripts, named queries, alarm journal | `references/ignition.md` |
 | WinCC (TIA panels, Unified, V7/V8) | `references/wincc.md` |
+| AVEVA InTouch DBDump, System Platform Galaxy dump (CSV) | `references/aveva.md` |
 | Alarm cleanup, priorities, response text | `references/alarm-management.md` |
 | Writing any deliverable | `references/output-formats.md` (exact formats) |
 
@@ -100,6 +102,8 @@ tab shows it, and record generated tag or alarm databases with `state.py output 
    references they touch - port them with the user, explaining each change; screens only as
    **draft layout descriptions** (Markdown + HTML wireframe). Say clearly that screens are not migrated.
 3. Flag inferred data types, priority remaps, driver address syntax, and WinCC's Word-bit trigger rule.
+   Values the source does not state are review items naming the value used; alarms without a stated limit,
+   state or condition are not written.
 
 ## Workflow 4 - Verify bindings
 
@@ -132,8 +136,13 @@ DINT tag). Put each finding in the conflicts table with evidence, then open ques
 
 ## Limits
 
-- Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`) cannot be
-  parsed - ask for an export or screenshots plus object lists.
+- Display formats are read from exports; binary-only sources (FactoryTalk `.MER`, WinCC V7 `.PDL`, InTouch
+  windows, `.aaPKG`) cannot be parsed - ask for an export or screenshots plus object lists.
 - Generic XML (Vision windows, WinCC Openness screens) is scanned for references; object roles are inferred.
+- In an Ignition project export, binary or serialized resources (Vision windows, `data.bin`) are listed as gaps,
+  and JSON resources whose layout the Ignition manual does not describe are scanned only experimentally. So are
+  named-query settings in `resource.json` and Perspective change scripts, transforms, message handlers and
+  custom methods (marked `experimental`), and alarms merged from a UDT instance override. UDT definitions
+  are listed apart from the live tags (`udt_definitions`, counted separately) and never migrated.
 - Scripts are never executed; their behavior is described from reading them.
 - No live monitoring; this version analyses exported files only.

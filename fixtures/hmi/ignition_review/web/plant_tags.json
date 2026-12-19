@@ -1,0 +1,11 @@
+{
+  "name": "",
+  "tagType": "Provider",
+  "tags": [
+    {"name": "Boiler", "tagType": "Folder", "tags": [
+      {"name": "Temp", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Float4", "opcItemPath": "ns=1;s=[Logix]Boiler_Temp",
+       "alarms": [{"name": "TempHigh", "mode": "AboveValue", "setpointA": 95, "priority": "High"}]},
+      {"name": "Run", "tagType": "AtomicTag", "valueSource": "opc", "dataType": "Boolean", "opcItemPath": "ns=1;s=[Logix]Boiler_Run"}
+    ]}
+  ]
+}

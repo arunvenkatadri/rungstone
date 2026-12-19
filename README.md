@@ -160,7 +160,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | | SVG redrawings of graphical networks, and side-by-side SVGs of graph diffs (read-only views, not importable files) |
 | | Unit tests: CfUnit (CODESYS), TcUnit `.TcPOU` (TwinCAT), plain IEC ST |
 | I/O lists (CSV; XLSX when `openpyxl` is installed) | HMI/SCADA rebind reports, draft tag/alarm databases |
-| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML, WinCC exports, tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
+| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML and project export `.zip` ([what is read](skills/rungstone-hmi-scada/references/ignition.md); project export tested on files written for Rungstone only), WinCC exports, AVEVA InTouch DBDump and System Platform Galaxy dump CSV ([what is read](skills/rungstone-hmi-scada/references/aveva.md); tested on files written for Rungstone only), tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
 | Historian and alarm/event CSV exports | Charts (PNG with matplotlib, otherwise SVG) |
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
@@ -423,6 +423,9 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
+| `fixtures/hmi/aveva` | InTouch DBDump and System Platform Galaxy dump CSV for a fill line, written by hand from AVEVA's public format documentation | authored for Rungstone |
+| `fixtures/hmi/ignition_project` | Ignition UDT tag export and project folder (zipped by the tests), written from the Ignition manual | authored for Rungstone |
+| `fixtures/hmi/ignition_review` | Ignition nested UDTs, split definition and instance files, a project with named queries, view scripts and gateway-resource tags, and folders that are not projects; reproduce patterns seen in public exports, none copied | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/ops/pid` | Simulated PID loops with known process parameters (well tuned, oscillating, sluggish, stiction, saturated, noisy, compressed, two bump tests), their reference metrics in `truth.json`, and PID blocks as L5X, SimaticML, ST and JSON (seeded generator in `../gen/`) | authored for Rungstone |
 

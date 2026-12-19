@@ -1,0 +1,9 @@
+{
+  "scripts": [
+    {
+      "name": "heartbeat",
+      "delay": 1000,
+      "script": "system.tag.writeBlocking(['[default]Line3/ResetCmd'], [False])"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "title": "Packer",
+  "description": "Authored for Rungstone's tests: the shapes the review found in real 8.1 projects",
+  "parent": "",
+  "enabled": true,
+  "inheritable": false
+}

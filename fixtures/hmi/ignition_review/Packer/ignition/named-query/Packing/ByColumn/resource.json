@@ -1,0 +1,12 @@
+{
+  "scope": "A",
+  "version": 1,
+  "restricted": false,
+  "overridable": true,
+  "files": ["query.sql"],
+  "attributes": {
+    "type": "Query", "database": "Plant", "enabled": true,
+    "parameters": [{"type": "QueryString", "identifier": "column", "sqlType": 7}, {"type": "Parameter", "identifier": "line", "sqlType": 3}],
+    "lastModification": {"actor": "author", "timestamp": "2026-12-18T09:00:00Z"}
+  }
+}
