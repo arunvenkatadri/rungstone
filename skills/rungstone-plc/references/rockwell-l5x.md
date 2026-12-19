@@ -1,5 +1,7 @@
 # Rockwell: L5X, neutral text, and RSLogix 500 / PLC-5 addressing
 
+> **No scripts here.** Where this page names a script (`parse_project`), it describes a Rungstone script that is not part of these skills. Do that step by reading the files yourself, as the skill's workflow says, and never say the tool ran.
+
 Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 (.L5X, .ACD), RSLogix 500 (SLC 500, MicroLogix), or RSLogix 5 (PLC-5).
 
@@ -23,7 +25,7 @@ Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 | `.ACD` (Studio 5000 binary) | File > Save As > `.L5X`. Or right-click a program/routine/AOI > Export for a partial `.L5X`. |
 | `.RSS` (RSLogix 500 binary) | File > Save As > `.SLC` (ASCII library) or Report > print ladder + data table + address/symbol database to text. A `.CSV` of the address/symbol/description database is the I/O map. |
 | `.RSP` (RSLogix 5) | Save As `.PC5` (ASCII) or a ladder report. |
-| `.L5K` (Logix text export) | Recognised but not read yet: it is listed under "Not read" and never read as Structured Text. Ask for File > Save As > `.L5X`. |
+| `.L5K` (Logix text export) | Read into the same model as `.L5X` (see "L5K" below). For a GuardLogix controller, FBD/SFC routines or AOIs, ask for File > Save As > `.L5X`. |
 | Screenshots | Usable, but transcription errors are likely; say so and ask for an export. |
 
 Binaries can't be read: explain how to export instead.
@@ -56,6 +58,25 @@ setpoint *was*, read just that tag's `<Data>` on purpose and say where the value
 
 **Source protection:** a `<Routine>` or AOI containing `<EncodedData>` is source-protected.
 You cannot read it. Report it as unreadable; do not guess its behavior from its name.
+
+### L5K
+
+The ASCII export. Its format was checked against Rockwell's Import/Export manual (1756-RM014E-EN-P,
+November 2026), and on two real exports the model equals the `.L5X` export of the same project. Form: optional
+`(* ... *)` header, `IE_VER := ...;`, then `CONTROLLER name (attributes)` with `DATATYPE`, `MODULE`, `TAG`,
+`PROGRAM` (with `TAG`, `ROUTINE`, `ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE` and `CHILD_PROGRAMS`) and `TASK`
+components, each closed by its `END_` keyword; a line starting `REMARK,` is a comment. Rungs are
+`N: neutral text;` with `RC: "comment";` before them; ST lines start with `'`. `parse_project` reads it into
+the same model as an L5X (format `rockwell-l5k`), so every script treats it like an L5X; timer and counter
+presets stay as written in the rung text. Not read, and listed: FBD and SFC routines, ST routines with online
+edits (`LOGIC` blocks), AOI definitions, `CHILD_PROGRAMS` with content, unknown components, tag statements in no
+documented form, module I/O point comments, tag data values. When the programs and routines the file declares
+do not all reach the model, the whole file is not read. The routines of a program with `UseAsFolder := 1` (in
+`.L5X`, `UseAsFolder="true"`) are not executed by the controller and are listed as not read. Every program of a
+GuardLogix (an S in the catalog suffix, or `Class := Safety` or another safety marking in the file) is excluded
+as safety logic. An unknown or missing controller type with no safety marking is read as standard, and the
+output says the type was not recognised: repeat that. Task `Rate` is kept as written (`rate_raw`): the manual
+gives two units. For FBD, SFC or AOI logic, ask for the `.L5X` export.
 
 ## 3. Rung neutral text
 
