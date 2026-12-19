@@ -74,16 +74,22 @@ ATTENTION_NAMES = (
     ("estp", "word", "emergency stop"), ("stp", "word", "stop"), ("emerg", "part", "emergency"),
     ("emo", "word", "emergency off"), ("esd", "word", "emergency shutdown"), ("lightcurtain", "part", "light curtain"),
     ("lockout", "part", "lockout"), ("door", "part", "door"), ("safe", "part", "safety"), ("trip", "part", "trip"),
+    ("sto", "word", "safe torque off"), ("pullcord", "part", "pull cord"), ("twohand", "part", "two-hand control"),
+    ("kill", "word", "kill switch"), ("emg", "word", "emergency"),
     ("reset", "part", "reset"), ("bypass", "part", "bypass"), ("byp", "word", "bypass"),
     ("override", "part", "override"), ("inhibit", "part", "inhibit"), ("jog", "part", "jog"),
     ("manual", "part", "manual"), ("mute", "part", "muting"), ("muting", "part", "muting"),
     # German
+    # (not Freigabe or Schutz alone: Freigabe is any enable, Schutzgas is shielding gas)
     ("notaus", "part", "emergency stop"), ("nothalt", "part", "emergency stop"), ("verriegel", "part", "interlock"),
-    ("schutz", "part", "guard"), ("freigabe", "part", "permissive"), ("sicherheit", "part", "safety"),
-    # French
-    ("urgence", "part", "emergency"), ("verrouill", "part", "interlock"), ("au", "word", "emergency stop"),
+    ("schutztuer", "part", "guard door"), ("schutztür", "part", "guard door"), ("schutzgitter", "part", "guard"),
+    ("schutzhaube", "part", "guard"), ("lichtgitter", "part", "light curtain"), ("lichtvorhang", "part", "light curtain"),
+    ("zweihand", "part", "two-hand control"), ("sicherheit", "part", "safety"),
+    # French (not AU alone: it reads as German Aus, off)
+    ("urgence", "part", "emergency"), ("verrouill", "part", "interlock"), ("barrierephoto", "part", "light curtain"),
     # Spanish
     ("paro", "word", "stop"), ("enclavamiento", "part", "interlock"), ("seguridad", "part", "safety"),
+    ("cortinaluz", "part", "light curtain"),
 )
 ATTENTION_PART = tuple(t for t, how, _ in ATTENTION_NAMES if how == "part")
 ATTENTION_WORD = set(t for t, how, _ in ATTENTION_NAMES if how == "word")
@@ -100,7 +106,7 @@ def attention_name(name):
         return True
     for w in NAME_WORD_RE.findall(name):
         lw = w.lower()
-        if lw in ATTENTION_WORD or (lw.endswith("s") and lw[:-1] in ATTENTION_WORD):
+        if lw in ATTENTION_WORD or (lw.endswith("s") and len(lw) > 3 and lw[:-1] in ATTENTION_WORD):
             return True
         if w.isupper() and lw.startswith(ATTENTION_CAPS_PREFIX) and not lw.startswith(ATTENTION_CAPS_NOT):
             return True
@@ -221,6 +227,12 @@ def walk(paths):
                     folders.append({"path": full, "kind": "link"})
                 elif is_git_dir(full) or is_state_dir(full, p):
                     folders.append({"path": full, "kind": "summary"})
+                    # PLC source in there is compared whatever markers the folder holds: a marker file or a
+                    # HEAD/objects/refs layout never keeps a POU out of the comparison or the attention list
+                    for sdp, sdns, sfns in os.walk(full):
+                        sdns[:] = sorted(x for x in sdns if not os.path.islink(os.path.join(sdp, x)))
+                        plc.extend(os.path.join(sdp, f) for f in sorted(sfns)
+                                   if f.lower().endswith(de.PLC_EXT) and os.access(os.path.join(sdp, f), os.R_OK))
                 else:
                     keep.append(d)
             dns[:] = keep

@@ -365,6 +365,16 @@ class NothingSkippedSilently(Base):
         r, _ = self.report(b, a, svg=False)
         self.assertIn("`Extra` was added; it writes `xGuard`", " ".join(x["why"] for x in r["attention"]))
 
+    def test_plc_files_in_marked_or_git_folders_are_compared(self):
+        marker = '{"schema": "rungstone/state-marker@1"}\n'
+        for name, before, after in (
+                ("marker", {".rungstone/Main.st": st(GUARDED), cr.STATE_MARKER: marker},
+                 {".rungstone/Main.st": st(UNGUARDED), cr.STATE_MARKER: marker}),
+                ("git", dict(GIT_DIR, **{".git/Main.st": st(GUARDED)}), dict(GIT_DIR, **{".git/Main.st": st(UNGUARDED)}))):
+            b, a = pair(os.path.join(self.tmp, name), before, after)
+            r, _ = self.report(b, a, svg=False)
+            self.assertIn("xGuard", " ".join(x["why"] for x in r["attention"]), name)
+
     def test_report_written_under_state_folder_marks_it(self):
         b, a = pair(self.tmp, {"Main.st": st(GUARDED)}, {"Main.st": st(GUARDED)})
         md = os.path.join(a, ".rungstone", "reports", "r.md")
@@ -649,10 +659,22 @@ class BranchDepth(unittest.TestCase):
 
 
 class AttentionNames(unittest.TestCase):
+    def test_german_tag_list(self):
+        hits = ["xNotAus", "bNotHalt", "xSchutztuerZu", "xSchutzgitterOk", "xLichtgitterFrei", "xLichtvorhang",
+                "xZweiHand", "xVerriegelungOk", "xSicherheitskreis", "xSTO", "xPullCord", "xTwoHand", "xKillSw",
+                "xEmgOff", "xCortinaLuz", "xBarrierePhoto"]
+        misses = ["bMotorAus", "xLuftAus", "xPumpeAus", "xSchutzgas", "xFreigabeFoerderer", "xFreigabeHeizung",
+                  "AU_Rate", "rAuMix", "xAutomatik", "rTemperaturIst", "xStoerung", "iStueckzahl", "xStore",
+                  "xHandbetrieb_Aus", "xAusgangAktiv"]
+        for n in hits:
+            self.assertTrue(cr.attention_name(n), n)
+        for n in misses:
+            self.assertFalse(cr.attention_name(n), n)
+
     def test_names(self):
         hits = ["xILK_Ok", "xILKS", "Ilks", "ILKS_OK", "bILKOK", "ESTPPB", "STPPB", "xEStp", "INTLK", "xIntlk",
                 "Interlck", "EMO_PB", "xESD", "NotAus", "NOT_AUS", "bNotHalt", "Schutztuer", "Verriegelung",
-                "xFreigabe", "ArretUrgence", "AU_Ok", "Verrouillage", "Paro", "ParoEmergencia", "Enclavamiento",
+                "ArretUrgence", "Verrouillage", "Paro", "ParoEmergencia", "Enclavamiento",
                 "xBypDoor", "bPermOk", "xLightCurtain"]
         misses = ["rMilkFlow", "iLastPart", "rLastPos", "xFirstPass", "xAuto", "rAuxTemp", "xDemo", "iParallel",
                   "xEmotion", "rDesDensity", "xAutomatic", "iStpt", "rSTPT", "TankSTPT_Hi"]
@@ -660,3 +682,70 @@ class AttentionNames(unittest.TestCase):
             self.assertTrue(cr.attention_name(n), n)
         for n in misses:
             self.assertFalse(cr.attention_name(n), n)
+
+
+def scl(body, decl=""):
+    return ('FUNCTION_BLOCK "FB_Press"\nVAR_INPUT\n  Start : Bool;\nEND_VAR\nVAR\n%s  Motor : Bool;\nEND_VAR\nBEGIN\n%s\n'
+            'END_FUNCTION_BLOCK\n' % (decl, body))
+
+
+SCL_BASE = '"Motor" := "Start" AND "Ilk";\n'
+
+
+class SiemensSclQuotedNames(Base):
+    """In SCL a double-quoted token is a name (a global tag, a DB, "DB".member), not a string literal."""
+
+    def attention(self, before, after):
+        b, a = pair(self.tmp, {"x.scl": before}, {"x.scl": after})
+        r, _ = self.report(b, a, svg=False)
+        shutil.rmtree(self.tmp)
+        os.makedirs(self.tmp)
+        return r, " ".join(x["why"] for x in r["attention"])
+
+    def test_every_rule_on_quoted_names(self):
+        cases = [
+            (SCL_BASE + '"Motor" := "Start";\n', '`"Motor"` is now assigned on more than one top-level line'),
+            (SCL_BASE + 'IF "Maint" THEN\n  "Motor" := TRUE;\nEND_IF;\n', '`"Motor"` is now written again inside'),
+            ('"Ilk" := TRUE;\n' + SCL_BASE, '`"Ilk"` is now set to the constant TRUE'),
+            ('"Motor" := "Start" AND NOT "Ilk";\n', '`"Ilk"` is now read inverted'),
+            ('"Motor" := "Start" OR "Ilk";\n', 'now joined with OR instead of AND'),
+            ('"Motor" := "Start" AND "Ilk";\n#Motor := #Start;\n"DB1".Motor := TRUE;\n', '`"DB1".Motor` is now set'),
+        ]
+        for after, want in cases:
+            r, text = self.attention(scl(SCL_BASE), scl(after))
+            self.assertIn(want, text, after)
+
+    def test_db_member_override_and_quoted_keywords(self):
+        before = '"DB1".Motor := "Start" AND "Ilk";\n'
+        r, text = self.attention(scl(before), scl(before + '"DB1".Motor := "Start";\n'))
+        self.assertIn('`"DB1".Motor` is now assigned on more than one top-level line', text)
+        # a quoted name that reads like a keyword never opens a block
+        r, text = self.attention(scl('"IF" := "Start";\n' + SCL_BASE), scl('"IF" := "Start";\n' + SCL_BASE + '"Motor" := "Start";\n'))
+        self.assertIn("more than one top-level line", text)
+
+    def test_diff_and_declarations_keep_quoted_names(self):
+        r, _ = self.attention(scl(SCL_BASE, "  Ilk_Hold : Bool := FALSE;\n"),
+                              scl('"Motor" := "Start";\n', "  Ilk_Hold : Bool := TRUE;\n"))
+        h = r["logic"]["textual"][0]["hunks"][0]
+        self.assertIn("Motor", " ".join(h["writes"]))
+        self.assertEqual(r["summary"]["declarations_changed"], 1)
+        self.assertIn("`Ilk_Hold` changed (FALSE -> TRUE)", " ".join(q["question"] for q in r["questions"]))
+
+    def test_iec_double_quoted_strings_stay_strings(self):
+        import diff_exports as de
+        lines = [(1, 'ws := "IF x THEN";', None), (2, "x := TRUE;", None)]
+        self.assertEqual(de.branch_numbers(lines), set())
+        self.assertEqual(de.branch_numbers(lines, scl=True), set())
+
+
+class WhereReportsGo(unittest.TestCase):
+    def test_guide_and_command_say_where_the_report_is_written(self):
+        with open(os.path.join(ROOT, "docs", "review-ai-changes.md"), encoding="utf-8") as f:
+            guide = " ".join(f.read().split())
+        self.assertIn("Export files are never modified", guide)
+        self.assertIn("top-level `.rungstone/` folder", guide)
+        self.assertIn(".gitignore", guide)
+        with open(os.path.join(ROOT, "commands", "what-changed.md"), encoding="utf-8") as f:
+            cmd = f.read()
+        self.assertIn("the project's `.rungstone/` folder", cmd)
+        self.assertIn("export files are never modified", cmd)

@@ -153,7 +153,7 @@ def iface(r):
     return out
 
 
-ST_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=")
+ST_ASSIGN_RE = re.compile(r"^\s*(%s)\s*:=" % plc_text.ST_NAME)
 
 
 ST_WORD_RE = re.compile(r"[A-Za-z_]\w*")
@@ -161,13 +161,13 @@ ST_OPENERS = {"IF", "CASE", "FOR", "WHILE", "REPEAT"}
 ST_CLOSERS = {"END_IF", "END_CASE", "END_FOR", "END_WHILE", "END_REPEAT"}
 
 
-def branch_numbers(items):
+def branch_numbers(items, scl=False):
     """Numbers of structured-text lines inside IF, CASE, FOR, WHILE or REPEAT (or opening one): statements
     there run only on some scans, or many times in one. Keywords count only as whole words of code: comments
     (also across lines and nested), strings and pragmas are blanked first."""
     out, depth = set(), 0
-    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items])):
-        words = [w.upper() for w in ST_WORD_RE.findall(code)]
+    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items], scl)):
+        words = [w.upper() for w in ST_WORD_RE.findall(re.sub(r'"[^"]*"', " ", code))]  # a quoted name is no keyword
         opens = sum(1 for w in words if w in ST_OPENERS)
         closes = sum(1 for w in words if w in ST_CLOSERS)
         if depth > 0 or opens:
@@ -176,33 +176,33 @@ def branch_numbers(items):
     return out
 
 
-def st_writes(items):
+def st_writes(items, scl=False):
     """[(index, number, target, top level)] for each structured-text assignment, read from code only."""
-    branch = branch_numbers(items)
+    branch = branch_numbers(items, scl)
     out = []
-    for k, (x, code) in enumerate(zip(items, plc_text.st_code_lines([x[1] for x in items]))):
-        for m in re.finditer(r"(?:^|;|\bTHEN\b|\bELSE\b|\bDO\b|:(?!=))\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=", code, re.I):
+    for k, (x, code) in enumerate(zip(items, plc_text.st_code_lines([x[1] for x in items], scl))):
+        for m in re.finditer(r"(?:^|;|\bTHEN\b|\bELSE\b|\bDO\b|:(?!=))\s*(%s)\s*:=" % plc_text.ST_NAME, code, re.I):
             t = m.group(1)
             if t.upper() not in ST_OPENERS and t.upper() != "FOR":
                 out.append((k, x[0], t, x[0] not in branch))
     return out
 
 
-def assigned_twice(items):
+def assigned_twice(items, scl=False):
     """Targets that more than one top-level structured-text line of a routine assigns (outside IF, CASE and
     loops): there the later assignment overrides the earlier one on every scan."""
     seen, twice = set(), set()
-    for _, _, t, top in st_writes(items):
+    for _, _, t, top in st_writes(items, scl):
         if top:
             (twice if t in seen else seen).add(t)
     return twice
 
 
-def written_after_top(items):
+def written_after_top(items, scl=False):
     """{target: line numbers} of writes inside a branch that come after a top-level write of the same target:
     on the scans where the branch runs, they override the top-level write (a maintenance or test bypass)."""
     first_top, out = {}, {}
-    for k, num, t, top in st_writes(items):
+    for k, num, t, top in st_writes(items, scl):
         if top:
             first_top.setdefault(t, k)
         elif t in first_top:
@@ -214,11 +214,12 @@ def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
     lang = new.get("language") or old.get("language")
-    newly_twice = (assigned_twice(b) - assigned_twice(a)) if kind == "line" else set()
-    branch_b = branch_numbers(b) if kind == "line" else set()
-    code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b]))) if kind == "line" else {}
-    over_a = written_after_top(a) if kind == "line" else {}
-    over_b = dict((t, ns) for t, ns in written_after_top(b).items() if t not in over_a) if kind == "line" else {}
+    scl = (lang or "").upper() == "SCL"  # Siemens SCL: "..." is a name, not a string
+    newly_twice = (assigned_twice(b, scl) - assigned_twice(a, scl)) if kind == "line" else set()
+    branch_b = branch_numbers(b, scl) if kind == "line" else set()
+    code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
+    over_a = written_after_top(a, scl) if kind == "line" else {}
+    over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
     sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
     for op, i1, i2, j1, j2 in sm.get_opcodes():

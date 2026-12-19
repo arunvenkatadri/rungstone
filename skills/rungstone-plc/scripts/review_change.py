@@ -315,28 +315,30 @@ def review_logic(rv, res, outputs):
                 rv.ask("output", w, q, ev)
             review_timers(rv, w, h, ev)
             if h.get("kind") == "line":
-                review_st_conditions(rv, w, h, ev)
+                review_st_conditions(rv, w, h, ev, (c.get("language") or "").upper() == "SCL")
 
 
-ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\")[^\"]*\"|'[^']*'|(:=|[()&;,]|<>|<=|>=|[<>=+\-*/])|"
+ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"
+                         r"'[^']*'|(:=|[()&;,]|<>|<=|>=|[<>=+\-*/])|"
                          r"(#?[A-Za-z_][\w]*(?:\.[A-Za-z_#\"][\w\"]*)*(?:\[[^\]]*\])?)")
 BOOL_OPS = {"AND", "AND_THEN", "&", "OR", "OR_ELSE", "XOR"}
-CONST_WRITE_RE = re.compile(r"(?i)^\s*([A-Za-z_#\"][\w.\[\]#\"]*)\s*:=\s*(TRUE|FALSE)\s*;")
+CONST_WRITE_RE = re.compile(r"(?i)^\s*(%s)\s*:=\s*(TRUE|FALSE)\s*;" % de.plc_text.ST_NAME)
 
 
-def operand_forms(lines):
+def operand_forms(lines, scl=False):
     """{identifier: set of (negated, joining operator)} for each identifier a run of structured-text lines reads.
     The joining operator is the AND/OR/XOR on its left, else the one on its right, else '' (an operand on its own)."""
     out = {}
     for x in lines:
         text = re.sub(r"//.*$|\(\*.*?\*\)", "", x.get("text") or "")
         text = TIME_RE.sub(" ", text)
-        m = re.match(r"^\s*[A-Za-z_#\"][\w.\[\]#\"]*\s*:=", text)
+        m = re.match(r"^\s*%s\s*:=" % de.plc_text.ST_NAME, text)
         if m:
             text = text[m.end():]
         toks = []
         for t in ST_TOKEN_RE.finditer(text):
-            word, op, ident = t.group(1), t.group(3), t.group(4)
+            # in SCL a double-quoted token is a global or DB name; in IEC structured text it is a string
+            word, op, ident = t.group(1), t.group(3), t.group(4) or (t.group(2) if scl else None)
             toks.append(("op", word.upper()) if word else ("op", op) if op else ("id", ident) if ident else ("lit", t.group(0)))
         for i, (k, v) in enumerate(toks):
             if k != "id" or v.upper() in ST_KEYWORDS or (i + 1 < len(toks) and toks[i + 1] == ("op", "(")):
@@ -362,7 +364,7 @@ def operand_forms(lines):
     return out
 
 
-def review_st_conditions(rv, w, h, ev):
+def review_st_conditions(rv, w, h, ev, scl=False):
     """Structured text: the same attention the graph rules give ladder. A condition whose polarity flipped (NOT,
     or a compare with FALSE), an AND that became an OR, a target the new version assigns again at top level
     (overriding an earlier write), and a top-level write of a constant TRUE/FALSE. Statements inside IF, CASE
@@ -374,7 +376,7 @@ def review_st_conditions(rv, w, h, ev):
     tname = ", ".join("`%s`" % t for t in writes)
     in_what = "in the logic that writes %s" % tname if writes else "in this logic"
     if h["op"] == "changed":
-        a, b = operand_forms(h.get("old") or []), operand_forms(h.get("new") or [])
+        a, b = operand_forms(h.get("old") or [], scl), operand_forms(h.get("new") or [], scl)
         joins = {}
         for n in sorted(set(a).intersection(b)):
             if a[n] == b[n]:

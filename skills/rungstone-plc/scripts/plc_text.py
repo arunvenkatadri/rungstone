@@ -51,11 +51,17 @@ def clean(text):
     return lines
 
 
-def st_code_lines(lines):
+# a structured-text name: plain or #local, or (in Siemens SCL) a double-quoted global, block or DB name, with
+# .member and [index] parts ("DB1".Motor, #inst.Q, "Recipe".items[3])
+ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]\n]*\])*'
+
+
+def st_code_lines(lines, scl=False):
     """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
-    lines (nested, as CODESYS and TwinCAT allow), // comments, '...' and "..." literals ($ escapes kept
-    inside), and {...} pragmas or attributes. One string per input line, same count, so a caller can tokenise
-    code knowing that no keyword it finds comes from a comment, a string or a pragma."""
+    lines (nested, as CODESYS and TwinCAT allow), // comments, '...' literals ($ escapes kept inside), "..."
+    literals in IEC structured text, and {...} pragmas or attributes. In SCL (scl=True) a double-quoted token
+    is a name, not a string, and is kept. One string per input line, same count, so a caller can tokenise code
+    knowing that no keyword it finds comes from a comment, a string or a pragma."""
     out, depth, close = [], 0, None
     for line in lines:
         buf, i, n = [], 0, len(line or "")
@@ -81,6 +87,12 @@ def st_code_lines(lines):
             if two == "//":
                 break
             c = line[i]
+            if c == '"' and scl:
+                j = line.find('"', i + 1)
+                j = n if j < 0 else j + 1
+                buf.append(line[i:j])
+                i = j
+                continue
             if c in "'\"":
                 j = i + 1
                 while j < n and line[j] != c:

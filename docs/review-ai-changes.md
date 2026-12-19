@@ -27,9 +27,15 @@ is right. You, and your site's change procedure, own every decision.
      (drawings go to `review/what-changed-drawings/`), or `--git HEAD~1 HEAD --repo <project>`.
      See [no-ai-mode.md](no-ai-mode.md).
 
-   Both run the same script (`change_report.py`) and write the same report. The report and drawings are
-   written outside the export folders (or under a `.rungstone/` folder); Rungstone refuses to write into an
-   input folder.
+   Both run the same script (`change_report.py`) and write the same report. Export files are never modified:
+   no export file is created, changed or overwritten. The command line writes the report only where you point
+   it (`-o`, `--md`, `--svg-dir`; with none it prints to the screen), and refuses any path inside an input
+   folder except that folder's top-level `.rungstone/` folder. With the assistant, the report goes to
+   `.rungstone/reports/` and the drawings to `.rungstone/graphics/` in the session's working folder, which in
+   git mode is usually the repository: those files appear there as untracked files, so add `.rungstone/` to
+   `.gitignore` if you do not want to commit them. When the report is written into an input's top-level
+   `.rungstone/` folder, it also leaves a small marker file there, so a later run lists that folder as one
+   entry; PLC source files inside it are still compared.
 5. **Read it in order.** Attention items first, then what could not be read, then the changes (below).
 6. **Decide.** Answer the questions, fix what needs fixing in the vendor editor, export again and run the
    report again until the change is the one you meant. Then the change goes through your site's procedure:
