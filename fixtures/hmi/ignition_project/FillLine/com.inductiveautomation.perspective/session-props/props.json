@@ -1,0 +1,12 @@
+{
+  "propConfig": {
+    "custom.lineActive": {
+      "binding": {
+        "type": "tag",
+        "config": {
+          "tagPath": "[default]Line3/Fill/Active"
+        }
+      }
+    }
+  }
+}

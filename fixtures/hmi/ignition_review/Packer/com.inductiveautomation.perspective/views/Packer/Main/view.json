@@ -1,0 +1,43 @@
+{
+  "custom": {},
+  "params": {},
+  "props": {},
+  "root": {
+    "type": "ia.container.flex",
+    "meta": {"name": "root"},
+    "scripts": {
+      "customMethods": [
+        {"name": "resetCount", "params": [], "script": "\tsystem.tag.writeBlocking([\"[default]Packer/Count\"], [0])"}
+      ],
+      "messageHandlers": [
+        {"messageType": "stopLine", "pageScope": true, "sessionScope": false, "viewScope": false,
+         "script": "\tsystem.tag.writeBlocking([\"[default]Packer/StopCmd\"], [True])"}
+      ]
+    },
+    "children": [
+      {
+        "type": "ia.display.label",
+        "meta": {"name": "Rate"},
+        "position": {"basis": "60px"},
+        "propConfig": {
+          "props.text": {
+            "binding": {
+              "type": "tag",
+              "config": {"tagPath": "[default]Packer/Rate"},
+              "transforms": [{"type": "script", "code": "\treturn value * 60"}]
+            }
+          }
+        }
+      },
+      {
+        "type": "ia.input.dropdown",
+        "meta": {"name": "Mode"},
+        "propConfig": {
+          "props.value": {
+            "onChange": {"enabled": null, "script": "\tsystem.tag.writeBlocking([\"[default]Packer/Mode\"], [currentValue.value])"}
+          }
+        }
+      }
+    ]
+  }
+}
