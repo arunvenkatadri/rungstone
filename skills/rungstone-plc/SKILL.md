@@ -1,6 +1,6 @@
 ---
 name: rungstone-plc
-description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
+description: Understand, translate, verify, and dependency-map industrial PLC code across vendors (Rockwell/Allen-Bradley Studio 5000, RSLogix 5000/500, L5X, SLC 500, PLC-5, Siemens TIA Portal SCL/S7/SimaticML, CODESYS, Beckhoff TwinCAT, PLCopen XML, IEC 61131-3 Structured Text, IEC 61499 / Eclipse 4diac, ladder logic). Use this skill whenever the user mentions PLC code, ladder logic, rungs, Structured Text, Rockwell, Allen-Bradley, Studio 5000, RSLogix, L5X, Siemens, TIA Portal, SCL, S7, CODESYS, Beckhoff, TwinCAT, PLCopen, PLC migration, legacy controls code, I/O lists, vendor lock-in, portability, moving off CODESYS or TwinCAT, OpenPLC, IEC 61499, 4diac, servo axes and motion blocks (MC_Power, MC_MoveAbsolute, MSO, MAM), or wants to understand, explain, document, convert, migrate, test, verify, diff or review control logic, motion block error handling, hard-coded motion values or a change to it (git too), even if they never say "translate" and even if they just paste a few rungs.
 license: MIT
 ---
 
@@ -41,6 +41,7 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `make_tests.py --program F --entry FB --scenarios S.json --framework cfunit\|tcunit\|plain` | unit tests for a function block, expected values from the simulator |
 | `portability.py FILES [--targets ...] --md out.md -o out.json` | lock-in report for CODESYS, TwinCAT and IEC ST sources: what ties the code to its platform, rated per target with rough hours |
 | `migrate_codesys.py EXPORT.xml --out NEW_DIR [--scenarios FB=S.json]` | CODESYS PLCopen XML → plain IEC 61131-3 for OpenPLC, Beremiz and 4diac, written to a new folder only: ST, PLCopen XML, 4diac types, a portability report of constructs and questions, and an original-vs-migrated test harness per FB |
+| `motion_check.py FILES --md out.md -o out.json` | motion review of standard control code: motion block errors nobody reads and hard-coded motion values; each a thing to look at with its reasoning (`references/motion-checks.md`) |
 | `_shared/state.py` | `.rungstone/` project state: init, review queue (add/approve/edit/reject), export gate, decision log |
 | `_shared/export.py FILES` | package approved deliverables + MANIFEST; refuses while high-risk items are open |
 | `_shared/workbench/server.py` / `static.py` | local workbench UI (beta) (Claude Code) or one self-contained HTML page (elsewhere) |
@@ -149,14 +150,23 @@ Goal: a draft of the CODESYS project in plain IEC 61131-3 for OpenPLC, Beremiz a
 4. Record the generated files with `state.py output` and add each high-risk question as a review item (`--artifact <draft file> --artifact <export>`). Offer to write real scenarios for the blocks that matter and rerun the comparison (Workflow 3) or regenerate tests (Workflow 8).
 5. Never call the draft finished, matching the original or ready to run. Motion, file access, sockets and safety stay with the engineer: say where each one usually goes (drive or motion controller, HMI, historian, safety platform), not where it must go.
 
+## Workflow 10 — Motion review (standard control code)
+
+Goal: the engineer sees motion block errors that nothing reads and hard-coded motion values, with the reasoning for each, and decides every item. These are the only two motion checks: the others first drafted (power-on, stop path, competing commands, waiting for Done, limits, recovery) were wrong on real code more often than right and are not in Rungstone.
+
+1. `motion_check.py <files or .rungstone/parsed.json> --md .rungstone/reports/motion-<source name>.md -o .rungstone/motion.json`. Read `references/motion-checks.md` before presenting: what each check looks for, the block table, what was confirmed against which document, and what was tested on real files.
+2. Say first that this covers standard control code only: safety-rated logic and safety motion functions (STO, SS1, SLS and the like) are excluded and belong to the safety team; list any the script saw in standard code.
+3. Present the axes and their commands, then each finding as "Look at:" with where (file, routine, line, rung, network or step), the axis and block, the traced reasoning, the "unsure" note when there is one, the "experimental" label when there is one (the block's documentation was not confirmed by an independent reader, which is every Rockwell instruction: say so), and the question for the engineer. Read the code around each finding first; drop one you can show does not apply (say why). If you notice something else about the motion code, label it as your own reading, not as a tool finding.
+4. Everything is traced by reading, not simulated or hardware-tested. Never call the code or the machine safe, correct or ready to run, and if nothing was found, say only that these checks found nothing to point at in the files supplied (drive parameters, axis configuration, HMI and other controllers were not seen). Offer to add the items the engineer wants tracked to the review queue with the engineer's words.
+
 For deeper HMI/SCADA work (screens, scripts, alarms, rebinding), the `rungstone-hmi-scada` skill takes over using the same `.rungstone/` state; for "why did it stop" questions with historian data, `rungstone-ops`.
 
 ## Results for the workbench
 
 The workbench is **beta**: say so when you open it, and treat chat as the reliable path for approvals if it misbehaves. It (`/rungstone:workbench`) shows whatever is in `.rungstone/` and refreshes itself, so save every result there as you finish it:
-- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md`, `diff-<new name>.md`, `diff-review-<new name>.md` or `migrate-<source name>.md` (overwrite on a rerun);
+- the full answer you showed, as Markdown: `.rungstone/reports/understand-<source name>.md`, `translate-<source name>.md`, `verify-<source name>.md`, `portability-<source name>.md`, `check-<source name>.md`, `diff-<new name>.md`, `diff-review-<new name>.md`, `migrate-<source name>.md` or `motion-<source name>.md` (overwrite on a rerun);
 - every translated file you wrote: `state.py output out/<file> [...] --workflow translate` (the Translate tab shows the code), and generated tests with `--workflow tests` (the Check & tests tab);
-- the JSON from Lock-in, Check, Diff and Review at the paths in their workflows (`.rungstone/portability.json`, `check.json`, `diff.json`, `review.json`): the Lock-in, Check & tests and Diff tabs draw their tables from them;
+- the JSON from Lock-in, Check, Diff, Review and Motion at the paths in their workflows (`.rungstone/portability.json`, `check.json`, `diff.json`, `review.json`, `motion.json`): the Lock-in, Check & tests and Diff tabs draw their tables from them;
 - the queue, mapping, verify results and dependency map through the scripts as above.
 
 ## Approvals and export
@@ -174,6 +184,8 @@ A few pasted rungs still get the full treatment, just shorter: parse them from a
 ## Limits to state when relevant
 
 - Static analysis sees only the files supplied; indirect addressing, pointers, and comms can hide readers/writers.
+- Motion review reads code only: drive parameters, axis configuration (soft limits, homing mode, encoder type) and the drive's own fault reactions are not in an export. It has two checks (unread motion errors, hard-coded motion values); Rockwell findings are experimental and unsure. An independent review ran both on real open-licence TwinCAT and CODESYS projects; Siemens and Rockwell code was tested on authored files only (`references/motion-checks.md`, "Verification").
 - The simulator approximates standard instructions only; vendor-specific ones (PID, motion, MSG, file/sequencer) show as "not run". It does not model asynchronous I/O or exact task timing.
 - Graphical logic is read as an exact graph (`references/graphical-logic.md` lists what each format holds); TwinCAT native graphical POUs are not read. Drawings are redrawings, not the vendor editor view.
+- Not read yet: STEP 7 Classic STL source (`.awl`), S7-200 statement lists, Rockwell `.L5K`, Instruction List (IL) bodies, textual SFC, vendor mnemonic lists, alarm or event logs saved as CSV, and any body Rungstone's ST/SCL reader cannot read. They are never analysed as another language. Each result's `coverage` says `complete`, `partial` or `none`; when it is not `complete`, say so first: "Nothing was analysed" or "Not everything was analysed". Every script returns them, and any routine or block it could not read, in `not_read`; put that list in every answer as "Not read", and never call a tag unused or unwritten without saying what was not read. The scripts return 0 whenever they ran; for a pass or fail gate (CI, a merge check), point the engineer to the command line, `python3 -m rungstone`, whose exit code counts what was not read.
 - No live monitoring and no controller connection of any kind.

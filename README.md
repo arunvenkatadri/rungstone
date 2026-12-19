@@ -138,10 +138,10 @@ The software is provided under the MIT license, "as is", without warranty of any
 
 | Component | What it does |
 |---|---|
-| `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, written to a new folder only: inheritance flattened, methods and properties turned into inputs and outputs, vendor syntax rewritten, a portability report that lists every CODESYS-specific construct with a question for the engineer wherever a decision or manual work is needed, and a test harness that holds the original and migrated function blocks to the same tests ([how it works](skills/rungstone-plc/references/codesys-migration.md)). |
+| `skills/rungstone-plc` | **Phases 1–2: PLC.** Understand (summary, machine sequence by rung, signal table with evidence, open questions). Translate to S7-1500 SCL, Rockwell Logix L5X, IEC Structured Text, OpenPLC Runtime / Beremiz (checked against what the OpenPLC compiler accepts, with a Modbus register table for the HMI), or IEC 61499 function blocks for Eclipse 4diac (a Basic FB plus an E_CYCLE composite, checked against 4diac's own type library), with `mapping.csv` and a ranked review queue. Verify with scenario plans plus a pure-Python scan-cycle simulator that compares source and target scan by scan. Dependency map of readers, writers and conflicts across PLC + HMI + SCADA. Check (static analysis of ST and ladder: timers called conditionally, double writers, unguarded division, latches never cleared...). Diff two exports, two project folders or two git revisions of the same project in plain English (POUs, declarations, global variables, types, tasks, TwinCAT I/O mapping), with what each change reaches, and review the change like code: questions for the engineer about safety-related items, removed interlocks, outputs, timers, tasks and I/O, never verdicts. A git textconv filter makes plain `git diff` show TwinCAT and PLCopen files as readable text. Unit tests for function blocks (CfUnit, TcUnit or plain IEC) with expected values from the simulator. Lock-in report for CODESYS, TwinCAT and IEC ST projects: what ties the code to its platform, rated per target (OpenPLC/Beremiz, plain IEC ST, S7-1500, Logix) with rough hours. Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac, written to a new folder only: inheritance flattened, methods and properties turned into inputs and outputs, vendor syntax rewritten, a portability report that lists every CODESYS-specific construct with a question for the engineer wherever a decision or manual work is needed, and a test harness that holds the original and migrated function blocks to the same tests ([how it works](skills/rungstone-plc/references/codesys-migration.md)). Motion review of standard control code that drives servo axes through PLCopen MC_* blocks (Beckhoff, CODESYS SoftMotion, Siemens technology objects), with Rockwell motion instructions as experimental: motion block errors nobody reads, and hard-coded motion values. Each is a thing to look at with its reasoning; the block table is checked against the PLCopen specification, and both checks were run by an independent reviewer on real open-licence TwinCAT and CODESYS projects ([checks, sources and how each part was checked](skills/rungstone-plc/references/motion-checks.md)). |
 | `skills/rungstone-hmi-scada` | **Phase 3: HMI/SCADA.** Explain screens, buttons, indicators and scripts. Retarget bindings with `mapping.csv`. Migrate tag databases, scripts and alarms (screens as draft layouts only). Verify bindings. Check consistency across PLC + HMI + SCADA. Clean up alarms from alarm history (ISA-18.2 style: floods, chattering, standing alarms, priorities, response text). |
 | `skills/rungstone-ops` | **Phase 4: operations, from exported data.** Find why a line stopped from historian/alarm exports plus the PLC logic (cause, evidence, logic cited, what to check first, what wasn't checked). Answer plant questions with a chart. Build shift and downtime reports. Review a PID loop from trend exports: data quality, loop behaviour, possible causes with their evidence, the PID block as read; no tuning values ([method](skills/rungstone-ops/references/pid-loop-analysis.md)). |
-| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
+| `commands/` | `/rungstone:understand` `/rungstone:translate` `/rungstone:verify` `/rungstone:dependencies` `/rungstone:portability` `/rungstone:migrate` `/rungstone:check` `/rungstone:motion` `/rungstone:diff` `/rungstone:review` `/rungstone:git-diff` `/rungstone:tests` `/rungstone:hmi` `/rungstone:alarms` `/rungstone:troubleshoot` `/rungstone:pid` `/rungstone:report` `/rungstone:workbench` (beta) `/rungstone:export` |
 | `hooks/` | **Full edition only.** Guardrails: block `/rungstone:export` while high-risk items are open; block device write actions; warn when a file read or written looks like safety logic. |
 | `shared/` | Safe XML parsing, `.rungstone/` state, export, workbench UI, JSON schemas. Vendored into each skill's `scripts/_shared/` so every skill also works standalone. |
 | `mcp/historian` | **Full edition only, optional.** Read-only historian connector (SQLite, CSV, ODBC, OPC UA). **Off until you configure it** in the plugin settings. See below. |
@@ -164,6 +164,20 @@ The software is provided under the MIT license, "as is", without warranty of any
 | Historian and alarm/event CSV exports | Charts (PNG with matplotlib, otherwise SVG) |
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
+
+Some text formats are recognised but not read yet: STEP 7 Classic STL source (`.awl`), S7-200 (Micro/WIN)
+statement lists, Rockwell `.L5K`, Instruction List (IL) bodies, textual SFC, vendor mnemonic lists, and alarm or
+event logs saved as CSV. Rungstone never analyses them as another language. A text body is analysed as
+Structured Text or SCL only on positive evidence: Rungstone's own ST/SCL reader, the one the simulator runs,
+must read its statements, with at most one in ten it cannot read; otherwise it is reported as not read,
+whatever it turns out to be. Ladder text is read only when every rung is RSLogix 500
+ASCII (`SOR ... EOR`) or Rockwell neutral text. Every command lists what it did not read under "Not read" and
+says at the top of its report when nothing, or not everything, was analysed; the command line's exit code says
+it too (3 for nothing, at least 1 for part). For any pass or fail gate (a CI job, a merge check, a script), use
+the command line, `python3 -m rungstone`, and its exit code: the skill scripts list what was not read in their
+output but return 0 whenever they ran. How each of these is recognised, and the documentation it was
+checked against, is in [fixtures/plc/not_read/README.md](fixtures/plc/not_read/README.md). Two checks are
+experimental: vendor mnemonic lists and CODESYS V2.3 graphical bodies.
 
 ## Install
 
@@ -314,7 +328,7 @@ command line: `python3 -m rungstone` in a clone or an unpacked release source zi
 needs no AI model; Python 3.9 or later is all it needs. It makes no network connections of its own: its Python
 process runs with network calls refused, and the `git` it starts can use no transport and runs no command a
 repository configures (files you name on a network share are read as you chose). Subcommands: `parse`,
-`check`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`, `deps`,
+`check`, `motion`, `diff` (files, folders or git revisions, with `--svg-dir` for graphical networks), `review`, `deps`,
 `simulate`, `tests`, `lockin`, `migrate`, `git-setup`, `workbench` (127.0.0.1 only) and `doctor`, each with
 `--help`, Markdown or `--json` output and documented exit codes for scripts and CI. `tests/test_cli.py` and
 `tests/test_git_safe.py` check this, including git reads of a repository that plants commands for git to run.
@@ -388,12 +402,18 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
 | Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
 | Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
-| Siemens SimaticML | GRAPH | partly | element names for pre/post operations are not checked against real TIA exports; anything else not recognised is a gap |
+| Siemens SimaticML | GRAPH | partly | interlocks, supervisions and pre/post operations read in the form real TIA exports use; supervision alarm texts are compared as part of the step; alarm settings are not read; anything else not recognised is a gap |
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
 | PLCopen XML | SFC | partly | macro step bodies, negated and reference conditions are read; inline conditions or action bodies in FBD, LD or IL are gaps; divergence legs that can't be told apart are gaps |
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
 | TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read | serialized object archive: listed as a gap, a content fingerprint shows that it changed; export as PLCopen XML |
 
+- Motion review has two checks (unread motion errors, hard-coded motion values). An independent review ran them on
+  real open-licence TwinCAT and CODESYS projects; Siemens and Rockwell code was tested on authored files only, and
+  Rockwell findings are experimental. Nothing was run on a machine or drive. Drive parameters, axis configuration
+  and the drive's own fault reactions are not in an export. Findings are traced by reading, not simulated or hardware-tested, and safety motion
+  functions (STO, SS1, SLS...) are excluded. No findings does not mean the code or the machine is free of motion
+  problems.
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
 - Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
 
@@ -415,13 +435,16 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/estop` | GuardLogix-style conveyor cell L5X with a safety program and an e-stop routine | authored for Rungstone |
 | `fixtures/plc/unwritten_bit` | CODESYS-style PLCopen XML mixer program | authored for Rungstone |
 | `fixtures/plc/codesys_palletizer` | CODESYS-style PLCopen XML palletizer cell (inheritance, interfaces, motion, file logging, CFC, a safety POU) and unit-test scenarios for its layer counter | authored for Rungstone |
+| `fixtures/plc/motion` | Motion review examples: PLCopen ST (including arrays of axes and blocks, axes held by reference), Siemens SCL, PLCopen XML FBD and SFC, Logix ladder L5X | authored for Rungstone |
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |
+| `fixtures/plc/siemens_export_forms` | SimaticML blocks in the forms real TIA Portal exports use: SCL and STL calls with parameters, STL instruction names, an LAD call with an InOut parameter, a box with an automatically typed input, GRAPH interlocks, supervisions and pre-operations in their wrappers | authored for Rungstone |
 | `fixtures/plc/iec61499_fill` | Fill sequence with TON/R_TRIG/CTU, and the same logic rewritten for IEC 61499 | authored for Rungstone |
 | `fixtures/plc/two_tank/openplc` | OpenPLC Runtime translation of the two-tank ladder, mapping for the simulator | authored for Rungstone |
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
+| `fixtures/plc/not_read` | STEP 7 STL source, Rockwell L5K, IL bodies (IEC text and PLCopen) and a mnemonic list, all reported as not read; `tests/test_language_table.py` adds S7-200 STL, IL with labels and multi-line CAL, textual SFC, Omron-style mnemonics and an alarm-log CSV, and the ST, SCL and ladder forms that must stay read | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/hmi/aveva` | InTouch DBDump and System Platform Galaxy dump CSV for a fill line, written by hand from AVEVA's public format documentation | authored for Rungstone |
 | `fixtures/ops/*` | Pump-station L5X, synthetic historian, alarm and downtime logs (seeded generator in `gen/`) | authored for Rungstone |
