@@ -293,7 +293,8 @@ def ign_tags_json(path, data, tag_map, warnings, types=None):
                 "status": a.get("status"), "reading": a.get("reading")}))
         for ev in g.get("event_scripts", []):
             sc = script_summary(ev["script"], "tag %s %s" % (full, ev.get("event")), "python")
-            sc.update({"file": path, "lines": ev["script"].count("\n") + 1, "tag": full, "event": ev.get("event")})
+            sc.update({"file": path, "lines": ev["script"].count("\n") + 1, "tag": full, "event": ev.get("event"),
+                       "text": ev["script"]})  # embedded in the tag export: no file line of its own
             if g.get("udt_definition"):
                 sc["udt_definition"] = g["udt_definition"]  # [.] paths are relative to each instance, not resolved
             else:
@@ -372,8 +373,14 @@ def ign_view(path, data, warnings, name=None):
         for evgroup in (c.get("events") or {}).values() if isinstance(c.get("events"), dict) else []:
             for evname, h in (evgroup.items() if isinstance(evgroup, dict) else []):
                 for hh in (h if isinstance(h, list) else [h]):
-                    t = (hh or {}).get("type")
-                    conf = (hh or {}).get("config", {}) or {}
+                    if not isinstance(hh, dict) or not isinstance(hh.get("type"), str) or not hh.get("type"):
+                        # not the documented handler layout ({type, config}): named, not read
+                        actions.append({"kind": "handler not read", "event": evname})
+                        warnings.append("%s: %s event %s is not in the handler layout Rungstone reads (type and "
+                                        "config); not read" % (path, obj["name"], evname))
+                        continue
+                    t = hh.get("type")
+                    conf = hh.get("config", {}) if isinstance(hh.get("config"), dict) else {}
                     if t == "script":
                         sc = script_summary(conf.get("script", ""), "%s.%s" % (obj["name"], evname), "python")
                         actions.append({"kind": "script", "event": evname, "writes": sc["writes"], "reads": sc["reads"],
@@ -436,7 +443,7 @@ def view_scripts(path, view, data):
                     else:
                         kind = "script at %s" % where(st)
                     sc = script_summary(v, "%s:%s %s" % (view, comp or "root", kind.strip()), "python")
-                    sc.update({"file": path, "lines": v.count("\n") + 1, "status": "experimental",
+                    sc.update({"file": path, "lines": v.count("\n") + 1, "status": "experimental", "text": v,
                                "reading": VIEW_SCRIPT_READING, "pointer": where(st),
                                "kind": next((k for k in ("property change script", "script transform",
                                                          "message handler", "custom method") if kind.startswith(k)),
@@ -921,8 +928,11 @@ def add_ignition_project(res, path, deferred_views):
     for name, where, data in proj["views"]:
         deferred_views.append((where, data, name))
     for sc in proj["scripts"]:
+        lines = sc["text"].splitlines()
         for s in parse_script_file(sc["file"] + ".py" if not sc["file"].endswith(".py") else sc["file"], sc["text"]):
             s["file"] = sc["file"]
+            # read from inside the project (zip entry or resource file): the text travels with the record
+            s["text"] = "\n".join(lines[s["line"] - 1:s["line"] - 1 + s["lines"]])
             s["resource"] = sc["resource"]
             if sc["status"] == "experimental":
                 s["name"] = sc["name"] if s["name"] == "(file)" else "%s %s" % (sc["name"], s["name"])

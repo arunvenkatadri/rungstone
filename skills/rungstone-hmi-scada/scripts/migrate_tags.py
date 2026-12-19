@@ -159,6 +159,24 @@ DEFAULT_SOURCE = {"AVEVA InTouch": "AVEVA's documented default for an empty fiel
 KNOWN_MODES = {"abovevalue": "AboveValue", "belowvalue": "BelowValue", "equality": "Equality"}
 
 
+def script_source(s):
+    """(text, None) for a script record, or (None, why) when its source cannot be found. Scripts embedded in an
+    export (tag event scripts, Perspective view scripts, scripts inside an Ignition project zip) carry their text;
+    others are read from their file at their line."""
+    if isinstance(s.get("text"), str):
+        return s["text"].rstrip("\n"), None
+    f, line, n = s.get("file"), s.get("line"), s.get("lines")
+    if not isinstance(line, int) or line < 1 or not isinstance(n, int):
+        return None, "the script record gives no line in %s" % f
+    if not f or not os.path.isfile(f):
+        return None, "%s is not a file that can be read" % f
+    try:
+        src = hc.read_text(f).splitlines()
+    except (OSError, ValueError) as e:
+        return None, "%s could not be read (%s)" % (f, e)
+    return "\n".join(src[line - 1:line - 1 + n]), None
+
+
 def alarm_owners(inv, report):
     """{id(alarm): lower-case name of the tag it is written on}.
 
@@ -337,7 +355,11 @@ def main(argv=None):
                                            "members with addresses filled in; rebuild the UDTs in the target by hand"
                                            % len(udt_skipped)})
     inv["alarms"] = [a for a in inv["alarms"] if not a.get("udt_definition")]
-    owner = alarm_owners(inv, report)
+    udt_records = dict(((t.get("name") or "").lower(), t) for t in inv["tags"]
+                       if t.get("tag_type") in ("UdtType", "UdtInstance") or t.get("udt_definition"))
+    # owners from the tags that are written: a UDT record is never the tag an alarm is written on
+    owner = alarm_owners(dict(inv, tags=[t for t in inv["tags"] if (t.get("name") or "").lower() not in udt_records]),
+                         report)
     for t in inv["tags"]:
         if t.get("tag_type") in ("UdtType", "UdtInstance") or t.get("udt_definition"):
             continue
@@ -380,9 +402,13 @@ def main(argv=None):
 
     if args.to == "ignition-json":
         for a in orphan_alarms:
+            rec = udt_records.get((a.get("tag") or "").lower())
+            why = ("its tag %r is a UDT %s record, which is not written as a tag (UDTs are rebuilt by hand)"
+                   % (a.get("tag"), "instance" if rec.get("tag_type") == "UdtInstance" else "definition")
+                   if rec else "its trigger tag %r is not in the tag database" % a.get("tag"))
             report["review"].append({"alarm": a.get("name"), "risk": "high", "issue": "not written",
-                                     "detail": "alarm not written: its trigger tag %r is not in the tag database, and "
-                                               "an Ignition tag alarm needs its tag; add it by hand" % a.get("tag")})
+                                     "detail": "alarm not written: %s, and an Ignition tag alarm needs its tag; add "
+                                               "it by hand" % why})
     if args.to == "ignition-json":
         root = {"name": "", "tagType": "Provider", "tags": []}
         folders = {}
@@ -501,18 +527,30 @@ def main(argv=None):
         sd = os.path.join(args.out, "DRAFT_scripts")
         os.makedirs(sd, exist_ok=True)
         for s in inv["scripts"]:
-            src = hc.read_text(s["file"]).splitlines()
-            body = "\n".join(src[s["line"] - 1:s["line"] - 1 + s["lines"]])
+            body, why = script_source(s)
+            if body is None:
+                report["review"].append({"script": s.get("name"), "risk": "high", "issue": "script source not found",
+                                         "detail": "the stub for script %s has no original text: %s. Port it from "
+                                                   "the source project by hand" % (s.get("name"), why)})
+                body = "(original text not found: %s)" % why
             refs = s.get("plc_reads", []) + s.get("plc_writes", [])
+            where = ("line %d" % s["line"]) if isinstance(s.get("line"), int) else (
+                "tag %s, %s event" % (s["tag"], s.get("event")) if s.get("tag") else s.get("pointer") or "embedded")
             lines = ["DRAFT - script port required (Rungstone does not translate scripts automatically).",
-                     "Source: %s line %d (%s, %s)" % (s["file"], s["line"], s["name"], s["language"]),
-                     "Target: %s" % args.to, "Reads: %s" % (", ".join(s["reads"]) or "-"), "Writes: %s" % (", ".join(s["writes"]) or "-"),
-                     "Side effects to re-implement: %s" % (", ".join(s["side_effects"]) or "none"), "PLC rebinds:"]
+                     "Source: %s %s (%s, %s)" % (s.get("file"), where, s.get("name"), s.get("language")),
+                     "Target: %s" % args.to, "Reads: %s" % (", ".join(s.get("reads", [])) or "-"),
+                     "Writes: %s" % (", ".join(s.get("writes", [])) or "-"),
+                     "Side effects to re-implement: %s" % (", ".join(s.get("side_effects", [])) or "none"), "PLC rebinds:"]
             for r in refs:
                 new, _ = plc_path(r)
                 lines.append("  %s -> %s" % (r["path"], new))
             lines += ["", "---- original (not executed) ----", body]
-            fn = os.path.join(sd, "%s__%s.txt" % (re.sub(r"\W+", "_", os.path.basename(s["file"])), re.sub(r"\W+", "_", s["name"])))
+            fn = os.path.join(sd, "%s__%s.txt" % (re.sub(r"\W+", "_", os.path.basename(s.get("file") or "script")),
+                                                  re.sub(r"\W+", "_", s.get("name") or "script")[:120]))
+            k = 2
+            while fn in report["files"]:
+                fn = re.sub(r"(_\d+)?\.txt$", "_%d.txt" % k, fn)
+                k += 1
             open(fn, "w", encoding="utf-8").write("\n".join(lines) + "\n")
             report["files"].append(fn)
 
@@ -533,12 +571,17 @@ def main(argv=None):
                 pos = o.get("position") or {}
                 x = pos.get("left", pos.get("x"))
                 y = pos.get("top", pos.get("y"))
-                act = "; ".join(a.get("kind", "") + (" " + (a.get("display") or a.get("page") or "") if a.get("kind") == "navigate" else "")
-                                for a in o.get("actions", []))
+                act = "; ".join(str(a.get("kind") or a.get("event") or "action") +
+                                (" " + str(a.get("display") or a.get("page") or "") if a.get("kind") == "navigate" else "")
+                                for a in o.get("actions", []) if isinstance(a, dict))
                 md.append("| %s | %s | %s | %s | %s | %s | %s |" % (o.get("name"), o.get("type"), o.get("role"), o.get("label") or "",
                                                                   "%s,%s" % (x, y) if x is not None else "", "; ".join(binds), act))
                 if x is not None and y is not None:
-                    boxes.append((float(x), float(y), float(pos.get("width", 120)), float(pos.get("height", 28)), o, binds))
+                    try:  # a position the drawing cannot place (text such as "50%") is left to the table
+                        boxes.append((float(x), float(y), float(pos.get("width", 120)), float(pos.get("height", 28)),
+                                      o, binds))
+                    except (TypeError, ValueError):
+                        pass
             open(base + ".md", "w", encoding="utf-8").write("\n".join(md) + "\n")
             h = ["<!doctype html><meta charset=utf-8><title>DRAFT %s</title>" % html.escape(sc["name"]),
                  "<style>body{font:13px system-ui;background:#1b1d21;color:#ddd}.c{position:relative;width:1300px;height:820px;"

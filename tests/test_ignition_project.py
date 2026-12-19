@@ -684,5 +684,89 @@ class ReviewFixesPR36Round2(unittest.TestCase):
                         out["warnings"] + out["gaps"])
 
 
+class ReviewFixesPR36Round5(unittest.TestCase):
+    """Re-review 5 of PR #36 (e4ca3d2). Each test failed on e4ca3d2."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HMI)
+        import migrate_tags
+        cls.mt = migrate_tags
+
+    # M1: migrate_tags stopped on project scripts (virtual Project!resource paths) and tag event scripts (no line)
+    def test_migrate_ignition_inputs(self):
+        odd = os.path.join(tempfile.mkdtemp(), "view.json")  # a script event with no action kind, a text position
+        with open(odd, "w") as f:
+            json.dump({"root": {"type": "ia.container.coord", "meta": {"name": "root"}, "children": [
+                {"type": "ia.input.button", "meta": {"name": "Btn"}, "position": {"x": "50%", "y": 10},
+                 "events": {"onClick": {"script": {"value": "x = 1"}, "other": "text"}}}]}},
+                f)
+        inputs = [[PROJECT], [TAGS], [PROJECT, TAGS], [os.path.join(ROOT, "fixtures", "hmi", "ignition_project")],
+                  [REV], [os.path.join(REV, "Packer")], [OLD_FIX], [odd]]
+        got = parse(odd)
+        self.assertEqual(len(got["screens"]), 1)  # read, not turned into a gap
+        self.assertEqual(sum("event other is not in the handler layout" in w for w in got["warnings"]), 1, got["warnings"])
+        for paths in inputs:
+            for to in ("ignition-json", "wincc-csv", "factorytalk-csv"):
+                out = tempfile.mkdtemp()
+                rep = json.loads(run(os.path.join(HMI, "migrate_tags.py"), "--hmi", *paths, "--to", to,
+                                     "--out", out, "--screens"))
+                stubs = [f for f in rep["files"] if os.sep + "DRAFT_scripts" + os.sep in f]
+                self.assertTrue(stubs or not os.path.isdir(os.path.join(out, "DRAFT_scripts")), paths)
+                self.assertFalse([r for r in rep["review"] if r.get("issue") == "script source not found"],
+                                 (paths, to))
+        # the original text is in each stub, for a project library script and a tag event script
+        out = tempfile.mkdtemp()
+        rep = json.loads(run(os.path.join(HMI, "migrate_tags.py"), "--hmi", PROJECT, TAGS, "--to", "ignition-json",
+                             "--out", out))
+        texts = [open(f, encoding="utf-8").read() for f in rep["files"] if "DRAFT_scripts" in f]
+        self.assertTrue(any("def reset_batches" in t for t in texts))
+        self.assertTrue(any("valueChanged" in t and "---- original (not executed) ----\n" in t
+                            and t.split("---- original (not executed) ----\n")[1].strip() for t in texts))
+
+    # M1: a script whose source cannot be found gives a stub and a review item, not a traceback
+    def test_script_source_not_found(self):
+        got, why = self.mt.script_source({"file": "/nowhere/x.py", "line": 3, "lines": 2, "name": "f"})
+        self.assertIsNone(got)
+        self.assertIn("/nowhere/x.py", why)
+        got, why = self.mt.script_source({"file": TAGS, "name": "tag x valueChanged"})
+        self.assertIsNone(got)
+        self.assertIn("line", why)
+        got, why = self.mt.script_source({"file": "P!a/b.py", "text": "x = 1\n", "name": "f"})
+        self.assertEqual((got, why), ("x = 1", None))
+
+    def migrate_inv(self, inv, to):
+        import contextlib
+        import io
+        real = self.mt.parse_hmi.parse_paths
+        self.mt.parse_hmi.parse_paths = lambda paths: json.loads(json.dumps(inv))
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                self.mt.main(["--hmi", "x", "--to", to, "--out", tempfile.mkdtemp()])
+        finally:
+            self.mt.parse_hmi.parse_paths = real
+        return json.loads(buf.getvalue())
+
+    # m1: alarm owners come from the tags that are written, not from UDT records
+    def test_owners_from_written_tags(self):
+        alarm = {"condition": "AboveValue", "setpoint": 5, "priority": "High", "platform": "WinCC", "file": "a.csv"}
+        inv = {"files": [], "screens": [], "scripts": [], "warnings": [], "gaps": [], "udt_definitions": [],
+               "tags": [{"name": "_types_/Valve/Cmd", "udt_definition": "Valve", "platform": "Ignition", "file": "t",
+                         "plc_ref": {"path": "V1", "norm": "v1"}},
+                        {"name": "Area/V1", "tag_type": "UdtInstance", "platform": "Ignition", "file": "t"},
+                        {"name": "Real", "platform": "Ignition", "file": "t", "plc_ref": {"path": "R", "norm": "r"},
+                         "access": "read"}],
+               "alarms": [dict(alarm, name="A1", tag="Gone", plc_ref={"path": "V1", "norm": "v1"}),
+                          dict(alarm, name="A2", tag="Area/V1")]}
+        for to in ("ignition-json", "wincc-csv", "factorytalk-csv"):
+            rep = self.migrate_inv(inv, to)
+            self.assertFalse([r for r in rep["review"] if r.get("issue") == "matched by address"], to)
+            self.assertFalse([a for a in rep["alarms"] if a["tag"].startswith("_types_")], to)
+            if to == "ignition-json":
+                a2 = [r for r in rep["review"] if r.get("alarm") == "A2" and r.get("issue") == "not written"]
+                self.assertTrue(a2 and "UDT" in a2[0]["detail"], rep["review"])
+
+
 if __name__ == "__main__":
     unittest.main()
