@@ -263,6 +263,10 @@ class MisnamedAoiElement(unittest.TestCase):
         p = f.write("gen.L5X", L5X % (other, program("Main", ["XIC(A)OTE(B);"])))
         pr = parsed(p)
         self.assertTrue(any("<AddOnInstruction Name=\"Pump_AOI\">" in w for w in pr["warnings"]), pr["warnings"])
+        enc = ('<EncodedData EncryptionConfig="8" Type="AddOnInstructionDefinition" Name="Seal_AOI">'
+               'QUJDRA==</EncodedData>')
+        pr = parsed(f.write("enc.L5X", L5X % (enc, program("Main", ["XIC(A)OTE(B);"]))))
+        self.assertIn("AOI Seal_AOI is source-protected (encoded); its logic and parameters cannot be read.", pr["warnings"])
         f.tmp.cleanup()
 
 

@@ -462,7 +462,11 @@ def parse_l5x(path_, root, ctx):
     for a in kids(aois, "AddOnInstructionDefinition") if aois is not None else []:
         l5x_aoi(project, a, ctx)
     for a in list(aois) if aois is not None else []:
-        if lname(a) != "AddOnInstructionDefinition":
+        if lname(a) == "EncodedData":
+            # a source-protected AOI exported without its source key: the definition itself is encrypted
+            project["warnings"].append("AOI %s is source-protected (encoded); its logic and parameters cannot be "
+                                       "read." % (a.attrib.get("Name") or "(no name)"))
+        elif lname(a) != "AddOnInstructionDefinition":
             # Studio 5000 writes <AddOnInstructionDefinition>; generated files sometimes write another name
             project["warnings"].append("AddOnInstructionDefinitions holds <%s Name=\"%s\">, which is not an "
                                        "AddOnInstructionDefinition: it is not read (its logic and parameters are "
