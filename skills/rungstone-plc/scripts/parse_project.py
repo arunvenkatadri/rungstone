@@ -265,13 +265,13 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
-BLOCK_END_RE = re.compile(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
+BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
 BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
                            "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
                         "put its header at the start of a line.")
-UNIT_RE = re.compile(r"^\s*UNIT\s+(\w+)\s*;", re.I | re.M)
+UNIT_RE = re.compile(r"^[ \t]*UNIT\s+(\w+)\s*;", re.I | re.M)
 UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
                  "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
                  "what the unit itself declares (its uses and interface) was not read. The functions and function "
@@ -1276,8 +1276,10 @@ def parse_simaticml(path_, root, ctx):
 # IEC / SCL textual declarations and bodies (SCL source, ST source, TwinCAT)
 # --------------------------------------------------------------------------
 
+# [ \t]* rather than \s*: \s* would let each line start of a long blank (comment-blanked) region scan to its end,
+# so the search would cost the square of the region; a header is always on a line of its own text.
 BLOCK_START_RE = re.compile(
-    r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
+    r'^[ \t]*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
     r'(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
     r'("[^"]+"|[A-Za-z_][\w.]*)', re.I | re.M)
 VAR_START_RE = re.compile(r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b(.*)$", re.I)
@@ -1799,12 +1801,17 @@ def textsniff_strip(line):
     return stl_source.split_comment(line)[0]
 
 
-def iec_text_chunks(text):
-    """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header."""
-    # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
-    # byte-order mark is not text before a header
-    search = st_reader.blank_comments(text).replace("\ufeff", " ")
-    starts = list(BLOCK_START_RE.finditer(search))
+def block_starts(text):
+    """The block header matches of IEC / SCL source text. Headers are found outside comments (a comment that says
+    "Function Block : Name" is not a block), and a byte-order mark is not text before a header."""
+    return list(BLOCK_START_RE.finditer(st_reader.blank_comments(text).replace("\ufeff", " ")))
+
+
+def iec_text_chunks(text, starts=None):
+    """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header.
+    starts: block_starts(text), when the caller has it already."""
+    if starts is None:
+        starts = block_starts(text)
     if not starts:
         return None
     out = []
@@ -1826,7 +1833,7 @@ def parse_iec_text(path_, text, ctx, fmt):
     if fmt == "siemens-stl":
         text = STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     text = parse_configuration(project, text)
-    search = st_reader.blank_comments(text).replace("\ufeff", " ")    # as iec_text_chunks finds the headers
+    search = st_reader.blank_comments(text).replace("\ufeff", " ")    # as block_starts finds the headers
     starts = list(BLOCK_START_RE.finditer(search))
     # a global variable list exported as text (VAR_GLOBAL ... END_VAR outside any POU, as CODESYS writes a GVL):
     # its variables are global tags, named after the file
@@ -1838,7 +1845,7 @@ def parse_iec_text(path_, text, ctx, fmt):
         project["tags"].append(t)
     if not starts and globals_:
         return project
-    starts_text = iec_text_chunks(text)
+    starts_text = iec_text_chunks(text, starts)
     if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]

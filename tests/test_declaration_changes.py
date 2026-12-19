@@ -429,3 +429,67 @@ class GapsInDiff(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommentedRegionCost(unittest.TestCase):
+    """Block headers are found in one pass over comment-blanked text: a long comment costs time in proportion
+    to its length."""
+    timed_parse = DeclarationScanCost.timed_parse
+
+    def test_a_long_commented_out_block(self):
+        # an FB with 2,000 lines commented out: block headers are searched once, line by line (13 s for 1,000
+        # lines on 0f8548f, where the header search could run across every blank line it found)
+        text = "FUNCTION_BLOCK FB_C\nVAR\n    a : BOOL;\nEND_VAR\n(*\n%s*)\na := NOT a;\nEND_FUNCTION_BLOCK\n" % "".join(
+            "    old_step_%d := old_step_%d + 1;\n" % (i, i) for i in range(2000))
+        self.timed_parse(text, 2)
+
+    def test_lines_that_each_open_a_comment(self):
+        text = "FUNCTION_BLOCK FB_O\nVAR\n    a : BOOL;\nEND_VAR\n%sa := NOT a;\nEND_FUNCTION_BLOCK\n" % "".join(
+            "    (* step %d\n" % i for i in range(1200))
+        self.timed_parse(text, 2)
+
+
+class HeaderLines(unittest.TestCase):
+    """The lines between a block's header and its first VAR section (SCL attributes, TITLE, VERSION, AUTHOR, a
+    TwinCAT/CODESYS attribute pragma) are part of its declaration and are compared (written for this test)."""
+
+    SCL = ('FUNCTION_BLOCK "FB_Gate"\n{ S7_Optimized_Access := \'%s\' }\nTITLE = Gate\nVERSION : %s\n'
+           'VAR_INPUT\n  open : Bool;\nEND_VAR\nBEGIN\n  #open := NOT #open;\nEND_FUNCTION_BLOCK\n')
+    ST = ("FUNCTION_BLOCK FB_Lamp\n{attribute '%s'}\nVAR\n  on : BOOL;\nEND_VAR\non := NOT on;\nEND_FUNCTION_BLOCK\n")
+
+    def diff_texts(self, name, a, b, cmd="diff"):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pa, pb = os.path.join(d, "a_" + name), os.path.join(d, "b_" + name)
+            for p, t in ((pa, a), (pb, b)):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(t)
+            return cli(cmd, pa, pb, "--json") if cmd == "diff" else cli(cmd, pa, pb)
+
+    def test_scl_attribute_and_version_change(self):
+        rc, out = self.diff_texts("FB_Gate.scl", self.SCL % ("TRUE", "0.1"), self.SCL % ("FALSE", "0.2"))
+        self.assertEqual(rc, 1)
+        changed = [ln["text"] for d in json.loads(out)["declarations"] for h in d["hunks"] for ln in h["old"] + h["new"]]
+        self.assertIn("{ S7_Optimized_Access := 'TRUE' }", changed)
+        self.assertIn("VERSION : 0.2", changed)
+
+    def test_st_pragma_change_and_review(self):
+        rc, out = self.diff_texts("FB_Lamp.st", self.ST % "hide", self.ST % "obsolete")
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.loads(out)["summary"]["declarations_changed"], 1)
+        rc, out = self.diff_texts("FB_Lamp.st", self.ST % "hide", self.ST % "obsolete", cmd="review")
+        self.assertNotIn("no differences", out)
+
+    def test_header_lines_are_not_code(self):
+        rc, out = self.diff_texts("FB_Gate.scl", self.SCL % ("TRUE", "0.1"), self.SCL % ("TRUE", "0.1"))
+        self.assertEqual(rc, 0)
+
+
+class DocsOnDataBlockStartValues(unittest.TestCase):
+    def test_start_values_after_begin_are_compared(self):
+        db = 'DATA_BLOCK "DB_Line"\nVAR\n  speed : Int;\nEND_VAR\nBEGIN\n  speed := %d;\nEND_DATA_BLOCK\n'
+        rc, out = HeaderLines().diff_texts("DB_Line.scl", db % 10, db % 20)
+        self.assertEqual(rc, 1)
+        with open(os.path.join(ROOT, "docs", "git-diff-review.md"), encoding="utf-8") as f:
+            doc = " ".join(f.read().split())
+        self.assertNotIn("start values after `BEGIN` are not compared", doc)

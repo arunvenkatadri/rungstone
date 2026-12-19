@@ -24,8 +24,10 @@ setup below.
 
 IEC ST, SCL and CODESYS `.EXP` source files get the same Declarations comparison: every type a `TYPE` block
 declares (a block may declare several) and each block's declaration part, line by line, so initial values,
-member order and enum base types or defaults that changed show up. Data block start values after `BEGIN` are
-not compared (listed under Not compared).
+member order and enum base types or defaults that changed show up. A block's declaration part is its header
+line, the lines between it and the first `VAR` section or `BEGIN` (SCL attributes such as
+`{ S7_Optimized_Access := 'TRUE' }`, `TITLE`, `VERSION`, `AUTHOR`, attribute pragmas) and its `VAR` sections;
+a data block's start values after `BEGIN` are compared with it.
 A declaration that never reaches its `;` (or leaves a bracket open) is read by name and type only; the parse
 warnings say so, and diff and review list it under Not compared for the version it is in.
 

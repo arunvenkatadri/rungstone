@@ -376,6 +376,7 @@ TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DAT
                            r'("[^"]+"|[A-Za-z_][\w.]*)?', re.I)
 TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
 TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
+TEXT_BEGIN_RE = re.compile(r"^\s*BEGIN\b", re.I)
 
 
 def text_objects(path_, ctx=None):
@@ -395,6 +396,9 @@ def text_objects(path_, ctx=None):
     for line in clean(text):
         m = TEXT_START_RE.match(line)
         if m and not in_var:
+            if stack and stack[-1].get("_head"):   # a parent with no VAR section or BEGIN: its lines were code
+                stack[-1]["body"] += stack[-1]["_head"]
+                stack[-1]["_head"] = None
             kw = m.group(1).upper()
             name = (m.group(2) or kw).strip('"')
             parent = stack[-1]["name"] if stack else None
@@ -402,6 +406,9 @@ def text_objects(path_, ctx=None):
                     else name, parent=parent if kw in ("METHOD", "ACTION", "PROPERTY") else None)
             o["_end"] = re.compile(r"^\s*END_%s\b" % kw, re.I)
             o["_all_decl"] = kw in ("TYPE", "CONFIGURATION", "DATA_BLOCK")
+            # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
+            # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
+            o["_head"] = None if o["_all_decl"] else []
             o["declaration"].append(line)
             objs.append(o)
             stack.append(o)
@@ -420,6 +427,9 @@ def text_objects(path_, ctx=None):
             continue
         cur = stack[-1]
         if cur["_end"].match(line) and not in_var:
+            if cur.get("_head"):   # no VAR section or BEGIN: those lines were code
+                cur["body"] += cur["_head"]
+            cur["_head"] = None
             cur["declaration"].append(line)
             stack.pop()
             continue
@@ -431,6 +441,13 @@ def text_objects(path_, ctx=None):
         if cur["_all_decl"]:
             cur["declaration"].append(line)
             continue
+        if cur.get("_head") is not None and not in_var:
+            if TEXT_VAR_RE.match(line) or TEXT_BEGIN_RE.match(line):
+                cur["declaration"] += [ln for ln in cur["_head"] if ln.strip()]
+                cur["_head"] = None
+            else:
+                cur["_head"].append(line)
+                continue
         if TEXT_VAR_RE.match(line) and not in_var:
             in_var = True
             cur["declaration"].append(line)
@@ -461,6 +478,7 @@ def text_objects(path_, ctx=None):
     for o in objs:
         o.pop("_end", None)
         o.pop("_all_decl", None)
+        o.pop("_head", None)
         reason = excluded.get(o["parent"] or o["name"])
         if reason:
             o["fingerprint"] = fingerprint(o)
