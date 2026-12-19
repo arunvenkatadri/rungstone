@@ -376,25 +376,37 @@ TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DAT
                            r'("[^"]+"|[A-Za-z_][\w.]*)?', re.I)
 TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
 TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
+TEXT_BEGIN_RE = re.compile(r"^\s*BEGIN\b", re.I)
+TEXT_PRAGMA_LINE_RE = re.compile(r"^\s*\{[^{}]*\}\s*$")
 
 
 def text_objects(path_, ctx=None):
-    """Objects of an IEC 61131-3 ST or SCL source file, in the same shape as objects(): per POU, type, DB,
+    """Objects of an IEC 61131-3 ST, SCL or STEP 7 STL source file, in the same shape as objects(): per POU, type, DB,
     configuration and global variable block, its declaration lines (header, VAR ... END_VAR sections with
     initial values, CONSTANT and RETAIN; a TYPE or CONFIGURATION entirely; a DATA_BLOCK's start values) and
-    its code. Returns None for files that are not ST or SCL source. Safety-related blocks lose their content
+    its code. Returns None for files that are not ST, SCL or STL source. Safety-related blocks lose their content
     and keep a fingerprint, as in objects()."""
     text = pp.read_text(path_)
     if text.lstrip().startswith("<"):
         return None
     parsed = pp.parse_file(path_, ctx or pp.Ctx())
-    if parsed.get("format") not in ("iec-st", "siemens-scl"):
+    if parsed.get("format") not in ("iec-st", "siemens-scl", "siemens-stl"):
         return None
+    if parsed.get("format") == "siemens-stl":   # FUNCTION_BLOCK FB 12 is block FB12, as parse_project names it
+        text = pp.STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     objs, stack, globals_n = [], [], 0
     in_var = False
+    lead = []   # {attribute ...} lines just above a TYPE belong to it
     for line in clean(text):
         m = TEXT_START_RE.match(line)
+        if not stack and not in_var and not m and TEXT_PRAGMA_LINE_RE.match(line):
+            lead.append(line)
+            continue
+        lead, held = [], lead
         if m and not in_var:
+            if stack and stack[-1].get("_head"):   # a parent with no VAR section or BEGIN: its lines were code
+                stack[-1]["body"] += stack[-1]["_head"]
+                stack[-1]["_head"] = None
             kw = m.group(1).upper()
             name = (m.group(2) or kw).strip('"')
             parent = stack[-1]["name"] if stack else None
@@ -402,7 +414,10 @@ def text_objects(path_, ctx=None):
                     else name, parent=parent if kw in ("METHOD", "ACTION", "PROPERTY") else None)
             o["_end"] = re.compile(r"^\s*END_%s\b" % kw, re.I)
             o["_all_decl"] = kw in ("TYPE", "CONFIGURATION", "DATA_BLOCK")
-            o["declaration"].append(line)
+            # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
+            # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
+            o["_head"] = None if o["_all_decl"] else []
+            o["declaration"] += (held if kw == "TYPE" and not stack else []) + [line]
             objs.append(o)
             stack.append(o)
             continue
@@ -420,6 +435,9 @@ def text_objects(path_, ctx=None):
             continue
         cur = stack[-1]
         if cur["_end"].match(line) and not in_var:
+            if cur.get("_head"):   # no VAR section or BEGIN: those lines were code
+                cur["body"] += cur["_head"]
+            cur["_head"] = None
             cur["declaration"].append(line)
             stack.pop()
             continue
@@ -431,6 +449,13 @@ def text_objects(path_, ctx=None):
         if cur["_all_decl"]:
             cur["declaration"].append(line)
             continue
+        if cur.get("_head") is not None and not in_var:
+            if TEXT_VAR_RE.match(line) or TEXT_BEGIN_RE.match(line):
+                cur["declaration"] += [ln for ln in cur["_head"] if ln.strip()]
+                cur["_head"] = None
+            else:
+                cur["_head"].append(line)
+                continue
         if TEXT_VAR_RE.match(line) and not in_var:
             in_var = True
             cur["declaration"].append(line)
@@ -441,12 +466,27 @@ def text_objects(path_, ctx=None):
                 in_var = False
             continue
         cur["body"].append(line)
+    # a TYPE block declaring several types gives one object per type, as parse_project lists them
+    split = []
+    for o in objs:
+        parts = pp.split_type_block("\n".join(o["declaration"])) if o["kind"] == "DUT" else None
+        for n, t in parts or []:
+            split.append(dict(o, name=n.strip('"'), declaration=[ln.rstrip() for ln in t.splitlines() if ln.strip()]))
+        if not parts:
+            if o["kind"] == "DUT" and o["name"].upper() == "TYPE":   # TYPE on its own line: name it after its type
+                m = re.search(r"\bTYPE\b", pp.mask_code("\n".join(o["declaration"])), re.I)
+                d = m and pp.TYPE_DECL_START_RE.match("\n".join(o["declaration"]), m.end())
+                if d:
+                    o = dict(o, name=d.group(1).strip('"'))
+            split.append(o)
+    objs = split
     excluded = {}
     for e in parsed.get("excluded_safety", []):
         excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
     for o in objs:
         o.pop("_end", None)
         o.pop("_all_decl", None)
+        o.pop("_head", None)
         reason = excluded.get(o["parent"] or o["name"])
         if reason:
             o["fingerprint"] = fingerprint(o)

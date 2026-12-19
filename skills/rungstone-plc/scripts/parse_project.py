@@ -265,13 +265,13 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
-BLOCK_END_RE = re.compile(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
+BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
 BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
                            "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
                         "put its header at the start of a line.")
-UNIT_RE = re.compile(r"^\s*UNIT\s+(\w+)\s*;", re.I | re.M)
+UNIT_RE = re.compile(r"^[ \t]*UNIT\s+(\w+)\s*;", re.I | re.M)
 UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
                  "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
                  "what the unit itself declares (its uses and interface) was not read. The functions and function "
@@ -547,11 +547,21 @@ def l5x_aoi(project, aoi, ctx):
         params.append(compact({"name": p.attrib.get("Name"), "data_type": p.attrib.get("DataType"),
                                "usage": p.attrib.get("Usage"), "required": p.attrib.get("Required") == "true",
                                "visible": p.attrib.get("Visible") == "true",
+                               "external_access": p.attrib.get("ExternalAccess"),
+                               "dimensions": p.attrib.get("Dimensions") if p.attrib.get("Dimensions") not in (None, "0") else None,
+                               "constant": p.attrib.get("Constant") == "true",
+                               "radix": p.attrib.get("Radix"),
                                "description": l5x_description(p)}))
     local = [compact({"name": t.attrib.get("Name"), "data_type": t.attrib.get("DataType"),
+                      "external_access": t.attrib.get("ExternalAccess"),
+                      "dimensions": t.attrib.get("Dimensions") if t.attrib.get("Dimensions") not in (None, "0") else None,
+                      "radix": t.attrib.get("Radix"),
                       "description": l5x_description(t)}) for t in descendants(aoi, "LocalTag")]
+    # which scan modes run the AOI's Prescan / Postscan / EnableInFalse routines
+    execute = ", ".join(k for k, a in (("Prescan", "ExecutePrescan"), ("Postscan", "ExecutePostscan"),
+                                       ("EnableInFalse", "ExecuteEnableInFalse")) if aoi.attrib.get(a) == "true")
     entry = compact({"name": name, "revision": aoi.attrib.get("Revision"), "description": l5x_description(aoi),
-                     "parameters": params, "local_tags": local})
+                     "execute": execute or None, "parameters": params, "local_tags": local})
     if aoi.attrib.get("Class") == "Safety":
         exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged", content=aoi)
         return
@@ -1266,13 +1276,15 @@ def parse_simaticml(path_, root, ctx):
 # IEC / SCL textual declarations and bodies (SCL source, ST source, TwinCAT)
 # --------------------------------------------------------------------------
 
+# [ \t]* rather than \s*: \s* would let each line start of a long blank (comment-blanked) region scan to its end,
+# so the search would cost the square of the region; a header is always on a line of its own text.
 BLOCK_START_RE = re.compile(
-    r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
+    r'^[ \t]*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
     r'(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
     r'("[^"]+"|[A-Za-z_][\w.]*)', re.I | re.M)
 VAR_START_RE = re.compile(r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b(.*)$", re.I)
 DECL_RE = re.compile(
-    r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\))?\s*$',
+    r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\)|/\*\s*(.*?)\s*\*/)?\s*$',
     re.I)
 
 
@@ -1309,7 +1321,7 @@ def decl_meta(text):
 
 def type_kind(text):
     """struct / union / enum / alias for a TYPE ... END_TYPE declaration."""
-    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
+    body = mask_code(text, names=True)
     if re.search(r"\bUNION\b", body, re.I):
         return "union"
     if re.search(r"\bSTRUCT\b", body, re.I):
@@ -1320,10 +1332,135 @@ def type_kind(text):
 
 
 def enum_values(text):
-    """The value names of a TYPE X : ( A := 0, B ) ... END_TYPE enumeration."""
-    body = re.sub(r"\{[^{}]*\}|//[^\n]*|\(\*.*?\*\)", "", text, flags=re.S)
-    m = re.search(r":\s*\((.*?)\)", body, re.S)
-    return [v for v in re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?::=[^,]*)?", m.group(1))] if m else []
+    """[name, value or None] for each value of an enum TYPE (TYPE E : (a := 0, b := SHL(1, 2)) INT; END_TYPE),
+    in order. Values may hold parentheses; only commas outside them separate values."""
+    body = strip_comments(text)
+    m = re.search(r":\s*\(", body)
+    if not m:
+        return []
+    parts, cur, depth = [], [], 0
+    for ch in body[m.end():]:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append("".join(cur))
+    out = []
+    for part in parts:
+        name, _, value = part.strip().partition(":=")
+        if name.strip():
+            out.append([name.strip(), " ".join(value.split()) or None])
+    return out
+
+
+# One scanner for IEC / SCL declaration text. At each point the earliest of a (* comment *), a // comment, a
+# {pragma}, a 'string' or a "quoted name" (SCL names, IEC WSTRING) wins, so // or (* inside a quoted name or a
+# string is not a comment, and a quote inside a comment opens nothing.
+CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
+                           r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
+
+
+def _blank(s):
+    return re.sub(r"[^\n]", " ", s)
+
+
+def mask_code(text, names=False):
+    """The text with comments, pragmas and 'strings' overwritten by spaces (same length, so offsets stay).
+    "Quoted names" stay as they are, or with names=True keep only their quotes."""
+    def one(m):
+        if m.lastgroup == "name":
+            return '"' + _blank(m.group(0)[1:-1]) + '"' if names else m.group(0)
+        if m.lastgroup == "string":
+            return "'" + _blank(m.group(0)[1:-1]) + "'"
+        return _blank(m.group(0))
+    return CODE_TOKEN_RE.sub(one, text)
+
+
+def strip_comments(text, end=None, pragmas=True):
+    """The text without its comments (and pragmas), each replaced by one space; strings and quoted names stay.
+    With end, only comments that start before that offset go (a comment after a declaration's ; is its description)."""
+    def one(m):
+        if m.lastgroup in ("string", "name") or (m.lastgroup == "pragma" and not pragmas) \
+                or (end is not None and m.start() >= end):
+            return m.group(0)
+        return " "
+    return CODE_TOKEN_RE.sub(one, text)
+
+
+TYPE_DECL_START_RE = re.compile(r'\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:EXTENDS\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?:', re.I)
+
+
+def split_type_block(chunk):
+    """[(name, text)] for each declaration of a TYPE ... END_TYPE block that declares several types
+    (TYPE a : STRUCT ... END_STRUCT; b : (x, y); c : INT; END_TYPE); each text is a one-type TYPE block.
+    None when the block declares one type or its form is not recognised (the caller reads it whole)."""
+    masked = mask_code(chunk)
+    t = re.search(r"\bTYPE\b", masked, re.I)
+    ends = list(re.finditer(r"\bEND_TYPE\b", masked, re.I))
+    if not t or not ends or ends[-1].start() < t.end():
+        return None
+    lead, start, stop = chunk[:t.start()], t.end(), ends[-1].start()
+    decls, pos = [], start
+    while True:
+        m = TYPE_DECL_START_RE.match(masked, pos, stop)
+        if not m:
+            if masked[pos:stop].strip():
+                return None   # something else: the SCL form (TYPE "name" without a colon) or text not understood
+            break
+        nxt = re.match(r"\s*(STRUCT|UNION)\b", masked[m.end():stop], re.I)
+        if nxt:   # up to the matching END_STRUCT / END_UNION, nested ones counted
+            kw, depth, end = nxt.group(1).upper(), 0, None
+            for k in re.finditer(r"\b(END_)?%s\b" % kw, masked[m.end():stop], re.I):
+                depth += -1 if k.group(1) else 1
+                if depth == 0:
+                    end = m.end() + k.end()
+                    break
+            if end is None:
+                return None
+            semi = re.match(r"\s*;", masked[end:stop])
+            end = end + semi.end() if semi else end
+        else:     # up to the first ; outside brackets
+            depth, end = 0, None
+            for i in range(m.end(), stop):
+                c = masked[i]
+                if c in "([":
+                    depth += 1
+                elif c in ")]":
+                    depth -= 1
+                elif c == ";" and depth <= 0:
+                    end = i + 1
+                    break
+            if end is None:
+                return None
+        decls.append((m.group(1).strip('"'), chunk[pos:end]))
+        pos = end
+    if len(decls) < 2:
+        return None
+    return [(name, (lead if i == 0 else "") + "TYPE\n" + body.strip("\n") + "\nEND_TYPE\n")
+            for i, (name, body) in enumerate(decls)]
+
+
+def type_entries(name, text):
+    """data_types entries for a TYPE block: one per type it declares."""
+    parts = split_type_block(text)
+    return [type_entry(n, t) for n, t in parts] if parts else [type_entry(name, text)]
+
+
+def type_entry(name, text):
+    """A data_types entry for a TYPE / DUT declaration: struct and union members, enum values."""
+    kind = type_kind(text)
+    return compact({"name": name, "kind": kind,
+                    "members": [d for sec, d in parse_decls(struct_as_var(text)) if not sec.startswith("VAR_GLOBAL")]
+                    if kind in ("struct", "union") else [],
+                    "values": enum_values(text) if kind == "enum" else None,
+                    "pragmas": decl_meta(text).get("pragmas")})
 
 
 def struct_as_var(text):
@@ -1341,14 +1478,14 @@ def struct_as_var(text):
 
 
 # comments, pragmas, 'strings' and "quoted names": blanked (same length) before looking for ; and keywords
-DECL_MASK_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"", re.S)
 DECL_CUT_RE = re.compile(r"^\s*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
                          r"(?:\s+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*|;|\bEND_(?:VAR|STRUCT)\b\s*;?|:\s*STRUCT\b",
                          re.I)
 
 
 def mask_decl(text):
-    return DECL_MASK_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    """Comments, pragmas, strings and quoted names blanked (the one scanner, mask_code), offsets kept."""
+    return mask_code(text, names=True)
 
 
 def decl_lines(text):
@@ -1393,9 +1530,63 @@ def parse_decls(text):
     out = []
     section = None
     struct_stack = []
-    for raw in decl_lines(text):
-        line = raw.strip()
+    pending, pending_at, scan, nested = [], 0, None, False
+    reread_until = -1   # lines before this index are being read a second time, after an unclosed declaration
+
+    def head_only(first, gap):
+        """Keep a declaration's name and type only, with a gap the parse warnings show."""
+        hm = DECL_HEAD_RE.match(first)
+        rest = mask_code(first, names=True)[hm.end():]
+        cut = min([i for i in (rest.find(":="), rest.find(";")) if i >= 0] or [len(rest)])
+        out.append((section, compact({"name": ".".join(struct_stack + [hm.group(1)]),
+                                      "data_type": first[hm.end():hm.end() + cut].strip(), "gap": gap})))
+        return hm.group(1)
+
+    def unclosed(where, bracket):
+        """A declaration that never reached its ;."""
+        return head_only(pending[0], ("declaration not closed: a bracket opened in it is not closed before %s; "
+                                      if bracket else "declaration not closed by ';' before %s; ") % where
+                         + "only its name and type are read")
+
+    # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same)
+    lines_in = [raw.strip() for raw in decl_lines(text)]
+    k = 0
+    while k < len(lines_in):
+        line = lines_in[k]
+        k += 1
         if not line:
+            continue
+        if pending:   # a declaration that runs over several lines: join until its ;
+            end_kw = re.match(r"^END_(VAR|STRUCT)\b", line, re.I)
+            region_end = nested and k - 1 >= reread_until
+            if end_kw or region_end or len(pending) >= 2000 or (DECL_HEAD_RE.match(line) and scan.depth <= 0 and not scan.mode):
+                # never closed: a new declaration (not inside a comment), the end of the section, or too long
+                name = unclosed("the end of its section" if end_kw else
+                                "the end of the unclosed declaration before it" if region_end else
+                                "the next declaration" if len(pending) < 2000 else "2000 lines", scan.depth > 0)
+                if nested:
+                    # already a second reading: the declarations inside it keep their name and type, each line
+                    # is read at most twice, and the line that ended it is read next
+                    for x in pending[1:]:
+                        if DECL_HEAD_RE.match(x):
+                            head_only(x, "declaration inside the unclosed declaration %s; only its name and type "
+                                         "are read" % name)
+                    pending, nested = [], False
+                    k -= 1
+                    continue
+                pending, reread_until = [], k - 1
+                k = pending_at + 1      # read every line after its first again, on its own
+                continue
+            pending.append(line)
+            if not scan.feed(line):
+                continue
+            joined = "\n".join(pending)
+            # comments inside the value go; a comment after the ; stays as the description
+            line, pending = " ".join(x.strip() for x in strip_comments(joined, scan.end, pragmas=False).split("\n")), []
+        elif section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
+                and not re.search(r":\s*(ARRAY\s*\[[^\]]*\]\s*OF\s*)?(STRUCT|UNION)\b", mask_code(line), re.I):
+            pending, pending_at, nested, scan = [line], k - 1, k - 1 < reread_until, DeclScan()
+            scan.feed(line)
             continue
         m = VAR_START_RE.match(line)
         if m and section is None:
@@ -1411,21 +1602,90 @@ def parse_decls(text):
             if struct_stack:
                 struct_stack.pop()
             continue
-        sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*STRUCT\b(.*)$', line, re.I)
+        sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*((?:ARRAY\s*\[[^\]]*\]\s*OF\s*)?)STRUCT\b(.*)$',
+                      line, re.I)
         if sm:
-            comment = sm.group(3).split("//", 1)[1].strip() if "//" in sm.group(3) else None
-            out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]), "data_type": "STRUCT", "description": comment})))
+            comment = sm.group(4).split("//", 1)[1].strip() if "//" in sm.group(4) else None
+            arr = " ".join(sm.group(3).split())
+            out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]),
+                                          "data_type": (arr + " STRUCT") if arr else "STRUCT", "description": comment})))
             struct_stack.append(sm.group(1))
             continue
-        dm = DECL_RE.match(line)
+        # strings in an initial value may hold ; or : (s : STRING := 'a;b';): match with them blanked
+        dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
-                                          "address": dm.group(3), "description": dm.group(5) or dm.group(6),
+                                          "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
                                           "retain": "RETAIN" in section or None,
                                           "persistent": "PERSISTENT" in section or None,
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None})))
     return out
+
+
+DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
+
+
+def decl_scan(text):
+    """(offset of the ; that ends a declaration, or -1; bracket depth at that point or at the end), outside
+    comments, strings and quoted names."""
+    depth = 0
+    for i, c in enumerate(mask_code(text, names=True)):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == ";" and depth <= 0:
+            return i, depth
+    return -1, depth
+
+
+SCAN_TOKEN_RE = re.compile(r"\(\*|/\*|//|\{|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|[()\[\];]")
+SCAN_CLOSE = {"(*": "*)", "/*": "*/", "{": "}"}
+
+
+class DeclScan:
+    """decl_scan for a declaration fed one line at a time, so a long or unclosed one is read once: bracket depth,
+    an open comment or pragma carried from line to line, and the offset of the ending ; once seen."""
+
+    def __init__(self):
+        self.depth, self.mode, self.size, self.end = 0, None, 0, -1
+
+    def feed(self, line):
+        i = 0
+        while i < len(line) and self.end < 0:
+            if self.mode:
+                j = line.find(SCAN_CLOSE[self.mode], i)
+                if self.mode == "{":
+                    b = line.find("{", i)
+                    if b >= 0 and (j < 0 or b < j):   # {a{b}: only the inner one is a pragma
+                        i = b + 1
+                        continue
+                if j < 0:
+                    break
+                i, self.mode = j + len(SCAN_CLOSE[self.mode]), None
+                continue
+            m = SCAN_TOKEN_RE.search(line, i)
+            if not m:
+                break
+            t, i = m.group(0), m.end()
+            if t in SCAN_CLOSE:
+                self.mode = t
+            elif t == "//":
+                break
+            elif t in ("(", "["):
+                self.depth += 1
+            elif t in (")", "]"):
+                self.depth -= 1
+            elif t == ";" and self.depth <= 0:
+                self.end = self.size + m.start()
+        self.size += len(line) + 1
+        return self.end >= 0
+
+
+def decl_open(text):
+    """True while a declaration has not reached its ;."""
+    return decl_scan(text)[0] < 0
 
 
 def nonzero_literal_init(line):
@@ -1541,14 +1801,39 @@ def textsniff_strip(line):
     return stl_source.split_comment(line)[0]
 
 
+def block_starts(text):
+    """The block header matches of IEC / SCL source text. Headers are found outside comments (a comment that says
+    "Function Block : Name" is not a block), and a byte-order mark is not text before a header."""
+    return list(BLOCK_START_RE.finditer(st_reader.blank_comments(text).replace("\ufeff", " ")))
+
+
+def iec_text_chunks(text, starts=None):
+    """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header.
+    starts: block_starts(text), when the caller has it already."""
+    if starts is None:
+        starts = block_starts(text)
+    if not starts:
+        return None
+    out = []
+    # each block starts at the start of its header's line (the match can begin at blank lines above it)
+    line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
+    for i, m in enumerate(starts):
+        begin = line_starts[i]
+        end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
+        chunk = text[begin:end]
+        if m.group(1).upper() == "TYPE":   # {attribute ...} lines just above a TYPE belong to it
+            lead = re.search(r"(?:^[ \t]*\{[^{}\n]*\}[ \t]*\r?\n)+\Z", text[:begin], re.M)
+            chunk = (lead.group(0) if lead else "") + chunk
+        out.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, begin) + 1))
+    return out
+
+
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     if fmt == "siemens-stl":
         text = STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     text = parse_configuration(project, text)
-    # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
-    # byte-order mark is not text before a header
-    search = st_reader.blank_comments(text).replace("\ufeff", " ")
+    search = st_reader.blank_comments(text).replace("\ufeff", " ")    # as block_starts finds the headers
     starts = list(BLOCK_START_RE.finditer(search))
     # a global variable list exported as text (VAR_GLOBAL ... END_VAR outside any POU, as CODESYS writes a GVL):
     # its variables are global tags, named after the file
@@ -1560,33 +1845,26 @@ def parse_iec_text(path_, text, ctx, fmt):
         project["tags"].append(t)
     if not starts and globals_:
         return project
-    if not starts:
+    starts_text = iec_text_chunks(text, starts)
+    if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
-    else:
-        starts_text = []
-        # each block starts at the start of its header's line (the match can begin at blank lines above it)
-        line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
-        for i, m in enumerate(starts):
-            begin = line_starts[i]
-            end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
-            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[begin:end], text.count("\n", 0, begin) + 1))
     interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
     for kind, name, chunk, first_line in starts_text:
         decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
-            project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
-                                                  "members": [d for s, d in decls if not s.startswith("VAR_GLOBAL")],
-                                                  "pragmas": decl_meta(chunk).get("pragmas")}))
-            for s, d in decls:
-                if s.startswith("VAR_GLOBAL"):
+            project["data_types"] += type_entries(name, chunk)
+            for sec, d in decls:
+                if sec.startswith("VAR_GLOBAL"):
                     # globals declared after the type, before the next block header
                     t = dict(d)
                     t["scope"] = "global:" + name
                     project["tags"].append(t)
             continue
         if kind == "DATA_BLOCK":
-            for _, d in decls:
+            # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
+            head = re.split(r"^\s*BEGIN\b", chunk, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
+            for _, d in decls or parse_decls(struct_as_var(head)):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])
                 t["scope"] = "db:" + name
@@ -1836,7 +2114,10 @@ def parse_plcopen(path_, root, ctx):
                 members.append(compact({"name": v.attrib.get("name"), "data_type": po_type(v), "description": po_doc(v)}))
         bk = lname(list(bt)[0]) if bt is not None and len(bt) else None
         bk = {"struct": "struct", "union": "union", "enum": "enum"}.get(bk, "alias" if bk else None)
+        values = [[v.attrib.get("name"), v.attrib.get("value")] for v in descendants(list(bt)[0], "value")
+                  if v.attrib.get("name")] if bk == "enum" else None
         project["data_types"].append(compact({"name": dt.attrib.get("name"), "kind": bk, "members": members,
+                                              "values": values,
                                               "description": po_doc(dt), "pragmas": po_attributes(dt)}))
 
     for pou in descendants(root, "pou"):
@@ -2000,6 +2281,29 @@ def parse_61499(path_, root, ctx):
 # Beckhoff TwinCAT native (.TcPOU / .TcGVL / .TcDUT)
 # --------------------------------------------------------------------------
 
+def member_signature(decl):
+    """One line for a METHOD or PROPERTY declaration: its header and its parameters, comments left out."""
+    body = strip_comments(decl or "")
+    head = next((" ".join(l.split()) for l in body.splitlines() if l.strip()), "")
+    params = ["%s %s : %s" % (sec, d.get("name"), d.get("data_type")) for sec, d in parse_decls(body)]
+    return head + (" (%s)" % "; ".join(params) if params else "")
+
+
+def twincat_itf_members(obj):
+    """'METHOD name' / 'PROPERTY name' -> signature for the methods and properties of a TwinCAT interface. A
+    property also records which accessors (Get, Set) it has."""
+    out = {}
+    for m in kids(obj, "Method"):
+        if m.attrib.get("Name"):
+            out["METHOD " + m.attrib["Name"]] = member_signature(text_of(kid(m, "Declaration")))
+    for p in kids(obj, "Property"):
+        if p.attrib.get("Name"):
+            acc = [a for a in ("Get", "Set") if kid(p, a) is not None]
+            out["PROPERTY " + p.attrib["Name"]] = member_signature(text_of(kid(p, "Declaration"))) + \
+                (" [%s]" % ", ".join(acc) if acc else "")
+    return out
+
+
 # What a TwinCAT implementation element holds, and how much of it is read. ST is text and read in full. The
 # graphical editors save a serialized object archive (XmlArchive) whose element meaning Beckhoff does not
 # publish, so nothing in it is read or guessed: each one becomes a gap on its POU, method, action or property.
@@ -2034,11 +2338,7 @@ def parse_twincat(path_, root, ctx):
                 project["tags"].append(t)
             continue
         if kind == "DUT":
-            tk = type_kind(decl)
-            project["data_types"].append(compact({"name": name, "kind": tk,
-                                                  "members": [d for _, d in parse_decls(struct_as_var(decl))],
-                                                  "values": enum_values(decl) if tk == "enum" else None,
-                                                  "pragmas": decl_meta(decl).get("pragmas")}))
+            project["data_types"] += type_entries(name, decl)
             continue
         if kind == "Itf":
             meta = decl_meta(decl)
@@ -2046,7 +2346,8 @@ def parse_twincat(path_, root, ctx):
             props = sorted(m.attrib.get("Name") for m in kids(obj, "Property") if m.attrib.get("Name"))
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": "interface",
                                                 "methods": methods, "properties": props,
-                                                "extends": meta.get("extends")}))
+                                                "extends": meta.get("extends"),
+                                                "members_sig": twincat_itf_members(obj)}))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
@@ -2709,6 +3010,9 @@ def parse_file(p, ctx):
     """_parse_file, then: every routine body that no reader read is marked not read, and a warning is added when
     the file's encoding had to be guessed (see _shared/textdecode.py)."""
     pr = _parse_file(p, ctx)
+    # a declaration read only in part (parse_decls "gap") is said where the user looks
+    for g in decl_gaps(pr):
+        pr.setdefault("warnings", []).append(g)
     marked = set(n.get("item") for n in pr.get("not_read") or [])
     for r in pr.get("routines", []):
         rid = r.get("id")
@@ -2725,6 +3029,19 @@ def parse_file(p, ctx):
     if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
         pr["warnings"].append(w)
     return pr
+
+
+def decl_gaps(pr):
+    """'<where> <name>: <gap>' for each declaration of a parsed file read only in part."""
+    out = []
+    for where, decls in [("tag", pr.get("tags") or [])] + \
+            [("type " + str(t.get("name")), t.get("members") or []) for t in pr.get("data_types") or []] + \
+            [(str(r.get("name")), [m for s in r.get("interface") or [] for m in s.get("members") or []])
+             for r in pr.get("routines") or []]:
+        for d in decls:
+            if isinstance(d, dict) and d.get("gap"):
+                out.append("%s %s: %s" % (where, d.get("name"), d["gap"]))
+    return out
 
 
 def _parse_file(p, ctx):

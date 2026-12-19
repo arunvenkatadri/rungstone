@@ -249,7 +249,7 @@ def build_index(projects):
         for dt in pr.get("data_types", []):
             if dt.get("kind") == "enum":
                 idx.enums.add(dt["name"].lower())
-                idx.enums.update(v.lower() for v in dt.get("values") or [])
+                idx.enums.update((v[0] if isinstance(v, list) else v).lower() for v in dt.get("values") or [])   # [name, value] pairs
         for t in pr.get("tags", []):
             name = t.get("name") or ""
             scope = t.get("scope", "")
