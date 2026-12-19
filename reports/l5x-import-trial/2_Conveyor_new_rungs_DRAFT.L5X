@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix Designer and nothing in it has been checked by Logix Designer. The tags these rungs use are not in this file. For an engineer to review; the engineer owns every decision about it. -->
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetType="Rung" TargetCount="2" ContainsContext="true" ExportDate="Fri Dec 18 19:40:49 2026" ExportOptions="Context">
+<Controller Use="Context" Name="Fill_Station">
+<Programs Use="Context">
+<Program Use="Context" Name="MainProgram">
+<Routines Use="Context">
+<Routine Use="Context" Name="Conveyor" Type="RLL">
+<RLLContent>
+<Rung Use="Target" Number="0" Type="N">
+<Comment><![CDATA[Conveyor run with seal-in; Stop_PB is wired normally closed]]></Comment>
+<Text><![CDATA[[XIC(Start_PB) ,XIC(Conveyor_Run) ]XIC(Stop_PB)OTE(Conveyor_Run);]]></Text>
+</Rung>
+<Rung Use="Target" Number="1" Type="N">
+<Comment><![CDATA[Time the conveyor run]]></Comment>
+<Text><![CDATA[XIC(Conveyor_Run)TON(Run_Timer,5000,0);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>

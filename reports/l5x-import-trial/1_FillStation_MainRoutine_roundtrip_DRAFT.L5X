@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- UNTESTED DRAFT written by Rungstone (experimental). It has not been imported into Studio 5000 Logix Designer and nothing in it has been checked by Logix Designer. The tags these rungs use are not in this file. For an engineer to review; the engineer owns every decision about it. -->
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetType="Rung" TargetCount="7" ContainsContext="true" ExportDate="Fri Dec 18 19:40:49 2026" ExportOptions="Context">
+<Controller Use="Context" Name="Fill_Station">
+<Programs Use="Context">
+<Program Use="Context" Name="MainProgram">
+<Routines Use="Context">
+<Routine Use="Context" Name="MainRoutine" Type="RLL">
+<RLLContent>
+<Rung Use="Target" Number="0" Type="N">
+<Comment><![CDATA[Operator start latches the fill cycle]]></Comment>
+<Text><![CDATA[XIC(Start_PB)ONS(Start_OS)XIO(Fill_Active)OTL(Fill_Active);]]></Text>
+</Rung>
+<Rung Use="Target" Number="1" Type="N">
+<Comment><![CDATA[Fill for the preset time. Preset is adjustable from the HMI.]]></Comment>
+<Text><![CDATA[XIC(Fill_Active)TON(Fill_Timer,?,?);]]></Text>
+</Rung>
+<Rung Use="Target" Number="2" Type="N">
+<Text><![CDATA[XIC(Fill_Active)XIO(Fill_Timer.DN)XIO(Tank_Full)OTE(Fill_Valve);]]></Text>
+</Rung>
+<Rung Use="Target" Number="3" Type="N">
+<Comment><![CDATA[End of fill on time or high level]]></Comment>
+<Text><![CDATA[XIC(Fill_Active)[XIC(Fill_Timer.DN) ,XIC(Tank_Full) ]OTU(Fill_Active)OTE(Cycle_Done);]]></Text>
+</Rung>
+<Rung Use="Target" Number="4" Type="N">
+<Text><![CDATA[XIO(Stop_PB)OTU(Fill_Active);]]></Text>
+</Rung>
+<Rung Use="Target" Number="5" Type="N">
+<Text><![CDATA[XIC(Cycle_Done)CTU(Batch_Count,?,?);]]></Text>
+</Rung>
+<Rung Use="Target" Number="6" Type="N">
+<Text><![CDATA[XIC(HMI_Reset_Count)RES(Batch_Count);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>
