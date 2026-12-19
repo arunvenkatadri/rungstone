@@ -185,6 +185,19 @@ Summary line: n high, n medium, n low.
 ## Limits
 ```
 
+`overwritten_assignment` (two unconditional writes, nothing reading the first value in between) decides a read by
+position. A name is a read only where it is a source: a right-hand side, a condition, an input operand by the
+instruction's operand roles, or an input or in-out binding. A destination operand, an output binding (`=>`) and an
+`S=` / `R=` target are writes. An operand of a Logix instruction whose roles are not modelled, or a destination
+that is an expression, leaves the answer open: the finding stays, with a note saying so. A call between the two
+writes counts only if its body is in the files given and reads the variable before writing it. The rule assumes
+nothing outside the code given (another task, another core, an HMI) reads the variable in between. Known gaps:
+the cases below count the first value as possibly read, so a real overwrite there is not reported.
+- A write in every branch of an IF or CASE does not cover a read after the block.
+- A ladder destination other than a coil (MOV, COP and the like) runs only when its rung is true, so it never
+  covers a later read.
+- After a RETURN, EXIT or JMP in a callee, a later write there no longer covers a read that follows it.
+
 ## 7. Diff
 
 ```
