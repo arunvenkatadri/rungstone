@@ -1,0 +1,60 @@
+FUNCTION_BLOCK FB 10
+TITLE = Conveyor motor with run feedback
+VERSION : 0.1
+
+VAR_INPUT
+  Start : BOOL ;
+  Stop : BOOL ;
+  Feedback : BOOL ;
+END_VAR
+VAR_OUTPUT
+  Run : BOOL ;
+  Fault : BOOL ;
+END_VAR
+VAR
+  FbTimer : SFB 4;
+END_VAR
+BEGIN
+NETWORK
+TITLE = Seal-in
+      A(    ;
+      O     #Start;
+      O     #Run;
+      )     ;
+      AN    #Stop;
+      AN    #Fault;
+      =     #Run;
+NETWORK
+TITLE = No feedback within 3 s
+      A     #Run;
+      AN    #Feedback;
+      =     L      0.0;
+      CALL #FbTimer (
+           IN                       := L      0.0,
+           PT                       := T#3S,
+           Q                        := #Fault);
+END_FUNCTION_BLOCK
+
+DATA_BLOCK DB 10
+TITLE = Instance of FB 10
+FB 10
+BEGIN
+END_DATA_BLOCK
+
+ORGANIZATION_BLOCK OB 1
+TITLE = Main cycle
+VERSION : 0.1
+
+VAR_TEMP
+  OB1_EV_CLASS : BYTE ;
+END_VAR
+BEGIN
+NETWORK
+TITLE = Conveyor 1
+      CALL FB 10 , DB 10 (
+           Start                    := I      0.0,
+           Stop                     := I      0.1,
+           Feedback                 := I      0.2,
+           Run                      := Q      4.0,
+           Fault                    := Q      4.1);
+END_ORGANIZATION_BLOCK

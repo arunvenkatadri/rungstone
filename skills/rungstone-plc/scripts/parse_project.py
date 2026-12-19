@@ -45,7 +45,9 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
+import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
 
 # --------------------------------------------------------------------------
 # Safety detection
@@ -80,7 +82,13 @@ PLCOPEN_SAFETY_RE = re.compile(r"\bSF_[A-Za-z0-9_]+\b")
 SAFE_TYPE_RE = re.compile(r"\bSAFE(BOOL|INT|DINT|WORD|BYTE|DWORD|TIME|UINT|SINT|USINT|UDINT)\b", re.I)
 SAFETY_MODULE_RE = re.compile(
     r"(?i)(1734-[IO]B\d+S|1734-OBV\d+S|1732ES|1791DS|1791ES|1756-[IO]B\d+S|5069-[IO]B\d+S|"
-    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI)"
+    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI|"
+    # Guard I/O of every family (1734-IE4S, 1756-OBV8S, 5094-IB16S ...), safety partners (1756-L7SP, L8SP) and
+    # Kinetix integrated-safety drives (2198-...-ERS, ERS2, ERS3, ERS4)
+    r"(?:1734|1756|5069|5094|1732E?)-[A-Z]{2,4}\d+S(?:XT|K)?\b|1756-L\d+SP\w*|2198-[\w-]*?-?ERS\d?\b|"
+    # GuardLogix controllers with a suffix after the S (1756-L73SXT, 1756-L84ESK), the first GuardLogix partner
+    # (1756-LSP) and Compact GuardLogix 1768 (1768-L43S, L45S)
+    r"1756-L\d+[A-Z]*S[A-Z]*\b|1756-LSP\b|1768-L\d+[A-Z]*S\w*)"
 )
 
 
@@ -120,6 +128,129 @@ def new_project(path, fmt):
 # Translating it copies someone else's code to another platform, so every hit becomes a high-risk
 # review item and the engineer confirms the license allows porting (or uses the target's own library).
 LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDrvSafe|LAxis|LCon_|LPD_|SINA_|SIMATIC_)")
+
+
+# Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
+# command lists it so that nothing is silently left out or analysed as a different language.
+NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "siemens-stl-source", "rockwell-l5k",
+                    "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv",
+                    "codesys-library-list")
+
+
+def mark_not_read(project, item, reason):
+    """Record that a file (item = its name) or one object in it was not read, and why. Never analysed."""
+    project.setdefault("not_read", []).append({"item": item, "reason": reason})
+    return project
+
+
+def not_read_project(path_, fmt, reason):
+    pr = new_project(path_, fmt)
+    pr["warnings"].append(reason)
+    return mark_not_read(pr, os.path.basename(path_), reason)
+
+
+def not_read_items(projects):
+    """Every file or object the readers left out, as [{file, item, reason}] (for each command's report)."""
+    out = []
+    for pr in projects:
+        for n in pr.get("not_read") or []:
+            out.append({"file": os.path.basename(pr.get("file") or ""), "item": n.get("item"), "reason": n.get("reason")})
+    return out
+
+
+def not_read_md(items, heading="## Not read"):
+    """Markdown lines for a report's "Not read" section ([] when everything was read)."""
+    if not items:
+        return []
+    out = [heading, "", "These were not read, so nothing below covers them:", ""]
+    for x in items:
+        where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
+        out.append("- **%s**: %s" % (where, x["reason"]))
+    return out + [""]
+
+
+def coverage(projects):
+    """How much of the input was analysed: {"status": "complete" | "partial" | "none", "files", "files_not_read",
+    "items_not_read"}. "none" when no file gave any logic, tag or type to analyse (every file was not read, or
+    every body in it was); "partial" when something was analysed and something was not read. Every command
+    puts this in its result and says it at the top of its report, and the command line turns it into the exit
+    code (3 for none, at least 1 for partial)."""
+    items = not_read_items(projects)
+    analysed = False
+    whole = 0
+    for pr in projects:
+        if pr.get("format") in NOT_READ_FORMATS:
+            whole += 1
+            continue
+        marked = set(n.get("item") for n in pr.get("not_read") or [])
+        if pr.get("tags") or pr.get("data_types") or pr.get("aois") or any(
+                r.get("id") not in marked and r.get("name") not in marked for r in pr.get("routines") or []):
+            analysed = True
+    status = "none" if not analysed else ("partial" if items else "complete")
+    return {"status": status, "files": len(projects), "files_not_read": whole, "items_not_read": len(items)}
+
+
+def merge_coverage(*covs):
+    """One coverage for a result built from several sets of files (both sides of a diff): none when any side
+    had nothing analysed, since a comparison with an empty side covers nothing."""
+    covs = [c for c in covs if c]
+    if not covs:
+        return None
+    status = "none" if any(c["status"] == "none" for c in covs) else (
+        "partial" if any(c["status"] == "partial" for c in covs) else "complete")
+    return {"status": status, "files": sum(c["files"] for c in covs),
+            "files_not_read": sum(c["files_not_read"] for c in covs),
+            "items_not_read": sum(c["items_not_read"] for c in covs)}
+
+
+def coverage_md(cov):
+    """The line every report starts with when not everything was analysed ([] when everything was)."""
+    if not cov or cov.get("status") == "complete":
+        return []
+    if cov["status"] == "none":
+        read = cov["files"] - cov["files_not_read"]
+        if not read:
+            what = "None of the %d input file(s) could be read" % cov["files"]
+        else:
+            what = "%d input file(s) were read, but no block in them could be read, so they gave no logic or tags " \
+                   "to analyse" % read
+            if cov["files_not_read"]:
+                what += "; the other %d could not be read at all" % cov["files_not_read"]
+        return ["**Nothing was analysed.** %s, so this report covers nothing: an empty result here does not mean "
+                "there is nothing to find. See Not read below." % what, ""]
+    return ["**Not everything was analysed.** %d file(s) or object(s) were not read (listed under Not read); "
+            "nothing in this report covers them." % cov["items_not_read"], ""]
+
+
+def text_digest(text):
+    """sha256 (first 16 hex) of a text body with whitespace runs collapsed, so a change to a body that is not
+    read is still seen by a diff."""
+    return hashlib.sha256(re.sub(r"\s+", " ", text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+# block attribute lines between a source block's header and its declarations or code
+HEADER_ATTR_RE = re.compile(r"^\s*(?:\{.*\}|(?:VERSION|AUTHOR|FAMILY|NAME)\s*:.*|TITLE\s*=.*|KNOW_HOW_PROTECT|"
+                            r"NON_RETAIN|UNLINKED|READ_ONLY|CODE_VERSION1|)\s*$", re.I)
+SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STEP / STEP / TRANSITION; experimental "
+                     "check, not checked against a document): Rungstone does "
+                     "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
+                     "Export the chart as PLCopen XML, which is read, or check it in the vendor tool.")
+NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
+                   "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
+                   "export it in a form Rungstone reads.")
+BLOCK_END_RE = re.compile(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
+                          r"PROPERTY|INTERFACE)\b", re.I | re.M)
+BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
+                           "text before the header on its line hides it), so they were not read.")
+TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
+                        "put its header at the start of a line.")
+UNIT_RE = re.compile(r"^\s*UNIT\s+(\w+)\s*;", re.I | re.M)
+UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
+                 "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
+                 "what the unit itself declares (its uses and interface) was not read. The functions and function "
+                 "blocks in it are read as Structured Text where the ST reader can read them.")
+IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
+               "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
 
 def flag_third_party(project, kind, name, evidence):
@@ -228,6 +359,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
 
     if kid(rt, "EncodedData") is not None or rt.find(".//EncodedData") is not None:
         project["warnings"].append("%s is source-protected (EncodedData); its logic cannot be read." % rid)
+        mark_not_read(project, rid, "source-protected (EncodedData); its logic cannot be read.")
         out["protected"] = True
         project["routines"].append(compact(out))
         return
@@ -277,6 +409,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
     else:
         project["warnings"].append("%s: routine type %s not decoded." % (rid, rtype))
+        mark_not_read(project, rid, "routine type %s is not decoded, so its logic was not read." % rtype)
     project["routines"].append(compact(out))
 
 
@@ -357,6 +490,7 @@ def l5x_aoi(project, aoi, ctx):
     name = aoi.attrib.get("Name")
     if kid(aoi, "EncodedData") is not None:
         project["warnings"].append("AOI %s is source-protected; its logic cannot be read." % name)
+        mark_not_read(project, "AOI " + name, "source-protected; its logic cannot be read.")
     params = []
     for p in descendants(aoi, "Parameter"):
         params.append(compact({"name": p.attrib.get("Name"), "data_type": p.attrib.get("DataType"),
@@ -615,7 +749,8 @@ def sml_access(el, problems=None):
     if scope == "Address":
         return sml_address(kid(el, "Address"), probs) or unread("an absolute address with no <Address>")
     if scope == "Call":
-        return sml_call(kid(el, "CallInfo"))
+        body = [x for x in list(el) if isinstance(x.tag, str)]
+        return sml_call(body[0] if body else None, probs)
     if scope not in ("GlobalVariable", "LocalVariable"):
         return unread("an operand of scope %r" % scope[:30])
     sym = kid(el, "Symbol")
@@ -670,46 +805,109 @@ def sml_access(el, problems=None):
     return s
 
 
-def sml_call(ci):
-    if ci is None:
+# Parameter names that are outputs of Siemens instructions when the export gives no Section (STL <Instruction>
+# calls): the return value and the IEC timer/counter outputs. Any other name without a Section is shown with :=.
+SML_OUTPUT_PARAMS = {"RET_VAL", "OUT", "Q", "ET", "CV", "QU", "QD", "ENO"}
+
+
+def sml_call(el, probs=None):
+    """Render an <Access Scope="Call"> body (<CallInfo> or <Instruction>) as call text with every parameter.
+
+    Real TIA exports hold an SCL call as <Instruction> (instructions, and FB instances whose name is the
+    preceding operand) or <CallInfo Name> (blocks), each with tokens and <Parameter Name> elements that hold the
+    argument, and no Section (so an InOut argument cannot be told from an input). STL calls hold
+    <Parameter Name Section> with one operand and no tokens. Anything else is added to probs."""
+    probs = probs if probs is not None else []
+    if el is None:
+        probs.append("a call with no <CallInfo> or <Instruction>")
         return "?()"
-    name = ci.attrib.get("Name", "?")
-    inst = kid(ci, "Instance")
-    head = '"%s"' % name
+    kind = lname(el)
+    if kind not in ("CallInfo", "Instruction"):
+        probs.append("a call written as <%s>" % kind)
+        return "?%s#%s()" % (kind, sml_raw(el))
+    name = el.attrib.get("Name")
+    inst = kid(el, "Instance")
+    head = ""
     if inst is not None:
         comps = [c.attrib.get("Name") for c in inst.iter() if lname(c) == "Component"]
-        head = ("#" if inst.attrib.get("Scope") == "LocalVariable" else "") + ".".join(
-            ('"%s"' % c if i == 0 and inst.attrib.get("Scope") != "LocalVariable" else c) for i, c in enumerate(comps))
-    params = []
-    for p in kids(ci, "Parameter"):
-        params.append(p.attrib.get("Name", "?"))
-    return "%s(%s)" % (head, ", ".join(params))
+        local = inst.attrib.get("Scope") == "LocalVariable"
+        head = ("#" if local else "") + ".".join(
+            ('"%s"' % c if i == 0 and not local else c) for i, c in enumerate(comps))
+    elif name:
+        head = '"%s"' % name if kind == "CallInfo" else name
+    tmpl = ["%s=%s" % (x.attrib.get("Name"), text_of(x)) for x in kids(el, "TemplateValue")]
+    if tmpl:
+        head += " (*%s*)" % ", ".join(tmpl)
+    params = kids(el, "Parameter")
+    has_tokens = any(lname(c) in ("Token", "Blank", "NewLine") for c in list(el))
+    if has_tokens:
+        body = []
+        for c in list(el):
+            n = lname(c)
+            if n in ("Instance", "TemplateValue"):
+                continue
+            if n == "Parameter":
+                arg = sml_tokens_render(list(c), probs)
+                body.append(c.attrib.get("Name", "?") + arg)
+            else:
+                body.append(sml_tokens_render([c], probs))
+        return head + "".join(body)
+    args = []
+    for prm in params:
+        pname = prm.attrib.get("Name", "?")
+        sec = (prm.attrib.get("Section") or "").lower()
+        vals = [sml_access(a, probs) for a in kids(prm, "Access")]
+        other = [lname(c) for c in list(prm) if lname(c) not in ("Access", "StringAttribute")]
+        if other:
+            probs.append("parameter %s holds %s" % (pname, ", ".join("<%s>" % o for o in other)))
+        if not vals:
+            continue
+        val = vals[0]
+        out = sec in ("output", "return") or (not sec and pname.upper() in SML_OUTPUT_PARAMS)
+        args.append("%s %s %s" % (pname, "=>" if out else ":=", val))
+    other = [lname(c) for c in list(el) if lname(c) not in ("Instance", "TemplateValue", "Parameter")]
+    if other:
+        probs.append("a call holds %s" % ", ".join("<%s>" % o for o in other))
+    return "%s(%s)" % (head, ", ".join(args))
 
 
-def sml_structured_text(st, warnings, where):
+def sml_tokens_render(items, probs):
+    """SCL text of tokens, blanks, line breaks, comments and operands (as in <StructuredText>)."""
     out = []
-    unknown = set()
-    for c in list(st):
+    for c in items:
         n = lname(c)
+        if not isinstance(c.tag, str):
+            continue
         if n == "Token":
             out.append(c.attrib.get("Text", ""))
         elif n == "Blank":
-            out.append(" " * int(c.attrib.get("Num", "1")))
+            out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 200)))
         elif n == "NewLine":
-            out.append("\n" * int(c.attrib.get("Num", "1")))
+            out.append("\n" * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 50)))
         elif n == "LineComment":
             out.append("//" + (text_of(c) or ""))
         elif n == "Comment":
             out.append("(*" + (text_of(c) or "") + "*)")
+        elif n == "Access" and c.attrib.get("Scope") == "Call":
+            body = [x for x in list(c) if isinstance(x.tag, str)]
+            out.append(sml_call(body[0] if body else None, probs))
         elif n == "Access":
-            out.append(sml_access(c))
+            out.append(sml_access(c, probs))
         elif n == "Text":
             out.append(c.text or "")
         else:
-            unknown.add(n)
-    if unknown:
-        warnings.append("%s: SCL token types not rendered: %s (export as .scl source for exact text)." % (where, ", ".join(sorted(unknown))))
-    return "".join(out).replace("\r\n", "\n").replace("\r", "\n")
+            probs.append("<%s>" % n)
+            out.append("<not read: %s>" % n)
+    return "".join(out)
+
+
+def sml_structured_text(st, warnings, where):
+    probs = []
+    text = sml_tokens_render(list(st), probs)
+    if probs:
+        warnings.append("%s: SCL elements not read exactly: %s (export as .scl source for exact text)." % (
+            where, ", ".join(sorted(set(probs)))))
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def sml_tokens_text(el, problems=None):
@@ -737,20 +935,77 @@ def sml_tokens_text(el, problems=None):
     return re.sub(r"[ \t]+", " ", "".join(out)).strip()
 
 
-def sml_stl(sl):
-    lines = []
+# STL in SimaticML: each <StlStatement> holds <StlToken Text> (the instruction, by name: "Assign" is "=",
+# "Rise"/"Fall" are FP/FN) and its operand as <Access>. EMPTY_LINE and COMMENT mark a blank or comment-only
+# line. The instruction groups follow the STEP 7 STL instruction set (as in stl_source.py of the STL source
+# reader); an instruction outside them gets access "unknown".
+STL_TOKEN_NAMES = {"ASSIGN": "=", "RISE": "FP", "FALL": "FN"}
+STL_MARKERS = {"EMPTY_LINE", "COMMENT"}
+STL_READ = {"A", "AN", "O", "ON", "X", "XN", "U", "UN", "L", "LC", "LAR1", "LAR2"}
+STL_WRITE = {"=", "S", "R", "T", "TAR1", "TAR2", "FR", "SP", "SE", "SD", "SS", "SF", "SI", "SV", "SA",
+             "CU", "CD", "ZV", "ZR"}
+STL_EDGE = {"FP", "FN"}
+
+
+# STL operands that are constants, not tags: numbers (with exponent), TRUE/FALSE, 16#.., W#16#.., T#.., 'text'
+STL_LITERAL_RE = re.compile(r"^(?:[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|(?i:true|false)|\d+#\S*|[A-Za-z_]+#\S*|'.*')$", re.S)
+
+
+def sml_stl(sl, problems=None):
+    """STL network text and its operand references. Returns (text, refs)."""
+    probs = problems if problems is not None else []
+    lines, refs = [], []
+
+    def ref(tag, access, instr):
+        if tag and not tag.startswith("?") and not STL_LITERAL_RE.match(tag):
+            refs.append({"tag": tag, "access": access, "instr": instr})
     for stmt in descendants(sl, "StlStatement"):
         toks = []
-        for c in stmt.iter():
+        op = None
+        for c in list(stmt):
             n = lname(c)
+            if not isinstance(c.tag, str):
+                continue
             if n == "StlToken":
-                toks.append(c.attrib.get("Text", ""))
-            elif n == "Access" and c.attrib.get("Scope") != "Call":
-                toks.append(sml_access(c))
+                raw = c.attrib.get("Text", "")
+                if raw.upper() in STL_MARKERS:
+                    continue
+                op = STL_TOKEN_NAMES.get(raw.upper(), raw)
+                toks.append(op)
+            elif n == "Access" and c.attrib.get("Scope") == "Call":
+                body = [x for x in list(c) if isinstance(x.tag, str)]
+                el = body[0] if body else None
+                toks.append(sml_call(el, probs))
+                for prm in kids(el, "Parameter") if el is not None else []:
+                    sec = (prm.attrib.get("Section") or "").lower()
+                    pname = prm.attrib.get("Name", "")
+                    for a in kids(prm, "Access"):
+                        tag = sml_access(a)
+                        if sec == "inout":
+                            ref(tag, "read", "CALL"), ref(tag, "write", "CALL")
+                        elif sec in ("output", "return") or (not sec and pname.upper() in SML_OUTPUT_PARAMS):
+                            ref(tag, "write", "CALL")
+                        else:
+                            ref(tag, "read", "CALL")
+            elif n == "Access":
+                tag = sml_access(c, probs)
+                toks.append(tag)
+                o = (op or "").upper()
+                if o in STL_READ:
+                    ref(tag, "read", op)
+                elif o in STL_WRITE:
+                    ref(tag, "write", op)
+                elif o in STL_EDGE:
+                    ref(tag, "read", op), ref(tag, "write", op)
+                else:
+                    ref(tag, "unknown", op)
             elif n == "LineComment":
                 toks.append("//" + (text_of(c) or ""))
-        lines.append(" ".join(t for t in toks if t))
-    return "\n".join(lines)
+            else:
+                probs.append("<%s>" % n)
+                toks.append("<not read: %s>" % n)
+        lines.append(" ".join(x for x in toks if x))
+    return "\n".join(lines), refs
 
 
 def parse_simaticml(path_, root, ctx):
@@ -851,9 +1106,15 @@ def parse_simaticml(path_, root, ctx):
                     net["graph"] = gs[0]
                     net["extra_graphs"] = gs[1:]
                 elif bn == "StatementList":
-                    net["text"] = sml_stl(body)
+                    probs = []
+                    net["text"], net["refs"] = sml_stl(body, probs)
+                    if probs:
+                        project["warnings"].append("%s: STL elements not read exactly: %s." % (
+                            where, ", ".join(sorted(set(probs)))))
                 else:
                     project["warnings"].append("%s: network source %s not decoded." % (where, bn))
+                    mark_not_read(project, "%s network %s" % (name, net.get("number")),
+                                  "network source %s is not decoded, so this network was not read." % bn)
             nets.append(net)
         # graph networks: exact text and references now that every network of the block is known. A GRAPH
         # chart is followed by its condition / operation networks, numbered <chart>.<k>
@@ -955,12 +1216,60 @@ def struct_as_var(text):
     return text[:m.start()] + "VAR" + text[m.end():e.start()] + "END_VAR" + text[e.end():]
 
 
+# comments, pragmas, 'strings' and "quoted names": blanked (same length) before looking for ; and keywords
+DECL_MASK_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"", re.S)
+DECL_CUT_RE = re.compile(r"^\s*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
+                         r"(?:\s+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*|;|\bEND_(?:VAR|STRUCT)\b\s*;?|:\s*STRUCT\b",
+                         re.I)
+
+
+def mask_decl(text):
+    return DECL_MASK_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def decl_lines(text):
+    """The lines of a declaration part with each VAR header, declaration (up to its ;) and END_VAR / END_STRUCT on
+    a line of its own, so a block written on one line (VAR a : BOOL; b : INT; END_VAR) reads exactly like the
+    same block written over several. A comment after a ; stays with its declaration; lines that hold one thing
+    are returned as they are."""
+    masked = mask_decl(text)
+    out = []
+    for raw, m in zip(text.split("\n"), masked.split("\n")):
+        cuts, pos = [], 0
+        while True:
+            c = DECL_CUT_RE.search(m, pos)
+            if not c:
+                break
+            if c.group(0).lstrip().upper().startswith("END_"):
+                cuts.append(c.start())          # END_VAR on a line of its own
+            rest = re.search(r"\S", m[c.end():])
+            header = not c.group(0).lstrip().upper().startswith(("END_", ";", ":"))
+            if header and rest and ":" not in m[c.end():].split(";")[0]:
+                rest = None                     # VAR DB_SPECIFIC: a word of the header, not a declaration
+            if rest:                            # more code after it: that code starts the next line, and a
+                cuts.append(c.end() + rest.start())   # comment just after the ; stays with its declaration
+            pos = max(c.end(), pos + 1)   # a VAR header matches only at the start of the line (^)
+        pieces, last = [], 0
+        for k in sorted(set(x for x in cuts if 0 < x < len(raw))):
+            pieces.append(raw[last:k])
+            last = k
+        pieces.append(raw[last:])
+        for piece in pieces:
+            piece = piece.strip()
+            lead = re.match(r"(?:\(\*.*?\*\)\s*)+(?=\S)", piece)
+            if lead and not mask_decl(piece[lead.end():]).strip() == "":
+                piece = piece[lead.end():]
+            if piece or len(pieces) == 1:
+                out.append(piece)
+    return out
+
+
 def parse_decls(text):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text."""
     out = []
     section = None
     struct_stack = []
-    for raw in text.splitlines():
+    for raw in decl_lines(text):
         line = raw.strip()
         if not line:
             continue
@@ -1056,21 +1365,33 @@ def parse_configuration(project, text):
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     text = parse_configuration(project, text)
-    starts = list(BLOCK_START_RE.finditer(text))
+    # headers are found outside comments (a comment that says "Function Block : Name" is not a block), and a
+    # byte-order mark is not text before a header
+    search = st_reader.blank_comments(text).replace("\ufeff", " ")
+    starts = list(BLOCK_START_RE.finditer(search))
     if not starts:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
     else:
         starts_text = []
+        # each block starts at the start of its header's line (the match can begin at blank lines above it)
+        line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
         for i, m in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[m.start():end], text.count("\n", 0, m.start()) + 1))
+            begin = line_starts[i]
+            end = line_starts[i + 1] if i + 1 < len(starts) else len(text)
+            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), text[begin:end], text.count("\n", 0, begin) + 1))
     for kind, name, chunk, first_line in starts_text:
         decls = parse_decls(chunk)
         if kind == "TYPE":
             project["data_types"].append(compact({"name": name, "kind": type_kind(chunk),
-                                                  "members": [d for _, d in decls],
+                                                  "members": [d for s, d in decls if not s.startswith("VAR_GLOBAL")],
                                                   "pragmas": decl_meta(chunk).get("pragmas")}))
+            for s, d in decls:
+                if s.startswith("VAR_GLOBAL"):
+                    # globals declared after the type, before the next block header
+                    t = dict(d)
+                    t["scope"] = "global:" + name
+                    project["tags"].append(t)
             continue
         if kind == "DATA_BLOCK":
             for _, d in decls:
@@ -1083,12 +1404,13 @@ def parse_iec_text(path_, text, ctx, fmt):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
+        masked_lines = mask_decl(chunk).splitlines()
         body_start = 0
         for i, ln in enumerate(lines):
             if re.match(r"^\s*BEGIN\b", ln, re.I):
                 body_start = i + 1
                 break
-            if re.match(r"^\s*END_VAR\b", ln, re.I):
+            if re.search(r"\bEND_VAR\b", masked_lines[i] if i < len(masked_lines) else ln, re.I):   # also VAR ... END_VAR on one line
                 body_start = i + 1
         body = []
         for i, ln in enumerate(lines[body_start:], start=body_start):
@@ -1113,7 +1435,67 @@ def parse_iec_text(path_, text, ctx, fmt):
         entry.update(decl_meta("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0]))
         if kind == "INTERFACE":
             entry.pop("lines", None)
+        elif fmt != "siemens-scl" and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
+            m = next(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body if textsniff.CODESYS23_BODY_RE.match(b["text"]))
+            entry["language"] = m.group(1).upper()
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, "%s body in a CODESYS V2.3 export (experimental check: the line %s is taken as its start; this layout is not publicly documented): Rungstone does not "
+                                         "read this layout, so its logic was not read (not analysed as Structured "
+                                         "Text). Check it in the vendor tool." % (entry["language"], m.group(0).strip()))
+        elif fmt != "siemens-scl" and textsniff.is_il_body([b["text"] for b in body]):
+            entry["language"] = "IL"
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, IL_NOT_READ)
+        elif textsniff.is_sfc_text("\n".join(b["text"] for b in body)):
+            entry["language"] = "SFC"
+            entry["content_digest"] = text_digest("\n".join(b["text"] for b in body))
+            entry.pop("lines", None)
+            mark_not_read(project, name, SFC_TEXT_NOT_READ)
+        else:
+            # Positive evidence: the body is analysed only when the ST/SCL reader (st_reader, the one simulate.py
+            # runs) reads its statements, so a body the reader can read is never refused here.
+            body_text = "\n".join(b["text"] for b in body)
+            profiled = body_text
+            if body_start == 0 and kind != "BODY":
+                # no declarations, so the body runs from the block header: leave the header and its block
+                # attribute lines out of the statement count
+                rest = [b["text"] for b in body]
+                while rest and not rest[0].strip():
+                    rest = rest[1:]  # the header match starts at the blank lines before it
+                rest = rest[1:]
+                while rest and HEADER_ATTR_RE.match(rest[0]):
+                    rest = rest[1:]
+                profiled = "\n".join(rest)
+            known, unknown, samples = st_reader.read_statements(profiled)
+            if not st_reader.reads_as_st(profiled):
+                lang = entry["language"]
+                entry["language"] = "unrecognised"
+                entry["content_digest"] = text_digest(body_text)
+                entry.pop("lines", None)
+                mark_not_read(project, name, NOT_ST_NOT_READ % (lang, lang, unknown, known + unknown,
+                                                                "; ".join("'%s'" % x for x in samples)))
         project["routines"].append(compact(entry))
+    unit = UNIT_RE.search(search)
+    if unit and re.search(r"^\s*IMPLEMENTATION\b", text, re.I | re.M):
+        mark_not_read(project, unit.group(1), UNIT_NOT_READ)
+    # Declared blocks against the blocks found: a block whose header has other text before it on its line is
+    # not found, and must not leave the file reading as complete.
+    ends = {}
+    for m in BLOCK_END_RE.finditer(search):
+        ends[m.group(1).upper()] = ends.get(m.group(1).upper(), 0) + 1
+    heads = {}
+    for m in starts:
+        heads[m.group(1).upper()] = heads.get(m.group(1).upper(), 0) + 1
+    missing = sum(max(0, n - heads.get(k, 0)) for k, n in ends.items())
+    lead = ""
+    if starts:
+        lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
+    if missing:
+        mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
+    elif lead:
+        mark_not_read(project, os.path.basename(path_), TEXT_BEFORE_NOT_READ % re.sub(r"\s+", " ", lead)[:60])
     return project
 
 
@@ -1183,10 +1565,13 @@ def po_body(body):
             inner = kids(cfc[0])
             holder = inner[0] if len(inner) == 1 and lname(inner[0]) == "CFC" else cfc[0]
             return "CFC", [gm.plcopen_graph(holder, "CFC")]
-        return None, None
-    if lang in ("ST", "IL"):
+        names = sorted(set(d.attrib.get("name") or "?" for d in kids(lang_el, "data")))
+        return "addData (%s)" % ", ".join(names) if names else "addData", None
+    if lang == "ST":
         txt = text_of(lang_el) or ""
         return lang, [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(txt.splitlines())]
+    if lang == "IL":
+        return lang, None
     if lang in ("FBD", "LD", "SFC"):
         extra = []   # macro step bodies: networks of their own, numbered 1.1, 1.2, ...
         main = gm.plcopen_graph(lang_el, lang, 1, extra)
@@ -1271,11 +1656,11 @@ def parse_plcopen(path_, root, ctx):
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
         entry.update(po_codesys_meta(pou, iface))
-        if lang in ("ST", "IL"):
+        if lang == "ST":
             entry["lines"] = content
         elif content:
             entry["networks"] = po_networks(project, content, name)
-        if lang not in (None, "ST", "IL"):
+        if lang not in (None, "ST"):
             entry["content_digest"] = content_digest(kid(pou, "body"))
         project["routines"].append(compact(entry))
         # CODESYS properties: Get/Set accessors
@@ -1288,7 +1673,7 @@ def parse_plcopen(path_, root, ctx):
                 sid = "%s.%s.%s" % (name, prop.attrib.get("name"), acc_name[:3])
                 se = {"id": sid, "program": name, "name": "%s.%s" % (prop.attrib.get("name"), acc_name[:3]),
                       "kind": "property", "language": slang}
-                if slang in ("ST", "IL"):
+                if slang == "ST":
                     se["lines"] = scontent
                 project["routines"].append(compact(se))
         # actions, transitions, CODESYS methods
@@ -1303,11 +1688,11 @@ def parse_plcopen(path_, root, ctx):
                 if sub_name in ("Method", "method"):
                     se.update(po_codesys_meta(sub, kid(sub, "interface")))
                     se.pop("header", None)
-                if slang in ("ST", "IL"):
+                if slang == "ST":
                     se["lines"] = scontent
                 elif scontent:
                     se["networks"] = po_networks(project, scontent, sub.attrib.get("name"), name)
-                if slang not in (None, "ST", "IL"):
+                if slang not in (None, "ST"):
                     se["content_digest"] = content_digest(b)
                 project["routines"].append(compact(se))
 
@@ -1610,9 +1995,15 @@ def parse_neutral_text(path_, text, ctx):
         if pm:
             num = int(pm.group(1) or pm.group(2))
             line = line[pm.end():].strip()
-        if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line):
+        if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line) \
+                and not textsniff.MNEMONIC_RE.match(line):
             pending.append((False, line))
             continue
+        if not textsniff.is_ladder_rung(line):
+            # positive evidence: every rung must be SOR ... EOR or INSTRUCTION(...) text; anything else (a
+            # mnemonic list with function codes, another vendor's text) is not read rather than read in part
+            return not_read_project(path_, "instruction-list-text", MNEMONIC_NOT_READ + " The line %r is not a "
+                                    "ladder rung in either form." % line[:60])
         rungs.append(compact({"number": num if num is not None else len(rungs), "text": line,
                               "comment": " ".join(t for _, t in pending) if pending else None}))
         pending = []
@@ -1645,6 +2036,10 @@ CSV_ADDR_COLS = ("address", "plc address", "io address", "i/o address", "logical
 CSV_DESC_COLS = ("description", "desc", "comment", "label", "tag description", "text", "meaning")
 
 
+CSV_TIME_COLS = ("time", "timestamp", "time stamp", "date", "datetime", "date/time", "date time", "eventtime",
+                 "event time", "event timestamp", "occurred", "time of event")
+
+
 def find_header(rows):
     for i, row in enumerate(rows[:30]):
         low = [c.strip().strip(";").lower() for c in row]
@@ -1675,8 +2070,9 @@ def parse_csv_map(path_, text, ctx, rows=None):
         rows = list(csv.reader(io.StringIO(text)))
     hi, header = find_header(rows)
     if hi is None:
-        project["warnings"].append("CSV has no recognisable header (need a description/comment column plus a name or address column).")
-        return project
+        why = "CSV has no recognisable header (need a description/comment column plus a name or address column)."
+        project["warnings"].append(why)
+        return mark_not_read(project, os.path.basename(path_), why + " Nothing in it was read.")
 
     def col(names):
         for n in names:
@@ -1684,6 +2080,15 @@ def parse_csv_map(path_, text, ctx, rows=None):
                 return header.index(n)
         return None
 
+    time_cols = [c for c in header if c in CSV_TIME_COLS]
+    if time_cols:
+        # positive evidence for an I/O list is a list of signals; a time column makes it a log (alarm or event
+        # history, a trend), where a tag appears once per event: not read rather than read as tags
+        why = ("CSV with a %r column: an alarm, event or trend log, not an I/O list, so nothing in it was read as "
+               "tags. Give an I/O list (one row per signal) instead." % time_cols[0])
+        pr = new_project(path_, "event-log-csv")
+        pr["warnings"].append(why)
+        return mark_not_read(pr, os.path.basename(path_), why)
     ci_name, ci_addr, ci_desc = col(CSV_NAME_COLS), col(CSV_ADDR_COLS), col(CSV_DESC_COLS)
     for row in rows[hi + 1:]:
         if not any(c.strip() for c in row):
@@ -1711,34 +2116,62 @@ def read_text_enc(p):
     return textdecode.read_text_enc(p)
 
 
+STL_NOT_READ = ("STEP 7 STL source (statement list): Rungstone has no STL reader yet, so nothing in this file was "
+                "read or analysed (it is not read as SCL). STL blocks exported from TIA Portal as SimaticML XML are read.")
+L5K_NOT_READ = ("Rockwell .L5K (Logix ASCII export): Rungstone has no L5K reader yet, so nothing in this file was read "
+                "or analysed (it is not read as Structured Text). In Studio 5000, File > Save As with the .L5X type "
+                "writes the same project as XML, which is read.")
+S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
+                  "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
+                  "it, so nothing in this file was read or analysed (it is not read as SCL).")
+LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
+                        "checked against a document): it lists the library's POU names only, with no code or "
+                        "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
+MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
+                     "documentation). One instruction per line, with no SOR ... EOR rungs and no "
+                     "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
+                     "only, so nothing in this file was read or analysed.")
+
+
 def parse_file(p, ctx):
-    """parse_one, plus a warning when the file's encoding had to be guessed (see _shared/textdecode.py)."""
-    pr = parse_one(p, ctx)
+    """_parse_file, then: every routine body that no reader read is marked not read, and a warning is added when
+    the file's encoding had to be guessed (see _shared/textdecode.py)."""
+    pr = _parse_file(p, ctx)
+    marked = set(n.get("item") for n in pr.get("not_read") or [])
+    for r in pr.get("routines", []):
+        rid = r.get("id")
+        if rid in marked or r.get("lines") or r.get("networks") or r.get("rungs") or not r.get("content_digest"):
+            continue
+        if r.get("language") == "IL":
+            mark_not_read(pr, rid, IL_NOT_READ)
+        elif r.get("graph_gaps"):
+            mark_not_read(pr, rid, " ".join(r["graph_gaps"]))
+        else:
+            mark_not_read(pr, rid, "%s body: Rungstone has no reader for it, so its logic was not read (a content "
+                                   "fingerprint shows when it changes)." % (r.get("language") or "This"))
     w = textdecode.not_utf8_warning(p)
     if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
         pr["warnings"].append(w)
     return pr
 
 
-def parse_one(p, ctx):
+def _parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
+    name = os.path.basename(p)
     if ext in (".sal", ".splcproj", ".tsc"):
         pr = new_project(p, "twinsafe")
-        exclude(pr, "file", os.path.basename(p), "TwinSAFE safety project file", "vendor-flagged")
+        exclude(pr, "file", name, "TwinSAFE safety project file", "vendor-flagged")
         return pr
     if ext in (".acd", ".rss", ".ap17", ".ap18", ".ap19", ".ap20", ".zap17", ".zap18", ".project", ".s7p"):
-        pr = new_project(p, "binary-project")
-        pr["warnings"].append(
+        return not_read_project(p, "binary-project",
             "%s is a binary/native project archive and cannot be read directly. Export it from the vendor IDE "
             "(Studio 5000: Save As .L5X; TIA Portal: Openness XML export or 'Generate source' to .scl; "
-            "CODESYS/TwinCAT: Export PLCopenXML; RSLogix 500: Save As .SLC/ASCII or print to text)." % os.path.basename(p))
-        return pr
+            "CODESYS/TwinCAT: Export PLCopenXML; RSLogix 500: Save As .SLC/ASCII or print to text)." % name)
     if ext in (".xlsx", ".xlsm"):
         rows = xlsx_rows(p)
         if rows is None:
-            pr = new_project(p, "io-map-xlsx")
-            pr["warnings"].append("Reading .xlsx needs openpyxl (not installed); save the I/O list as CSV instead.")
-            return pr
+            return not_read_project(p, "io-map-xlsx-unread",
+                                    "Reading .xlsx needs openpyxl (not installed); save the I/O list as CSV instead.")
         return parse_csv_map(p, "", ctx, rows=rows)
     text = read_text(p)
     head = text.lstrip()[:4000]
@@ -1751,13 +2184,9 @@ def parse_one(p, ctx):
             else:
                 root = safe_xml.fromstring(text)
         except safe_xml.UnsafeXMLError as e:
-            pr = new_project(p, "refused-xml")
-            pr["warnings"].append(str(e))
-            return pr
+            return not_read_project(p, "refused-xml", str(e))
         except ET.ParseError as e:
-            pr = new_project(p, "unknown-xml")
-            pr["warnings"].append("XML parse error: %s" % e)
-            return pr
+            return not_read_project(p, "unknown-xml", "XML parse error: %s" % e)
         rn = lname(root)
         if rn == "RSLogix5000Content":
             return parse_l5x(p, root, ctx)
@@ -1771,19 +2200,32 @@ def parse_one(p, ctx):
             return parse_twincat(p, root, ctx)
         if rn in ("TcSmProject", "TcSmItem"):
             return parse_twincat_system(p, root, ctx)
-        pr = new_project(p, "unknown-xml")
-        pr["warnings"].append("Unrecognised XML root <%s>. If this is an HMI/SCADA file, give it to dependency_map.py instead." % rn)
-        return pr
+        return not_read_project(p, "unknown-xml", "Unrecognised XML root <%s>, so nothing in %s was read. If this is "
+                                "an HMI/SCADA file, give it to dependency_map.py --hmi instead." % (rn, name))
     if ext == ".csv":
         return parse_csv_map(p, text, ctx)
-    if BLOCK_START_RE.search(text) and re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE)\b", text, re.I):
-        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
+    if ext == ".l5k" or textsniff.is_l5k(text):
+        return not_read_project(p, "rockwell-l5k", L5K_NOT_READ)
+    if textsniff.is_s7200_stl(text):
+        return not_read_project(p, "siemens-s7200-stl", S7200_NOT_READ)
+    # a POU source: a block header and its END_xxx, or (a declarations-only export) a header and a VAR section
+    if BLOCK_START_RE.search(text) and (
+            re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD)\b", text, re.I)
+            or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M)):
+        if textsniff.is_stl_source(text):
+            return not_read_project(p, "siemens-stl-source", STL_NOT_READ)
+        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
+    if re.match(r"\s*LIBRARY\b", text) and re.search(r"^\s*NumOfPOUs\s*:", text, re.M) and \
+            re.search(r"^\s*END_LIBRARY\b", text, re.M):
+        return not_read_project(p, "codesys-library-list", LIBRARY_LIST_NOT_READ)
     if LADDER_HINT_RE.search(text):
+        if not any(textsniff.ROCKWELL_LADDER_RE.search(l) for l in text.splitlines()):
+            return not_read_project(p, "instruction-list-text", MNEMONIC_NOT_READ)
         return parse_neutral_text(p, text, ctx)
-    pr = new_project(p, "unknown")
-    pr["warnings"].append("Could not identify the format of %s." % os.path.basename(p))
-    return pr
+    if textsniff.is_mnemonic_list(text):
+        return not_read_project(p, "instruction-list-text", MNEMONIC_NOT_READ)
+    return not_read_project(p, "unknown", "Could not identify the format of %s, so nothing in it was read." % name)
 
 
 def flag_safety_refs(pr):
@@ -1864,14 +2306,21 @@ def main(argv=None):
                    "Items under third_party look like vendor, OEM or library code: before translating one, add a high-risk review item asking the engineer to confirm its license allows porting."}
     if not out["third_party"]:
         del out["third_party"]
+    not_read = not_read_items(projects)
+    out["coverage"] = coverage(projects)
+    if not_read:
+        out["not_read"] = not_read
+        out["note"] += (" Items under not_read were not read (a format or language Rungstone has no reader for, "
+                        "or source-protected logic): nothing about them is known, and they must be reported as not read.")
     s = json.dumps(out, indent=2 if args.pretty else None, ensure_ascii=False)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(s)
         tot = [pr.get("stats", {}) for pr in projects]
-        sys.stderr.write("wrote %s: %d file(s), %d routines, %d tags, %d safety exclusions, %d possible library items\n" % (
+        sys.stderr.write("wrote %s: %d file(s), %d routines, %d tags, %d safety exclusions, %d possible library items, "
+                         "%d not read\n" % (
             args.output, len(projects), sum(t.get("routines", 0) for t in tot), sum(t.get("tags", 0) for t in tot),
-            len(out["excluded_safety"]), len(out.get("third_party", []))))
+            len(out["excluded_safety"]), len(out.get("third_party", [])), len(not_read)))
     else:
         sys.stdout.write(s + "\n")
 

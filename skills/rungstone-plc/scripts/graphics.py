@@ -41,8 +41,9 @@ SUPPORT = [
     ("Siemens SimaticML", "LAD and FBD (FlgNet)", "full", "Every Part, Call (with its parameters), operand (absolute "
                                                           "addresses, slices and indexes included), label, jump and Wire. No positions in the export, so the layout is computed."),
     ("Siemens SimaticML", "GRAPH", "partial", "Steps, transitions (conditions as LAD/FBD networks), branches, connections, "
-                                              "jumps, actions, interlocks and supervisions. Pre/post operation names are "
-                                              "not checked against real TIA exports; anything not recognised is a gap."),
+                                              "jumps, actions, interlocks, supervisions and pre/post operations, in the "
+                                              "wrappers real TIA exports use. Alarm settings are not read; anything not "
+                                              "recognised is a gap."),
     ("PLCopen XML", "LD, FBD", "full", "All TC6 elements, pin negation and edges, routed wire points. Execution order "
                                       "only when every executing element has its own distinct executionOrderId."),
     ("PLCopen XML", "SFC", "partial", "Steps, macro steps with their bodies, transitions (inline ST, referenced, wired or "
@@ -70,13 +71,14 @@ def collect(projects, only=None):
     return out
 
 
-def write(items, out_dir):
+def write(items, out_dir, not_read=None):
     os.makedirs(out_dir, exist_ok=True)
     files = []
     md = ["# Graphical logic, redrawn", "",
           "Redrawings by Rungstone from the exports below, not the vendor editor view. Each network is read as an "
           "exact graph (elements, pins, wires); anything the export held that was not read is listed as a gap and "
           "nothing is guessed in its place. Check anything important in the vendor software.", ""]
+    md += pp.not_read_md(not_read)
     counts = {}
     for it in items:
         counts[it["routine"]] = counts.get(it["routine"], 0) + 1
@@ -102,6 +104,7 @@ def write(items, out_dir):
            "note": "Exact graphs read from the exports. A redrawing, not the vendor editor view; gaps list what was not read.",
            "routines": [{"routine": it["routine"], "file": it["file"], "format": it["format"], "language": it["language"],
                          "gaps": it["gaps"], "networks": it["graphs"]} for it in items],
+           "not_read": not_read or [],
            "support": [{"format": a, "content": b, "parsed": c, "detail": d} for a, b, c, d in SUPPORT]}
     gj = os.path.join(out_dir, "graph.json")
     with open(gj, "w", encoding="utf-8") as f:
@@ -124,9 +127,10 @@ def main(argv=None):
     ctx = pp.Ctx(a.allow_suspected)
     projects = [pp.parse_file(f, ctx) for f in de.expand(a.files)]
     items = collect(projects, set(a.routine) or None)
-    written = write(items, a.out)
+    not_read = pp.not_read_items(projects)
+    written = write(items, a.out, not_read)
     excluded = [e for pr in projects for e in pr.get("excluded_safety", [])]
-    print(json.dumps({"written": len(written), "out": a.out, "routines": len(items),
+    print(json.dumps({"written": len(written), "out": a.out, "routines": len(items), "not_read": not_read,
                       "networks": sum(len(i["graphs"]) for i in items),
                       "gaps": sum(len(n.get("gaps", [])) for i in items for n in i["graphs"]) + sum(len(i["gaps"]) for i in items),
                       "excluded_safety": sorted({e.get("name") for e in excluded})}))

@@ -48,7 +48,7 @@ class LayoutTests(unittest.TestCase):
         cdir = os.path.join(ROOT, "commands")
         names = sorted(f[:-3] for f in os.listdir(cdir) if f.endswith(".md"))
         self.assertEqual(names, sorted(["understand", "translate", "verify", "dependencies", "portability", "check", "diff", "review", "git-diff", "tests", "migrate", "hmi", "alarms",
-                                        "troubleshoot", "pid", "report", "workbench", "export"]))
+                                        "troubleshoot", "pid", "report", "workbench", "export", "motion"]))
         for n in names:
             t = open(os.path.join(cdir, n + ".md"), encoding="utf-8").read()
             self.assertTrue(re.match(r"^---\ndescription: .+\n", t), n)
