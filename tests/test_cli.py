@@ -110,7 +110,10 @@ class CheckTests(CliBase):
 
     def test_json(self):
         res = self.js("check", PAL, "--fail-on", "none")
-        self.assertEqual(res["summary"], {"high": 0, "medium": 1, "low": 1})
+        # low: CASE without ELSE, and GVL_Recipe.stActive read but never written (a qualified GVL reference,
+        # resolved to the global since the TwinCAT project work)
+        self.assertEqual(res["summary"], {"high": 0, "medium": 1, "low": 2})
+        self.assertIn("stActive", json.dumps(res["findings"]))
         self.assertTrue(all({"severity", "where", "why", "fix"} <= set(f) for f in res["findings"]))
 
 

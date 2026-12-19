@@ -967,7 +967,8 @@ def run_git(a):
         hashes = dict((f, sha256(f)) for f in of + nf)
         seen = ([], [])
         res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen,
-                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")))
+                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")), listing_only=True)
+        de.add_git_safety(res, listing)   # changed files in a TwinSAFE folder: named, bytes compared, never read
         if not rev_a:
             res.setdefault("not_compared", []).append(
                 "Working-tree files that git ignores (.gitignore and the repository's exclude list): they are not "

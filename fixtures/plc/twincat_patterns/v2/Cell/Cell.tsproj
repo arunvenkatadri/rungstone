@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<TcSmProject xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" TcSmVersion="1.0" TcVersion="3.1.4026.12">
+  <Project ProjectGUID="{5a0c3e1b-0000-4000-8000-0000000000bb}" TargetNetId="127.0.0.1.1.1">
+    <System>
+      <Tasks>
+        <Task Id="2" Priority="20" CycleTime="100000" AmsPort="350">
+          <Name>PlcTask</Name>
+        </Task>
+      </Tasks>
+    </System>
+    <Plc>
+      <Project GUID="{5a0c3e1b-0000-4000-8000-0000000000cc}" Name="PLC1" PrjFilePath="PLC1\PLC1.plcproj" TmcFilePath="PLC1\PLC1.tmc" AmsPort="851"/>
+    </Plc>
+    <Safety>
+      <Project GUID="{5a0c3e1b-0000-4000-8000-0000000000dd}" Name="CellSafety" PrjFilePath="CellSafety\CellSafety.splcProj"/>
+    </Safety>
+    <Mappings>
+      <OwnerA Name="TIPC^PLC1^PLC1 Instance">
+        <OwnerB Name="TIID^Device 1 (EtherCAT)^Term 1 (EK1100)^Term 2 (EL1008)">
+          <Link VarA="PlcTask Inputs^GVL_IO.bStart" VarB="Channel 1^Input"/>
+        </OwnerB>
+      </OwnerA>
+    </Mappings>
+  </Project>
+</TcSmProject>

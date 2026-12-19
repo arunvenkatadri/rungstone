@@ -18,7 +18,7 @@ e!COCKPIT, ifm, Festo, Eaton…), Beckhoff TwinCAT, or plain IEC ST.
 | Have | Ask for |
 |---|---|
 | `.project` (CODESYS) | Project > Export PLCopenXML (select application/POUs) |
-| TwinCAT solution | The `.TcPOU`/`.TcGVL`/`.TcDUT` files from the PLC project folder (plain XML), or a PLCopenXML export file |
+| TwinCAT solution | The PLC project folder (the one holding the `.plcproj` file and the `.TcPOU`/`.TcGVL`/`.TcDUT`/`.TcIO`/`.TcTTO` files, plain XML), or a PLCopenXML export file. Graphical POUs (LD/FBD/IL, CFC, SFC charts) need the PLCopenXML export to be read as graphs |
 | TwinSAFE (`.sal`, `.splcProj`) | Do not request — safety project, excluded |
 | Text `.st`/`.exp` exports | Fine; parser reads PROGRAM/FUNCTION_BLOCK/FUNCTION/TYPE blocks |
 
@@ -77,9 +77,15 @@ otherwise the text says the export defines none. See `graphical-logic.md`.
   (the link is not in the PLC file — ask for the I/O mapping or `.tsproj` export if needed).
   Process image is copied at task start/end per task.
 - TwinCAT `.TcPOU`: `<TcPlcObject><POU Name><Declaration>` (CDATA declaration text) and
-  `<Implementation><ST>` (CDATA body); `Method`, `Action`, `Property/Get|Set` children.
-  LD/FBD/SFC/CFC in TcPOU are stored as a serialized object archive that is not read — ask for
-  a PLCopen export instead.
+  `<Implementation><ST>` (CDATA body); `Method`, `Action`, `Transition`, `Property/Get|Set` children.
+  LD/FBD/IL (`NWL`), CFC, UML and SFC charts in TcPOU are stored as a serialized object archive that
+  is not read: each is a gap, never skipped — ask for a PLCopen export to read them. SFC step actions
+  and transitions kept as their own objects are read when written in ST.
+- TwinCAT `.plcproj` (MSBuild XML): `Compile Include="POUs\MAIN.TcPOU"` items are the files TwinCAT
+  compiles; `PlaceholderReference`/`LibraryReference` are libraries, `PlaceholderResolution` pins a
+  version. Given a folder with a `.plcproj`, only the files it lists are read; files in the folder it
+  does not list, listed files that are missing, and listed objects of a kind not read (visualizations,
+  text lists) are reported.
 - Safety: CODESYS Safety SIL2/SIL3 apps, PLCopen safety FBs (`SF_EmergencyStop`, `SF_ESPE`,
   `SF_GuardMonitoring`, `SF_TwoHandControl...`, `SAFEBOOL` types) and TwinSAFE are excluded.
 
