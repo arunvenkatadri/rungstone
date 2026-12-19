@@ -84,6 +84,10 @@ _TOK_RE_LOGIX = re.compile(r"""
 """, re.X | re.S)
 
 
+# statement keywords that real code also uses as variable names (a member Exit, a variable Return)
+NAME_LIKE_STATEMENTS = ("RETURN", "EXIT", "CONTINUE")
+
+
 class Tok(object):
     __slots__ = ("kind", "val", "line")
 
@@ -216,12 +220,23 @@ class Parser(object):
                 continue
             return seen and tk.kind == "op" and tk.val == ":"
 
+    def statement_word_as_name(self):
+        """A variable named like a statement (Return := x;, Exit[1] := y;): RETURN, EXIT or CONTINUE followed
+        by :=, '.' or '[' can only be a name, so it is read as one (the token becomes an identifier)."""
+        tk, nxt = self.peek(), self.peek(1)
+        if not (tk.kind == "kw" and tk.val in NAME_LIKE_STATEMENTS and nxt.kind == "op" and nxt.val in (":=", ".", "[")):
+            return False
+        self.t[self.i] = Tok("ident", tk.val, tk.line)
+        return True
+
     def stmt(self):
         tk = self.peek()
         line = tk.line
         if tk.kind == "op" and tk.val == ";":
             self.next()
             return None
+        if self.statement_word_as_name():
+            tk = self.peek()
         if tk.kind == "kw":
             v = tk.val
             if v == "IF":
@@ -408,6 +423,15 @@ class Parser(object):
                     return nxt.kind == "op" and nxt.val in (".", "[")
             k += 1
 
+    def enum_words(self):
+        """True when the argument at the cursor is two or more plain words and nothing else (Units per sec), up to
+        the ',' or ')' that ends it."""
+        k = 0
+        while self.peek(k).kind == "ident" and not self.peek(k).val.startswith("#"):
+            k += 1
+        nxt = self.peek(k)
+        return k >= 2 and nxt.kind == "op" and nxt.val in (",", ")")
+
     def args(self):
         self.expect("op", "(")
         out = []
@@ -419,8 +443,17 @@ class Parser(object):
                 op = self.next().val
                 if op == ":=":
                     out.append(("named", name.lstrip("#").lower(), self.expr()))
+                elif self.at("op", ",") or self.at("op", ")"):
+                    # an output bound to nothing (Error =>,), as in the real TwinCAT code of the PR #34 review: no write
+                    out.append(("out", name.lstrip("#").lower(), None))
                 else:
                     out.append(("out", name.lstrip("#").lower(), self.lvalue()))
+            elif self.enum_words():
+                # a Logix enumerated operand written as words (MAM(..., Units per sec, ...)): one operand
+                words = []
+                while self.peek().kind == "ident":
+                    words.append(self.next().val)
+                out.append(("pos", ("enumlit", " ".join(words))))
             else:
                 out.append(("pos", self.expr()))
             if self.accept("op", ")"):
@@ -521,6 +554,9 @@ class Parser(object):
             # a typed enumeration value (E_State#Idle) or a date / time-of-day literal
             self.next()
             return (tk.kind + "lit", tk.val)
+        if tk.kind == "kw" and tk.val in NAME_LIKE_STATEMENTS:
+            # RETURN, EXIT or CONTINUE inside an expression can only be a variable of that name (x := Return;)
+            self.t[self.i] = tk = Tok("ident", tk.val, tk.line)
         if tk.kind in ("ident", "qsym", "slc", "addr"):
             if tk.kind == "ident" and self.peek(1).kind == "op" and self.peek(1).val == "(":
                 self.next()

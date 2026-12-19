@@ -51,6 +51,67 @@ def clean(text):
     return lines
 
 
+# a structured-text name: plain or #local, or (in Siemens SCL) a double-quoted global, block or DB name, with
+# .member and [index] parts ("DB1".Motor, #inst.Q, "Recipe".items[3])
+ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]\n]*\])*'
+
+
+def st_code_lines(lines, scl=False):
+    """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
+    lines (nested, as CODESYS and TwinCAT allow), // comments, '...' literals ($ escapes kept inside), "..."
+    literals in IEC structured text, and {...} pragmas or attributes. In SCL (scl=True) a double-quoted token
+    is a name, not a string, and is kept. One string per input line, same count, so a caller can tokenise code
+    knowing that no keyword it finds comes from a comment, a string or a pragma."""
+    out, depth, close = [], 0, None
+    for line in lines:
+        buf, i, n = [], 0, len(line or "")
+        line = line or ""
+        while i < n:
+            if depth:
+                if line.startswith(close, i):
+                    depth -= 1
+                    i += 2
+                elif line.startswith("(*" if close == "*)" else "/*", i):
+                    depth += 1
+                    i += 2
+                else:
+                    i += 1
+                buf.append(" ")
+                continue
+            two = line[i:i + 2]
+            if two in ("(*", "/*"):
+                depth, close = 1, "*)" if two == "(*" else "*/"
+                buf.append("  ")
+                i += 2
+                continue
+            if two == "//":
+                break
+            c = line[i]
+            if c == '"' and scl:
+                j = line.find('"', i + 1)
+                j = n if j < 0 else j + 1
+                buf.append(line[i:j])
+                i = j
+                continue
+            if c in "'\"":
+                j = i + 1
+                while j < n and line[j] != c:
+                    j += 2 if line[j] == "$" else 1
+                buf.append(" " * (min(j + 1, n) - i))
+                i = j + 1
+                continue
+            if c == "{":
+                j = line.find("}", i)
+                j = n if j < 0 else j + 1
+                buf.append(" " * (j - i))
+                i = j
+                continue
+            buf.append(c)
+            i += 1
+        out.append("".join(buf))
+    return out
+
+
 def obj(kind, name, declaration=None, body=None, language=None, parent=None):
     return {"kind": kind, "name": name, "parent": parent, "declaration": declaration or [], "body": body or [],
             "language": language}
@@ -285,51 +346,104 @@ def objects(path_, ctx=None):
     return fmt, objs
 
 
-TEXT_FORMATS = ("siemens-scl", "iec-st")
-
-
-def declaration_head(kind, chunk):
-    """The declaration part of a text block: up to BEGIN (SCL) or the last END_VAR before the body (IEC). A
-    TYPE is all declaration. DB start values after BEGIN are left out (they are listed as not compared)."""
-    lines = chunk.splitlines()
-    if kind == "TYPE":
-        return lines
-    end = None
-    for i, ln in enumerate(lines):
-        if re.match(r"^\s*BEGIN\b", ln, re.I):
-            end = i
-            break
-        if re.match(r"^\s*END_VAR\b", ln, re.I):
-            end = i + 1
-    return lines[:end] if end is not None else lines[:1]
+TEXT_KINDS = {"PROGRAM": "POU", "FUNCTION_BLOCK": "POU", "FUNCTION": "POU", "ORGANIZATION_BLOCK": "POU",
+              "TYPE": "DUT", "DATA_BLOCK": "DB", "INTERFACE": "INTERFACE", "METHOD": "METHOD", "ACTION": "ACTION",
+              "PROPERTY": "PROPERTY", "CONFIGURATION": "CONFIGURATION"}
+TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|'
+                           r'ACTION|PROPERTY|CONFIGURATION)\b\s*(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
+                           r'("[^"]+"|[A-Za-z_][\w.]*)?', re.I)
+TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
+TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
 
 
 def text_objects(path_, ctx=None):
-    """Declaration objects of an IEC ST / SCL / .EXP source file, so diff compares them line by line as it does
-    TwinCAT and PLCopen declarations: every TYPE it declares, and each block's declaration part. [] for other files."""
+    """Objects of an IEC 61131-3 ST or SCL source file, in the same shape as objects(): per POU, type, DB,
+    configuration and global variable block, its declaration lines (header, VAR ... END_VAR sections with
+    initial values, CONSTANT and RETAIN; a TYPE or CONFIGURATION entirely; a DATA_BLOCK's start values) and
+    its code. Returns None for files that are not ST or SCL source. Safety-related blocks lose their content
+    and keep a fingerprint, as in objects()."""
     text = pp.read_text(path_)
     if text.lstrip().startswith("<"):
-        return []
+        return None
     parsed = pp.parse_file(path_, ctx or pp.Ctx())
-    if parsed.get("format") not in TEXT_FORMATS:
-        return []
-    chunks = pp.iec_text_chunks(pp.parse_configuration(pp.new_project(path_, parsed["format"]), text)) or []
-    objs = []
-    for kind, name, chunk, _ in chunks:
-        parts = (pp.split_type_block(chunk) if kind == "TYPE" else None) or [(name, chunk)]
-        for n, t in parts:
-            decl = [ln.rstrip() for ln in declaration_head(kind, t) if ln.strip()]
-            objs.append({"kind": "TYPE" if kind == "TYPE" else kind, "name": n, "parent": None,
-                         "declaration": decl, "body": []})
+    if parsed.get("format") not in ("iec-st", "siemens-scl"):
+        return None
+    objs, stack, globals_n = [], [], 0
+    in_var = False
+    for line in clean(text):
+        m = TEXT_START_RE.match(line)
+        if m and not in_var:
+            kw = m.group(1).upper()
+            name = (m.group(2) or kw).strip('"')
+            parent = stack[-1]["name"] if stack else None
+            o = obj(TEXT_KINDS[kw], "%s.%s" % (parent, name) if parent and kw in ("METHOD", "ACTION", "PROPERTY")
+                    else name, parent=parent if kw in ("METHOD", "ACTION", "PROPERTY") else None)
+            o["_end"] = re.compile(r"^\s*END_%s\b" % kw, re.I)
+            o["_all_decl"] = kw in ("TYPE", "CONFIGURATION", "DATA_BLOCK")
+            o["declaration"].append(line)
+            objs.append(o)
+            stack.append(o)
+            continue
+        if not stack:
+            # global variable blocks outside any POU
+            if TEXT_VAR_RE.match(line) and not in_var:
+                globals_n += 1
+                stem = os.path.splitext(os.path.basename(path_))[0]
+                o = obj("GVL", stem if globals_n == 1 else "%s (%d)" % (stem, globals_n))
+                o["_end"], o["_all_decl"] = TEXT_END_VAR_RE, True
+                o["declaration"].append(line)
+                objs.append(o)
+                stack.append(o)
+                in_var = True
+            continue
+        cur = stack[-1]
+        if cur["_end"].match(line) and not in_var:
+            cur["declaration"].append(line)
+            stack.pop()
+            continue
+        if cur["kind"] == "GVL" and TEXT_END_VAR_RE.match(line):
+            cur["declaration"].append(line)
+            stack.pop()
+            in_var = False
+            continue
+        if cur["_all_decl"]:
+            cur["declaration"].append(line)
+            continue
+        if TEXT_VAR_RE.match(line) and not in_var:
+            in_var = True
+            cur["declaration"].append(line)
+            continue
+        if in_var:
+            cur["declaration"].append(line)
+            if TEXT_END_VAR_RE.match(line):
+                in_var = False
+            continue
+        cur["body"].append(line)
+    # a TYPE block declaring several types gives one object per type, as parse_project lists them
+    split = []
+    for o in objs:
+        parts = pp.split_type_block("\n".join(o["declaration"])) if o["kind"] == "DUT" else None
+        for n, t in parts or []:
+            split.append(dict(o, name=n.strip('"'), declaration=[ln.rstrip() for ln in t.splitlines() if ln.strip()]))
+        if not parts:
+            if o["kind"] == "DUT" and o["name"].upper() == "TYPE":   # TYPE on its own line: name it after its type
+                m = re.search(r"\bTYPE\b", pp.mask_code("\n".join(o["declaration"])), re.I)
+                d = m and pp.TYPE_DECL_START_RE.match("\n".join(o["declaration"]), m.end())
+                if d:
+                    o = dict(o, name=d.group(1).strip('"'))
+            split.append(o)
+    objs = split
     excluded = {}
     for e in parsed.get("excluded_safety", []):
         excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
     for o in objs:
-        reason = excluded.get(o["name"])
+        o.pop("_end", None)
+        o.pop("_all_decl", None)
+        reason = excluded.get(o["parent"] or o["name"])
         if reason:
             o["fingerprint"] = fingerprint(o)
             o["excluded"] = reason
-            o["declaration"] = []
+            o["declaration"], o["body"] = [], []
     return objs
 
 

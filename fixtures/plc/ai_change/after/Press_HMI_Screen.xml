@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An HMI screen description written for Rungstone tests: a display format the PLC reader does not read. -->
+<Display name="Press_Overview">
+  <Button name="btnCycleStart" tag="GVL.bCycleStart" />
+  <Lamp name="lmpPressDown" tag="GVL.bPressDown" />
+  <Button name="btnJog" tag="GVL.bJogCmd" />
+</Display>

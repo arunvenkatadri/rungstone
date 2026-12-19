@@ -99,6 +99,29 @@ class SeveralTypesInOneBlock(unittest.TestCase):
         self.assertIn("Batches : Int := 4;", json.dumps(d["declarations"]))
 
 
+class TextDeclarationObjects(unittest.TestCase):
+    """The declaration objects diff compares for ST source carry each type's own name, so types in two files are
+    matched by name, not all under the keyword TYPE (written for this test)."""
+
+    def objects(self, text):
+        import tempfile
+        import plc_text
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "Types.st")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            return [(o["kind"], o["name"]) for o in plc_text.text_objects(p, pp.Ctx([]))]
+
+    def test_one_type_with_its_name_on_the_next_line(self):
+        self.assertEqual(self.objects("TYPE\n  ST_Pump : STRUCT\n    bRun : BOOL;\n  END_STRUCT;\nEND_TYPE\n"),
+                         [("DUT", "ST_Pump")])
+
+    def test_several_types_in_one_block(self):
+        self.assertEqual(self.objects("TYPE\n  E_Mode : (Auto, Manual);\n  ST_Valve : STRUCT\n    bOpen : BOOL;\n"
+                                      "  END_STRUCT;\nEND_TYPE\n"),
+                         [("DUT", "E_Mode"), ("DUT", "ST_Valve")])
+
+
 class ArrayOfStructUse(unittest.TestCase):
     def test_members_used_through_an_index_are_used(self):
         import lint
