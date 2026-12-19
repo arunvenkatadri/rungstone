@@ -574,6 +574,8 @@ def code_refs(projects):
                                "instr": ref.get("instr"), "prefixes": prefixes, "siemens": siemens, "system": "plc",
                                "file": pr["file"]}
                     continue
+                if kind == "network" and x.get("language") == "STL" and pr.get("format") == "siemens-simaticml":
+                    continue  # SimaticML STL: the parser gives refs per instruction; none means no operands
                 txt = x.get("text") or ""
                 if kind == "network" and (r.get("language") in ("SCL", "STL") or x.get("language") in ("SCL", "STL")):
                     found = refs_from_st(txt, True, known_types)

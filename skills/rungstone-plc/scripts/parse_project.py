@@ -84,7 +84,13 @@ PLCOPEN_SAFETY_RE = re.compile(r"\bSF_[A-Za-z0-9_]+\b")
 SAFE_TYPE_RE = re.compile(r"\bSAFE(BOOL|INT|DINT|WORD|BYTE|DWORD|TIME|UINT|SINT|USINT|UDINT)\b", re.I)
 SAFETY_MODULE_RE = re.compile(
     r"(?i)(1734-[IO]B\d+S|1734-OBV\d+S|1732ES|1791DS|1791ES|1756-[IO]B\d+S|5069-[IO]B\d+S|"
-    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI)"
+    r"5069-OBV\d+S|1756-L\d+[A-Z]*S\b|5069-L\d+[A-Z]*S|1769-L\d+[A-Z]*S|440R|440C|GSR|F-DI|F-DQ|F-AI|"
+    # Guard I/O of every family (1734-IE4S, 1756-OBV8S, 5094-IB16S ...), safety partners (1756-L7SP, L8SP) and
+    # Kinetix integrated-safety drives (2198-...-ERS, ERS2, ERS3, ERS4)
+    r"(?:1734|1756|5069|5094|1732E?)-[A-Z]{2,4}\d+S(?:XT|K)?\b|1756-L\d+SP\w*|2198-[\w-]*?-?ERS\d?\b|"
+    # GuardLogix controllers with a suffix after the S (1756-L73SXT, 1756-L84ESK), the first GuardLogix partner
+    # (1756-LSP) and Compact GuardLogix 1768 (1768-L43S, L45S)
+    r"1756-L\d+[A-Z]*S[A-Z]*\b|1756-LSP\b|1768-L\d+[A-Z]*S\w*)"
 )
 
 
@@ -814,7 +820,8 @@ def sml_access(el, problems=None):
     if scope == "Address":
         return sml_address(kid(el, "Address"), probs) or unread("an absolute address with no <Address>")
     if scope == "Call":
-        return sml_call(kid(el, "CallInfo"))
+        body = [x for x in list(el) if isinstance(x.tag, str)]
+        return sml_call(body[0] if body else None, probs)
     if scope not in ("GlobalVariable", "LocalVariable"):
         return unread("an operand of scope %r" % scope[:30])
     sym = kid(el, "Symbol")
@@ -869,46 +876,109 @@ def sml_access(el, problems=None):
     return s
 
 
-def sml_call(ci):
-    if ci is None:
+# Parameter names that are outputs of Siemens instructions when the export gives no Section (STL <Instruction>
+# calls): the return value and the IEC timer/counter outputs. Any other name without a Section is shown with :=.
+SML_OUTPUT_PARAMS = {"RET_VAL", "OUT", "Q", "ET", "CV", "QU", "QD", "ENO"}
+
+
+def sml_call(el, probs=None):
+    """Render an <Access Scope="Call"> body (<CallInfo> or <Instruction>) as call text with every parameter.
+
+    Real TIA exports hold an SCL call as <Instruction> (instructions, and FB instances whose name is the
+    preceding operand) or <CallInfo Name> (blocks), each with tokens and <Parameter Name> elements that hold the
+    argument, and no Section (so an InOut argument cannot be told from an input). STL calls hold
+    <Parameter Name Section> with one operand and no tokens. Anything else is added to probs."""
+    probs = probs if probs is not None else []
+    if el is None:
+        probs.append("a call with no <CallInfo> or <Instruction>")
         return "?()"
-    name = ci.attrib.get("Name", "?")
-    inst = kid(ci, "Instance")
-    head = '"%s"' % name
+    kind = lname(el)
+    if kind not in ("CallInfo", "Instruction"):
+        probs.append("a call written as <%s>" % kind)
+        return "?%s#%s()" % (kind, sml_raw(el))
+    name = el.attrib.get("Name")
+    inst = kid(el, "Instance")
+    head = ""
     if inst is not None:
         comps = [c.attrib.get("Name") for c in inst.iter() if lname(c) == "Component"]
-        head = ("#" if inst.attrib.get("Scope") == "LocalVariable" else "") + ".".join(
-            ('"%s"' % c if i == 0 and inst.attrib.get("Scope") != "LocalVariable" else c) for i, c in enumerate(comps))
-    params = []
-    for p in kids(ci, "Parameter"):
-        params.append(p.attrib.get("Name", "?"))
-    return "%s(%s)" % (head, ", ".join(params))
+        local = inst.attrib.get("Scope") == "LocalVariable"
+        head = ("#" if local else "") + ".".join(
+            ('"%s"' % c if i == 0 and not local else c) for i, c in enumerate(comps))
+    elif name:
+        head = '"%s"' % name if kind == "CallInfo" else name
+    tmpl = ["%s=%s" % (x.attrib.get("Name"), text_of(x)) for x in kids(el, "TemplateValue")]
+    if tmpl:
+        head += " (*%s*)" % ", ".join(tmpl)
+    params = kids(el, "Parameter")
+    has_tokens = any(lname(c) in ("Token", "Blank", "NewLine") for c in list(el))
+    if has_tokens:
+        body = []
+        for c in list(el):
+            n = lname(c)
+            if n in ("Instance", "TemplateValue"):
+                continue
+            if n == "Parameter":
+                arg = sml_tokens_render(list(c), probs)
+                body.append(c.attrib.get("Name", "?") + arg)
+            else:
+                body.append(sml_tokens_render([c], probs))
+        return head + "".join(body)
+    args = []
+    for prm in params:
+        pname = prm.attrib.get("Name", "?")
+        sec = (prm.attrib.get("Section") or "").lower()
+        vals = [sml_access(a, probs) for a in kids(prm, "Access")]
+        other = [lname(c) for c in list(prm) if lname(c) not in ("Access", "StringAttribute")]
+        if other:
+            probs.append("parameter %s holds %s" % (pname, ", ".join("<%s>" % o for o in other)))
+        if not vals:
+            continue
+        val = vals[0]
+        out = sec in ("output", "return") or (not sec and pname.upper() in SML_OUTPUT_PARAMS)
+        args.append("%s %s %s" % (pname, "=>" if out else ":=", val))
+    other = [lname(c) for c in list(el) if lname(c) not in ("Instance", "TemplateValue", "Parameter")]
+    if other:
+        probs.append("a call holds %s" % ", ".join("<%s>" % o for o in other))
+    return "%s(%s)" % (head, ", ".join(args))
 
 
-def sml_structured_text(st, warnings, where):
+def sml_tokens_render(items, probs):
+    """SCL text of tokens, blanks, line breaks, comments and operands (as in <StructuredText>)."""
     out = []
-    unknown = set()
-    for c in list(st):
+    for c in items:
         n = lname(c)
+        if not isinstance(c.tag, str):
+            continue
         if n == "Token":
             out.append(c.attrib.get("Text", ""))
         elif n == "Blank":
-            out.append(" " * int(c.attrib.get("Num", "1")))
+            out.append(" " * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 200)))
         elif n == "NewLine":
-            out.append("\n" * int(c.attrib.get("Num", "1")))
+            out.append("\n" * max(0, min(gm.to_int(c.attrib.get("Num", "1"), 1), 50)))
         elif n == "LineComment":
             out.append("//" + (text_of(c) or ""))
         elif n == "Comment":
             out.append("(*" + (text_of(c) or "") + "*)")
+        elif n == "Access" and c.attrib.get("Scope") == "Call":
+            body = [x for x in list(c) if isinstance(x.tag, str)]
+            out.append(sml_call(body[0] if body else None, probs))
         elif n == "Access":
-            out.append(sml_access(c))
+            out.append(sml_access(c, probs))
         elif n == "Text":
             out.append(c.text or "")
         else:
-            unknown.add(n)
-    if unknown:
-        warnings.append("%s: SCL token types not rendered: %s (export as .scl source for exact text)." % (where, ", ".join(sorted(unknown))))
-    return "".join(out).replace("\r\n", "\n").replace("\r", "\n")
+            probs.append("<%s>" % n)
+            out.append("<not read: %s>" % n)
+    return "".join(out)
+
+
+def sml_structured_text(st, warnings, where):
+    probs = []
+    text = sml_tokens_render(list(st), probs)
+    if probs:
+        warnings.append("%s: SCL elements not read exactly: %s (export as .scl source for exact text)." % (
+            where, ", ".join(sorted(set(probs)))))
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def sml_tokens_text(el, problems=None):
@@ -936,20 +1006,77 @@ def sml_tokens_text(el, problems=None):
     return re.sub(r"[ \t]+", " ", "".join(out)).strip()
 
 
-def sml_stl(sl):
-    lines = []
+# STL in SimaticML: each <StlStatement> holds <StlToken Text> (the instruction, by name: "Assign" is "=",
+# "Rise"/"Fall" are FP/FN) and its operand as <Access>. EMPTY_LINE and COMMENT mark a blank or comment-only
+# line. The instruction groups follow the STEP 7 STL instruction set (as in stl_source.py of the STL source
+# reader); an instruction outside them gets access "unknown".
+STL_TOKEN_NAMES = {"ASSIGN": "=", "RISE": "FP", "FALL": "FN"}
+STL_MARKERS = {"EMPTY_LINE", "COMMENT"}
+STL_READ = {"A", "AN", "O", "ON", "X", "XN", "U", "UN", "L", "LC", "LAR1", "LAR2"}
+STL_WRITE = {"=", "S", "R", "T", "TAR1", "TAR2", "FR", "SP", "SE", "SD", "SS", "SF", "SI", "SV", "SA",
+             "CU", "CD", "ZV", "ZR"}
+STL_EDGE = {"FP", "FN"}
+
+
+# STL operands that are constants, not tags: numbers (with exponent), TRUE/FALSE, 16#.., W#16#.., T#.., 'text'
+STL_LITERAL_RE = re.compile(r"^(?:[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|(?i:true|false)|\d+#\S*|[A-Za-z_]+#\S*|'.*')$", re.S)
+
+
+def sml_stl(sl, problems=None):
+    """STL network text and its operand references. Returns (text, refs)."""
+    probs = problems if problems is not None else []
+    lines, refs = [], []
+
+    def ref(tag, access, instr):
+        if tag and not tag.startswith("?") and not STL_LITERAL_RE.match(tag):
+            refs.append({"tag": tag, "access": access, "instr": instr})
     for stmt in descendants(sl, "StlStatement"):
         toks = []
-        for c in stmt.iter():
+        op = None
+        for c in list(stmt):
             n = lname(c)
+            if not isinstance(c.tag, str):
+                continue
             if n == "StlToken":
-                toks.append(c.attrib.get("Text", ""))
-            elif n == "Access" and c.attrib.get("Scope") != "Call":
-                toks.append(sml_access(c))
+                raw = c.attrib.get("Text", "")
+                if raw.upper() in STL_MARKERS:
+                    continue
+                op = STL_TOKEN_NAMES.get(raw.upper(), raw)
+                toks.append(op)
+            elif n == "Access" and c.attrib.get("Scope") == "Call":
+                body = [x for x in list(c) if isinstance(x.tag, str)]
+                el = body[0] if body else None
+                toks.append(sml_call(el, probs))
+                for prm in kids(el, "Parameter") if el is not None else []:
+                    sec = (prm.attrib.get("Section") or "").lower()
+                    pname = prm.attrib.get("Name", "")
+                    for a in kids(prm, "Access"):
+                        tag = sml_access(a)
+                        if sec == "inout":
+                            ref(tag, "read", "CALL"), ref(tag, "write", "CALL")
+                        elif sec in ("output", "return") or (not sec and pname.upper() in SML_OUTPUT_PARAMS):
+                            ref(tag, "write", "CALL")
+                        else:
+                            ref(tag, "read", "CALL")
+            elif n == "Access":
+                tag = sml_access(c, probs)
+                toks.append(tag)
+                o = (op or "").upper()
+                if o in STL_READ:
+                    ref(tag, "read", op)
+                elif o in STL_WRITE:
+                    ref(tag, "write", op)
+                elif o in STL_EDGE:
+                    ref(tag, "read", op), ref(tag, "write", op)
+                else:
+                    ref(tag, "unknown", op)
             elif n == "LineComment":
                 toks.append("//" + (text_of(c) or ""))
-        lines.append(" ".join(t for t in toks if t))
-    return "\n".join(lines)
+            else:
+                probs.append("<%s>" % n)
+                toks.append("<not read: %s>" % n)
+        lines.append(" ".join(x for x in toks if x))
+    return "\n".join(lines), refs
 
 
 def parse_simaticml(path_, root, ctx):
@@ -1050,7 +1177,11 @@ def parse_simaticml(path_, root, ctx):
                     net["graph"] = gs[0]
                     net["extra_graphs"] = gs[1:]
                 elif bn == "StatementList":
-                    net["text"] = sml_stl(body)
+                    probs = []
+                    net["text"], net["refs"] = sml_stl(body, probs)
+                    if probs:
+                        project["warnings"].append("%s: STL elements not read exactly: %s." % (
+                            where, ", ".join(sorted(set(probs)))))
                 else:
                     project["warnings"].append("%s: network source %s not decoded." % (where, bn))
                     mark_not_read(project, "%s network %s" % (name, net.get("number")),
@@ -1156,12 +1287,60 @@ def struct_as_var(text):
     return text[:m.start()] + "VAR" + text[m.end():e.start()] + "END_VAR" + text[e.end():]
 
 
+# comments, pragmas, 'strings' and "quoted names": blanked (same length) before looking for ; and keywords
+DECL_MASK_RE = re.compile(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"", re.S)
+DECL_CUT_RE = re.compile(r"^\s*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
+                         r"(?:\s+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*|;|\bEND_(?:VAR|STRUCT)\b\s*;?|:\s*STRUCT\b",
+                         re.I)
+
+
+def mask_decl(text):
+    return DECL_MASK_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def decl_lines(text):
+    """The lines of a declaration part with each VAR header, declaration (up to its ;) and END_VAR / END_STRUCT on
+    a line of its own, so a block written on one line (VAR a : BOOL; b : INT; END_VAR) reads exactly like the
+    same block written over several. A comment after a ; stays with its declaration; lines that hold one thing
+    are returned as they are."""
+    masked = mask_decl(text)
+    out = []
+    for raw, m in zip(text.split("\n"), masked.split("\n")):
+        cuts, pos = [], 0
+        while True:
+            c = DECL_CUT_RE.search(m, pos)
+            if not c:
+                break
+            if c.group(0).lstrip().upper().startswith("END_"):
+                cuts.append(c.start())          # END_VAR on a line of its own
+            rest = re.search(r"\S", m[c.end():])
+            header = not c.group(0).lstrip().upper().startswith(("END_", ";", ":"))
+            if header and rest and ":" not in m[c.end():].split(";")[0]:
+                rest = None                     # VAR DB_SPECIFIC: a word of the header, not a declaration
+            if rest:                            # more code after it: that code starts the next line, and a
+                cuts.append(c.end() + rest.start())   # comment just after the ; stays with its declaration
+            pos = max(c.end(), pos + 1)   # a VAR header matches only at the start of the line (^)
+        pieces, last = [], 0
+        for k in sorted(set(x for x in cuts if 0 < x < len(raw))):
+            pieces.append(raw[last:k])
+            last = k
+        pieces.append(raw[last:])
+        for piece in pieces:
+            piece = piece.strip()
+            lead = re.match(r"(?:\(\*.*?\*\)\s*)+(?=\S)", piece)
+            if lead and not mask_decl(piece[lead.end():]).strip() == "":
+                piece = piece[lead.end():]
+            if piece or len(pieces) == 1:
+                out.append(piece)
+    return out
+
+
 def parse_decls(text):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text."""
     out = []
     section = None
     struct_stack = []
-    for raw in text.splitlines():
+    for raw in decl_lines(text):
         line = raw.strip()
         if not line:
             continue
@@ -1345,12 +1524,13 @@ def parse_iec_text(path_, text, ctx, fmt):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
+        masked_lines = mask_decl(chunk).splitlines()
         body_start = 0
         for i, ln in enumerate(lines):
             if re.match(r"^\s*BEGIN\b", ln, re.I):
                 body_start = i + 1
                 break
-            if re.match(r"^\s*END_VAR\b", ln, re.I):
+            if re.search(r"\bEND_VAR\b", masked_lines[i] if i < len(masked_lines) else ln, re.I):   # also VAR ... END_VAR on one line
                 body_start = i + 1
         body = []
         for i, ln in enumerate(lines[body_start:], start=body_start):
