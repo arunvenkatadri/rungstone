@@ -266,7 +266,22 @@ def rll_tokens(text):
     return toks
 
 
-RLL_MAX_DEPTH = 100   # deeper branch nesting is read as a gap, not by unbounded recursion
+# Branches nested deeper than this are not read (the rung stays as text, with a gap). Real rungs nest a few
+# levels (at most 3 in 1,555 rungs from public projects); a damaged or hostile file can nest thousands, which
+# would exhaust Python's call stack.
+RLL_MAX_NESTING = 64
+
+
+def rll_depth(text):
+    """How deeply the branches of a rung's text are nested (0 for a rung with no branch)."""
+    depth = most = 0
+    for c in text or "":
+        if c == "[":
+            depth += 1
+            most = max(most, depth)
+        elif c == "]":
+            depth -= 1
+    return most
 
 
 def rll_graph(text, number, comment=None):
@@ -288,8 +303,8 @@ def rll_graph(text, number, comment=None):
         while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
             t = toks[pos[0]]
             if t[0] == "[":
-                if depth >= RLL_MAX_DEPTH:
-                    raise ValueError("branches nested more than %d deep" % RLL_MAX_DEPTH)
+                if depth >= RLL_MAX_NESTING:
+                    raise ValueError("branches nested more than %d deep" % RLL_MAX_NESTING)
                 pos[0] += 1
                 outs = []
                 while True:

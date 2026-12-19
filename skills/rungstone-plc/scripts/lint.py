@@ -1027,6 +1027,14 @@ def lint_ladder(projects):
     divs = []
     all_text = "\n".join(rung.get("text") or "" for pr in projects for r in pr.get("routines", []) for rung in r.get("rungs") or [])
     for pr in projects:
+        # names local to a program or an AOI: the same name in two of them is two different tags
+        local = {}
+        for t in pr.get("tags", []):
+            if (t.get("scope") or "").startswith("program:") and t.get("name"):
+                local.setdefault(t["scope"][len("program:"):], set()).add(t["name"].lower())
+        for a in pr.get("aois", []):
+            local.setdefault("AOI:%s" % a.get("name"), set()).update(
+                (x.get("name") or "").lower() for x in (a.get("local_tags") or []) + (a.get("parameters") or []))
         for r in pr.get("routines", []):
             rid = "%s/%s" % (r["program"], r["name"]) if r.get("program") else r.get("name")
             for rung in r.get("rungs") or []:
@@ -1042,7 +1050,10 @@ def lint_ladder(projects):
                         out.append(finding("rung_disabled", "medium", where, rung.get("text")[:120]))
                         continue
                     if tag:
-                        uses.setdefault((ins, tag.lower()), []).append((where, tag))
+                        base = re.split(r"[.\[]", tag, 1)[0].lower()
+                        key = tag.lower() if base not in local.get(r.get("program"), ()) else \
+                            "%s::%s" % (r.get("program"), tag.lower())
+                        uses.setdefault((ins, key), []).append((where, tag))
     def has(ins, tag):
         return (ins, tag) in uses
     for where, d in divs:

@@ -74,6 +74,62 @@ _F_PREFIX_ALT = r"|^f_(?!trig(?:_?\d+)?$)|^f-)"
 assert SAFETY_NAME_RE.pattern.endswith(_F_PREFIX_ALT), "SAFETY_NAME_RE changed: update _F_PREFIX_ALT"
 SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern[:-len(_F_PREFIX_ALT)] + ")")
 
+# German safety terms, matched on the words of a name: a name is split at _ - . spaces, digits and lower-to-upper
+# case changes (FB_NotAus_Kreis -> fb not aus kreis; NOTAUS_KREIS -> notaus kreis), ü/ä/ö written ue/ae/oe.
+# A term is found as one word or as consecutive words (Not_Halt, Not-Halt, NotHalt, Nothalt), and the compounds
+# that start with it in one word (Nothaltkreis, Sicherheitstuer, Zweihandbedienung). Positive evidence only: a word that
+# merely contains a term (Datensicherheit, Notausgang, Schutzturm, AnnotAusgabe) is not matched.
+GERMAN_SAFETY_TERMS = ("notaus", "nothalt", "notstop", "notstopp", "sicherheit", "zweihand", "lichtgitter", "lichtvorhang",
+                       "schutztuer", "schutzgitter", "tuerverriegelung", "zuhaltung")
+# compounds of a term that are not safety functions (Notausgang: emergency exit; Notausstieg: escape hatch)
+GERMAN_SAFETY_NOT = ("notausgang", "notausstieg", "notausgabe")
+_NAME_WORD_RE = re.compile(r"[A-ZÄÖÜ]+(?![a-zäöüß])|[A-ZÄÖÜ]?[a-zäöüß]+")
+
+
+def german_safety_term(name):
+    """The German safety term a block or tag name holds as words (see GERMAN_SAFETY_TERMS), or None. Over
+    several words a term must match exactly (Not + Halt); one word may also continue it (Zweihandbedienung)."""
+    words = [w.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe")
+             for w in _NAME_WORD_RE.findall(name or "")]
+    for i, w in enumerate(words):
+        if not w.startswith(GERMAN_SAFETY_NOT):
+            for t in GERMAN_SAFETY_TERMS:
+                if w.startswith(t):
+                    return t
+        joined = w
+        for nxt in words[i + 1:i + 3]:
+            joined += nxt
+            if joined in GERMAN_SAFETY_TERMS:
+                return joined
+    return None
+
+
+class _GermanTerm(object):
+    def __init__(self, term):
+        self.term = term
+
+    def group(self, *_):
+        return self.term
+
+
+class _SafetyNames(object):
+    """SAFETY_NAME_RE's English and F-prefix patterns, plus the German terms matched as words."""
+
+    def __init__(self, rx):
+        self.rx = rx
+        self.pattern = rx.pattern
+
+    def search(self, name):
+        m = self.rx.search(name)
+        if m:
+            return m
+        t = german_safety_term(name)
+        return _GermanTerm(t) if t else None
+
+
+SAFETY_NAME_RE = _SafetyNames(SAFETY_NAME_RE)
+SAFETY_NAME_NO_F_RE = _SafetyNames(SAFETY_NAME_NO_F_RE)
+
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.
 ROCKWELL_SAFETY_INSTR = {
@@ -435,6 +491,12 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             rungs.append(compact({"number": num, "text": txt, "comment": text_of(kid(r, "Comment")),
                                   "type": r.attrib.get("Type") if r.attrib.get("Type") not in (None, "N") else None}))
         out["rungs"] = rungs
+        deep = [x["number"] for x in rungs if not x.get("withheld") and gm.rll_depth(x.get("text")) > gm.RLL_MAX_NESTING]
+        if deep:
+            gap = ("rung %s: branches nested more than %d deep are not read as a graph; the rung is compared and "
+                   "shown as text only" % (", ".join(str(d) for d in deep), gm.RLL_MAX_NESTING))
+            out["graph_gaps"] = [gap]
+            project["warnings"].append("%s %s" % (rid, gap))
     elif rtype == "ST":
         content = kid(rt, "STContent")
         lines = []
@@ -538,7 +600,7 @@ def sfc_bodies(project, chart, program, routine, safety_re, logix=False):
 
 
 def l5x_aoi(project, aoi, ctx):
-    name = aoi.attrib.get("Name")
+    name = aoi.attrib.get("Name") or placeholder_name(project, "AOI")
     if kid(aoi, "EncodedData") is not None:
         project["warnings"].append("AOI %s is source-protected; its logic cannot be read." % name)
         mark_not_read(project, "AOI " + name, "source-protected; its logic cannot be read.")
@@ -653,6 +715,16 @@ def parse_l5x(path_, root, ctx):
     aois = kid(ctrl, "AddOnInstructionDefinitions")
     for a in kids(aois, "AddOnInstructionDefinition") if aois is not None else []:
         l5x_aoi(project, a, ctx)
+    for a in list(aois) if aois is not None else []:
+        if lname(a) == "EncodedData":
+            # a source-protected AOI exported without its source key: the definition itself is encrypted
+            project["warnings"].append("AOI %s is source-protected (encoded); its logic and parameters cannot be "
+                                       "read." % (a.attrib.get("Name") or "(no name)"))
+        elif lname(a) != "AddOnInstructionDefinition":
+            # Studio 5000 writes <AddOnInstructionDefinition>; generated files sometimes write another name
+            project["warnings"].append("AddOnInstructionDefinitions holds <%s Name=\"%s\">, which is not an "
+                                       "AddOnInstructionDefinition: it is not read (its logic and parameters are "
+                                       "missing from every result)." % (lname(a), a.attrib.get("Name") or ""))
 
     # Controller tags
     tags = kid(ctrl, "Tags")
@@ -2190,7 +2262,7 @@ def parse_plcopen(path_, root, ctx):
                                             "constant": gv.attrib.get("constant") == "true" or None,
                                             "pragmas": gv_attrs}))
     for task in descendants(root, "task"):
-        progs = [pi.attrib.get("typeName") for pi in descendants(task, "pouInstance")]
+        progs = [x for x in (pi.attrib.get("typeName") or pi.attrib.get("name") for pi in descendants(task, "pouInstance")) if x]
         project["tasks"].append(compact({"name": task.attrib.get("name"), "interval": task.attrib.get("interval"),
                                          "priority": task.attrib.get("priority"), "programs": progs}))
     return project
@@ -2234,7 +2306,11 @@ def parse_61499(path_, root, ctx):
             sections.append({"section": sec_name, "members": ms})
     body = kid(root, "BasicFB") or kid(root, "SimpleFB")
     raw = ET.tostring(root, encoding="unicode")
-    if text_block_safety(project, ctx, "fbtype", name, raw):
+    # 4diac names the IEC 61131-3 functions it wraps F_<NAME> (F_ADD, F_NOT_BOOL), so in IEC 61499 the F_ prefix is
+    # not taken as a safety name; the other safety names still apply to the rest of the name
+    plain = name[2:] if (name or "")[:2].upper() == "F_" else name
+    if text_block_safety(project, ctx, "fbtype", plain, raw):
+        project["excluded_safety"][-1]["name"] = name
         return project
     if body is not None:
         iv = kid(body, "InternalVars")
@@ -2939,7 +3015,13 @@ def xlsx_rows(path_):
 def parse_csv_map(path_, text, ctx, rows=None):
     project = new_project(path_, "io-map-csv" if rows is None else "io-map-xlsx")
     if rows is None:
-        rows = list(csv.reader(io.StringIO(text)))
+        try:
+            rows = list(csv.reader(io.StringIO(text)))
+        except csv.Error as e:
+            # a field over the csv module's limit (128 KiB): not an I/O list; the limit is left as it is
+            project["format"] = "unknown"
+            project["warnings"].append("%s was not read as an I/O list: %s." % (os.path.basename(path_), e))
+            return project
     hi, header = find_header(rows)
     if hi is None:
         why = "CSV has no recognisable header (need a description/comment column plus a name or address column)."
@@ -3007,9 +3089,10 @@ MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnem
 
 
 def parse_file(p, ctx):
-    """_parse_file, then: every routine body that no reader read is marked not read, and a warning is added when
-    the file's encoding had to be guessed (see _shared/textdecode.py)."""
-    pr = _parse_file(p, ctx)
+    """_parse_file, then: every block, AOI and data type the export gives no name gets a placeholder name (see
+    name_unnamed), every routine body that no reader read is marked not read, and a warning is added when the
+    file's encoding had to be guessed (see _shared/textdecode.py)."""
+    pr = name_unnamed(_parse_file(p, ctx))
     # a declaration read only in part (parse_decls "gap") is said where the user looks
     for g in decl_gaps(pr):
         pr.setdefault("warnings", []).append(g)
@@ -3029,6 +3112,36 @@ def parse_file(p, ctx):
     if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
         pr["warnings"].append(w)
     return pr
+
+
+def name_unnamed(pr):
+    """A block, AOI or data type the export gives no name (templates, generated or damaged files) gets a
+    placeholder name, "(unnamed 1)" and so on, and a warning, so every command can list it instead of failing."""
+    def placeholder(kind):
+        return placeholder_name(pr, kind)
+    for r in pr.get("routines") or []:
+        if not r.get("name") or not r.get("id"):
+            name = r.get("name") or placeholder(r.get("kind") or "block")
+            r["name"] = name
+            r["id"] = r.get("id") or ("%s/%s" % (r["program"], name) if r.get("program") else name)
+    for a in pr.get("aois") or []:
+        if not a.get("name"):
+            a["name"] = placeholder("AOI")
+    for d in pr.get("data_types") or []:
+        if not d.get("name"):
+            d["name"] = placeholder("data type")
+    for t in pr.get("tasks") or []:
+        if not t.get("name"):
+            t["name"] = placeholder("task")
+    return pr
+
+
+def placeholder_name(pr, kind):
+    """The next "(unnamed N)" name for this project, with a warning saying what had no name."""
+    n = 1 + sum(1 for w in pr.get("warnings") or [] if w.startswith("A ") and "has no name; it is listed as" in w)
+    name = "(unnamed %d)" % n
+    pr.setdefault("warnings", []).append("A %s in this file has no name; it is listed as %s." % (kind, name))
+    return name
 
 
 def decl_gaps(pr):

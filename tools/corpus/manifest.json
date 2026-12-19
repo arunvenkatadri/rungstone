@@ -1,0 +1,1042 @@
+{
+ "about": "Public repositories the corpus run clones: URL, commit and SPDX licence (from the GitHub API at selection time). No file from these repositories is kept in Rungstone; tools/corpus/reclone.py fetches them into a folder outside the checkout. group is the format the repository was chosen for.",
+ "selected": "2026-12",
+ "repositories": [
+  {
+   "repo": "DifferentialSet/DifferentialSet",
+   "url": "https://github.com/DifferentialSet/DifferentialSet",
+   "commit": "90819fc073db4419a99ce705d485f2edf0e9d56a",
+   "licence": "MIT",
+   "group": "AWL"
+  },
+  {
+   "repo": "DnomaidGit/S7DataLogger",
+   "url": "https://github.com/DnomaidGit/S7DataLogger",
+   "commit": "6ccb9369fffa7cebc260b4517e170e4219012b9a",
+   "licence": "GPL-3.0",
+   "group": "AWL"
+  },
+  {
+   "repo": "humbertogamez23/open-ppi-bridge",
+   "url": "https://github.com/humbertogamez23/open-ppi-bridge",
+   "commit": "dec7ab24a67b0aaa06693bc09a183fc41a52ae75",
+   "licence": "GPL-3.0",
+   "group": "AWL"
+  },
+  {
+   "repo": "LeoSunSET/SIEMENS_SIMATIC_STEP7_Classic_Algorithms",
+   "url": "https://github.com/LeoSunSET/SIEMENS_SIMATIC_STEP7_Classic_Algorithms",
+   "commit": "2a2a950b06a0393932e0f312eeb903ecee6ab623",
+   "licence": "MIT",
+   "group": "AWL"
+  },
+  {
+   "repo": "planken/Step7",
+   "url": "https://github.com/planken/Step7",
+   "commit": "d63ec350ca4da3fcc3b5b4ed83664f3882317477",
+   "licence": "CC0-1.0",
+   "group": "AWL"
+  },
+  {
+   "repo": "ctron/milo-ece2017",
+   "url": "https://github.com/ctron/milo-ece2017",
+   "commit": "03d68c32f5d855eae14b9c333e9177c6db65d6d8",
+   "licence": "EPL-1.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "eclipse-4diac/4diac-examples",
+   "url": "https://github.com/eclipse-4diac/4diac-examples",
+   "commit": "71e8cfcc518c379652a7bf30fcfe40d7dc85a003",
+   "licence": "EPL-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "gravemalte/radio2diac",
+   "url": "https://github.com/gravemalte/radio2diac",
+   "commit": "cb07ab0cb64d1b55ddd882fd905411727ea1d731",
+   "licence": "GPL-3.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/4diac-SlurryTanker-sample",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/4diac-SlurryTanker-sample",
+   "commit": "110f788b6b878a8b87023f58169f960d0b248299",
+   "licence": "EPL-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/4diac_button_and_outputs_sample",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/4diac_button_and_outputs_sample",
+   "commit": "e4beb9ed209e079ba4b47db3a95c9a9e906ca1c3",
+   "licence": "Apache-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/4diac_EasyExampleCounter",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/4diac_EasyExampleCounter",
+   "commit": "c822dd3453c38b07d3de98f56c99405313548457",
+   "licence": "EPL-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/4diac_training1",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/4diac_training1",
+   "commit": "e9420160575dbef1e1c9edbbe0b6889c075bc4e6",
+   "licence": "EPL-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/PlcLib",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/PlcLib",
+   "commit": "61b78ee73cbd2c5f0289d3dd2f480176ebabb7ac",
+   "licence": "Apache-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "Meisterschulen-am-Ostbahnhof-Munchen/TimeDelay",
+   "url": "https://github.com/Meisterschulen-am-Ostbahnhof-Munchen/TimeDelay",
+   "commit": "8ad648ee8e6f2eb409657479257ac3af9f9a0767",
+   "licence": "Apache-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "mrcjkb/PVTControllerLib",
+   "url": "https://github.com/mrcjkb/PVTControllerLib",
+   "commit": "44aa18edec882822caf61fc27517b1ffae476838",
+   "licence": "GPL-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "TheBeachMaster/iec61499-4diac-blink",
+   "url": "https://github.com/TheBeachMaster/iec61499-4diac-blink",
+   "commit": "dd515a3d821cc204c3f985ba44fd759ca7e75250",
+   "licence": "Apache-2.0",
+   "group": "FBT"
+  },
+  {
+   "repo": "aflittlejohns/ign-po-mod",
+   "url": "https://github.com/aflittlejohns/ign-po-mod",
+   "commit": "1d8dd55e8a11616411c294d5e12013b89ecb5733",
+   "licence": "MIT",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "CCC-Industry4/IIOT-4.0-Project",
+   "url": "https://github.com/CCC-Industry4/IIOT-4.0-Project",
+   "commit": "937b23d06a5bb049df178950a9ab6e2441704db9",
+   "licence": "GPL-3.0",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "iShawqy/ignition-projects",
+   "url": "https://github.com/iShawqy/ignition-projects",
+   "commit": "baf2169ed713fa222ee2392c702b2852d172f2ec",
+   "licence": "MIT",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "israelz330/Ignition_NQFinder",
+   "url": "https://github.com/israelz330/Ignition_NQFinder",
+   "commit": "ac2c480ec370a3ffb80f090ba685393e1da2c1d6",
+   "licence": "Unlicense",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "Mustry-Solutions/ignition-83-cicd",
+   "url": "https://github.com/Mustry-Solutions/ignition-83-cicd",
+   "commit": "4c8932c8a8a3aa274d672e5f10100eb4839bf417",
+   "licence": "GPL-3.0",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "pravinva/lakeflow-ignition-zerobus-connector",
+   "url": "https://github.com/pravinva/lakeflow-ignition-zerobus-connector",
+   "commit": "897b7a8734c0cef64f3923bfe4e71a4e5d884ad6",
+   "licence": "Apache-2.0",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "TheThoughtagen/ignition-lint",
+   "url": "https://github.com/TheThoughtagen/ignition-lint",
+   "commit": "e01069513562d530f0b5df58ef173f365c9636b6",
+   "licence": "MIT",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "tonyupton/Ignition_OEE_Engine",
+   "url": "https://github.com/tonyupton/Ignition_OEE_Engine",
+   "commit": "7cd02ebde45b4eec6777a178c14edc8f237bee0e",
+   "licence": "MIT",
+   "group": "IGNITION"
+  },
+  {
+   "repo": "aguscsc/Sistema-de-Control-para-Planta-Piloto-de-4-Estanques",
+   "url": "https://github.com/aguscsc/Sistema-de-Control-para-Planta-Piloto-de-4-Estanques",
+   "commit": "9b0890d7fad8ab643379d3d14c6c20d69f19de5c",
+   "licence": "MIT",
+   "group": "L5K"
+  },
+  {
+   "repo": "depalmar/ics-dfir-toolkit",
+   "url": "https://github.com/depalmar/ics-dfir-toolkit",
+   "commit": "59972464668365020f64fa8af8e2010da1bd8680",
+   "licence": "Apache-2.0",
+   "group": "L5K"
+  },
+  {
+   "repo": "Gaskony-Ignition/module-plc-emulator",
+   "url": "https://github.com/Gaskony-Ignition/module-plc-emulator",
+   "commit": "93969e355e101165623ca37623de5b51e2c2a92d",
+   "licence": "Apache-2.0",
+   "group": "L5K"
+  },
+  {
+   "repo": "jvalenzuela/l5k",
+   "url": "https://github.com/jvalenzuela/l5k",
+   "commit": "7b1e32f0014d806d579bfa9cc1abb17dd396af19",
+   "licence": "BSD-3-Clause",
+   "group": "L5K"
+  },
+  {
+   "repo": "tatsoft-llc/FrameworX-Projects",
+   "url": "https://github.com/tatsoft-llc/FrameworX-Projects",
+   "commit": "41b339316dd1244855215b3818f72f8bb11b8f43",
+   "licence": "Apache-2.0",
+   "group": "L5K"
+  },
+  {
+   "repo": "adamfisher/plcinfo",
+   "url": "https://github.com/adamfisher/plcinfo",
+   "commit": "7a7babf620855745d15914ac525ffb9c8fef4bcd",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "alairjunior/l5x2c",
+   "url": "https://github.com/alairjunior/l5x2c",
+   "commit": "30de91efa221081c7ddbbc3ee9ac36fcf1f33b43",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "alex-controlx/rslogix5000-aois",
+   "url": "https://github.com/alex-controlx/rslogix5000-aois",
+   "commit": "a253c3d2ad36b3bc826a93185100f1b68bc88151",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "Colt-H/L5X-Creator",
+   "url": "https://github.com/Colt-H/L5X-Creator",
+   "commit": "163d809b88a30846205f82deeb0c37f229fcc2f5",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "dmroeder/panelview_running_file",
+   "url": "https://github.com/dmroeder/panelview_running_file",
+   "commit": "441485f5071ce904d94917af241fd6ae5c29ddc9",
+   "licence": "Apache-2.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "fanno/l5x-emulator",
+   "url": "https://github.com/fanno/l5x-emulator",
+   "commit": "521be3f63bd3d332c5fbbec334e13c6869f6b97e",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "ghanemja/senior-design",
+   "url": "https://github.com/ghanemja/senior-design",
+   "commit": "595a30e643261ce6a2dbdc121986a535f3ea9ab5",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "hutcheb/acd",
+   "url": "https://github.com/hutcheb/acd",
+   "commit": "5633418157e42c86e17e6ed562db98120f2ceb65",
+   "licence": "Apache-2.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "iroxusux/Pyrox",
+   "url": "https://github.com/iroxusux/Pyrox",
+   "commit": "cc6b9c930ea5b98c96748e7807c323243d808e38",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "isaacsgober/plc-projects",
+   "url": "https://github.com/isaacsgober/plc-projects",
+   "commit": "febfd0468e17caf10c5c4a4d389a7428dacd35e0",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "janwillner/RPP_Visualisation",
+   "url": "https://github.com/janwillner/RPP_Visualisation",
+   "commit": "60fae6a3744d174fad1c2d8fef82401efd8c1d64",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "JeremyMedders/LogixLibraries",
+   "url": "https://github.com/JeremyMedders/LogixLibraries",
+   "commit": "b27a0e7fdf99f644d3d32fb84d45810db469a8f7",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "jmorit/l5x_test",
+   "url": "https://github.com/jmorit/l5x_test",
+   "commit": "e2488e5ea80a2eb4f65cfdd543cc464f80f2f80b",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "jvalenzuela/l5x",
+   "url": "https://github.com/jvalenzuela/l5x",
+   "commit": "f15283522646b0eec79cdc0d9806335d7def3bbf",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "legonigel/l5x",
+   "url": "https://github.com/legonigel/l5x",
+   "commit": "297962f6a82ce0553ee546bd22c3ba69e5d01838",
+   "licence": "GPL-3.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "patrickjmcd/plc-common-objects",
+   "url": "https://github.com/patrickjmcd/plc-common-objects",
+   "commit": "c1b44505b13c695e3ed7ae444b420c6628a7b9aa",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "reh3376/acd-l5x-tool-lib",
+   "url": "https://github.com/reh3376/acd-l5x-tool-lib",
+   "commit": "45d3b7bca55a2870dbe491670e3ffbe5ccb4f193",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "RockwellAutomation/ra-logix-cicd",
+   "url": "https://github.com/RockwellAutomation/ra-logix-cicd",
+   "commit": "de14d4ac87d5295b2380cce441ed581d1930947f",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "shahrul-amin/Automated-Precision-Assembly-and-Inspection-Station",
+   "url": "https://github.com/shahrul-amin/Automated-Precision-Assembly-and-Inspection-Station",
+   "commit": "be15de3ff6cc6398ca45575f3f2a904489cbb2be",
+   "licence": "Apache-2.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "tnunnink/L5Sharp",
+   "url": "https://github.com/tnunnink/L5Sharp",
+   "commit": "c960ba1d471be44dae414928da17038e06661fcf",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "tractian/rung",
+   "url": "https://github.com/tractian/rung",
+   "commit": "f63d628bcb2b0cf0955fe80a09193774ddb8057d",
+   "licence": "Apache-2.0",
+   "group": "L5X"
+  },
+  {
+   "repo": "votecoffee/RockwellMCPServer",
+   "url": "https://github.com/votecoffee/RockwellMCPServer",
+   "commit": "41d122e36872408a64e59f83ba2cb95e53b5fbec",
+   "licence": "MIT",
+   "group": "L5X"
+  },
+  {
+   "repo": "0-robinson-1/plc-portfolio",
+   "url": "https://github.com/0-robinson-1/plc-portfolio",
+   "commit": "235e9a49b59b3fc2e590d5b9db16fb940614111c",
+   "licence": "GPL-3.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "amuslija/fbd-complexity-tool",
+   "url": "https://github.com/amuslija/fbd-complexity-tool",
+   "commit": "efb8c3b43034da1e3e791647ceb038da3dcd0e8d",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "beremiz/beremiz",
+   "url": "https://github.com/beremiz/beremiz",
+   "commit": "b857b7f7552de165a3755022aac30c6624feb412",
+   "licence": "GPL-3.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "CybICS-lab/CybICS",
+   "url": "https://github.com/CybICS-lab/CybICS",
+   "commit": "b29e74b397435af7ba20d7917d6f005e1afc8cdb",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "Fortiphyd/GRFICSv3",
+   "url": "https://github.com/Fortiphyd/GRFICSv3",
+   "commit": "586308fb42f698253a6074218b89573c92bafaa7",
+   "licence": "GPL-3.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "gracesrm/OpenPLC_Sample_Programs",
+   "url": "https://github.com/gracesrm/OpenPLC_Sample_Programs",
+   "commit": "6a2b13e1c09a7cb634d8bb2604d3b62e09d37010",
+   "licence": "GPL-3.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "jjv432/SeniorDesign",
+   "url": "https://github.com/jjv432/SeniorDesign",
+   "commit": "519ab1ed223ad66c95c558542cc073cf3e8e7288",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "notomio/hyperopenx_notom",
+   "url": "https://github.com/notomio/hyperopenx_notom",
+   "commit": "a6bd9bb7bff2e286db8db73a1fdfee64a9ed4727",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "ponyatov/beremiz",
+   "url": "https://github.com/ponyatov/beremiz",
+   "commit": "892f6a07bc10fa8f43603b8c96ddfe9c15158be3",
+   "licence": "GPL-2.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "sarincr/PLC-Programming-using-OpenPLC",
+   "url": "https://github.com/sarincr/PLC-Programming-using-OpenPLC",
+   "commit": "2dc2e953fffacc1de50b2608dc37954d5a1b273d",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "thiagoralves/OpenPLC_v3",
+   "url": "https://github.com/thiagoralves/OpenPLC_v3",
+   "commit": "b5d41356dab4aeadca0dd7ca64ba542f870b595d",
+   "licence": "GPL-3.0",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "virajdesai0309/OpenPLC_Tutorials",
+   "url": "https://github.com/virajdesai0309/OpenPLC_Tutorials",
+   "commit": "42110b7b3db574411ffc9726bbae8d643817d839",
+   "licence": "MIT",
+   "group": "OPENPLC"
+  },
+  {
+   "repo": "DIYPLC/TESTS",
+   "url": "https://github.com/DIYPLC/TESTS",
+   "commit": "562a7021518c843171a0c71604a7c81828eeca17",
+   "licence": "GPL-3.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "elian15122000/TINF19C-PLCOpen-Editor",
+   "url": "https://github.com/elian15122000/TINF19C-PLCOpen-Editor",
+   "commit": "41989e85f22128e1cccc7154d7fb567f4f0286ea",
+   "licence": "MIT",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "flhofer/IEC_61131-3_TestLib",
+   "url": "https://github.com/flhofer/IEC_61131-3_TestLib",
+   "commit": "78c9b0d3d2ea30b08f81f61d70abf691610088e3",
+   "licence": "GPL-3.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "jisotalo/ads-client-test-plc-project",
+   "url": "https://github.com/jisotalo/ads-client-test-plc-project",
+   "commit": "7e4dd956f4267b2142ddc52e1cf7f9d9669097ff",
+   "licence": "MIT",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "KamilRosiak/IEC_61131_3_Clone_Detection",
+   "url": "https://github.com/KamilRosiak/IEC_61131_3_Clone_Detection",
+   "commit": "ca34b2cab9e7765e28c76790309f2abfa4a3f6a0",
+   "licence": "EPL-2.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "mattsse/plcopen-xml-xcore",
+   "url": "https://github.com/mattsse/plcopen-xml-xcore",
+   "commit": "850175ace865e35d771785a62f3b3d6b2ed10bc1",
+   "licence": "EPL-2.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "pierredantas/esbmc-plc-benchmark-suite",
+   "url": "https://github.com/pierredantas/esbmc-plc-benchmark-suite",
+   "commit": "b3a7bb4799b219b40fb9ea7844899c71908626e0",
+   "licence": "CC-BY-4.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "ScalABLE40/robin",
+   "url": "https://github.com/ScalABLE40/robin",
+   "commit": "42ba56279c4255f769538062f560b76e1a479795",
+   "licence": "Apache-2.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "SDC-UIUC/FactoryIO-PLC",
+   "url": "https://github.com/SDC-UIUC/FactoryIO-PLC",
+   "commit": "9d74c4d945c68c43fc54753aaaf1ba62315e6b6b",
+   "licence": "MIT",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "sefcom/taveren",
+   "url": "https://github.com/sefcom/taveren",
+   "commit": "31539fea408a790a0269f4d2a06beb7cf0964abe",
+   "licence": "BSD-2-Clause",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "sudak-91/StateMachine-for-PLC.-Codesys-3.5",
+   "url": "https://github.com/sudak-91/StateMachine-for-PLC.-Codesys-3.5",
+   "commit": "8aeaf2e93f30684ec748bc186f6724b6b9e27303",
+   "licence": "GPL-3.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "tobiasbick/twincat2mqtt",
+   "url": "https://github.com/tobiasbick/twincat2mqtt",
+   "commit": "c35a89ac2e452993951f32240795497ead4b5c35",
+   "licence": "MIT",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "UniboSecurityResearch/PLC-LD-dataset",
+   "url": "https://github.com/UniboSecurityResearch/PLC-LD-dataset",
+   "commit": "c2ee23242361f5e9f17bdfc47991edc176a420b9",
+   "licence": "GPL-3.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "Wherriea2333/ICS_Water_testbed",
+   "url": "https://github.com/Wherriea2333/ICS_Water_testbed",
+   "commit": "0bbadaf2d231331db48b3937e48d4a79fa9c45eb",
+   "licence": "MIT",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "zaidmukaddam/robocpp",
+   "url": "https://github.com/zaidmukaddam/robocpp",
+   "commit": "03a39dfd1b1402e953d9abb53374d4c29a03de69",
+   "licence": "Apache-2.0",
+   "group": "PLCOPEN"
+  },
+  {
+   "repo": "2634765386/s7-1200-multi-plc-handling-system",
+   "url": "https://github.com/2634765386/s7-1200-multi-plc-handling-system",
+   "commit": "297d35bcfadfa88dc6a0d7860ca20d51d041728d",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "cangkui/AutoPLC",
+   "url": "https://github.com/cangkui/AutoPLC",
+   "commit": "be641cad8d3f8780497e0b540787b322d7b9ce53",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "concept10/SCL-WRX",
+   "url": "https://github.com/concept10/SCL-WRX",
+   "commit": "da3f4aea2c62ddd060c3b7e2bceb69fae535dd9d",
+   "licence": "GPL-2.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "d-ani/SCL-UnitTesting",
+   "url": "https://github.com/d-ani/SCL-UnitTesting",
+   "commit": "47f6e6bbd5c959facf0bc4bd853515911b4aca04",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "DIYPLC/LIB_PLC",
+   "url": "https://github.com/DIYPLC/LIB_PLC",
+   "commit": "a7ea2fe812de5e13e6cb79fe35a7d486a50052db",
+   "licence": "GPL-2.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "felitit/filament-line-industry40",
+   "url": "https://github.com/felitit/filament-line-industry40",
+   "commit": "a5305f6f81e6623f30cd3e84e2a2e90cf5472e64",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "franzhefekranz/PLC_Logger",
+   "url": "https://github.com/franzhefekranz/PLC_Logger",
+   "commit": "10675e265b100828e151ad5e60a296c7b0671da7",
+   "licence": "LGPL-3.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "hhirsch/sps-buddy",
+   "url": "https://github.com/hhirsch/sps-buddy",
+   "commit": "7b8591272d4881bb699078d1f3cd2ea15d68eb5f",
+   "licence": "GPL-3.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "jefersontramonti/pick-place",
+   "url": "https://github.com/jefersontramonti/pick-place",
+   "commit": "8f8208a9564de53f8c29df2bf8db7ea5ad410a64",
+   "licence": "GPL-3.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "LCC-Automation/OpenPID-TIA-SCL",
+   "url": "https://github.com/LCC-Automation/OpenPID-TIA-SCL",
+   "commit": "6f064de3373a80d664f6cabcfb057ce9f0608b23",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "lopez-dev/Siemens-SCL-Source-Files",
+   "url": "https://github.com/lopez-dev/Siemens-SCL-Source-Files",
+   "commit": "c36d15ae9978f7bc7af49b691427090eab353299",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "MaibornWolff/s7-1500-mqtt-sparkplug",
+   "url": "https://github.com/MaibornWolff/s7-1500-mqtt-sparkplug",
+   "commit": "de702edfad892cb188288f79fc85a2dc8d423630",
+   "licence": "Apache-2.0",
+   "group": "SCL"
+  },
+  {
+   "repo": "malgaroshy-maker/factoryforge",
+   "url": "https://github.com/malgaroshy-maker/factoryforge",
+   "commit": "57273ccde7064c818c507c638f7e92526bc5c436",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "marvin-mangold/S7-PLC_MySql_MariaDB",
+   "url": "https://github.com/marvin-mangold/S7-PLC_MySql_MariaDB",
+   "commit": "227d1fb54475461eda93b1aa4613a929b2f69bb3",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "Open-Mobile-Robotics/open-process-library",
+   "url": "https://github.com/Open-Mobile-Robotics/open-process-library",
+   "commit": "63e77e1e463c941f6c0df7583925489759c1cdf5",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "OttoMeister/Siemens-Tia-Portal-PID-Controller",
+   "url": "https://github.com/OttoMeister/Siemens-Tia-Portal-PID-Controller",
+   "commit": "8c11eed3b586d199ef8093b094826ba81d109194",
+   "licence": "WTFPL",
+   "group": "SCL"
+  },
+  {
+   "repo": "pupenasan/PACFramework",
+   "url": "https://github.com/pupenasan/PACFramework",
+   "commit": "5ff28393539bfc1152248f696a8f7972aabacdaf",
+   "licence": "MIT",
+   "group": "SCL"
+  },
+  {
+   "repo": "1748477582/tia-portal-openness-mcp",
+   "url": "https://github.com/1748477582/tia-portal-openness-mcp",
+   "commit": "8e7ca425d5d257132ac8cd5ed9cbc318a7c340e2",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "ActionUnity/tia-v18-lad-agent",
+   "url": "https://github.com/ActionUnity/tia-v18-lad-agent",
+   "commit": "40ca533214fa13313aa9108110b177f2be570978",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "asier-vega-gutierrez/Smart_Factory",
+   "url": "https://github.com/asier-vega-gutierrez/Smart_Factory",
+   "commit": "a2fdad2cd4643facb8d175d04ff896fc42c29ad7",
+   "licence": "Apache-2.0",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "caprican/TIA-HMI-Alarms",
+   "url": "https://github.com/caprican/TIA-HMI-Alarms",
+   "commit": "46986037d44dca3de7e5c59350507041f8400a64",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "core-engineering/siemens-plc-tools",
+   "url": "https://github.com/core-engineering/siemens-plc-tools",
+   "commit": "d96b01f3f723a2e76a333221ee66105788500010",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Czarnak/simaticml-decoder",
+   "url": "https://github.com/Czarnak/simaticml-decoder",
+   "commit": "1766d51e70665a959c00d2dee1ba36d3e465681d",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Czarnak/tia-portal-mcp",
+   "url": "https://github.com/Czarnak/tia-portal-mcp",
+   "commit": "5a1a8e6fe9a33e3853adfdadc7ef6f48cde278f4",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "dlevine6487/modular-application-creator-HVAC",
+   "url": "https://github.com/dlevine6487/modular-application-creator-HVAC",
+   "commit": "2d67d70c1c67ab5a6f2b1254d8e2c67126039e35",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "eponce00/tiaopen-mcp",
+   "url": "https://github.com/eponce00/tiaopen-mcp",
+   "commit": "e2b26de46306669ba87e6b7c246def981b76ca72",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "iagorobo24-hub/awesome-tia-portal",
+   "url": "https://github.com/iagorobo24-hub/awesome-tia-portal",
+   "commit": "a890fe12da5153b5d2de4da6e75dff9d7bbf797d",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Marzetouna/level-controle-factoryIO",
+   "url": "https://github.com/Marzetouna/level-controle-factoryIO",
+   "commit": "a25bffd1dda9db1a3739a4a1eaa1d7edc8be4b07",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "MehrabHiG/Advanced-Process-Control",
+   "url": "https://github.com/MehrabHiG/Advanced-Process-Control",
+   "commit": "1d5f087f149fe3d59671ba2ea4a96d615160c5bb",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "mking2203/CodeGeneratorOpenness",
+   "url": "https://github.com/mking2203/CodeGeneratorOpenness",
+   "commit": "7ceff738e01687ba6aa99c569daecc05879916be",
+   "licence": "GPL-3.0",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Parozzz/TiaUtilities",
+   "url": "https://github.com/Parozzz/TiaUtilities",
+   "commit": "ec5e0e17f662425d542f6dcbe1d6975d4d09f787",
+   "licence": "GPL-3.0",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Sawascwoolf/BlockParam",
+   "url": "https://github.com/Sawascwoolf/BlockParam",
+   "commit": "112d4b2b089de477e31d8fa9fee05c37837e33fb",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "Sparkz400/TIA_MCP",
+   "url": "https://github.com/Sparkz400/TIA_MCP",
+   "commit": "8ea391ebcd5739dbe54def84be1e782d86db8058",
+   "licence": "Apache-2.0",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "tentypcic/tia-plc-viewer",
+   "url": "https://github.com/tentypcic/tia-plc-viewer",
+   "commit": "12a6057dda85df5be75bac53c8b98728b2e1e4e5",
+   "licence": "MIT",
+   "group": "SIMATICML"
+  },
+  {
+   "repo": "bonzini/smalltalk",
+   "url": "https://github.com/bonzini/smalltalk",
+   "commit": "b2b2166789b1eb0fb73ba594fabf3ccfd21cf03d",
+   "licence": "GPL-2.0",
+   "group": "ST"
+  },
+  {
+   "repo": "brunnojob/plc-modbus-safety-controller",
+   "url": "https://github.com/brunnojob/plc-modbus-safety-controller",
+   "commit": "627a494cea12a286e676b0cb8b6a577e565f45fc",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "fatiwk123/scada-station-pompage-openplc",
+   "url": "https://github.com/fatiwk123/scada-station-pompage-openplc",
+   "commit": "21f167a994c889be20839f190b7242d5f0315803",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "Fraunhofer-AISEC/ot-security-testbed",
+   "url": "https://github.com/Fraunhofer-AISEC/ot-security-testbed",
+   "commit": "5ab5285d98020bbdfacc792a1c073b3dc040e078",
+   "licence": "Apache-2.0",
+   "group": "ST"
+  },
+  {
+   "repo": "Gradiant/virtual-factory",
+   "url": "https://github.com/Gradiant/virtual-factory",
+   "commit": "4cb500d5a8881b784a2b8b5ad38181f33be45a54",
+   "licence": "MPL-2.0",
+   "group": "ST"
+  },
+  {
+   "repo": "imkishan96/Inverted_Pendulum",
+   "url": "https://github.com/imkishan96/Inverted_Pendulum",
+   "commit": "eeaf84406106c813a10deea8aeac782f96a0c673",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "jakefreese/RPI_Sequent_BAS_Water_well_controller",
+   "url": "https://github.com/jakefreese/RPI_Sequent_BAS_Water_well_controller",
+   "commit": "f57856e9cbb7e38d25186e80d2425c331ad7c71d",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "Jumag-Dampferzeuger-GmbH/SIGMATEK-Jumag-Utils-Examples",
+   "url": "https://github.com/Jumag-Dampferzeuger-GmbH/SIGMATEK-Jumag-Utils-Examples",
+   "commit": "02393545a301b208d73dd55854cabbbfa4ff4b92",
+   "licence": "Apache-2.0",
+   "group": "ST"
+  },
+  {
+   "repo": "MECTsrl/mect_apps",
+   "url": "https://github.com/MECTsrl/mect_apps",
+   "commit": "18592d35ca2b86f42e2e370f2c14c30b35e827b2",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "powerlang/egg",
+   "url": "https://github.com/powerlang/egg",
+   "commit": "cf4358594f6d41c9750790b4d1e36dd6ec128f3c",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "royratcliffe/CannyIEC",
+   "url": "https://github.com/royratcliffe/CannyIEC",
+   "commit": "c3308fccc2eb473b604a53be49d3e41d10424c86",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "samuelcaldas/Automacao-Industrial",
+   "url": "https://github.com/samuelcaldas/Automacao-Industrial",
+   "commit": "efb1d10b8e5f92dfb6fb537ef7cbfdba08836947",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "tkucic/brOscatLib",
+   "url": "https://github.com/tkucic/brOscatLib",
+   "commit": "a4c2967438a7e11e9ad3f6bab98b0d988aa85682",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "WengerAG/structured-text-utilities",
+   "url": "https://github.com/WengerAG/structured-text-utilities",
+   "commit": "5afc27c7f879e2d1fcd727003aab2a9b34174e40",
+   "licence": "MIT",
+   "group": "ST"
+  },
+  {
+   "repo": "0w8States/PLC-Design-Patterns",
+   "url": "https://github.com/0w8States/PLC-Design-Patterns",
+   "commit": "75e40a9787751d08224393bcefc8e50dab11feca",
+   "licence": "BSD-2-Clause",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "BABE-KimR/TC1200-PLC.sample.OOP_Design_Patterns.plc",
+   "url": "https://github.com/BABE-KimR/TC1200-PLC.sample.OOP_Design_Patterns.plc",
+   "commit": "da80987148c4767d3ea5ad32e31c3edb52944699",
+   "licence": "BSD-2-Clause",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Beckhoff-USA-Community/PackML_PLC_Example",
+   "url": "https://github.com/Beckhoff-USA-Community/PackML_PLC_Example",
+   "commit": "5bec45bb19fffaf880606318bc3bf48136680eb2",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Beckhoff-USA-Community/SPT_V4_Samples",
+   "url": "https://github.com/Beckhoff-USA-Community/SPT_V4_Samples",
+   "commit": "470ce0f0acc28ac16e5237a60fb8259e9c456722",
+   "licence": "0BSD",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Beckhoff-USA-Community/TE2000_TcHMI_AdvancedTrafficLight",
+   "url": "https://github.com/Beckhoff-USA-Community/TE2000_TcHMI_AdvancedTrafficLight",
+   "commit": "885e0d53c0687d380c77730765ecf30481c8c226",
+   "licence": "0BSD",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Beckhoff-USA-Community/TwinSAFE_EL6910_DiagHistory",
+   "url": "https://github.com/Beckhoff-USA-Community/TwinSAFE_EL6910_DiagHistory",
+   "commit": "bff75d2e87890988839008d508608aa5afc8404d",
+   "licence": "0BSD",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "bengeisler/TcLog",
+   "url": "https://github.com/bengeisler/TcLog",
+   "commit": "44a3fe3b6165fbee66fe7b80dac63e65f9bcab56",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "fisothemes/TwinCAT-Retentive-Timers",
+   "url": "https://github.com/fisothemes/TwinCAT-Retentive-Timers",
+   "commit": "8b3d50ce89ba1bb26f17314a8c1bab688dc20770",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "jozefchmelar/Beckhoff-Examples",
+   "url": "https://github.com/jozefchmelar/Beckhoff-Examples",
+   "commit": "6e197590c41c7cbeb19ae3878a428a82acc5d88f",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Krystian-L-Lis/Stage",
+   "url": "https://github.com/Krystian-L-Lis/Stage",
+   "commit": "bf7d7597a47c5c6a25d396e8bd9ff0c6b209b150",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "OpenCommissioning/OC_TwinCAT_Core",
+   "url": "https://github.com/OpenCommissioning/OC_TwinCAT_Core",
+   "commit": "43d0cb2407dbf8622db8e1e9cf86cba9efb86d19",
+   "licence": "BSD-3-Clause",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "PeterZerlauth/Tc3_UnitTest",
+   "url": "https://github.com/PeterZerlauth/Tc3_UnitTest",
+   "commit": "425e5b70a816277f21edf00e07dcc0d62ec46080",
+   "licence": "GPL-3.0",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "PTW-TUDa/eta-factory-building-automation",
+   "url": "https://github.com/PTW-TUDa/eta-factory-building-automation",
+   "commit": "3be4966605fdb13ecda951f3c8e72ebb2212d969",
+   "licence": "BSD-2-Clause",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "Roald87/TwincatTutorials",
+   "url": "https://github.com/Roald87/TwincatTutorials",
+   "commit": "5f8fd1e52779d4071ee8065a2ad9063053cac50e",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "RodrigoSoares256/TwinCAT-Projects",
+   "url": "https://github.com/RodrigoSoares256/TwinCAT-Projects",
+   "commit": "1c29b17549057e5a17e286586c1adbb8aa1bf0c4",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "rruiter87/TcControl",
+   "url": "https://github.com/rruiter87/TcControl",
+   "commit": "a220b2ac52648ffef44942f52afcda2f72eb4d66",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "RWTH-EBC/AixOCAT",
+   "url": "https://github.com/RWTH-EBC/AixOCAT",
+   "commit": "580100c2eb280a9e50ce7f22ae6bc9536157900b",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "stefanbesler/struckig",
+   "url": "https://github.com/stefanbesler/struckig",
+   "commit": "1e4192db79edef0b844f80123e87d587c4135b20",
+   "licence": "GPL-3.0",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "StefanHenneken/Blog-2014-01-IEC61131-Interfaces-Sample01",
+   "url": "https://github.com/StefanHenneken/Blog-2014-01-IEC61131-Interfaces-Sample01",
+   "commit": "4e80f024daa5b183ec81c91855137acedf5bf6ed",
+   "licence": "BSD-2-Clause",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "tomookay/TOAST",
+   "url": "https://github.com/tomookay/TOAST",
+   "commit": "b14c22cfb2c9b28af248dc60efaecdca845821e3",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "trofimich/TwinCAT.OpenFramework",
+   "url": "https://github.com/trofimich/TwinCAT.OpenFramework",
+   "commit": "013f648c6743291ffef1c762d6f326c19ba5a037",
+   "licence": "MIT",
+   "group": "TWINCAT"
+  },
+  {
+   "repo": "vetorres-uma/TC3_Carro",
+   "url": "https://github.com/vetorres-uma/TC3_Carro",
+   "commit": "0b3b113ac18cd41dd7fb5eb4c706537729ebe769",
+   "licence": "GPL-3.0",
+   "group": "TWINCAT"
+  }
+ ]
+}

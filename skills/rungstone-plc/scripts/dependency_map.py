@@ -480,7 +480,12 @@ def strip_st(text, siemens):
         text = re.sub(r'"(?:[^"$]|\$.)*"', _empty_str, text)
     text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", _zero, text, flags=re.I)
     text = re.sub(r"\b\w+#[\w.]+", _zero, text)  # typed literals 16#FF, INT#5
-    return text
+    return REGION_TITLE_RE.sub(lambda m: m.group(1) + " " * len(m.group(2)), text)
+
+
+# SCL REGION / END_REGION: the rest of the line is a title in free text (REGION Alarming), not code. A variable
+# called region (region := 1, region.x) is left alone.
+REGION_TITLE_RE = re.compile(r"(?im)^([ \t]*(?:END_)?REGION\b)(?!\s*(?::=|[:.(,;])|\[)([^\n]*)")
 
 
 # A member may be a bit number (wStatus.3 := TRUE writes bit 3 of wStatus, IEC 61131-3 bit access): without
@@ -897,9 +902,23 @@ def scan_script(path_, text, known):
     return out
 
 
+def add_hmi_not_read(res, items):
+    """HMI files refused as a whole go under not_read, and the coverage says not everything was analysed."""
+    if not items:
+        return
+    res["not_read"] = (res.get("not_read") or []) + items
+    res["summary"]["not_read"] = len(res["not_read"])
+    cov = dict(res.get("coverage") or {})
+    cov["items_not_read"] = cov.get("items_not_read", 0) + len(items)
+    if cov.get("status") == "complete":
+        cov["status"] = "partial"
+    res["coverage"] = cov
+
+
 def scan_hmi_files(files, known):
     refs, errors, ign_map = [], [], {}
     pending_ign = []
+    not_read = []   # HMI files refused as a whole: nothing in them was read
     IGN_TYPES.clear()
     for f in files:  # UDT definitions first, so an instance can use a definition exported in another file
         try:
@@ -913,38 +932,53 @@ def scan_hmi_files(files, known):
         except (ValueError, OSError):
             pass
     for f in files:
-        if ignition.is_project(f):
-            for g in scan_project(f, known, ign_map):
-                g.setdefault("file", f)
-                if "error" in g:
-                    errors.append(g["error"])
-                elif "ignition_path" in g:
-                    pending_ign.append(g)
-                else:
-                    refs.append(g)
-            continue
-        text, enc = pp.read_text_enc(f)
-        ext = os.path.splitext(f)[1].lower()
-        av = aveva.read(f, text, enc) if ext == ".csv" and aveva.detect(text) else None
-        if av:
-            got = aveva.plc_refs(av)
-            errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])
-        elif ext == ".csv":
-            got = scan_csv(f, text)
-        elif ext == ".json":
-            got = scan_json(f, text, ign_map, known)
-        elif text.lstrip().startswith("<"):
-            got = scan_xml(f, text, known)
-        elif ext in SCRIPT_EXT or True:
-            got = scan_script(f, text, known)
-        for g in got:
-            g["file"] = f
+        before = (len(refs), len(pending_ign), len(errors))
+        scan_one_hmi(f, known, ign_map, refs, errors, pending_ign)
+        if len(refs) == before[0] and len(pending_ign) == before[1] and len(errors) > before[2]:
+            not_read.append({"file": os.path.basename(f), "item": None,
+                             "reason": "HMI file not read: %s" % errors[before[2]]})
+    resolve_ignition(pending_ign, ign_map, refs, errors)
+    return refs, errors, not_read
+
+
+def scan_one_hmi(f, known, ign_map, refs, errors, pending_ign):
+    """The references of one HMI file, added to refs (Ignition paths to resolve to pending_ign, problems to errors)."""
+    if ignition.is_project(f):
+        for g in scan_project(f, known, ign_map):
+            g.setdefault("file", f)
             if "error" in g:
                 errors.append(g["error"])
             elif "ignition_path" in g:
                 pending_ign.append(g)
             else:
                 refs.append(g)
+        return
+    text, enc = pp.read_text_enc(f)
+    ext = os.path.splitext(f)[1].lower()
+    av = aveva.read(f, text, enc) if ext == ".csv" and aveva.detect(text) else None
+    if av:
+        got = aveva.plc_refs(av)
+        errors.extend("%s: %s" % (g["where"], g["what"]) for g in av["gaps"])
+    elif ext == ".csv":
+        got = scan_csv(f, text)
+    elif ext == ".json":
+        got = scan_json(f, text, ign_map, known)
+    elif text.lstrip().startswith("<"):
+        got = scan_xml(f, text, known)
+    elif ext in SCRIPT_EXT or True:
+        got = scan_script(f, text, known)
+    for g in got:
+        g["file"] = f
+        if "error" in g:
+            errors.append(g["error"])
+        elif "ignition_path" in g:
+            pending_ign.append(g)
+        else:
+            refs.append(g)
+
+
+def resolve_ignition(pending_ign, ign_map, refs, errors):
+    """Resolve Ignition tag paths (and aliases) against the tag exports read, into refs or errors."""
     aliases = [g for g in pending_ign if g.get("alias")]
     for _ in range(8):
         found = False
@@ -965,7 +999,6 @@ def scan_hmi_files(files, known):
         else:
             errors.append("%s: Ignition tag path %s not found in any supplied tag export; supply the tag JSON to resolve it."
                           % (g["where"], g["ignition_path"]))
-    return refs, errors
 
 
 # --------------------------------------------------------------------------
@@ -1353,6 +1386,9 @@ def to_markdown(res):
         s["open_questions"], res.get("target") or "not specified"))
     if res.get("not_read"):
         L += [""] + pp.not_read_md(res["not_read"])[:-1]
+    if res.get("warnings"):
+        # what was not read or not found: without it the tables below look complete when they are not
+        L += ["", "## Warnings", ""] + ["- %s" % md_cell(w) for w in res["warnings"]]
     if res["excluded_safety"]:
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
@@ -1429,10 +1465,11 @@ def main(argv=None):
     projects = load_projects(args.plc, args.allow_suspected)
     idx = build_index(projects)
     known = set(k for k in idx.sym).union(k.split(".")[-1] for k in idx.sym)
-    hmi_refs, errors = scan_hmi_files(args.hmi, known)
+    hmi_refs, errors, hmi_not_read = scan_hmi_files(args.hmi, known)
     mapping = load_mapping(args.mapping) if args.mapping else None
     new_addresses = load_new_addresses(args.mapping) if args.mapping and args.target == "openplc" else None
     res = analyse(projects, hmi_refs, args.target, mapping, new_addresses)
+    add_hmi_not_read(res, hmi_not_read)
     if errors:
         res["warnings"] = errors
     for pr in projects:
