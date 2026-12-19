@@ -623,11 +623,29 @@ def analyse(projects):
     counts = {s: sum(1 for f in uniq if f["severity"] == s) for s in ("high", "medium", "low")}
     return {"tool": "rungstone/lint", "summary": counts, "findings": uniq,
             "not_read": dm.pp.not_read_items(projects),
-            "coverage": dm.pp.coverage(projects),
+            "coverage": lint_coverage(projects),
+            "read_coverage": dm.pp.coverage(projects),
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason")} for e in excluded] + graph_gaps,
             "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Findings are things to check, not proof of a bug. Nothing was run."] + stl_limit(projects)}
+
+
+def stl_blocks(projects):
+    return sorted(r["id"] for pr in projects for r in pr.get("routines", []) if r.get("language") == "STL")
+
+
+def lint_coverage(projects):
+    """parse_project.coverage(), with STL blocks counted as not checked: check does not run on STL, so a file
+    of STL only had nothing checked ("none") and a mix had part of it checked ("partial")."""
+    cov = dm.pp.coverage(projects)
+    stl = stl_blocks(projects)
+    if not stl:
+        return cov
+    marked = set(x["item"] for x in dm.pp.not_read_items(projects))
+    checked = any(r.get("language") != "STL" and r.get("id") not in marked
+                  for pr in projects if pr.get("format") not in dm.pp.NOT_READ_FORMATS for r in pr.get("routines", []))
+    return dict(cov, status="partial" if checked else "none", not_checked=stl)
 
 
 def stl_limit(projects):
@@ -647,11 +665,21 @@ def to_markdown(res, title):
     s = res["summary"]
     out = ["# Static analysis: %s" % title, "",
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
-    out += dm.pp.coverage_md(res.get("coverage"))
+    cov = res.get("coverage") or {}
+    if cov.get("not_checked"):
+        out += ["**check does not run on STEP 7 STL.** %d STL block(s) were read but no rule checked them: %s. %s"
+                % (len(cov["not_checked"]), ", ".join(cov["not_checked"]),
+                   "Nothing else was checked, so this report covers nothing: no finding here does not mean there "
+                   "is nothing to find." if cov["status"] == "none" else
+                   "No finding about them means nothing was checked."), ""]
+        out += dm.pp.coverage_md(res.get("read_coverage"))
+    else:
+        out += dm.pp.coverage_md(cov)
     if res["not_assessed"]:
         out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in res["not_assessed"]), ""]
     out += dm.pp.not_read_md(res.get("not_read"))
-    out += ["%d high, %d medium, %d low." % (s["high"], s["medium"], s["low"]), "",
+    out += ["No rule ran on any of this input." if cov.get("status") == "none" else
+            "%d high, %d medium, %d low." % (s["high"], s["medium"], s["low"]), "",
             "| # | Severity | Finding | Where | Detail | Fix |", "|---|---|---|---|---|---|"]
     for i, f in enumerate(res["findings"], 1):
         out.append("| %d | %s | %s | %s | %s | %s |" % (i, f["severity"], cell(f["title"]), cell(f["where"]),

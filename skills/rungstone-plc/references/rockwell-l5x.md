@@ -59,16 +59,20 @@ You cannot read it. Report it as unreadable; do not guess its behavior from its 
 
 ### L5K
 
-The ASCII export (1756-RM084K-EN-P, IE_VER 2.6): optional `(* ... *)` header, `IE_VER := 2.6;`, then
+The ASCII export, read by an **experimental** reader: its format details come from 1756-RM084K-EN-P (IE_VER
+2.6) read from a third-party copy, and are unconfirmed at the source. Say so whenever you report on an L5K,
+and suggest the `.L5X` export. Form: optional `(* ... *)` header, `IE_VER := ...;`, then
 `CONTROLLER name (attributes)` with `DATATYPE`, `MODULE`, `TAG`, `PROGRAM` (with `TAG`, `ROUTINE`,
-`ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE`) and `TASK` components, each closed by its `END_` keyword.
-Rungs are `N: neutral text;` with `RC: "comment";` before them; ST lines start with `'`.
-`parse_project.py` reads it into the same model as an L5X (format `rockwell-l5k`), so every script treats it
-like an L5X. Not read, and listed: FBD and SFC routines, ST routines with online edits (`LOGIC` blocks),
-AOI definitions, module I/O point comments, tag data values. A GuardLogix controller's programs are
-excluded as possible safety logic, because the documentation read does not say how L5K marks safety
-programs: ask for an `.L5X`. Task `Rate` is in microseconds for IE_VER 2.6; for other versions it is kept
-as written. Tested on authored files only.
+`ST_ROUTINE`, `FBD_ROUTINE`, `SFC_ROUTINE`, and in v24+ files `CHILD_PROGRAMS`) and `TASK` components, each
+closed by its `END_` keyword. Rungs are `N: neutral text;` with `RC: "comment";` before them; ST lines start
+with `'`. `parse_project.py` reads it into the same model as an L5X (format `rockwell-l5k`), so every script
+treats it like an L5X; timer and counter presets stay as written in the rung text. Not read, and listed: FBD
+and SFC routines, ST routines with online edits (`LOGIC` blocks), AOI definitions, `CHILD_PROGRAMS` with
+content, unknown components, module I/O point comments, tag data values. When the programs and routines the
+file declares do not all reach the model, the whole file is not read. Every program of a controller that is,
+or may be, a GuardLogix (an S in the catalog suffix, a safety marking, an unknown or missing type) is excluded
+as possible safety logic: ask for an `.L5X`. Task `Rate` is kept as written (`rate_raw`): its unit is not
+confirmed. Tested on authored files only.
 
 ## 3. Rung neutral text
 

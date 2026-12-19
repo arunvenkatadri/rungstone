@@ -9,12 +9,15 @@ Sources the format details were checked against:
   files): NETWORK and TITLE = lines, statements ended by ';', several statements on one line, '//'
   comments, labels, and the source-file CALL forms "CALL FC1 (p1 := I0.0, p2 := I0.1);" and
   "CALL FB10, DB100 (...);" (which may run over several lines).
-- Siemens, "Statement List (STL) for S7-300 and S7-400 Programming", Edition 03/2003,
-  A5E00706960-01, appendix A (every STL instruction, English and German mnemonics). Which operand an
+- Siemens, "Statement List (STL) for S7-300 and S7-400 Programming", A5E00706960-01 (title page:
+  Edition 03/2003; imprint: 03/2006), appendix A (every STL instruction, English and German mnemonics). Which operand an
   instruction reads or writes is taken from that manual's description of each instruction group.
 
-What this does not do: it does not follow indirect addressing ("A I [MD 2]", "L DBW [AR1,P#0.0]"),
-the address registers or the open data block, so an operand reached that way is reported as unknown.
+What this does not do: it does not follow indirect addressing ("A I [MD 2]", "L DBW [AR1,P#0.0]") or the
+address registers, so an operand reached that way gives a warning and no reference. The open data block is
+followed only within a block, from an "OPN DB n" (or "OPN "symbol"") to the next call, label or CDB: a
+DBX/DBB/DBW/DBD access there is a tag of that DB ("%DB10.DBX0.0"); anywhere else, and for every DIX/DIB/DIW/DID
+access, which DB it reaches is not known, so it gives a warning and no reference.
 It never runs or simulates the code.
 """
 
@@ -92,8 +95,17 @@ def norm_block(s):
     return (m.group(1).upper() + m.group(2)) if m else s.strip()
 
 
-def operand(s, local_names):
-    """(token, kind) for an operand. kind: 'tag', 'const', 'indirect' or 'other'."""
+# status word bits read by bit logic ("A OV", "O OS", "AN BR", "A ==0"): not tags. German BR is BIE.
+STATUS_BITS = {"OV", "OS", "BR", "BIE", "UO", "==0", "<>0", ">0", "<0", ">=0", "<=0"}
+DB_REL_RE = re.compile(r"^(DBX|DBB|DBW|DBD|DIX|DIB|DIW|DID)\s*(\d+(?:\.\d+)?)$", re.I)
+
+
+def operand(s, local_names, db=None):
+    """(token, kind) for an operand. kind: 'tag', 'const', 'indirect', 'db-unknown' or 'other'.
+
+    db: the shared data block known to be open (OPN DB n earlier in the block, with no call or label since),
+    or None. A DBX/DBB/DBW/DBD access is a tag of that DB (%DB10.DBX0.0); with no known DB, and for every
+    DIX/DIB/DIW/DID access (the instance DB), the target is not known: kind 'db-unknown'."""
     s = re.sub(r"\s+", " ", s.strip())
     if not s:
         return None, "other"
@@ -103,6 +115,12 @@ def operand(s, local_names):
     m = DB_ABS_RE.match(s)
     if m:
         return "%%DB%s.%s%s" % (m.group(1), m.group(2).upper(), m.group(3)), "tag"
+    m = DB_REL_RE.match(s)
+    if m:
+        area = m.group(1).upper()
+        if db and area.startswith("DB"):
+            return ("%%%s.%s%s" if db.upper().startswith("DB") else "%s.%s%s") % (db, area, m.group(2)), "tag"
+        return "%s %s" % (area, m.group(2)), "db-unknown"
     m = ABS_RE.match(s)
     if m:
         return "%" + m.group(1).upper() + m.group(2), "tag"
@@ -116,7 +134,7 @@ def operand(s, local_names):
     return s, "other"
 
 
-def call_refs(stmt, interfaces, local_names, problems, where):
+def call_refs(stmt, interfaces, local_names, problems, where, db=None):
     """References and call record of 'CALL block[, instance] [(params)]'."""
     rest = stmt[4:].strip()
     params_text = None
@@ -139,8 +157,12 @@ def call_refs(stmt, interfaces, local_names, problems, where):
             continue
         name, actual = part.split(":=", 1)
         name = name.strip()
-        tok, kind = operand(actual, local_names)
+        tok, kind = operand(actual, local_names, db)
         params.append({"name": name, "actual": tok})
+        if kind == "db-unknown":
+            problems.append("%s: CALL %s parameter %s is %s, and which data block is open is not known; it gives no "
+                            "reference." % (where, block, name, tok))
+            continue
         if kind == "indirect":
             problems.append("%s: CALL %s parameter %s uses indirect addressing; its target is not known." % (where, block, name))
             continue
@@ -171,13 +193,21 @@ def compact_call(block, inst, params, known):
     return c
 
 
-def statement_refs(stmt, interfaces, local_names, problems, where):
-    """(refs, call or None) for one statement (label already removed)."""
+def statement_refs(stmt, interfaces, local_names, problems, where, state=None):
+    """(refs, call or None) for one statement (label already removed).
+
+    state: {"db": open shared DB or None}, carried from statement to statement of a block and updated here
+    (OPN DB sets it; OPN with an indirect or unknown DB, CDB, a call and a jump label clear it). With no state,
+    a DB-relative access gives no reference."""
+    if state is None:
+        state = {"db": None}
     if not stmt:
         return [], None
     up = stmt.upper()
     if up.startswith("CALL") and (len(up) == 4 or not up[4].isalnum()):
-        return call_refs(stmt, interfaces, local_names, problems, where)
+        res = call_refs(stmt, interfaces, local_names, problems, where, state.get("db"))
+        state["db"] = None   # the called block may open another DB
+        return res
     parts = stmt.split(None, 1)
     op = parts[0].upper()
     rest = parts[1] if len(parts) > 1 else ""
@@ -188,10 +218,27 @@ def statement_refs(stmt, interfaces, local_names, problems, where):
     if op in LABEL_OPS or (op != "=" and re.match(r"^[+\-*/=<>]+[IDR]?$", op)):
         return [], None
     if op in OPEN_OPS:
-        return [{"tag": norm_block(rest), "access": "read", "instr": op}], None
+        if "[" in rest:
+            state["db"] = None
+            problems.append("%s: %s %s opens a data block that is not known from the file." % (where, op, rest.strip()))
+            return [], None
+        blk = norm_block(rest)
+        if not re.match(r"^DI\d+$", blk):   # OPN DI opens the instance DB; the shared DB stays as it was
+            state["db"] = blk if re.match(r"^DB\d+$", blk) or SYMBOL_RE.match(blk) else None
+        return [{"tag": blk, "access": "read", "instr": op}], None
+    if op in ("CDB", "TDB"):
+        state["db"] = None
+        return [], None
     if op in CALL_OPS:
+        state["db"] = None
         return [], {"block": norm_block(rest), "interface_known": False}
-    tok, kind = operand(rest, local_names)
+    if rest.strip().upper() in STATUS_BITS and op in READ_OPS:
+        return [], None
+    tok, kind = operand(rest, local_names, state.get("db"))
+    if kind == "db-unknown":
+        problems.append("%s: %s %s: which data block is open is not known here (no OPN DB before it in this block, "
+                        "or a call or label in between), so it gives no reference." % (where, op, tok))
+        return [], None
     if kind == "indirect":
         problems.append("%s: %s %s uses indirect addressing; its target is not known." % (where, op, tok))
         return [], None
@@ -213,6 +260,7 @@ def networks(lines, interfaces, local_names, rid):
     files. local_names: upper-case names the block declares. Returns (networks, problems)."""
     nets, problems = [], []
     cur = None
+    state = {"db": None}
     buf, buf_line = "", None
 
     def new(number):
@@ -231,10 +279,12 @@ def networks(lines, interfaces, local_names, rid):
             m = LABEL_RE.match(s)
             if m and not s.upper().startswith(("CALL",)):
                 label, s = m.group(1), s[m.end():].strip()
+                state["db"] = None   # a jump target: which DB is open depends on the path taken
             where = "%s network %d" % (rid, cur["number"])
-            refs, call = statement_refs(s, interfaces, local_names, problems, where)
+            refs, call = statement_refs(s, interfaces, local_names, problems, where, state)
+            idx = len(cur["statements"])
             cur["statements"].append({"line": line_no, "text": (label + ": " if label else "") + s})
-            cur["refs"].extend(refs)
+            cur["refs"].extend(dict(r, stmt=idx) for r in refs)
             if call:
                 cur.setdefault("calls", []).append(call)
 

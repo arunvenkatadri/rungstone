@@ -91,6 +91,10 @@ def stl_idents(lines):
             stmt = stl_source.LABEL_RE.sub("", stmt.strip().rstrip(";").strip())
             refs, _ = stl_source.statement_refs(stmt, {}, set(), [], "")
             out.update(r["tag"].lstrip("#") for r in refs)
+            # a DB-relative access has no DB here (one statement alone): compare it as written
+            parts = stmt.split(None, 1)
+            if len(parts) == 2 and stl_source.DB_REL_RE.match(parts[1].strip()):
+                out.add(re.sub(r"\s+", "", parts[1].strip().upper()))
     return out
 
 
@@ -294,6 +298,8 @@ def review_logic(rv, res, outputs):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
+        asked_before = len(rv.items)
+        stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
@@ -331,6 +337,15 @@ def review_logic(rv, res, outputs):
                         "every mode (auto, manual, fault, restart)?" % (outputs[t], t)
                 rv.ask("output", w, q, ev)
             review_timers(rv, w, h, ev)
+        if stl_change and len(rv.items) == asked_before:
+            # the rules above can miss an STL change (an inverted contact A -> AN, a changed jump): it must still
+            # reach a person
+            nets = sorted(set(str(x["number"]).split(".")[0] for h in c["hunks"] if h["op"] != "comment"
+                              for x in (h.get("new") or h.get("old") or []) if x.get("number") is not None))
+            rv.ask("interlock", r, "The STL logic of `%s` changed (network %s), and none of Rungstone's rules raised "
+                   "a question about it. They do not cover every STL change, such as a contact inverted (A to AN) "
+                   "or a jump changed. Has someone checked the change statement by statement?"
+                   % (r, ", ".join(nets) or "?"), snippet(c["hunks"][0]))
 
 
 ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")

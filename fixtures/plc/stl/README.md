@@ -17,14 +17,19 @@ tested on these files only.
 | Block structure: `ORGANIZATION_BLOCK`, `FUNCTION_BLOCK`, `FUNCTION fc : type`, `DATA_BLOCK` (from STRUCT, UDT or FB), `TYPE` ... `STRUCT`, `BEGIN`, `END_...`, `TITLE =`, block properties (`AUTHOR`, `FAMILY`, `NAME`, `VERSION`, `KNOW_HOW_PROTECT`), system attributes `{S7_... := '...'}` | Siemens, *Programming with STEP 7* V5.4, Edition 03/2006, A5E00706944-01, chapter 13 (format tables and the examples in 13.7) |
 | Declarations `VAR_INPUT`, `VAR_OUTPUT`, `VAR_IN_OUT`, `VAR`, `VAR_TEMP` | the same chapter |
 | Code section: `NETWORK`, `TITLE =`, `//` comments, statements ended by `;` (several on one line), labels, `CALL FC1 (p := I0.0, ...);` and `CALL FB10, DB100 (...);` over one or several lines | the same chapter, examples 13.7.2 to 13.7.4 |
-| Instruction mnemonics (English and German) and which operand each instruction reads or writes | Siemens, *Statement List (STL) for S7-300 and S7-400 Programming*, Edition 03/2003, A5E00706960-01, appendix A and the chapter for each instruction group |
+| Instruction mnemonics (English and German) and which operand each instruction reads or writes | Siemens, *Statement List (STL) for S7-300 and S7-400 Programming*, A5E00706960-01 (title page: Edition 03/2003; imprint: 03/2006; the Siemens-hosted copy AWL_e.pdf), appendix A and the chapter for each instruction group |
 | Block numbers written with a space (`FB 10`), as in sources generated from blocks | **Not confirmed**: the manual's examples write `FB10`. Both forms are accepted and read as `FB10`. |
 | Bare local names without `#` in the code (`L ITEM_NOS`) | the example in 13.7.3; read as the block's local when the block declares it |
 
 ## What is not done
 
-- Indirect addressing (`A I [MD 2]`, `L DBW [AR1,P#0.0]`), the address registers and the open data block are
-  not followed. A statement that uses them is listed as a warning and gives no reference.
+- Indirect addressing (`A I [MD 2]`, `L DBW [AR1,P#0.0]`) and the address registers are not followed. A
+  statement that uses them is listed as a warning and gives no reference.
+- The open data block is followed only within a block, from `OPN DB n` (or a quoted DB symbol) to the next
+  CALL, UC, CC, CDB or jump label: `A DBX 0.0` there is `%DB10.DBX0.0`. Anywhere else, after `OPN DB [...]`,
+  and for every `DIX`/`DIB`/`DIW`/`DID` access, the DB is not known: a warning, and no reference. That a call
+  or a label leaves the DB register unknown is Rungstone's own conservative rule.
+- Status word bits read by bit logic (`A OV`, `O OS`, `AN BR`, `A ==0`) are not tags.
 - A CALL parameter takes its direction (read, write) from the called block only when that block is in the
   same file. Otherwise the direction is "unknown", and the dependency map treats it as a possible write.
 - Absolute addresses are kept as written (German `E`/`A` areas are not renamed to `I`/`Q`). A symbol table

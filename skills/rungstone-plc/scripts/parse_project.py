@@ -609,7 +609,12 @@ def parse_l5x(path_, root, ctx):
     return project
 
 
-L5K_RATE_US_MAX_IE_VER = (2, 6)   # 1756-RM084K (IE_VER 2.6) gives a periodic task Rate in microseconds
+
+
+L5K_EXPERIMENTAL = ("Experimental L5K reader: the Rockwell format details it relies on are not confirmed at their "
+                    "source (the Import/Export manual was read from a third-party copy, 1756-RM084K, version 15) and "
+                    "it was tested on files written for Rungstone only. The .L5X export of the same project is the "
+                    "checked path.")
 
 
 def parse_l5k(path_, text, ctx):
@@ -629,22 +634,17 @@ def parse_l5k(path_, text, ctx):
         project["controller"]["revision"] = project["controller"]["revision"][:-5]
     if notes.get("ie_ver"):
         project["target"]["ie_ver"] = notes["ie_ver"]
-    # task rate: microseconds in the documented edition; other IE_VER values are kept as written
-    ver = tuple(int(x) for x in re.findall(r"\d+", notes.get("ie_ver") or "")[:2]) or None
+    # task rate: kept as written for every version. The unit could not be confirmed at the source for any
+    # IE_VER (the Rockwell manual was read from a third-party copy only), so it is never converted.
     for el, t in zip(root.iter("Task"), project["tasks"]):
         raw = el.attrib.get("RateL5K")
         if not raw:
             continue
-        if ver and ver <= L5K_RATE_US_MAX_IE_VER:
-            try:
-                t["rate_ms"] = "%g" % (float(raw.replace(",", "")) / 1000.0)
-            except ValueError:
-                t["rate_raw"] = raw
-        else:
-            t["rate_raw"] = raw
-            project["warnings"].append("Task %s: Rate := %s is kept as written; its unit for IE_VER %s is not "
-                                       "confirmed (the documentation read gives microseconds for IE_VER 2.6)."
-                                       % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
+        t.pop("rate_ms", None)
+        t["rate_raw"] = raw
+        project["warnings"].append("Task %s: Rate := %s is kept as written; its unit is not confirmed for IE_VER %s "
+                                   "(experimental L5K reader)." % (t.get("name"), raw, notes.get("ie_ver") or "(none)"))
+    project["warnings"].insert(0, L5K_EXPERIMENTAL)
     excluded = set(e.get("name") for e in project["excluded_safety"])
     for prog, item, lang, reason in notes["unread"]:
         if prog and prog in excluded:
@@ -656,10 +656,10 @@ def parse_l5k(path_, text, ctx):
     if notes.get("guardlogix"):
         # which programs are safety programs is not known from an L5K (see l5k_source), so none is read
         for prog in notes["programs"]:
-            exclude(project, "program", prog, "GuardLogix controller (%s): the L5K documentation read does not say "
-                    "how safety programs and tasks are marked in an L5K file, so no program, routine or tag of this "
-                    "controller was read. Export it as .L5X, where safety programs are marked." % notes.get("processor"),
-                    "suspected")
+            exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. The L5K documentation "
+                    "read does not say how safety programs and tasks are marked in an L5K file, so no program, "
+                    "routine or tag of this controller was read. Export it as .L5X, where safety programs are "
+                    "marked." % notes.get("safety_reason"), "suspected")
     return project
 
 

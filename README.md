@@ -178,26 +178,30 @@ Two checks are experimental: vendor mnemonic lists and CODESYS V2.3 graphical bo
 
 ### STL source and L5K
 
-Both readers were tested on files written for Rungstone only, not on real project exports. Each format detail they
-rely on was checked against the vendor's own documentation: see
-[fixtures/plc/stl/README.md](fixtures/plc/stl/README.md) and [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md),
-which also list what could not be confirmed.
+Both readers were tested on files written for Rungstone only, not on real project exports. The STL reader's
+format details were checked against Siemens' own manuals; see [fixtures/plc/stl/README.md](fixtures/plc/stl/README.md).
+**The L5K reader is experimental:** the Rockwell format details it relies on could not be confirmed at their
+source (the Import/Export manual was read from a third-party copy, and an independent check could not reach it),
+so every Rockwell claim in [fixtures/plc/l5k/README.md](fixtures/plc/l5k/README.md) is marked unconfirmed, and
+every L5K result says the reader is experimental. Export `.L5X` where you can: that is the checked path.
 
-| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` |
+| Command | STEP 7 Classic STL source (`.awl`) | Rockwell `.L5K` (experimental) |
 |---|---|---|
-| parse | blocks, properties, declarations, UDTs, DBs, networks (title, comment, statements), CALL parameters | same model as the `.L5X` reader: controller, UDTs, modules, tags (aliases, descriptions, member comments), programs, ladder and ST routines, tasks |
-| dependency map, cross-reference, logic trace | yes: each operand is read or written by its instruction; a CALL parameter takes its direction from the called block when that block is in the same file, otherwise it is "unknown" | yes, as for `.L5X` |
-| diff and review | yes, network by network; review questions come from what each network reads and writes | yes, as for `.L5X` |
-| lint (`check`) | no: STL blocks are listed under Limits as not checked | yes, as for `.L5X` |
+| parse | blocks, properties, declarations, UDTs, DBs, networks (title, comment, statements), CALL parameters | the same model as the `.L5X` reader (controller, UDTs, modules, tags with aliases, descriptions and member comments, programs, ladder and ST routines, tasks), except that TON/TOF/RTO/CTU/CTD keep their preset and accum operands as written in L5K (`TON(t,30000,0)`, `?` in `.L5X`) and a task rate is kept as written |
+| dependency map, cross-reference, logic trace | yes: each operand is read or written by its instruction; a CALL parameter takes its direction from the called block when that block is in the same file, otherwise it is "unknown"; a DB-relative access (`DBX 0.0`) is a tag of the DB opened before it in the same block, or a warning when that DB is not known | yes, as for `.L5X` |
+| diff and review | yes, statement by statement; review questions come from what each network reads and writes, and an STL change that raised no other question always gets one | yes, as for `.L5X` |
+| lint (`check`) | no: the report says so at the top, and the command line exits 3 when nothing else was checked, at least 1 otherwise | yes, as for `.L5X` |
 | simulate, unit tests | no: refused with the reason | simulate as for `.L5X` ladder and ST; unit tests are for ST/SCL blocks |
 | translate, lock-in report | no | as for `.L5X` |
 | graphics | nothing to draw (a text language) | rungs drawn as for `.L5X` |
 
 Not read, and listed as not read: blocks with the `KNOW_HOW_PROTECT` property, L5K FBD and SFC routines, ST
-routines with online edits, add-on instruction definitions, and every program of a GuardLogix controller (excluded
-as possible safety logic, because the documentation read does not say how safety programs are marked in L5K). Tag
-data values are not read from either format. STL indirect addressing (`A I [MD 2]`) is not followed: it is listed
-as a warning and gives no reference.
+routines with online edits, add-on instruction definitions, a `CHILD_PROGRAMS` block with content, any other
+component the reader does not know, and every program of a controller that is, or may be, a GuardLogix (safety)
+controller: a catalog number with an S in its suffix, a safety marking in the file, or a controller type the reader
+does not know (excluded as possible safety logic). An L5K file whose declared programs and routines do not all
+reach the model is not read at all, rather than read in part. Tag data values are not read from either format.
+STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warning and gives no reference.
 
 ## Install
 

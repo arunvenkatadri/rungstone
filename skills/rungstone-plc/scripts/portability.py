@@ -394,14 +394,28 @@ def code_size(r):
 # --------------------------------------------------------------------------
 
 
+def source_name(projects, platform):
+    """The platform's name for messages; Siemens sources say which tool wrote them."""
+    if platform == "siemens":
+        fmts = {pr.get("format") for pr in projects}
+        if "siemens-stl" in fmts:
+            return "Siemens STEP 7 Classic (STL source)" if fmts <= {"siemens-stl"} else \
+                "Siemens STEP 7 Classic and TIA Portal"
+        if fmts & {"siemens-scl"}:
+            return "Siemens SCL source (STEP 7 Classic or TIA Portal)"
+    return PLATFORM_NAMES.get(platform, platform)
+
+
 def analyse(projects, targets=None):
     platform = source_platform(projects)
     if platform not in COVERED_PLATFORMS:
         return {"tool": "rungstone/portability", "source_platform": platform,
                 "source_platform_name": PLATFORM_NAMES.get(platform, platform), "supported": False,
                 "message": "The lock-in report covers CODESYS-based, Beckhoff TwinCAT and IEC 61131-3 ST sources. "
-                           "%s sources are not scored: use Translate, whose review queue lists the "
-                           "platform-specific items one by one." % PLATFORM_NAMES.get(platform, platform),
+                           "%s sources are not scored%s." % (
+                               source_name(projects, platform),
+                               "" if source_name(projects, platform).startswith("Siemens STEP 7 Classic") else
+                               ": use Translate, whose review queue lists the platform-specific items one by one"),
                 "not_read": pp.not_read_items(projects), "coverage": pp.coverage(projects)}
     if targets is None:
         targets = [t for t in TARGETS if SAME_PLATFORM.get(platform) != t]

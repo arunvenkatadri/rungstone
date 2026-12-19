@@ -1,13 +1,14 @@
 """Rockwell Logix .L5K (ASCII import/export) read into the same element tree the L5X reader takes.
 
-Read-only. parse_project.py calls to_l5x_tree() and gives the tree to parse_l5x(), so an L5K project
-produces the same model as the same project exported as L5X: controller, data types, modules, tags
-(with aliases, descriptions and member comments), programs, ladder routines (rung neutral text and rung
-comments), structured text routines and tasks. No XML is parsed here: the tree is built from the text.
+EXPERIMENTAL. Read-only. parse_project.py calls to_l5x_tree() and gives the tree to parse_l5x(), so an L5K
+project produces the same model as the same project exported as L5X (timer and counter presets stay as written
+in the rung text): controller, data types, modules, tags (with aliases, descriptions and member comments),
+programs, ladder routines (rung neutral text and rung comments), structured text routines and tasks. No XML is
+parsed here: the tree is built from the text.
 
-Source the format was checked against: Rockwell Automation, "Logix5000 Controllers Import/Export
-Reference Manual", publication 1756-RM084K-EN-P, May 2005 (RSLogix 5000 version 15, IE_VER 2.6),
-chapters 2 to 6:
+Source the format was read from, UNCONFIRMED at the source (a third-party copy; an independent check could not
+reach it or Rockwell's site): Rockwell Automation, "Logix5000 Controllers Import/Export Reference Manual",
+publication 1756-RM084K-EN-P, May 2005 (RSLogix 5000 version 15, IE_VER 2.6), chapters 2 to 6:
 - header remarks, "IE_VER := 2.6;", CONTROLLER name (attributes) ... END_CONTROLLER, with DATATYPE,
   MODULE, TAG, PROGRAM, TASK and CONFIG components in that order;
 - '(* ... *)' comments; descriptions in double quotes with $ escapes ($$, $', $Q, $L, $N, $P, $R, $T,
@@ -19,13 +20,22 @@ chapters 2 to 6:
   ST_ROUTINE and SFC_ROUTINE components;
 - ladder ROUTINE rungs "N: neutral text;" (other rung types for online edits), "RC: "comment";" before a
   rung; ST_ROUTINE lines that start with a single quote; LOGIC blocks for online edits;
-- TASK name (Type := ..., Rate := ..., Priority := ...) followed by "program;" lines.
+- TASK name (Type := ..., Rate := ..., Priority := ...) followed by "program;" lines. The unit of Rate is
+  not confirmed for any version, so it is kept as written.
+Not in that edition, from the form of real v24+ files as an independent review reported it: CHILD_PROGRAMS
+... END_CHILD_PROGRAMS in a program (empty: skipped; with content: not read) and MainRoutineName /
+FaultRoutineName program attributes.
+
+Safeguards: an unknown component is skipped to its own END_ line and listed as not read (its END_ keyword is
+never taken as a name); a completeness check compares the programs and routines the file declares with those
+the reader met, and on any shortfall the whole file is not read (check_complete).
 
 Not read, and reported as not read: FBD and SFC routines (their L5K text form is not decoded here),
 ST routines exported with online edits (LOGIC blocks: which edit runs is not known from the file),
 add-on instruction definitions and any other component that edition of the manual does not describe,
-and every program of a GuardLogix (safety) controller, because that edition does not say how safety
-programs and tasks are marked in an L5K file.
+source-protected (ENCODED_DATA) content, and every program of a controller that is or may be a GuardLogix
+(safety) controller (safety_controller), because that edition does not say how safety programs and tasks are
+marked in an L5K file.
 """
 
 import re
@@ -185,6 +195,21 @@ class Scanner(object):
         body = self.t[self.i:m.start()]
         self.i = m.end()
         return body
+
+    def component_head(self, kw):
+        """(name or None, attrs) of a component whose keyword kw was just read. An empty block ("CHILD_PROGRAMS"
+        straight followed by "END_CHILD_PROGRAMS") has no name; the END_ keyword is never taken as one."""
+        self.ws()
+        if re.compile(r"END_%s\b" % re.escape(kw), re.I).match(self.t, self.i):
+            return None, {}
+        name = None
+        if self.i < len(self.t) and self.t[self.i] != "(":
+            m = re.compile(r"[^\s(;]+").match(self.t, self.i)
+            if m and not m.group(0).upper().startswith("END_"):
+                name = m.group(0)
+                self.i = m.end()
+        attrs = split_attrs(self.parens())
+        return name or attr(attrs, "Name"), attrs
 
     def expect_end(self, kw):
         w = self.peek_word()
@@ -390,11 +415,15 @@ def build_st(sc, routines, name, attrs, unread):
         n += 1
 
 
-def build_program(sc, parent, unread, read_logic):
+ROUTINE_KINDS = ("ROUTINE", "ST_ROUTINE", "FBD_ROUTINE", "SFC_ROUTINE")
+
+
+def build_program(sc, parent, unread, read_logic, notes_seen):
     name = sc.name()
     attrs = split_attrs(sc.parens())
     p = ET.SubElement(parent, "Program", {"Name": name})
-    for k_l5k, k_l5x in (("Main", "MainRoutineName"), ("Fault", "FaultRoutineName"), ("Type", "Type"),
+    for k_l5k, k_l5x in (("Main", "MainRoutineName"), ("MainRoutineName", "MainRoutineName"),
+                         ("Fault", "FaultRoutineName"), ("FaultRoutineName", "FaultRoutineName"), ("Type", "Type"),
                          ("Class", "Class")):
         v = attr(attrs, k_l5k)
         if v:
@@ -414,23 +443,83 @@ def build_program(sc, parent, unread, read_logic):
             p.remove(tags)
             p.insert(0, tags)
             continue
+        if w == "CHILD_PROGRAMS":
+            body = sc.skip_to_end(w)
+            if body.strip():
+                # program hierarchy (v24+). Its content form was not read in any documentation; any program
+                # declared in it is caught by the completeness check in to_l5x_tree.
+                unread.append(("CHILD_PROGRAMS", None, "the CHILD_PROGRAMS block of this program has content; "
+                                                       "its form is not in the documentation read, so it was not "
+                                                       "read."))
+            continue
+        if w not in ROUTINE_KINDS:
+            rname, _ = sc.component_head(w)
+            body = sc.skip_to_end(w)
+            label = w if not rname else "%s %s" % (w, rname)
+            reason = ("%s: source-protected content, which cannot be read." % label if "ENCODED" in w else
+                      "%s component inside a program is not described in the L5K documentation this reader was "
+                      "checked against, so it was not read." % w)
+            unread.append((label, None, reason))
+            continue
+        notes_seen[0] += 1
         rname = sc.name()
         rattrs = split_attrs(sc.parens())
         if w == "ROUTINE":
             build_ladder(sc, routines, rname, rattrs)
         elif w == "ST_ROUTINE":
             build_st(sc, routines, rname, rattrs, unread)
-        elif w in ("FBD_ROUTINE", "SFC_ROUTINE"):
+        else:
             sc.skip_to_end(w)
             unread.append((rname, w.split("_")[0], "%s routine in an L5K file: Rungstone reads %s logic from "
                            ".L5X only, so it was not read." % (w.split("_")[0], w.split("_")[0])))
-        else:
-            sc.skip_to_end(w)
-            unread.append((rname, w, "%s component inside a program is not described in the L5K documentation "
-                                     "this reader was checked against, so it was not read." % w))
     if not read_logic:
         parent.remove(p)
     return name
+
+
+# Logix controller catalog numbers: <family>-L<digits><suffix>. A safety (GuardLogix / Compact GuardLogix) controller
+# has an S in the suffix (1756-L61S, 1756-L73SXT, 1756-L7SP, 1756-L83ES, 1768-L43S, 1768-L45S, 1769-L36ERMS,
+# 5069-L320ERS2); a standard one has none (1756-L73, 1756-L73XT, 1769-L33ER, 5069-L320ER). Anything else is not
+# a type this reader knows, and is treated as possibly safety.
+LOGIX_CPU_RE = re.compile(r"^(?:1756|1768|1769|5069)-L(\d+)([A-Z0-9]*)$", re.I)
+SAFETY_MARK_RE = re.compile(r"\bClass\s*:=\s*\"?Safety\b|\bSafety(?:Locked|Signature\w*|Level)\s*:=", re.I)
+
+
+def safety_controller(ptype, text, extra_re=None):
+    """None for a standard Logix controller with no safety marking in the file, else why every program is
+    excluded as possible safety logic (over-excluding on purpose: an L5K does not say which logic is safety
+    in any documentation read)."""
+    p = (ptype or "").strip().strip('"')
+    m = LOGIX_CPU_RE.match(p)
+    if not p:
+        return "the controller type is not given, so it may be a safety controller"
+    if not m:
+        return "controller type %s is not one this reader knows, so it may be a safety controller" % p
+    if "S" in m.group(2).upper() or (extra_re is not None and extra_re.search(p)):
+        return "%s is a GuardLogix (safety) controller" % p
+    mark = SAFETY_MARK_RE.search(text)
+    if mark:
+        return "the file marks safety content (%s)" % mark.group(0).strip()
+    return None
+
+
+DECL_RE = re.compile(r"^[ \t]*(PROGRAM|ROUTINE|ST_ROUTINE|FBD_ROUTINE|SFC_ROUTINE)[ \t]+[^\s(;]+", re.M)
+AOI_BLOCK_RE = re.compile(r"^[ \t]*ADD_ON_INSTRUCTION_DEFINITION\b.*?^[ \t]*END_ADD_ON_INSTRUCTION_DEFINITION\b",
+                          re.M | re.S)
+
+
+def check_complete(text, programs, routines):
+    """Completeness: every PROGRAM and routine declared in the file (outside add-on instruction definitions,
+    which are listed as not read) must have been met by the reader. A shortfall means part of the structure
+    was not understood: the whole file is then not read, never read in part as if it were whole."""
+    body = AOI_BLOCK_RE.sub("", text)
+    kinds = [m.group(1).upper() for m in DECL_RE.finditer(body)]
+    want_p = kinds.count("PROGRAM")
+    want_r = len(kinds) - want_p
+    if want_p != len(programs) or want_r != routines:
+        raise L5KError("completeness check failed: the file declares %d program(s) and %d routine(s), the reader "
+                       "met %d and %d, so part of its structure was not understood"
+                       % (want_p, want_r, len(programs), routines))
 
 
 def to_l5x_tree(text, safety_re):
@@ -460,14 +549,17 @@ def to_l5x_tree(text, safety_re):
         ctrl.set("MajorRev", major)
     add_description(ctrl, cattrs)
     notes["processor"] = ptype
-    read_logic = not (ptype and safety_re.search(ptype))
+    why = safety_controller(ptype, text, safety_re)
+    read_logic = why is None
     notes["guardlogix"] = not read_logic
+    notes["safety_reason"] = why
     dts = ET.SubElement(ctrl, "DataTypes")
     mods = ET.SubElement(ctrl, "Modules")
     aois = ET.SubElement(ctrl, "AddOnInstructionDefinitions")
     progs = ET.SubElement(ctrl, "Programs")
     tasks = ET.SubElement(ctrl, "Tasks")
     unread_progs = []
+    seen_routines = [0]
     while True:
         w = sc.peek_word()
         if w == "END_CONTROLLER":
@@ -485,7 +577,7 @@ def to_l5x_tree(text, safety_re):
                 ctrl.remove(tags)
         elif w == "PROGRAM":
             unread = []
-            pname = build_program(sc, progs, unread, read_logic)
+            pname = build_program(sc, progs, unread, read_logic, seen_routines)
             notes["programs"].append(pname)
             notes["unread"].extend((pname,) + u for u in unread)
             if not read_logic:
@@ -511,13 +603,18 @@ def to_l5x_tree(text, safety_re):
         elif w in KNOWN_SKIP:
             sc.skip_to_end(w)   # controller object settings and trends: no logic
         else:
-            iname = sc.name()
+            iname, _ = sc.component_head(w)
             sc.skip_to_end(w)
-            label = "AOI " + iname if w == "ADD_ON_INSTRUCTION_DEFINITION" else "%s %s" % (w, iname)
-            notes["unread"].append((None, label, None, "%s is not described in the L5K documentation this reader "
-                                                       "was checked against (1756-RM084K, version 15), so it was "
-                                                       "not read." % w))
+            if w == "ADD_ON_INSTRUCTION_DEFINITION":
+                label = "AOI %s" % iname
+            else:
+                label = w if not iname else "%s %s" % (w, iname)
+            reason = ("%s: source-protected content, which cannot be read." % label if "ENCODED" in w else
+                      "%s is not described in the L5K documentation this reader was checked against (1756-RM084K, "
+                      "version 15), so it was not read." % w)
+            notes["unread"].append((None, label, None, reason))
     notes["guardlogix_programs"] = unread_progs
+    check_complete(text, notes["programs"], seen_routines[0])
     for el in (dts, mods, aois, progs, tasks):
         if not len(el):
             ctrl.remove(el)

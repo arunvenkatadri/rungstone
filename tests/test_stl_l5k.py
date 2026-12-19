@@ -269,7 +269,7 @@ class L5kReaderTests(unittest.TestCase):
         pr = project(PACKER)
         self.assertEqual(pr["controller"]["description"], "Case packer\r\nline 2")       # $N
         self.assertEqual(pr["tasks"], [{"name": "Main", "type": "PERIODIC", "priority": "10", "programs": ["Packing"],
-                                        "rate_ms": "10"}])                               # Rate in microseconds
+                                        "rate_raw": "10000"}])     # kept as written: the unit is not confirmed
         dt = pr["data_types"][0]
         self.assertEqual([m["name"] for m in dt["members"]], ["Full", "Rejected", "Count", "Dwell"])  # host hidden
         self.assertEqual(dt["members"][3]["dimension"], "2")
@@ -317,7 +317,7 @@ class L5kReaderTests(unittest.TestCase):
             self.assertIn("online edits", pr["not_read"][0]["reason"])
             self.assertEqual(pr["tasks"][0].get("rate_raw"), "10")
             self.assertNotIn("rate_ms", pr["tasks"][0])
-            self.assertTrue(any("unit for IE_VER 2.9 is not confirmed" in w for w in pr["warnings"]))
+            self.assertTrue(any("unit is not confirmed for IE_VER 2.9" in w for w in pr["warnings"]))
             b = write(d, "b.L5K", "IE_VER := 2.6;\nCONTROLLER C (ProcessorType := 1756-L61)\nPROGRAM P\nROUTINE R\n"
                                   "N: XIC(a)OTE(b);\n")
             pr = project(b)
