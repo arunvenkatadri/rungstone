@@ -172,19 +172,57 @@ def base_type(t):
     return re.sub(r"\s*\(.*$", "", t)
 
 
-ASSIGN_RE = re.compile(r"(?<![\w.#\]])(#?[A-Za-z_][\w.]*)\s*:=\s*([^;]*)")
+# the target keeps a bit/byte/word slice (#Word.%X5, SCL), so two slices of different words stay apart
+# and a Rockwell module tag keeps its slot and type (Local:7:O.Data), so two modules stay apart
+ASSIGN_RE = re.compile(r"(?<![\w.#\]%:])(#?[A-Za-z_]\w*(?::(?:\d+|[IOCS])(?=[:.\[]))*[\w.]*(?:\.%[XBWDL]\d+)?)\s*:=\s*([^;]*)",
+                       re.I)
+# a statement after which the rest of the code may not run on that scan, or a jump into it
+EXIT_RE = re.compile(r"\b(RETURN|EXIT|CONTINUE|JMP|GOTO)\b", re.I)
+# paths that exclude each other (a TRY and its CATCH, the arms of #if/#else): the two writes may never both run.
+# An IF, CASE or loop between them counts only through what is inside it: a read, a call or an exit.
+BRANCH_RE = re.compile(r"\b(__TRY|__CATCH|__FINALLY|__ENDTRY)\b|^\s*#\s*(if|ifdef|ifndef|else|elif|endif)\b", re.I | re.M)
+CALL_RE = re.compile(r"([A-Za-z_][\w.]*)\s*\(")
+# standard operators and functions that cannot read a variable that is not passed to them, and keywords that may
+# stand before a parenthesis (IF (a OR b) THEN)
+PURE_CALLS = {"NOT", "AND", "OR", "XOR", "MOD", "ABS", "SQRT", "LN", "LOG", "EXP", "EXPT", "SIN", "COS", "TAN", "ASIN",
+              "ACOS", "ATAN", "MIN", "MAX", "LIMIT", "SEL", "MUX", "MOVE", "TRUNC", "ROUND", "CEIL", "FLOOR", "SHL", "SHR",
+              "ROL", "ROR", "LEN", "LEFT", "RIGHT", "MID", "CONCAT", "INSERT", "DELETE", "REPLACE", "FIND", "SIZEOF",
+              "ADR", "NORM_X", "SCALE_X", "IF", "ELSIF", "WHILE", "UNTIL", "THEN", "OF"}
 
 
-def line_assignments(ln):
+def outside_calls(text):
+    """Names of calls in the text other than standard operators, conversions and functions."""
+    out = []
+    for m in CALL_RE.finditer(text):
+        name = m.group(1).upper()
+        if "." not in name and (name in PURE_CALLS or "_TO_" in name or name.startswith("TO_")):
+            continue
+        out.append(m.group(1))
+    return out
+
+
+def line_assignments(ln, depth=0):
     """(position, target, right-hand side) for each statement assignment on one line of stripped ST code.
 
-    Assignments inside parentheses are FB-call parameters (tmr(IN := x)) and are skipped."""
+    Assignments inside parentheses are FB-call parameters (tmr(IN := x)) and are skipped, and so are those inside
+    braces (attributes and template values: {ptr_type := 'Variant'}). depth is the number
+    of parentheses still open from earlier lines, so the parameters of a call written over several lines are
+    skipped too."""
     out = []
     for m in ASSIGN_RE.finditer(ln):
         before = ln[:m.start()]
-        if before.count("(") > before.count(")"):
+        if depth + before.count("(") - before.count(")") > 0 or before.count("{") > before.count("}"):
             continue
         out.append((m.start(), m.group(1), m.group(2)))
+    return out
+
+
+def open_parens(code):
+    """Parentheses still open at the start of each line of stripped code (never below zero)."""
+    out, d = [], 0
+    for ln in code:
+        out.append(d)
+        d = max(0, d + ln.count("(") - ln.count(")"))
     return out
 
 
@@ -207,7 +245,8 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     code = strip_code([l.get("text") or "" for l in lines])
     nums = [l.get("number") for l in lines]
     types = dict(extra_types)
-    types.update(var_types(r))
+    own_vars = var_types(r)
+    types.update(own_vars)
     body = "\n".join(code)
     siemens = (r.get("language") == "SCL")
 
@@ -216,6 +255,15 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
 
     def clean(name):
         return name.lstrip("#").strip('"').lower()
+
+    in_function = (r.get("kind") or "").lower() in ("function", "method", "property")
+    own_name = clean((r.get("name") or "").split(".")[-1])
+
+    def private(n):
+        """Only this block can read it, so no call can: a temp, a function's own local or its return value."""
+        sec = (own_vars.get(n.split(".")[0]) or ("", ""))[1].upper()
+        return sec in ("VAR_TEMP", "TEMP", "TEMPVARS") or n == own_name or \
+            (in_function and sec not in ("", "VAR_IN_OUT", "INOUT", "INOUTVARS", "VAR_EXTERNAL", "EXTERNALVARS"))
 
     stateful = {n for n, (t, _) in types.items() if base_type(t) in STATEFUL_FB}
     user_stateful = {n for n, (t, _) in types.items() if base_type(t) in stateful_fbs}
@@ -286,7 +334,8 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
             out.append(finding("fb_never_called", "high", loc(i), "%s outputs are read but %s is never called." % (n, n)))
 
-    written = {clean(t) for ln in code for _, t, _ in line_assignments(ln)}
+    parens = open_parens(code)
+    written = {clean(t) for k, ln in enumerate(code) for _, t, _ in line_assignments(ln, parens[k])}
     fixed = fixed_nonzero(r).union(extra_fixed).difference(written)
     for i, ln in enumerate(code):
         for m in re.finditer(r"(#?[\w.]+|\d+\.\d+)\s*(=|<>)\s*(#?[\w.]+|\d+\.\d+)", ln):
@@ -316,7 +365,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
     for i, ln in enumerate(code):
         events = [(m.start(), "kw", m.group(1)) for m in re.finditer(
             r"\b(IF|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT)\b", ln, re.I)]
-        events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln)]
+        events += [(pos, "as", (t, rhs)) for pos, t, rhs in line_assignments(ln, parens[i])]
         for _, kind, val in sorted(events, key=lambda e: e[0]):
             if kind == "kw":
                 depth_n += -1 if val.upper().startswith("END_") else 1
@@ -330,7 +379,22 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=()):
             if depth_n == 0 and n in top_assign:
                 prev = top_assign[n]
                 between = "\n".join(code[prev + 1:i]) + "\n" + rhs
-                if not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
+                # RETURN, EXIT, CONTINUE or a jump between the two (in any branch): on that path the first value is
+                # what the rest of the scan, or the caller, sees
+                exits = EXIT_RE.search("\n".join(code[prev:i + 1]))
+                # a read of the whole word or structure (#Status between two writes of #Status.%X3) reads it too
+                parts = n.split(".")
+                parent_read = any(re.search(r"(?<![\w.])#?%s(?![\w.])" % re.escape(".".join(parts[:k])), between, re.I)
+                                  for k in range(1, len(parts)))
+                # exclusive paths between, or a call that may read it (a member or a global), keep the first value in use
+                block = BRANCH_RE.search("\n".join(code[prev + 1:i + 1]))
+                called = not private(n) and outside_calls("\n".join(code[prev + 1:i]))
+                # the first write keeps a call's result: the call runs for its effect and the result is thrown away
+                first_rhs = code[prev].split(":=", 1)[1] if ":=" in code[prev] else ""
+                kept_result = re.match(r"\s*[A-Za-z_][\w.]*\s*\(", first_rhs) and \
+                    outside_calls(first_rhs[:first_rhs.find("(") + 1])
+                if not exits and not parent_read and not block and not called and not kept_result and \
+                        not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
                         not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
                                       code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
                     out.append(finding("overwritten_assignment", "high", loc(i),
