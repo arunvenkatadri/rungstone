@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Mixer_Ctl" TargetType="AddOnInstructionDefinition" TargetRevision="1.0" ContainsContext="true" ExportDate="Mon Nov 03 10:00:00 2025" ExportOptions="References NoRawData L5KData DecoratedData Context Dependencies ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Context" Name="Dosing">
+<DataTypes Use="Context"/>
+<AddOnInstructionDefinitions Use="Context">
+<AddOnInstructionDefinition Use="Target" Name="Mixer_Ctl" Revision="1.0" ExecutePrescan="true" ExecutePostscan="false" ExecuteEnableInFalse="false" CreatedDate="2025-10-01T08:00:00.000Z" CreatedBy="rungstone" EditedDate="2025-11-03T10:00:00.000Z" EditedBy="rungstone" SoftwareRevision="v33.01">
+<Description><![CDATA[Run one mixer blade]]></Description>
+<Parameters>
+<Parameter Name="EnableIn" TagType="Base" DataType="BOOL" Usage="Input" Radix="Decimal" Required="false" Visible="false" ExternalAccess="Read Only"/>
+<Parameter Name="EnableOut" TagType="Base" DataType="BOOL" Usage="Output" Radix="Decimal" Required="false" Visible="false" ExternalAccess="Read Only"/>
+<Parameter Name="Fbk_Open" TagType="Base" DataType="BOOL" Usage="Input" Radix="Decimal" Required="true" Visible="true" ExternalAccess="None"/>
+<Parameter Name="Cmd_Open" TagType="Base" DataType="BOOL" Usage="Input" Radix="Decimal" Required="true" Visible="true" ExternalAccess="None"/>
+<Parameter Name="Out_Open" TagType="Base" DataType="BOOL" Usage="Output" Radix="Decimal" Required="false" Visible="true" ExternalAccess="None"/>
+<Parameter Name="Speeds" TagType="Base" DataType="REAL" Usage="InOut" Dimensions="4" Radix="Float" Required="true" Visible="true" Constant="true">
+<Description><![CDATA[Speed table, rpm]]></Description>
+</Parameter>
+<Parameter Name="Mode_Word" TagType="Base" DataType="DINT" Usage="Input" Radix="Hex" Required="false" Visible="true" ExternalAccess="None"/>
+</Parameters>
+<LocalTags>
+<LocalTag Name="Fault_Timer" DataType="TIMER" ExternalAccess="None"/>
+</LocalTags>
+<Routines>
+<Routine Name="Logic" Type="ST">
+<STContent>
+<Line Number="0"><![CDATA[Out_Open := Cmd_Open;]]></Line>
+</STContent>
+</Routine>
+</Routines>
+</AddOnInstructionDefinition>
+</AddOnInstructionDefinitions>
+</Controller>
+</RSLogix5000Content>

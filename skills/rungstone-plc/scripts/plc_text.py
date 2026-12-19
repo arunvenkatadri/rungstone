@@ -285,6 +285,54 @@ def objects(path_, ctx=None):
     return fmt, objs
 
 
+TEXT_FORMATS = ("siemens-scl", "iec-st")
+
+
+def declaration_head(kind, chunk):
+    """The declaration part of a text block: up to BEGIN (SCL) or the last END_VAR before the body (IEC). A
+    TYPE is all declaration. DB start values after BEGIN are left out (they are listed as not compared)."""
+    lines = chunk.splitlines()
+    if kind == "TYPE":
+        return lines
+    end = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^\s*BEGIN\b", ln, re.I):
+            end = i
+            break
+        if re.match(r"^\s*END_VAR\b", ln, re.I):
+            end = i + 1
+    return lines[:end] if end is not None else lines[:1]
+
+
+def text_objects(path_, ctx=None):
+    """Declaration objects of an IEC ST / SCL / .EXP source file, so diff compares them line by line as it does
+    TwinCAT and PLCopen declarations: every TYPE it declares, and each block's declaration part. [] for other files."""
+    text = pp.read_text(path_)
+    if text.lstrip().startswith("<"):
+        return []
+    parsed = pp.parse_file(path_, ctx or pp.Ctx())
+    if parsed.get("format") not in TEXT_FORMATS:
+        return []
+    chunks = pp.iec_text_chunks(pp.parse_configuration(pp.new_project(path_, parsed["format"]), text)) or []
+    objs = []
+    for kind, name, chunk, _ in chunks:
+        parts = (pp.split_type_block(chunk) if kind == "TYPE" else None) or [(name, chunk)]
+        for n, t in parts:
+            decl = [ln.rstrip() for ln in declaration_head(kind, t) if ln.strip()]
+            objs.append({"kind": "TYPE" if kind == "TYPE" else kind, "name": n, "parent": None,
+                         "declaration": decl, "body": []})
+    excluded = {}
+    for e in parsed.get("excluded_safety", []):
+        excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
+    for o in objs:
+        reason = excluded.get(o["name"])
+        if reason:
+            o["fingerprint"] = fingerprint(o)
+            o["excluded"] = reason
+            o["declaration"] = []
+    return objs
+
+
 def render(objs):
     out = []
     for o in objs:

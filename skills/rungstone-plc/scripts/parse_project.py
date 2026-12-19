@@ -363,12 +363,20 @@ def l5x_aoi(project, aoi, ctx):
                                "usage": p.attrib.get("Usage"), "required": p.attrib.get("Required") == "true",
                                "visible": p.attrib.get("Visible") == "true",
                                "external_access": p.attrib.get("ExternalAccess"),
+                               "dimensions": p.attrib.get("Dimensions") if p.attrib.get("Dimensions") not in (None, "0") else None,
+                               "constant": p.attrib.get("Constant") == "true",
+                               "radix": p.attrib.get("Radix"),
                                "description": l5x_description(p)}))
     local = [compact({"name": t.attrib.get("Name"), "data_type": t.attrib.get("DataType"),
                       "external_access": t.attrib.get("ExternalAccess"),
+                      "dimensions": t.attrib.get("Dimensions") if t.attrib.get("Dimensions") not in (None, "0") else None,
+                      "radix": t.attrib.get("Radix"),
                       "description": l5x_description(t)}) for t in descendants(aoi, "LocalTag")]
+    # which scan modes run the AOI's Prescan / Postscan / EnableInFalse routines
+    execute = ", ".join(k for k, a in (("Prescan", "ExecutePrescan"), ("Postscan", "ExecutePostscan"),
+                                       ("EnableInFalse", "ExecuteEnableInFalse")) if aoi.attrib.get(a) == "true")
     entry = compact({"name": name, "revision": aoi.attrib.get("Revision"), "description": l5x_description(aoi),
-                     "parameters": params, "local_tags": local})
+                     "execute": execute or None, "parameters": params, "local_tags": local})
     if aoi.attrib.get("Class") == "Safety":
         exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged")
         return
@@ -972,6 +980,71 @@ def enum_values(text):
     return out
 
 
+def mask_code(text):
+    """The text with comments, pragmas and 'strings' overwritten by spaces (same length, so offsets stay)."""
+    return re.sub(r"\(\*.*?\*\)|//[^\n]*|\{[^{}]*\}|'(?:[^'$]|\$.)*'",
+                  lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+
+
+TYPE_DECL_START_RE = re.compile(r'\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:EXTENDS\s+[\w.]+(?:\s*,\s*[\w.]+)*\s*)?:', re.I)
+
+
+def split_type_block(chunk):
+    """[(name, text)] for each declaration of a TYPE ... END_TYPE block that declares several types
+    (TYPE a : STRUCT ... END_STRUCT; b : (x, y); c : INT; END_TYPE); each text is a one-type TYPE block.
+    None when the block declares one type or its form is not recognised (the caller reads it whole)."""
+    masked = mask_code(chunk)
+    t = re.search(r"\bTYPE\b", masked, re.I)
+    ends = list(re.finditer(r"\bEND_TYPE\b", masked, re.I))
+    if not t or not ends or ends[-1].start() < t.end():
+        return None
+    lead, start, stop = chunk[:t.start()], t.end(), ends[-1].start()
+    decls, pos = [], start
+    while True:
+        m = TYPE_DECL_START_RE.match(masked, pos, stop)
+        if not m:
+            if masked[pos:stop].strip():
+                return None   # something else: the SCL form (TYPE "name" without a colon) or text not understood
+            break
+        nxt = re.match(r"\s*(STRUCT|UNION)\b", masked[m.end():stop], re.I)
+        if nxt:   # up to the matching END_STRUCT / END_UNION, nested ones counted
+            kw, depth, end = nxt.group(1).upper(), 0, None
+            for k in re.finditer(r"\b(END_)?%s\b" % kw, masked[m.end():stop], re.I):
+                depth += -1 if k.group(1) else 1
+                if depth == 0:
+                    end = m.end() + k.end()
+                    break
+            if end is None:
+                return None
+            semi = re.match(r"\s*;", masked[end:stop])
+            end = end + semi.end() if semi else end
+        else:     # up to the first ; outside brackets
+            depth, end = 0, None
+            for i in range(m.end(), stop):
+                c = masked[i]
+                if c in "([":
+                    depth += 1
+                elif c in ")]":
+                    depth -= 1
+                elif c == ";" and depth <= 0:
+                    end = i + 1
+                    break
+            if end is None:
+                return None
+        decls.append((m.group(1).strip('"'), chunk[pos:end]))
+        pos = end
+    if len(decls) < 2:
+        return None
+    return [(name, (lead if i == 0 else "") + "TYPE\n" + body.strip("\n") + "\nEND_TYPE\n")
+            for i, (name, body) in enumerate(decls)]
+
+
+def type_entries(name, text):
+    """data_types entries for a TYPE block: one per type it declares."""
+    parts = split_type_block(text)
+    return [type_entry(n, t) for n, t in parts] if parts else [type_entry(name, text)]
+
+
 def type_entry(name, text):
     """A data_types entry for a TYPE / DUT declaration: struct and union members, enum values."""
     kind = type_kind(text)
@@ -1000,9 +1073,25 @@ def parse_decls(text):
     out = []
     section = None
     struct_stack = []
+    pending = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
+            continue
+        if pending:   # a declaration whose initial value runs over several lines: join until its ;
+            if re.match(r"^END_(VAR|STRUCT)\b", line, re.I) or len(pending) > 200:
+                pending = []
+            else:
+                pending.append(line)
+                if not decl_open("\n".join(pending)):
+                    # comments inside the value go; a comment after the ; stays as the description
+                    joined = " ".join([re.sub(r"//.*$", "", mask_strings_keep(x)) for x in pending[:-1]] + [pending[-1]])
+                    line, pending = re.sub(r"\(\*.*?\*\)(?=.*;)", " ", joined), []
+                else:
+                    continue
+        elif section is not None and DECL_HEAD_RE.match(line) and decl_open(line) \
+                and not re.search(r":\s*(ARRAY\s*\[[^\]]*\]\s*OF\s*)?(STRUCT|UNION)\b", mask_code(line), re.I):
+            pending = [line]
             continue
         m = VAR_START_RE.match(line)
         if m and section is None:
@@ -1018,13 +1107,17 @@ def parse_decls(text):
             if struct_stack:
                 struct_stack.pop()
             continue
-        sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*STRUCT\b(.*)$', line, re.I)
+        sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*((?:ARRAY\s*\[[^\]]*\]\s*OF\s*)?)STRUCT\b(.*)$',
+                      line, re.I)
         if sm:
-            comment = sm.group(3).split("//", 1)[1].strip() if "//" in sm.group(3) else None
-            out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]), "data_type": "STRUCT", "description": comment})))
+            comment = sm.group(4).split("//", 1)[1].strip() if "//" in sm.group(4) else None
+            arr = " ".join(sm.group(3).split())
+            out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]),
+                                          "data_type": (arr + " STRUCT") if arr else "STRUCT", "description": comment})))
             struct_stack.append(sm.group(1))
             continue
-        dm = DECL_RE.match(line)
+        # strings in an initial value may hold ; or : (s : STRING := 'a;b';): match with them blanked
+        dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6),
@@ -1033,6 +1126,27 @@ def parse_decls(text):
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None})))
     return out
+
+
+DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
+
+
+def mask_strings_keep(line):
+    """The line as it is when it holds no 'string' with // in it; otherwise those strings lose their //."""
+    return re.sub(r"'(?:[^'$]|\$.)*'", lambda q: q.group(0).replace("//", "__"), line)
+
+
+def decl_open(text):
+    """True while a declaration has not reached its ; (outside comments, strings and brackets)."""
+    depth = 0
+    for c in mask_code(text):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == ";" and depth <= 0:
+            return False
+    return True
 
 
 def nonzero_literal_init(line):
@@ -1093,26 +1207,33 @@ def parse_configuration(project, text):
     return CONFIG_RE.sub(take, text)
 
 
+def iec_text_chunks(text):
+    """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header."""
+    starts = list(BLOCK_START_RE.finditer(text))
+    if not starts:
+        return None
+    out = []
+    for i, m in enumerate(starts):
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
+        chunk = text[m.start():end]
+        if m.group(1).upper() == "TYPE":   # {attribute ...} lines just above a TYPE belong to it
+            lead = re.search(r"(?:^[ \t]*\{[^{}\n]*\}[ \t]*\r?\n)+\Z", text[:m.start()], re.M)
+            chunk = (lead.group(0) if lead else "") + chunk
+        out.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, m.start()) + 1))
+    return out
+
+
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     text = parse_configuration(project, text)
-    starts = list(BLOCK_START_RE.finditer(text))
-    if not starts:
+    starts_text = iec_text_chunks(text)
+    if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
-    else:
-        starts_text = []
-        for i, m in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-            chunk = text[m.start():end]
-            if m.group(1).upper() == "TYPE":   # {attribute ...} lines just above a TYPE belong to it
-                lead = re.search(r"(?:^[ \t]*\{[^{}\n]*\}[ \t]*\r?\n)+\Z", text[:m.start()], re.M)
-                chunk = (lead.group(0) if lead else "") + chunk
-            starts_text.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, m.start()) + 1))
     for kind, name, chunk, first_line in starts_text:
         decls = parse_decls(chunk)
         if kind == "TYPE":
-            project["data_types"].append(type_entry(name, chunk))
+            project["data_types"] += type_entries(name, chunk)
             continue
         if kind == "DATA_BLOCK":
             # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
@@ -1504,7 +1625,7 @@ def parse_twincat(path_, root, ctx):
                 project["tags"].append(t)
             continue
         if kind == "DUT":
-            project["data_types"].append(type_entry(name, decl))
+            project["data_types"] += type_entries(name, decl)
             continue
         if kind == "Itf":
             meta = decl_meta(decl)

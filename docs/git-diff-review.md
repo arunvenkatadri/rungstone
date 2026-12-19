@@ -21,6 +21,11 @@ setup below.
 | Safety-related POUs | never compared; a fingerprint shows whether they changed | same |
 | Graphical implementations (LD, FBD, SFC, CFC) | native TwinCAT graphical POUs are not read: a digest of the graphical content shows that it changed, and the review asks for a comparison in the vendor tool (export them as PLCopen XML to get a graph diff) | exact graph diff: elements, parameters, steps, transitions and wires added, removed or changed, with side-by-side SVG redrawings (`--svg-dir`) and review questions per change |
 
+IEC ST, SCL and CODESYS `.EXP` source files get the same Declarations comparison: every type a `TYPE` block
+declares (a block may declare several) and each block's declaration part, line by line, so initial values,
+member order and enum base types or defaults that changed show up. Data block start values after `BEGIN` are
+not compared (listed under Not compared).
+
 GUIDs, line-id tables and timestamps are ignored: they change on every save and mean nothing.
 
 ## Diff

@@ -422,6 +422,9 @@ def review_declared(rv, res):
         for m in d["members"]:
             if m["old"] and m["new"]:
                 rv.ask("type", "type %s" % d["name"], type_question("%s.%s" % (d["name"], m["name"]), m["old"], m["new"]))
+        if d.get("member_order"):
+            rv.ask("type", "type %s" % d["name"], "Members of `%s` are in a new order. Does anything copy it byte for byte, "
+                   "send it over comms, map it to I/O or keep it retained, where the layout change matters?" % d["name"])
         if any(not m["old"] or not m["new"] for m in d["members"]):
             rv.ask("type", "type %s" % d["name"], "Members of `%s` were added or removed. Does anything copy it byte for "
                    "byte, send it over comms or keep it retained, where the layout change matters?" % d["name"])
@@ -446,8 +449,14 @@ def review_declared(rv, res):
             rv.ask("parameter", "AOI %s" % a["name"], "ExternalAccess changed on %s of AOI `%s`. Which HMIs, other "
                    "controllers or comms can now write, or can no longer read, them, and is that intended?"
                    % (", ".join(access), a["name"]))
-        shape = [c["item"] for c in a["changes"] if c["item"] != "revision" and not c["item"].endswith(
-            (" external_access", " visible")) and not c["item"].startswith("local tag")]
+        modes = [c for c in a["changes"] if c["item"] == "scan modes executed"]
+        if modes:
+            rv.ask("parameter", "AOI %s" % a["name"], "AOI `%s` now runs its routines in these scan modes: %s (was %s). "
+                   "What do its outputs do on first scan, after a mode change, and while EnableIn is false?"
+                   % (a["name"], modes[0]["new"] or "none", modes[0]["old"] or "none"))
+        shape = [c["item"] for c in a["changes"] if c["item"] not in ("revision", "description", "scan modes executed")
+                 and not c["item"].endswith((" external_access", " visible", " description", " radix"))
+                 and not c["item"].startswith("local tag")]
         if shape:
             rv.ask("parameter", "AOI %s" % a["name"], "The parameters of AOI `%s` changed (%s). Do all its calls and their "
                    "tags match the new definition?" % (a["name"], ", ".join(shape)))

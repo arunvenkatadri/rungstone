@@ -1,0 +1,13 @@
+DATA_BLOCK "DB_Mixer"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR 
+      Batches : Int := 3;
+      Target : Real := 120.0;
+   END_VAR
+
+BEGIN
+   Batches := 3;
+
+END_DATA_BLOCK

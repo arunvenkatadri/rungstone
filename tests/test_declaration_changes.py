@@ -50,6 +50,83 @@ class TextTypes(unittest.TestCase):
                                                          "new": ["{attribute 'qualified_only'}", "{attribute 'strict'}"]})
 
 
+class SeveralTypesInOneBlock(unittest.TestCase):
+    """A TYPE block may declare several types (CODESYS, Beremiz). Main listed only the first, with no members; each
+    must be its own type with its own members, and every declaration change must be reported, never "no changes"."""
+
+    def setUp(self):
+        self.pr = pp.parse_file(os.path.join(FIX, "v1", "Mixer_Types.st"), pp.Ctx([]))
+        self.types = {d["name"]: d for d in self.pr["data_types"]}
+
+    def test_each_type_with_its_own_kind_and_members(self):
+        self.assertEqual({k: v["kind"] for k, v in self.types.items()},
+                         {"ST_Blade": "struct", "E_MixMode": "enum", "E_Speed": "enum", "T_Pct": "alias", "ST_Tank": "struct"})
+        self.assertEqual([m["name"] for m in self.types["ST_Blade"]["members"]], ["rSpeed", "nCycles", "sTag"])
+        self.assertEqual([v[0] for v in self.types["E_MixMode"]["values"]], ["Auto", "Manual", "Off"])
+
+    def test_array_of_struct_and_multi_line_initial_value(self):
+        self.assertEqual([(m["name"], m["data_type"]) for m in self.types["ST_Tank"]["members"]],
+                         [("sName", "STRING(20)"), ("rLevel", "REAL"), ("aLimits", "ARRAY [1..2] OF REAL"),
+                          ("aZones", "ARRAY [0..1] OF STRUCT"), ("aZones.bHeat", "BOOL"), ("aZones.rTemp", "REAL")])
+
+    def test_every_change_reported(self):
+        rc, d = diff_json("Mixer_Types.st")
+        self.assertEqual(rc, 1)
+        ch = {x["name"]: x for x in d["data_types"]["changed"]}
+        self.assertEqual({m["name"]: (m["old"], m["new"]) for m in ch["ST_Tank"]["members"]},
+                         {"aLimits": ("ARRAY[1..2] OF REAL", "ARRAY[1..3] OF REAL"),
+                          "aZones": ("ARRAY[0..1] OF STRUCT", "ARRAY[0..3] OF STRUCT")})
+        self.assertEqual(ch["ST_Tank"]["member_order"]["new"][:2], ["rLevel", "sName"])
+        # implicit values renumbered by a reorder
+        self.assertEqual({v["name"]: (v["old"], v["new"]) for v in ch["E_MixMode"]["values"]},
+                         {"Auto": ("0 (implicit)", "1 (implicit)"), "Manual": ("1 (implicit)", "0 (implicit)")})
+        # initial value, enum base type and default: line by line under Declarations
+        decl = {x["object"]: x for x in d["declarations"]}
+        self.assertEqual(sorted(decl), ["E_MixMode", "E_Speed", "ST_Blade", "ST_Tank"])
+        text = json.dumps(decl["E_Speed"]) + json.dumps(decl["ST_Blade"])
+        for part in ("DINT := Fast", "nCycles : INT := 5"):
+            self.assertIn(part, text)
+
+    def test_db_declaration_initial_value(self):
+        rc, d = diff_json("Mixer_Data.scl")
+        self.assertEqual(rc, 1)
+        self.assertIn("Batches : Int := 4;", json.dumps(d["declarations"]))
+
+
+class ArrayOfStructUse(unittest.TestCase):
+    def test_members_used_through_an_index_are_used(self):
+        import lint
+        scl = ('FUNCTION_BLOCK "Log_Ring"\nVAR\n  n : DInt;\n  Rec : Array[0..9] of Struct\n    Seq : DInt;\n'
+               '    Vals : Array[0..3] of Real;\n    Spare : Int;\n  END_STRUCT;\nEND_VAR\nBEGIN\n'
+               '  #Rec[#n MOD 10].Seq := #n;\n  #Rec[#n MOD 10].Vals[0] := 1.0;\n  #n := #n + 1;\nEND_FUNCTION_BLOCK\n')
+        import tempfile
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "Log_Ring.scl")
+        with open(path, "w") as f:
+            f.write(scl)
+        pr = pp.parse_file(path, pp.Ctx([]))
+        unused = [x["detail"] for x in lint.analyse([pr])["findings"] if x["rule"] == "unused_variable"]
+        self.assertEqual(unused, ["Rec.Spare : INT"])
+
+
+class AoiAttributes(unittest.TestCase):
+    def test_order_dimensions_constant_radix_description_and_scan_modes(self):
+        rc, d = diff_json("Mixer_Ctl_AOI.L5X")
+        self.assertEqual(rc, 1)
+        items = {c["item"]: (c["old"], c["new"]) for c in d["aois"]["changed"][0]["changes"]}
+        self.assertEqual(items["scan modes executed"], (None, "Prescan"))
+        self.assertIn("Fbk_Open, Cmd_Open", items["parameter order"][1])
+        self.assertEqual(items["parameter Speeds dimensions"], ("8", "4"))
+        self.assertEqual(items["parameter Speeds constant"], (False, True))
+        self.assertEqual(items["parameter Mode_Word radix"], ("Decimal", "Hex"))
+        self.assertEqual(items["parameter Speeds description"], ("Speed table", "Speed table, rpm"))
+
+    def test_nulltype_radix_is_no_radix(self):
+        self.assertEqual(diff_exports.diff_aois(
+            [{"aois": [{"name": "A", "local_tags": [{"name": "x", "radix": "NullType"}]}]}],
+            [{"aois": [{"name": "A", "local_tags": [{"name": "x"}]}]}])["changed"], [])
+
+
 class PlcopenEnum(unittest.TestCase):
     def test_values_read(self):
         import tempfile

@@ -141,26 +141,57 @@ def type_text(t):
 
 
 def enum_map(d):
-    """Enum value -> its assigned value ("(implicit)" when none is written), in declaration order."""
-    return {n: (v if v is not None else "(implicit)") for n, v in d.get("values") or []}
+    """Enum value -> its value, in declaration order. A value with none written takes the one before it plus one
+    (the first takes 0), so reordering implicit values shows as renumbering; after a value that is not a plain
+    integer it is shown as "(implicit, after NAME)"."""
+    out, prev = {}, (None, -1)
+    for n, v in d.get("values") or []:
+        if v is None:
+            num = prev[1] + 1 if isinstance(prev[1], int) else None
+            out[n] = "%d (implicit)" % num if num is not None else "(implicit, after %s)" % prev[0]
+        else:
+            out[n], num = v, int_value(v)
+        prev = (n, num)
+    return out
 
 
-AOI_PARAM_FIELDS = ("data_type", "usage", "required", "visible", "external_access")
+def int_value(v):
+    """An enum value written as a plain integer (5, -1, 16#1F, INT#3), else None."""
+    v = re.sub(r"^[A-Z]*INT#", "", (v or "").strip().replace("_", ""), flags=re.I)
+    m = re.fullmatch(r"(2|8|16)#([0-9A-F]+)", v, re.I)
+    try:
+        return int(m.group(2), int(m.group(1))) if m else int(v)
+    except ValueError:
+        return None
+
+
+AOI_PARAM_FIELDS = ("data_type", "usage", "required", "visible", "external_access", "dimensions", "constant", "radix",
+                    "description")
+AOI_LOCAL_FIELDS = ("data_type", "external_access", "dimensions", "radix", "description")
 
 
 def diff_aois(old_projects, new_projects):
-    """Add-On Instruction definitions: added, removed, and for those in both the revision, each parameter's
-    type, usage, Required, Visible and ExternalAccess, and each local tag's type and ExternalAccess. Default values are tag data and
-    are not compared. The AOI's routines are compared with the other routines."""
+    """Add-On Instruction definitions: added, removed, and for those in both: revision, description, the scan modes
+    it executes (Prescan, Postscan, EnableInFalse), parameter order, each parameter's type, usage, Required, Visible,
+    ExternalAccess, Dimensions, Constant, Radix and description, and each local tag's type, ExternalAccess,
+    Dimensions, Radix and description. Default values are tag data and are not compared. The AOI's routines are
+    compared with the other routines."""
     def idx(projects):
         return {a.get("name"): a for pr in projects for a in pr.get("aois") or [] if a.get("name")}
     a, b = idx(old_projects), idx(new_projects)
     out = {"added": sorted(set(b) - set(a), key=str), "removed": sorted(set(a) - set(b), key=str), "changed": []}
     for k in sorted(set(a) & set(b), key=str):
         changes = []
-        if a[k].get("revision") != b[k].get("revision"):
-            changes.append({"item": "revision", "old": a[k].get("revision"), "new": b[k].get("revision")})
-        for group, fields in (("parameters", AOI_PARAM_FIELDS), ("local_tags", ("data_type", "external_access"))):
+        for f, item in (("revision", "revision"), ("description", "description"), ("execute", "scan modes executed")):
+            if a[k].get(f) != b[k].get(f):
+                changes.append({"item": item, "old": a[k].get(f), "new": b[k].get(f)})
+        # operands of an AOI call in ladder are positional: a new parameter order changes every call
+        oa = [p.get("name") for p in a[k].get("parameters") or []]
+        ob = [p.get("name") for p in b[k].get("parameters") or []]
+        if [n for n in oa if n in ob] != [n for n in ob if n in oa]:
+            changes.append({"item": "parameter order", "old": ", ".join(n for n in oa if n in ob),
+                            "new": ", ".join(n for n in ob if n in oa)})
+        for group, fields in (("parameters", AOI_PARAM_FIELDS), ("local_tags", AOI_LOCAL_FIELDS)):
             pa = {p.get("name"): p for p in a[k].get(group) or []}
             pb = {p.get("name"): p for p in b[k].get(group) or []}
             label = "parameter" if group == "parameters" else "local tag"
@@ -170,6 +201,8 @@ def diff_aois(old_projects, new_projects):
                 changes.append({"item": "%s %s" % (label, n), "old": None, "new": "added"})
             for n in [x for x in pa if x in pb]:
                 for f in fields:
+                    if f == "radix" and {pa[n].get(f), pb[n].get(f)} <= {None, "NullType"}:
+                        continue   # NullType is how some exports write "no radix"
                     if pa[n].get(f) != pb[n].get(f):
                         changes.append({"item": "%s %s %s" % (label, n, f), "old": pa[n].get(f), "new": pb[n].get(f)})
         if changes:
@@ -359,9 +392,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         mb = {m.get("name"): type_text(m.get("data_type")) for m in dtn[k].get("members") or []}
         va, vb = enum_map(dto[k]), enum_map(dtn[k])
         pa, pb = dto[k].get("pragmas") or [], dtn[k].get("pragmas") or []
-        if ma != mb or va != vb or pa != pb or dto[k].get("kind") != dtn[k].get("kind"):
+        # member order sets the memory layout (and the order of an L5X UDT or SimaticML UDT on the wire)
+        oa, ob = [n for n in ma if n in mb], [n for n in mb if n in ma]
+        if ma != mb or va != vb or pa != pb or oa != ob or dto[k].get("kind") != dtn[k].get("kind"):
             entry = {"name": k, "members": [
                 {"name": n, "old": ma.get(n), "new": mb.get(n)} for n in sorted(set(ma).union(mb), key=str) if ma.get(n) != mb.get(n)]}
+            if oa != ob:
+                entry["member_order"] = {"old": oa, "new": ob}
             if va != vb:
                 entry["values"] = [{"name": n, "old": va.get(n), "new": vb.get(n)}
                                    for n in list(va) + [n for n in vb if n not in va] if va.get(n) != vb.get(n)]
@@ -448,8 +485,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
                            "LD/FBD/SFC/CFC implementations (only a content fingerprint is compared; export the POUs as "
                            "PLCopen XML for a graph diff) and anything listed under a network's gaps.",
-                           "Tag values held outside declarations: L5X tag data and AOI parameter defaults, DB start values, timer presets in tag data "
-                           "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
+                           "Tag values held outside declarations: L5X tag data and AOI parameter defaults, DB start values "
+                           "after BEGIN, timer presets in tag data (initial values in declarations are compared under "
+                           "Declarations, for TwinCAT, PLCopen and ST / SCL / .EXP source).",
                            "Interfaces in a CODESYS PLCopen XML export (held in vendor data Rungstone does not read; "
                            "TwinCAT .TcIO interfaces are compared).",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
@@ -471,7 +509,7 @@ def tag_detail(x):
 
 
 def fmt_value(v):
-    return "(none)" if v is None else str(v)
+    return "(none)" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
 
 
 def code(lines, sign):
@@ -561,6 +599,8 @@ def to_markdown(res, old_name, new_name):
             parts = ["%s %s -> %s" % (m["name"], m["old"] or "(none)", m["new"] or "(removed)") for m in x["members"]]
             parts += ["value %s %s -> %s" % (v["name"], v["old"] or "(none)", v["new"] or "(removed)")
                       for v in x.get("values") or []]
+            if x.get("member_order"):
+                parts.append("member order %s -> %s" % (", ".join(x["member_order"]["old"]), ", ".join(x["member_order"]["new"])))
             if x.get("kind"):
                 parts.append("kind %s -> %s" % (x["kind"]["old"], x["kind"]["new"]))
             if x.get("pragmas"):
@@ -596,7 +636,7 @@ def to_markdown(res, old_name, new_name):
             out.append("| moved | %s | %s -> %s |" % (x["plc"], "; ".join(x["old"]), "; ".join(x["new"])))
         out.append("")
     if res.get("declarations"):
-        out += ["## Declarations", "", "Line-level changes in POU, GVL and DUT declarations, initial values and comments included.", ""]
+        out += ["## Declarations", "", "Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, member order and comments included.", ""]
         for d in res["declarations"]:
             out += ["### %s %s" % (d["kind"], d["object"]), "```diff"]
             for h in d["hunks"]:
@@ -631,7 +671,7 @@ def load_side(files, allow):
     objs = []
     for f in files:
         try:
-            objs += plc_text.objects(f, ctx)[1] or []
+            objs += plc_text.objects(f, ctx)[1] or plc_text.text_objects(f, ctx)
         except Exception:  # the declaration view is extra detail; the main comparison does not depend on it
             pass
     return projects, objs
