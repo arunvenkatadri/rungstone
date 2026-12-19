@@ -1011,10 +1011,12 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
             ins.append((lid, "in", kid(el, "connectionPointIn")))
         elif n == "leftPowerRail":
             x = net.node(lid, "left_rail", **common)
+            # OpenPLC Editor and Beremiz give a rail one unnamed connection point per rung: all are the pin "out"
             cps = kids(el, "connectionPointOut")
-            names = [c.attrib.get("formalParameter") or "out" for c in cps] or ["out"]
-            for i, nm in enumerate(names):
-                net.pin(x, nm, "out", rel=po_rel(cps[i]) if i < len(cps) else None)
+            names = list(dict.fromkeys(c.attrib.get("formalParameter") or "out" for c in cps)) or ["out"]
+            for nm in names:
+                first = next((c for c in cps if (c.attrib.get("formalParameter") or "out") == nm), None)
+                net.pin(x, nm, "out", rel=po_rel(first))
             outs_named[lid] = names
         elif n == "rightPowerRail":
             x = net.node(lid, "right_rail", **common)
