@@ -85,6 +85,14 @@ ALLOWED_LINES = {
     ("docs/git-diff-review.md", '| Which files are part of the project, and libraries with their versions | `.plcproj` (folder mode reads only the files it lists; files in the folder it does not list are reported) | not in a PLCopen export |'):
         "a Markdown table cell ending in the noun 'export' (a PLCopen export file), not the shell builtin; docs/ "
         "is not part of the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py",
+     'prm = {key: {"old": pa.get(key), "new": pb.get(key)} for key in sorted(set(pa) | set(pb))'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
+    ("skills/rungstone-plc/scripts/diff_exports.py",
+     'out["project_settings_changed"] = sorted(k for k in set(a["settings"]) | set(b["settings"])'):
+        "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
+        "is run; the .py scripts are not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

@@ -251,11 +251,15 @@ def classify_outputs(written, projects, res):
 
 def listing_index(projects):
     """TwinCAT .plcproj facts: {"files": {path: status}, "libraries": {name: entry}, "not_listed": set}."""
-    out = {"files": {}, "libraries": {}, "not_listed": set()}
+    out = {"files": {}, "libraries": {}, "not_listed": set(), "defines": set(), "settings": {}}
     for pr in projects:
         pl = pr.get("project_listing")
         if not pl:
             continue
+        out["defines"].update(pl.get("compiler_defines") or [])
+        name = pl.get("name") or os.path.basename(pr.get("file") or "")
+        for k, v in (pl.get("settings") or {}).items():
+            out["settings"]["%s: %s" % (name, k)] = v
         for f in pl.get("files") or []:
             out["files"][f["path"].lower()] = (f["path"], f.get("status"))
         for lib in pl.get("libraries") or []:
@@ -264,9 +268,20 @@ def listing_index(projects):
     return out
 
 
+def library_changes(changes):
+    """One line for a library's changes: version fields, then each parameter."""
+    parts = ["%s %s -> %s" % (f.replace("_", " "), v["old"], v["new"]) for f, v in sorted(changes.items())
+             if f != "parameters"]
+    for key, v in sorted((changes.get("parameters") or {}).items()):
+        parts.append("parameter %s %s -> %s" % (key, "(not set)" if v["old"] is None else v["old"],
+                                                "(removed)" if v["new"] is None else v["new"]))
+    return "; ".join(parts)
+
+
 def diff_listing(old_projects, new_projects):
     """What changed in the TwinCAT project file: files added to or dropped from the project, libraries added,
-    removed or resolved to another version, files in the folder the project does not list."""
+    removed, resolved to another version or given other parameters, compiler defines, files in the folder the
+    project does not list, and the names of any other project settings that changed (values not shown)."""
     a, b = listing_index(old_projects), listing_index(new_projects)
     out = {"files_added": [], "files_removed": [], "libraries_added": [], "libraries_removed": [],
            "libraries_changed": [], "not_listed_added": [], "not_listed_removed": []}
@@ -282,8 +297,18 @@ def diff_listing(old_projects, new_projects):
         la, lb = a["libraries"][k], b["libraries"][k]
         ch = {f: {"old": la.get(f), "new": lb.get(f)} for f in ("kind", "resolution", "resolution_set", "namespace")
               if la.get(f) != lb.get(f)}
+        pa, pb = la.get("parameters") or {}, lb.get("parameters") or {}
+        prm = {key: {"old": pa.get(key), "new": pb.get(key)} for key in sorted(set(pa) | set(pb))
+               if pa.get(key) != pb.get(key)}
+        if prm:
+            ch["parameters"] = prm
         if ch:
             out["libraries_changed"].append({"name": lb["name"], "changes": ch})
+    if a["defines"] != b["defines"]:
+        out["compiler_defines"] = {"added": sorted(b["defines"] - a["defines"]),
+                                   "removed": sorted(a["defines"] - b["defines"])}
+    out["project_settings_changed"] = sorted(k for k in set(a["settings"]) | set(b["settings"])
+                                             if a["settings"].get(k) != b["settings"].get(k))
     out["not_listed_added"] = sorted(b["not_listed"] - a["not_listed"])
     out["not_listed_removed"] = sorted(a["not_listed"] - b["not_listed"])
     return {k: v for k, v in out.items() if v}
@@ -422,7 +447,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                       "data_types_changed": sum(len(v) for v in res["data_types"].values()),
                       "declarations_changed": len(res["declarations"]),
                       "io_links_changed": sum(len(v) for v in res["io_links"].values()),
-                      "project_listing_changed": sum(len(v) for v in res["project_listing"].values()),
+                      "project_listing_changed": sum(
+                          len(v.get("added", []) + v.get("removed", [])) if isinstance(v, dict) else len(v)
+                          for v in res["project_listing"].values()),
                       "safety_items": len(res["safety"])}
     res["not_compared"] = ["Safety logic (excluded from both versions).",
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
@@ -433,6 +460,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "only the listed ones; skipped files are named in the file list).",
                            "Tag values held outside declarations: L5X tag data, DB start values, timer presets in tag data "
                            "(initial values in TwinCAT and PLCopen declarations are compared under Declarations).",
+                           "TwinCAT project options and other .plcproj settings (ProjectExtensions, PropertyGroup "
+                           "values other than compiler defines): a change is named under TwinCAT project file, its "
+                           "content is not compared. Library parameters and compiler defines are compared.",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
@@ -568,8 +598,15 @@ def to_markdown(res, old_name, new_name):
         for x in pl.get("libraries_removed", []):
             out.append("- Library removed: %s" % x["name"])
         for x in pl.get("libraries_changed", []):
-            out.append("- Library %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (f.replace("_", " "), v["old"], v["new"])
-                                                                  for f, v in sorted(x["changes"].items()))))
+            out.append("- Library %s: %s" % (x["name"], library_changes(x["changes"])))
+        cd = pl.get("compiler_defines") or {}
+        if cd.get("added"):
+            out.append("- Compiler defines added: %s" % ", ".join(cd["added"]))
+        if cd.get("removed"):
+            out.append("- Compiler defines removed: %s" % ", ".join(cd["removed"]))
+        if pl.get("project_settings_changed"):
+            out.append("- Other project settings changed (named here, values not compared): %s"
+                       % ", ".join(pl["project_settings_changed"]))
         for x in pl.get("not_listed_added", []):
             out.append("- In the folder but not listed in the project (not compiled, not read): %s" % x)
         for x in pl.get("not_listed_removed", []):
@@ -844,6 +881,22 @@ def git_scope(repo, rev):
     return out
 
 
+def safety_dirs(repo, rev):
+    """Repository-relative, lowercased folders that hold a TwinSAFE project (.splcproj) and no PLC or system
+    project at a revision (as pp.twinsafe_folders)."""
+    files = git_files(repo, rev, [])
+    safety = {posixpath.dirname(n).lower() for n in files if n.lower().endswith(".splcproj")}
+    return safety - {posixpath.dirname(n).lower() for n in files if n.lower().endswith(dm.pp.PROJECT_FOLDER_EXT)}
+
+
+def in_safety(dirs, name):
+    """The TwinSAFE folder a file sits in (the .splcproj itself is not: it stands for the folder), or None."""
+    low = (name or "").lower()
+    if low.endswith(".splcproj"):
+        return None
+    return next((d for d in sorted(dirs) if low.startswith(d + "/")), None)
+
+
 def in_build(scope, name):
     """(True, None) when a file is part of the build at that revision, (False, the .plcproj) when a TwinCAT
     object file sits below .plcproj files none of which lists it."""
@@ -865,6 +918,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     changes = git_changes(top, rev_old, rev_new, paths)
     scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
+    safe = safety_dirs(top, rev_old) | safety_dirs(top, rev_new)
     # files whose content did not change but which entered or left a project's file list
     seen = {x for _, a, b in changes for x in (a, b) if x}
     old_names, new_names = set(git_files(top, rev_old, paths)), set(git_files(top, rev_new, paths))
@@ -875,6 +929,11 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
     old_files, new_files, listing = [], [], []
     for st, a, b in changes:
+        sd = in_safety(safe, a) or in_safety(safe, b)
+        if sd:
+            listing.append({"status": "skipped (inside the TwinSAFE project folder %s: safety logic, not read; the "
+                                      "safety team reviews it)" % sd, "path": b or a})
+            continue
         ia, pa = in_build(scope_old, a) if a else (True, None)
         ib, pb = in_build(scope_new, b) if b else (True, None)
         if not ia and not ib or (not ia and not b) or (not ib and not a):
@@ -899,7 +958,8 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
         listing.append({"status": st, "path": b or a, "old_path": a if a and a != b else None})
     ctx_files = []
     if changes:
-        for n in [n for n in git_files(top, rev_new, paths) if in_build(scope_new, n)[0]][:max_context]:
+        for n in [n for n in git_files(top, rev_new, paths)
+                  if in_build(scope_new, n)[0] and not in_safety(safe, n)][:max_context]:
             f = git_write(top, rev_new, n, ctx_root)
             if f:
                 ctx_files.append(f)

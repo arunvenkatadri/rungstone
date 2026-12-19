@@ -474,8 +474,10 @@ def strip_st(text, siemens):
     return text
 
 
+# A member may be a bit number (wStatus.3 := TRUE writes bit 3 of wStatus, IEC 61131-3 bit access): without
+# it the write was read as wStatus written by nothing, then ".3" dropped, and a false read_never_written followed.
 ST_OPERAND_RE = re.compile(
-    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*)(?:\s*\[[^\]]*\])?)*')
+    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
 
 
 def refs_from_st(text, siemens, known_types, positions=False):

@@ -1,0 +1,81 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <FileVersion>1.0.0.0</FileVersion>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{5a0c3e1b-0000-4000-8000-0000000000aa}</ProjectGuid>
+    <Name>PLC1</Name>
+    <ProgramVersion>3.1.4026.0</ProgramVersion>
+    <CompilerDefines>SIM_MODE</CompilerDefines>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="GVLs\GVL_IO.TcGVL">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="POUs\FB_Comm.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="POUs\MAIN.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Version\F_GetCompany.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Version\F_GetTitle.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Version\F_GetVersion.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="POUs\F_Scale.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="PlcTask.TcTTO">
+      <SubType>Code</SubType>
+    </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="GVLs" />
+    <Folder Include="POUs" />
+    <Folder Include="Version" />
+  </ItemGroup>
+  <ItemGroup>
+    <SubObject Include="FB_Comm.M_Send" />
+  </ItemGroup>
+  <ItemGroup>
+    <PlaceholderReference Include="TestLib">
+      <DefaultResolution>TestLib, * (Example Vendor)</DefaultResolution>
+      <Namespace>TestLib</Namespace>
+      <Parameters>
+        <Parameter ListName="Param">
+          <Key>MaxSuites</Key>
+          <Value>500</Value>
+        </Parameter>
+        <Parameter ListName="Param">
+          <Key>MaxTests</Key>
+          <Value>100</Value>
+        </Parameter>
+      </Parameters>
+    </PlaceholderReference>
+    <PlaceholderReference Include="Tc2_Standard">
+      <DefaultResolution>Tc2_Standard, * (Beckhoff Automation GmbH)</DefaultResolution>
+      <Namespace>Tc2_Standard</Namespace>
+    </PlaceholderReference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="PLC1.tmc">
+      <SubType>Content</SubType>
+    </None>
+  </ItemGroup>
+  <ProjectExtensions>
+    <PlcProjectOptions>
+      <XmlArchive>
+        <Data>
+          <o xml:space="preserve" t="OptionKey">
+            <v n="Name">"opt-a"</v>
+          </o>
+        </Data>
+      </XmlArchive>
+    </PlcProjectOptions>
+  </ProjectExtensions>
+</Project>

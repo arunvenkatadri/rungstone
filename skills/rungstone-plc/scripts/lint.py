@@ -216,6 +216,13 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
     types.update(var_types(r))
     body = "\n".join(code)
     siemens = (r.get("language") == "SCL")
+    # A method's, action's or accessor's own variables are local to it: the rest of the POU cannot use, call or
+    # clear them, so the family code only counts for names the POU itself declares (a real run over TwinCAT
+    # projects found method locals hidden by a same-named local in a sibling method).
+    own = set(var_types(r)) if r.get("program") else set()
+
+    def fam(n):
+        return "" if n in own else family
 
     def loc(i):
         return "%s line %s" % (rid, nums[i])
@@ -289,7 +296,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
                                "%s is called on lines %s." % (n, ", ".join(str(nums[i]) for i, _, _ in cs))))
     for n in stateful:
         if n not in calls and re.search(r"(?<![\w.])#?%s\s*\.\s*(Q|ET|CV|QU|QD)\b" % re.escape(n), body, re.I) and \
-                not re.search(r"(?<![\w.])#?%s\s*\(" % re.escape(n), family, re.I):
+                not re.search(r"(?<![\w.])#?%s\s*\(" % re.escape(n), fam(n), re.I):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
             out.append(finding("fb_never_called", "high", loc(i), "%s outputs are read but %s is never called." % (n, n)))
 
@@ -337,7 +344,10 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
             if depth_n == 0 and n in top_assign:
                 prev = top_assign[n]
                 between = "\n".join(code[prev + 1:i]) + "\n" + rhs
-                if not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
+                # a RETURN between the two (in any branch) ends the scan on that path with the first value: the
+                # usual "set an error result, return on error, set the real result" pattern is not an overwrite
+                returns = re.search(r"\bRETURN\b", "\n".join(code[prev:i + 1]), re.I)
+                if not returns and not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n), between, re.I) and \
                         not re.search(r"(?<![\w.])#?%s(?![\w])" % re.escape(n),
                                       code[prev].split(":=", 1)[1] if ":=" in code[prev] else "", re.I):
                     out.append(finding("overwritten_assignment", "high", loc(i),
@@ -351,7 +361,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
             if re.search(r"\bIF\s+(NOT\s+#?%s|#?%s\s*=\s*FALSE)\s+THEN\b" % (re.escape(n), re.escape(n)), body, re.I):
                 continue
             if any(x.strip().upper() != "TRUE" for x in re.findall(
-                    r"(?<![\w.])#?%s\s*:=\s*([^;]*)" % re.escape(n), family, re.I)):
+                    r"(?<![\w.])#?%s\s*:=\s*([^;]*)" % re.escape(n), fam(n), re.I)):
                 continue   # cleared in another part of the same POU
             out.append(finding("set_never_cleared", "medium", loc(first_line[n]), "%s is only ever assigned TRUE." % shown[n]))
 
@@ -386,7 +396,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), family=""):
         if not (sec.upper().startswith("VAR") and sec.upper() in ("VAR", "VAR_TEMP", "VAR_STAT", "LOCALVARS", "TEMPVARS")
                 or sec in ("localVars", "tempVars")):
             continue
-        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body + "\n" + family, re.I):
+        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body + "\n" + fam(n), re.I):
             out.append(finding("unused_variable", "low", rid, "%s : %s" % (display_names(r).get(n, n), t or "?")))
     return out
 

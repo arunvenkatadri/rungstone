@@ -385,9 +385,13 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   understand, check, diff, review or the dependency map, as you would an export. ST is read in full, in POU bodies,
   methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
   `.plcproj` lists are read; listed files that are missing, files in the folder it does not list, and objects of a
-  kind not read (visualizations, text lists) are reported. This was tested on project files written for Rungstone,
-  not on real projects; [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were
-  checked against Beckhoff's and Microsoft's documentation and which against authored files only.
+  kind not read (visualizations, text lists) are reported, and a TwinSAFE project folder is excluded as safety
+  logic. Library parameters and compiler defines are compared in diff and review. The tests run on project files
+  written for Rungstone; the reader has also been run on 16 real public TwinCAT 3 projects by an independent
+  reviewer, and the patterns found there are reproduced in authored fixtures.
+  [docs/twincat-projects.md](docs/twincat-projects.md) says, part by part, which points were checked against
+  Beckhoff's and Microsoft's documentation, against authored files, or on the real projects, and what was not
+  confirmed.
 
 | Format | Language | Read | Not read, or caveats |
 |---|---|---|---|
@@ -425,6 +429,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/codesys_palletizer` | CODESYS-style PLCopen XML palletizer cell (inheritance, interfaces, motion, file logging, CFC, a safety POU) and unit-test scenarios for its layer counter | authored for Rungstone |
 | `fixtures/plc/twincat_gripper` | TwinCAT-style `.TcPOU` gripper block | authored for Rungstone |
 | `fixtures/plc/twincat_project` | Two versions of a TwinCAT-style pick-and-place PLC project folder: `.plcproj` with libraries, POUs with methods, properties, actions and transitions, an LD and an SFC POU and a CFC action (placeholder archives, reported as not read), GVL, DUTs, interface, task, a visualization, and a file the project does not list | authored for Rungstone |
+| `fixtures/plc/twincat_patterns` | Two versions of a TwinCAT-style cell project reproducing patterns found in real public projects: UTF-8 BOM and CRLF, a sibling TwinSAFE project referenced from the `.tsproj`, library parameters and compiler defines, `F_` functions, early-`RETURN` methods, method locals, bit writes | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |

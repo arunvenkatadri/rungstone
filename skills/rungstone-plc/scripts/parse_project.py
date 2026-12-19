@@ -61,6 +61,10 @@ SAFETY_NAME_RE = re.compile(
     r"(?:^|[^a-z])sto(?:[^a-z]|$)|light[-_ ]?curtain|guard[-_ ]?(door|switch|lock|monitor)|"
     r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_|^f-)"
 )
+# The same list without the F_ / F- prefix.  In Siemens code (STEP 7 Safety) an F_ or F- name marks a
+# fail-safe block; in TwinCAT and CODESYS F_ is the ordinary prefix for any FUNCTION (an independent run over
+# real TwinCAT projects found it excluded every ordinary function).  Formats that are not Siemens use this one.
+SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern.replace("|^f_|^f-)", ")"))
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.
@@ -95,9 +99,11 @@ class Ctx(object):
         # text view gets a temporary file): a .plcproj is then read as a listing only, with no folder checks
         self.listing_only = listing_only
 
-    def name_is_suspected(self, *names):
+    def name_is_suspected(self, *names, **kw):
+        """kw f_prefix=False: do not treat an F_ / F- name as safety (TwinCAT, CODESYS, IEC text)."""
+        rx = SAFETY_NAME_RE if kw.get("f_prefix", True) else SAFETY_NAME_NO_F_RE
         for n in names:
-            if n and SAFETY_NAME_RE.search(n) and n.lower() not in self.allow_suspected:
+            if n and rx.search(n) and n.lower() not in self.allow_suspected:
                 return n
         return None
 
@@ -1020,13 +1026,13 @@ def nonzero_literal_init(line):
         return False
 
 
-def text_block_safety(project, ctx, kind, name, body):
-    """Return True if this textual block must be excluded."""
+def text_block_safety(project, ctx, kind, name, body, f_prefix=True):
+    """Return True if this textual block must be excluded.  f_prefix: an F_ name counts (Siemens only)."""
     m = PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged")
         return True
-    hit = ctx.name_is_suspected(name)
+    hit = ctx.name_is_suspected(name, f_prefix=f_prefix)
     if hit:
         exclude(project, kind, name, "name suggests a safety function (%s)" % hit, "suspected")
         return True
@@ -1091,7 +1097,7 @@ def parse_iec_text(path_, text, ctx, fmt):
                 t["scope"] = "db:" + name
                 project["tags"].append(t)
             continue
-        if text_block_safety(project, ctx, kind.lower(), name, chunk):
+        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens")):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
@@ -1277,7 +1283,7 @@ def parse_plcopen(path_, root, ctx):
         ptype = pou.attrib.get("pouType")
         iface = kid(pou, "interface")
         raw = ET.tostring(pou, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw):
+        if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False):  # PLCopen XML: CODESYS-family, F_ is an ordinary prefix
             continue
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
@@ -1490,7 +1496,7 @@ def parse_twincat(path_, root, ctx):
                         "transitions, GVLs, DUTs, interfaces and tasks)" % kind)
             continue
         raw = ET.tostring(obj, encoding="unicode")
-        if text_block_safety(project, ctx, "pou", name, raw):
+        if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False):  # TwinCAT: F_ is the ordinary function prefix
             continue
 
         def add(el, rid, sub_kind, prop_type=None):
@@ -1639,7 +1645,14 @@ def parse_twincat_system(path_, root, ctx):
                 direction = "input" if "input" in image.lower() else "output" if "output" in image.lower() else None
                 project["io_links"].append(compact({"plc": var, "image": image or None, "device": device,
                                                     "direction": direction, "owner": plc_owner}))
-    if not project["tasks"] and not project["io_links"]:
+    # a TwinSAFE project the system project references (its folder sits beside the PLC project): named as excluded
+    # here too, so it is reported even when its folder is not part of the input
+    for pr_el in descendants(root, "Project"):
+        ref = pr_el.attrib.get("PrjFilePath") or ""
+        if ref.lower().endswith(".splcproj"):
+            exclude(project, "project", ref, "TwinSAFE project referenced by the system project; not read",
+                    "vendor-flagged")
+    if not project["tasks"] and not project["io_links"] and not project["excluded_safety"]:
         project["warnings"].append("%s: no tasks or I/O mapping links found." % os.path.basename(path_))
     return project
 
@@ -1652,12 +1665,20 @@ def parse_twincat_system(path_, root, ctx):
 # The not-read list is the PLC object types Beckhoff's source control page names ("Project Files", TE1000);
 # any other type a .plcproj lists for compilation is reported as a type not known to Rungstone.
 TC_READ_EXT = (".tcpou", ".tcgvl", ".tcdut", ".tcio", ".tctto")
-TC_NOT_READ_EXT = {".tcvis": "visualization", ".tcvmo": "visualization manager", ".tcgtlo": "global text list"}
+TC_NOT_READ_EXT = {".tcvis": "visualization", ".tcvmo": "visualization manager", ".tcgtlo": "global text list",
+                   # seen in real projects (an independent run over 16 public TwinCAT 3 projects), not in that page:
+                   # named by their type only, never read
+                   ".tctlo": "text list", ".tcipo": "image pool", ".tctleo": "TwinCAT object (.TcTLEO)",
+                   ".tccd": "TwinCAT object (.TcCD)"}
 TC_OBJECT_EXT = TC_READ_EXT + tuple(TC_NOT_READ_EXT)
 # Files read in folder mode, and folders never searched: Rungstone's own state and translations, TwinCAT build
 # output and library caches, tool folders
 PLC_EXT = (".l5x", ".xml", ".scl", ".st", ".exp", ".db", ".udt", ".tsproj", ".xti", ".fbt", ".rll", ".lad",
-           ".plcproj") + TC_OBJECT_EXT
+           ".plcproj", ".splcproj") + TC_OBJECT_EXT
+# A TwinSAFE project (.splcproj) sits in its own folder, usually next to the PLC project, with its safety logic
+# (.sal) and target configuration (TargetSystemConfig.xml and the like). The whole folder is safety logic: the
+# .splcproj stands for it and is reported as excluded; nothing else in that folder is read.
+TWINSAFE_EXT = (".splcproj", ".sal", ".tsc")
 SKIP_DIRS = {".git", ".rungstone", "_Boot", "_CompileInfo", "_Libraries", "__pycache__", "node_modules"}
 PLCPROJ_LIB_ITEMS = {"PlaceholderReference": "placeholder", "LibraryReference": "library"}
 
@@ -1689,7 +1710,8 @@ def plcproj_listing(path_, root):
             elif k in PLCPROJ_LIB_ITEMS:
                 libs.append(compact({"name": inc, "kind": PLCPROJ_LIB_ITEMS[k],
                                      "resolution": text_of(kid(item, "DefaultResolution")),
-                                     "namespace": text_of(kid(item, "Namespace"))}))
+                                     "namespace": text_of(kid(item, "Namespace")),
+                                     "parameters": plcproj_lib_parameters(item) or None}))
             elif inc is not None:
                 # an Include may hold several paths separated by ";" (escaped ones are %3B) and wildcards
                 for part in inc.split(";"):
@@ -1701,6 +1723,41 @@ def plcproj_listing(path_, root):
     for name, res in sorted(pinned.items()):   # a resolution for a placeholder the file does not list
         libs.append(compact({"name": name, "kind": "placeholder resolution", "resolution_set": res}))
     return files, libs
+
+
+def plcproj_lib_parameters(item):
+    """Library parameters set in the project ({"List.Key": value}): they change what the library compiles to
+    (array sizes, limits), so a change to one is a change to the program."""
+    out = {}
+    for params in kids(item, "Parameters"):
+        for prm in kids(params, "Parameter"):
+            key = text_of(kid(prm, "Key"))
+            if not key:
+                continue
+            ln = prm.attrib.get("ListName")
+            out["%s.%s" % (ln, key) if ln else key] = text_of(kid(prm, "Value")) or ""
+    return out
+
+
+def plcproj_settings(root):
+    """(compiler defines, {setting: value}) from a .plcproj. Compiler defines switch {IF defined(...)} code in
+    and out. The other settings are the PropertyGroup values and the ProjectExtensions block (project options;
+    compared by a fingerprint of its content, so a change is named but not shown)."""
+    defines, settings = [], {}
+    for pg in kids(root, "PropertyGroup"):
+        cond = pg.attrib.get("Condition")
+        for el in list(pg):
+            k = lname(el)
+            if k == "CompilerDefines":
+                defines += [d.strip() for d in re.split(r"[,;]", text_of(el) or "") if d.strip()]
+                continue
+            key = "%s [%s]" % (k, cond.strip()) if cond else k
+            settings[key] = (text_of(el) or "").strip()
+    ext = kid(root, "ProjectExtensions")
+    if ext is not None:
+        raw = re.sub(r"\s+", " ", ET.tostring(ext, encoding="unicode"))
+        settings["ProjectExtensions (project options)"] = "fingerprint " + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return sorted(set(defines)), settings
 
 
 def plcproj_listed(text):
@@ -1727,8 +1784,11 @@ def plcproj_scope(path_):
     base = os.path.dirname(os.path.abspath(path_))
     on_disk = {os.path.relpath(f, base).replace(os.sep, "/").lower(): f for f in walk_files(base)}
     files, _ = plcproj_listing(path_, root)
-    rels = [os.path.normpath(rel).replace(os.sep, "/").lower() for rel, _ in files]
-    return {os.path.realpath(on_disk[r]).lower(): on_disk[r] for r in rels if r in on_disk}
+    rels = [os.path.normpath(rel).replace(os.sep, "/").lower() for rel, k in files if k == "Compile"]
+    real_base = os.path.realpath(base)
+    # a listed file that is a link leading outside the project folder is not part of it (reported by parse_plcproj)
+    return {os.path.realpath(on_disk[r]).lower(): on_disk[r] for r in rels
+            if r in on_disk and os.path.realpath(on_disk[r]).startswith(real_base + os.sep)}
 
 
 def parse_plcproj(path_, root, ctx):
@@ -1741,6 +1801,15 @@ def parse_plcproj(path_, root, ctx):
     on_disk = {} if listing_only else {
         os.path.relpath(f, base).replace(os.sep, "/").lower(): f for f in walk_files(base)}
     files, libs = plcproj_listing(path_, root)
+    real_base = os.path.realpath(base)
+    for el in [g for g in kids(root, "ItemGroup")] + [i for g in kids(root, "ItemGroup") for i in list(g)]:
+        for attr in ("Condition", "Exclude", "Remove"):
+            if el.attrib.get(attr):
+                project["warnings"].append(
+                    "%s: %s %s=\"%s\" is not evaluated: the items are listed as if it were absent, so a file "
+                    "TwinCAT leaves out under that %s may be read here." % (
+                        os.path.basename(path_), lname(el) + (" " + el.attrib["Include"] if el.attrib.get("Include") else ""),
+                        attr, el.attrib[attr], attr))
     listed, rows = set(), []
     for rel, item in files:
         ext = os.path.splitext(rel)[1].lower()
@@ -1756,14 +1825,25 @@ def parse_plcproj(path_, root, ctx):
                 os.path.basename(path_), rel))
         elif item == "Folder":
             continue
+        elif item == "SubObject":
+            row["status"] = "not read: SubObject item, not a file"
+        elif item != "Compile" and ext not in TWINSAFE_EXT:
+            row["status"] = "not read: %s item, not PLC code" % item
+            if norm.lower() in on_disk:
+                listed.add(norm.lower())
         elif not listing_only and norm.lower() not in on_disk:
             row["status"] = "missing"
             if item == "Compile":
                 project["warnings"].append("%s lists %s, but the file is not in the folder given: not read." % (
                     os.path.basename(path_), rel))
+        elif not listing_only and not os.path.realpath(on_disk[norm.lower()]).startswith(real_base + os.sep):
+            listed.add(norm.lower())
+            row["status"] = "not read: a link that leads outside the project folder"
+            project["warnings"].append("%s is a link to %s, outside the project folder: not read." % (
+                rel, os.path.realpath(on_disk[norm.lower()])))
         else:
             listed.add(norm.lower())
-            if ext in (".splcproj", ".sal", ".tsc"):
+            if ext in TWINSAFE_EXT:
                 row["status"] = "not read: TwinSAFE safety project, excluded"
                 exclude(project, "file", rel, "TwinSAFE safety project file", "vendor-flagged")
             elif ext in TC_READ_EXT:
@@ -1771,12 +1851,10 @@ def parse_plcproj(path_, root, ctx):
             elif ext in TC_NOT_READ_EXT:
                 row["status"] = "not read: %s" % TC_NOT_READ_EXT[ext]
                 project["warnings"].append("%s: %s object, not read." % (rel, TC_NOT_READ_EXT[ext]))
-            elif item == "Compile":
+            else:
                 row["status"] = "not read: object type not known to Rungstone"
                 project["warnings"].append("%s: listed for compilation but its type (%s) is not one Rungstone "
                                            "reads; not read." % (rel, ext or "no extension"))
-            else:
-                row["status"] = "not read: %s item, not PLC code" % item
         rows.append(row)
     unlisted = sorted(on_disk[k] for k in on_disk if k not in listed and k.endswith(TC_OBJECT_EXT))
     if listing_only:
@@ -1790,18 +1868,60 @@ def parse_plcproj(path_, root, ctx):
     name = None
     for pg in kids(root, "PropertyGroup"):
         name = name or text_of(kid(pg, "Name"))
+    defines, settings = plcproj_settings(root)
     project["project_listing"] = compact({
-        "name": name, "files": rows, "libraries": libs,
+        "name": name, "files": rows, "libraries": libs, "compiler_defines": defines, "settings": settings,
         "not_listed": [os.path.relpath(f, base).replace(os.sep, "/") for f in unlisted]})
     if not rows and not libs:
         project["warnings"].append("%s: no files or libraries listed." % os.path.basename(path_))
     return project
 
 
+def plcproj_above(folder, levels=8):
+    """The .plcproj files in the nearest folder above `folder` that holds one (a subfolder of a TwinCAT project
+    given on its own is still governed by the project's file list), or []."""
+    d = os.path.abspath(folder)
+    for _ in range(levels):
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            break
+        hits = [os.path.join(d, n) for n in names if n.lower().endswith(".plcproj") and os.path.isfile(os.path.join(d, n))]
+        if hits:
+            return hits
+        if os.path.isdir(os.path.join(d, ".git")):
+            break
+    return []
+
+
+# A folder that also holds one of these is a PLC or system project folder, not a TwinSAFE project's own folder:
+# there only the TwinSAFE files themselves are left out
+PROJECT_FOLDER_EXT = (".plcproj", ".tsproj", ".sln", ".tspproj")
+
+
+def twinsafe_folders(files):
+    """Real, lowercased folders that hold a TwinSAFE project file (.splcproj) and no PLC or system project."""
+    dirs = {}
+    for f in files:
+        d = os.path.realpath(os.path.dirname(os.path.abspath(f))).lower()
+        kinds = dirs.setdefault(d, set())
+        if f.lower().endswith(".splcproj"):
+            kinds.add("safety")
+        elif f.lower().endswith(PROJECT_FOLDER_EXT):
+            kinds.add("project")
+    return {d for d, k in dirs.items() if k == {"safety"}}
+
+
 def expand_inputs(paths):
     """Files to read: files as given; folders searched for PLC project files outside SKIP_DIRS. Below a folder
     that holds a TwinCAT .plcproj, only the object files that project lists are read (TwinCAT compiles only
-    those); the .plcproj itself is read too and reports every file it leaves out."""
+    those); the .plcproj itself is read too and reports every file it leaves out. A folder given inside a
+    TwinCAT project uses the .plcproj above it. A folder holding a TwinSAFE project (.splcproj) is safety logic:
+    only the .splcproj is passed on (it is reported as excluded), nothing else in that folder is read."""
     out = []
     for p in paths:
         if p.lower().endswith(".plcproj") and os.path.isfile(p):
@@ -1813,17 +1933,25 @@ def expand_inputs(paths):
         if not os.path.isdir(p):
             out.append(p)
             continue
-        found = [f for f in walk_files(p) if f.lower().endswith(PLC_EXT)]
+        everything = walk_files(p)
+        found = [f for f in everything if f.lower().endswith(PLC_EXT)]
+        safety = twinsafe_folders(everything)
+        projs = [f for f in found if f.lower().endswith(".plcproj")]
+        above = [] if projs else plcproj_above(p)
         scopes = []
+        for f in projs + above:
+            sc = plcproj_scope(f)
+            if sc is not None:
+                scopes.append((os.path.realpath(os.path.dirname(os.path.abspath(f))).lower(), sc))
+        out += above
         for f in found:
-            if f.lower().endswith(".plcproj"):
-                sc = plcproj_scope(f)
-                if sc is not None:
-                    scopes.append((os.path.realpath(os.path.dirname(os.path.abspath(f))).lower(), sc))
-        for f in found:
+            # the file's own name is not resolved: a link is judged where it sits, then by what it leads to
+            here = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(f))), os.path.basename(f)).lower()
+            if any(here.startswith(d + os.sep) for d in safety) and not f.lower().endswith(".splcproj"):
+                continue
             if f.lower().endswith(TC_OBJECT_EXT):
                 real = os.path.realpath(f).lower()
-                gov = [sc for d, sc in scopes if real.startswith(d + os.sep.lower())]
+                gov = [sc for d, sc in scopes if here.startswith(d + os.sep)]
                 if gov and not any(real in sc for sc in gov):
                     continue
             out.append(f)
@@ -1971,7 +2099,16 @@ def read_text(p):
 
 def parse_file(p, ctx):
     ext = os.path.splitext(p)[1].lower()
-    if ext in (".sal", ".splcproj", ".tsc"):
+    if ext == ".splcproj":
+        # stands for its whole folder (see expand_inputs); none of it is read
+        pr = new_project(p, "twinsafe")
+        folder = os.path.dirname(os.path.abspath(p))
+        n = len(walk_files(folder))
+        exclude(pr, "project", "%s/%s" % (os.path.basename(folder), os.path.basename(p)),
+                "TwinSAFE safety project (its folder, %d file%s, is not read)" % (n, "" if n == 1 else "s"),
+                "vendor-flagged")
+        return pr
+    if ext in (".sal", ".tsc"):
         pr = new_project(p, "twinsafe")
         exclude(pr, "file", os.path.basename(p), "TwinSAFE safety project file", "vendor-flagged")
         return pr
@@ -2045,9 +2182,11 @@ def flag_safety_refs(pr):
     excluded and must be re-created by the safety team on the target.
     """
     names = set()
+    fmt = pr.get("format") or ""
+    name_rx = SAFETY_NAME_NO_F_RE if fmt.startswith(("beckhoff", "plcopen", "iec-")) else SAFETY_NAME_RE
     for t in pr["tags"]:
         n = (t.get("name") or "").split(".")[-1].strip('"')
-        if t.get("safety") or SAFETY_NAME_RE.search(n):
+        if t.get("safety") or name_rx.search(n):
             names.add(n)
     for e in pr["excluded_safety"]:
         names.add(e["name"].split("/")[-1].split(" ")[0])

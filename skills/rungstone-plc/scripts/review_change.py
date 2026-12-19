@@ -493,7 +493,7 @@ def review_listing(rv, res):
     """Questions about the TwinCAT project file: what is compiled, and which library versions."""
     pl = res.get("project_listing") or {}
     for x in pl.get("libraries_changed", []):
-        ch = "; ".join("%s %s -> %s" % (f.replace("_", " "), v["old"], v["new"]) for f, v in sorted(x["changes"].items()))
+        ch = de.library_changes(x["changes"])
         rv.ask("library", x["name"], "Library `%s` changed (%s). Which of its blocks does this project call, what do the "
                "library's release notes say changed in them, and has the machine run with the new version under the "
                "site's procedure?" % (x["name"], ch))
@@ -503,6 +503,17 @@ def review_listing(rv, res):
     for x in pl.get("libraries_removed", []):
         rv.ask("library", x["name"], "Library `%s` was removed. Does any POU still call a block or use a type from it?"
                % x["name"])
+    cd = pl.get("compiler_defines") or {}
+    if cd.get("added") or cd.get("removed"):
+        what = "; ".join(x for x in ("added %s" % ", ".join(cd["added"]) if cd.get("added") else "",
+                                     "removed %s" % ", ".join(cd["removed"]) if cd.get("removed") else "") if x)
+        rv.ask("library", "compiler defines", "Compiler defines changed (%s). Code inside {IF defined(...)} is "
+               "compiled in or out by these: which parts of the program does that switch, and was the build with "
+               "the new set run on the machine under the site's procedure?" % what)
+    if pl.get("project_settings_changed"):
+        rv.ask("library", "project settings", "Other project settings changed in the .plcproj (%s). Rungstone names "
+               "them but does not compare their content: what changed, and does it affect the compiled program?"
+               % ", ".join(pl["project_settings_changed"]))
     for x in pl.get("files_removed", []):
         rv.ask("removed", x["path"], "`%s` is no longer listed in the project, so TwinCAT no longer compiles it. Was it "
                "meant to leave the build, and does anything still call what it held?" % x["path"])
