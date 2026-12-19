@@ -83,9 +83,13 @@ class LeavingTheBlock(unittest.TestCase):
 
 class CallsBetween(unittest.TestCase):
     def test_flag_around_a_call(self):
-        # the action or a method may read the flag while it runs
-        body = "m := TRUE;\nDoWork();\nm := FALSE;"
-        self.assertEqual(overwritten(prog(body)), [])
+        # DoWork's body is in the file and reads the flag: it sees the first value
+        gvl = "VAR_GLOBAL\n  gBusy : BOOL;\nEND_VAR\n"
+        work = "FUNCTION DoWork : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nDoWork := gBusy;\nEND_FUNCTION\n"
+        body = "gBusy := TRUE;\nDoWork(1);\ngBusy := FALSE;"
+        self.assertEqual(overwritten(gvl + work + prog(body)), [])
+        # with no body in the files, DoWork is a library or vendor function: it reads only what it is passed
+        self.assertEqual(len(overwritten(gvl + prog(body))), 1)
 
     def test_standard_function_between_is_not_a_reader(self):
         body = "m := TRUE;\nn := ABS(n);\nm := FALSE;"
@@ -103,8 +107,8 @@ class CallsBetween(unittest.TestCase):
         self.assertEqual(len(overwritten(st)), 1)
 
     def test_result_of_a_call_kept_for_its_effect(self):
-        body = "n := WriteValue(1);\nn := WriteValue(2);"
-        self.assertEqual(overwritten(prog(body)), [])
+        found = [f for f in lint_text(prog("n := WriteValue(1);\nn := WriteValue(2);")) if f["rule"] == "overwritten_assignment"]
+        self.assertEqual([f["severity"] for f in found], ["medium"])
 
 
 class TargetKeys(unittest.TestCase):
@@ -148,8 +152,10 @@ class ControlFlowNotHidingRealOverwrites(unittest.TestCase):
         self.assertEqual(len(self.found("Lamp := StartPB;\nlogger.Add(nCode := 3);\nLamp := Fill;", "  logger : FB_EventLog;\n")), 1)
 
     def test_action_of_this_block_may_read(self):
-        self.assertEqual(self.found("Lamp := StartPB;\nCheckLamps();\nLamp := Fill;"), [])
-        self.assertEqual(self.found("Lamp := StartPB;\nTHIS^.CheckLamps();\nLamp := Fill;"), [])
+        # a member of this block that is not in the files: whether it reads Lamp is open, so high with a note
+        found = self.found("Lamp := StartPB;\nTHIS^.CheckLamps();\nLamp := Fill;")
+        self.assertEqual(len(found), 1)
+        self.assertIn("could not be determined", found[0])
 
     def test_exit_or_continue_in_a_loop_between(self):
         for stmt in ("EXIT;", "CONTINUE;"):
@@ -228,9 +234,18 @@ class InstructionsReadOnlyWhatIsPassed(unittest.TestCase):
             self.assertEqual(len(found), 1, call)
 
     def test_logix_subroutine_or_target_passed_may_read(self):
-        for call in ("JSR(Sub_Alarms, 0);", "COP(Pump_Run, Status, 1);", "SFR(Seq_Fill, 0);"):
-            self.assertEqual(overwritten(l5x_st(["Pump_Run := Start_PB;", call, "Pump_Run := Level_OK;"]), "fill.L5X"),
-                             [], call)
+        self.assertEqual(overwritten(l5x_st(["Pump_Run := Start_PB;", "COP(Pump_Run, Status, 1);",
+                                             "Pump_Run := Level_OK;"]), "fill.L5X"), [])
+        sub = '<Routine Name="Sub_Alarms" Type="ST"><STContent><Line Number="0"><![CDATA[%s]]></Line></STContent></Routine>'
+        main = l5x_st(["Pump_Run := Start_PB;", "JSR(Sub_Alarms, 0);", "Pump_Run := Level_OK;"])
+        reads = main.replace("</Routines>", sub % "Status := Pump_Run;" + "</Routines>")
+        self.assertEqual(overwritten(reads, "fill.L5X"), [])
+        other = main.replace("</Routines>", sub % "Status := 3;" + "</Routines>")
+        self.assertEqual(len(overwritten(other, "fill.L5X")), 1)
+        # a routine that is not in the file: open, reported high with a note
+        found = overwritten(main, "fill.L5X")
+        self.assertEqual(len(found), 1)
+        self.assertIn("could not be determined", found[0])
 
     def test_siemens_system_functions_cannot_see_a_blocks_own_variables(self):
         scl = ('FUNCTION_BLOCK "FB_Pump"\nVAR_INPUT\n   a : Bool;\n   b : Bool;\nEND_VAR\nVAR_OUTPUT\n   Run : Bool;\n'
@@ -245,6 +260,117 @@ class InstructionsReadOnlyWhatIsPassed(unittest.TestCase):
                                               "Halt := FALSE;", var))), 1)
         self.assertEqual(overwritten(prog("Halt := Door;\nMEMCPY(ADR(buf), ADR(Halt), 1);\nHalt := FALSE;", var)), [])
 
+
+
+def one_line(text):
+    """The same source with every VAR ... END_VAR block written on one line."""
+    import re
+    return re.sub(r"^(\s*VAR\w*[^\n]*)\n((?:(?!\s*END_VAR)[^\n]*\n)*?)\s*END_VAR",
+                  lambda m: m.group(1).rstrip() + " " + " ".join(x.strip() for x in m.group(2).splitlines()) + " END_VAR",
+                  text, flags=re.M)
+
+
+class ReachFromBodies(unittest.TestCase):
+    """Whether a call between two writes can see the first value is decided by what the callee can reach: a body
+    that is not in the files reads only what it is passed; a body in the files reads it only if it (or what it
+    calls) names it. Every case runs with the VAR blocks over several lines and on one line."""
+
+    def both(self, text, name="prog.st"):
+        out = []
+        for t in (text, one_line(text)):
+            self.assertNotEqual(t, one_line(t)) if t is text else None
+            out.append([(f["severity"], "could not be determined" in f["detail"]) for f in lint_text(t, name)
+                        if f["rule"] == "overwritten_assignment"])
+        self.assertEqual(out[0], out[1])
+        return out[0]
+
+    def test_one_line_blocks_read_as_declarations(self):
+        import parse_project as pp
+        multi = "VAR_INPUT\n  bA : BOOL;\n  n : INT; (* count *)\nEND_VAR\nVAR\n  q AT %QX0.1 : BOOL;\n  fb : FB_X;\nEND_VAR\n"
+        self.assertEqual(pp.parse_decls(multi), pp.parse_decls(one_line(multi)))
+        self.assertEqual([s for s, _ in pp.parse_decls(one_line(multi))], ["VAR_INPUT", "VAR_INPUT", "VAR", "VAR"])
+        # a word after VAR that is not a declaration stays part of the section name
+        self.assertEqual(pp.parse_decls("VAR DB_SPECIFIC\n  fpub : Bool;\nEND_VAR\n"), [("VAR_DB_SPECIFIC", {"name": "fpub", "data_type": "Bool"})])
+
+    def test_library_or_vendor_functions_read_only_their_arguments(self):
+        var = "VAR\n  Halt : BOOL;\n  Door : BOOL;\n  t : UDINT;\n  sMsg : STRING;\nEND_VAR\n"
+        for call in ("ADSLOGSTR(16#11, sMsg, '');", "t := SysTimeGetMs();", "t := VendorCalc(t, 3);"):
+            src = "PROGRAM P\n%sHalt := Door;\n%s\nHalt := FALSE;\nEND_PROGRAM\n" % (var, call)
+            self.assertEqual([s for s, _ in self.both(src)], ["high"], call)
+        found = overwritten("PROGRAM P\n%sHalt := Door;\nt := VendorCalc(t, 3);\nHalt := FALSE;\nEND_PROGRAM\n" % var)
+        self.assertIn("VendorCalc between them has no body in the files given, so it was taken to read only what it "
+                      "is passed.", found[0])
+
+    def test_function_in_the_files_reads_a_global_only_if_it_names_it(self):
+        gvl = "VAR_GLOBAL\n  gStop : BOOL;\nEND_VAR\n"
+        reads = "FUNCTION FC_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nFC_Check := gStop AND x > 0;\nEND_FUNCTION\n"
+        deep = "FUNCTION FC_Outer : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nFC_Outer := FC_Check(x);\nEND_FUNCTION\n"
+        other = "FUNCTION FC_Other : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nFC_Other := x > 0;\nEND_FUNCTION\n"
+        prg = "PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\n  n : INT;\nEND_VAR\ngStop := a;\nok := %s(n);\ngStop := b;\nEND_PROGRAM\n"
+        self.assertEqual(self.both(gvl + reads + prg % "FC_Check"), [])
+        self.assertEqual(self.both(gvl + reads + deep + prg % "FC_Outer"), [])      # through another call
+        self.assertEqual([s for s, _ in self.both(gvl + other + prg % "FC_Other")], ["high"])
+
+    def test_instance_of_a_block_in_the_files_cannot_see_this_blocks_variables(self):
+        fb = "FUNCTION_BLOCK FB_Other\nVAR_INPUT\n  x : INT;\nEND_VAR\nVAR_OUTPUT\n  q : BOOL;\nEND_VAR\nq := x > 3;\nEND_FUNCTION_BLOCK\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  StopOut : BOOL;\n  n : INT;\n  fbO : FB_Other;\nEND_VAR\n"
+               "StopOut := a;\nfbO(x := n);\nStopOut := b;\nEND_PROGRAM\n")
+        self.assertEqual([s for s, _ in self.both(fb + prg)], ["high"])
+        self.assertEqual(self.both(fb + prg.replace("fbO(x := n);", "fbO(x := n, b := StopOut);")), [])   # passed
+
+    def test_callee_excluded_as_safety_is_open(self):
+        fn = "FUNCTION F_Check : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nF_Check := x > 0;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\nEND_VAR\ngStop := a;\nok := F_Check(1);\n"
+               "gStop := b;\nEND_PROGRAM\n")
+        self.assertEqual(self.both(fn + prg), [("high", True)])
+
+    def test_program_variable_named_from_elsewhere(self):
+        fn = "FUNCTION FC_Peek : BOOL\nVAR_INPUT\n  x : INT;\nEND_VAR\nFC_Peek := P.StopOut;\nEND_FUNCTION\n"
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  ok : BOOL;\n  StopOut : BOOL;\nEND_VAR\n"
+               "StopOut := a;\nok := FC_Peek(1);\nStopOut := b;\nEND_PROGRAM\n")
+        self.assertEqual(self.both(fn + prg), [])
+
+    def test_pointer_or_reference_passed(self):
+        fb = ("FUNCTION_BLOCK FB_Ptr\nVAR_INPUT\n  pIn : POINTER TO BOOL;\nEND_VAR\nVAR_OUTPUT\n  q : BOOL;\nEND_VAR\n"
+              "q := pIn^;\nEND_FUNCTION_BLOCK\n")
+        prg = ("PROGRAM P\nVAR\n  a : BOOL;\n  b : BOOL;\n  StopOut : BOOL;\n  pB : POINTER TO BOOL;\n  fbP : FB_Ptr;\n"
+               "END_VAR\npB := ADR(StopOut);\nStopOut := a;\nfbP(pIn := pB);\nStopOut := b;\nEND_PROGRAM\n")
+        self.assertEqual(self.both(fb + prg), [])
+        self.assertEqual(self.both(fb + prg.replace("pB := ADR(StopOut);", "refB REF= StopOut;").replace("pIn := pB", "pIn := refB")), [])
+
+    def test_located_output_stays_high(self):
+        for decl in ("nCmd AT %Q* : INT;", "nCmd AT %QW10 : INT;"):
+            src = ("FUNCTION_BLOCK FB_T\nVAR\n  %s\n  k : INT;\nEND_VAR\nnCmd := F_Calc(k);\nnCmd := 0;\n"
+                   "END_FUNCTION_BLOCK\n" % decl)
+            self.assertEqual([s for s, _ in self.both(src)], ["high"], decl)
+        src = "FUNCTION_BLOCK FB_T\nVAR\n  nCmd : INT;\n  k : INT;\nEND_VAR\nnCmd := F_Calc(k);\nnCmd := 0;\nEND_FUNCTION_BLOCK\n"
+        self.assertEqual([s for s, _ in self.both(src)], ["medium"])
+
+    def test_scl_quoted_and_instance_calls(self):
+        scl = ('FUNCTION_BLOCK "FB_A"\nVAR_INPUT\n   a : Bool;\n   b : Bool;\nEND_VAR\nVAR_OUTPUT\n   Q : Bool;\nEND_VAR\n'
+               'VAR\n   inst : "FB_Sub";\nEND_VAR\nBEGIN\n   #Q := #a;\n   %s\n   #Q := #b;\nEND_FUNCTION_BLOCK\n')
+        for call in ('#inst(x := #a);', '"FC_Log"();'):
+            self.assertEqual([s for s, _ in self.both(scl % call, "fb.scl")], ["high"], call)
+        self.assertEqual(self.both(scl % "#inst(io := #Q);", "fb.scl"), [])
+        kept = ('FUNCTION_BLOCK "FB_A"\nVAR\n   Tmp : Int;\nEND_VAR\nBEGIN\n   #Tmp := "FC_Calc"();\n   #Tmp := 0;\n'
+                'END_FUNCTION_BLOCK\n')
+        self.assertEqual(self.both(kept, "fb.scl"), [("medium", False)])    # a quoted FC call is a call
+
+    def test_member_of_this_block_in_the_file(self):
+        src = ("FUNCTION_BLOCK FB_T\nVAR\n  Lamp : BOOL;\n  a : BOOL;\n  b : BOOL;\nEND_VAR\nLamp := a;\nShow();\nLamp := b;\n"
+               "END_FUNCTION_BLOCK\nACTION FB_T.Show:\n%s\nEND_ACTION\n")
+        self.assertEqual(self.both(src % "a := Lamp;"), [])
+        self.assertEqual(self.both(src % "a := b;"), [("high", False)])
+
+    def test_twincat_methods(self):
+        pou = ('<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n<POU Name="FB_T">\n'
+               '<Declaration><![CDATA[FUNCTION_BLOCK FB_T\nVAR\n  bValve : BOOL;\n  bA : BOOL;\n  bB : BOOL;\nEND_VAR]]>'
+               '</Declaration>\n<Implementation><ST><![CDATA[bValve := bA;\nTHIS^.Update();\nbValve := bB;]]></ST>'
+               '</Implementation>\n<Method Name="Update"><Declaration><![CDATA[METHOD Update : BOOL\nVAR_INPUT\n  x : INT;\n'
+               'END_VAR]]></Declaration><Implementation>%s</Implementation></Method>\n</POU>\n</TcPlcObject>\n')
+        self.assertEqual(self.both(pou % "<ST><![CDATA[Update := bValve;]]></ST>", "FB_T.TcPOU"), [])
+        self.assertEqual(self.both(pou % "<ST><![CDATA[Update := bA;]]></ST>", "FB_T.TcPOU"), [("high", False)])
+        self.assertEqual(self.both(pou % "<LD><Network/></LD>", "FB_T.TcPOU"), [("high", True)])   # body not text
 
 if __name__ == "__main__":
     unittest.main()
