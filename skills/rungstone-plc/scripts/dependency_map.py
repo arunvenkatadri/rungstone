@@ -455,7 +455,12 @@ def strip_st(text, siemens):
         text = re.sub(r'"(?:[^"$]|\$.)*"', _empty_str, text)
     text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", _zero, text, flags=re.I)
     text = re.sub(r"\b\w+#[\w.]+", _zero, text)  # typed literals 16#FF, INT#5
-    return text
+    return REGION_TITLE_RE.sub(lambda m: m.group(1) + " " * len(m.group(2)), text)
+
+
+# SCL REGION / END_REGION: the rest of the line is a title in free text (REGION Alarming), not code. A variable
+# called region (region := 1, region.x) is left alone.
+REGION_TITLE_RE = re.compile(r"(?im)^([ \t]*(?:END_)?REGION\b)(?!\s*(?::=|[:.(,;])|\[)([^\n]*)")
 
 
 ST_OPERAND_RE = re.compile(
@@ -1171,6 +1176,9 @@ def to_markdown(res):
     L.append("%d tags, %d references, %d conflicts (%s), %d open questions. Target: %s." % (
         s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % kv for kv in s["by_type"].items()) or "none",
         s["open_questions"], res.get("target") or "not specified"))
+    if res.get("warnings"):
+        # what was not read or not found: without it the tables below look complete when they are not
+        L += ["", "## Warnings", ""] + ["- %s" % md_cell(w) for w in res["warnings"]]
     if res["excluded_safety"]:
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:

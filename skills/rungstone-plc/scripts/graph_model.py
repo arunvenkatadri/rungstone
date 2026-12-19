@@ -266,6 +266,12 @@ def rll_tokens(text):
     return toks
 
 
+# Branches nested deeper than this are not read (the rung stays as text, with a gap). Real rungs nest a few
+# levels (at most 3 in 1,555 rungs from public projects); a damaged or hostile file can nest thousands, which
+# would exhaust Python's call stack.
+RLL_MAX_NESTING = 64
+
+
 def rll_graph(text, number, comment=None):
     """A Logix rung as a graph: a left rail, one node per instruction, a wire for each series step,
     branch start (fan-out) and branch end (fan-in). An empty branch leg is a wire straight across."""
@@ -280,15 +286,17 @@ def rll_graph(text, number, comment=None):
     pos = [0]
     count = [0]
 
-    def seq(sources, stop):
+    def seq(sources, stop, depth=0):
         cur = list(sources)
         while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
             t = toks[pos[0]]
             if t[0] == "[":
+                if depth >= RLL_MAX_NESTING:
+                    raise ValueError("branches nested more than %d deep" % RLL_MAX_NESTING)
                 pos[0] += 1
                 outs = []
                 while True:
-                    leg = seq(cur, (",", "]"))
+                    leg = seq(cur, (",", "]"), depth + 1)
                     outs += [x for x in leg if x not in outs]
                     if pos[0] >= len(toks):
                         raise ValueError("branch not closed")
