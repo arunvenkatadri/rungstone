@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <Itf Name="I_Resettable" Id="{4e5f6071-8293-4b4c-b5c6-d7e8f9012345}">
+    <Declaration><![CDATA[INTERFACE I_Resettable
+]]></Declaration>
+    <Method Name="M_Reset" Id="{5f607182-93a4-4c5d-86d7-e8f901234567}">
+      <Declaration><![CDATA[METHOD M_Reset : BOOL
+]]></Declaration>
+    </Method>
+    <Property Name="P_Busy" Id="{60718293-a4b5-4d6e-97e8-f90123456789}">
+      <Declaration><![CDATA[PROPERTY P_Busy : BOOL]]></Declaration>
+      <Get Name="Get" Id="{718293a4-b5c6-4e7f-a8f9-0123456789ab}">
+        <Declaration><![CDATA[]]></Declaration>
+      </Get>
+    </Property>
+  </Itf>
+</TcPlcObject>

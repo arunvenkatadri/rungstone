@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="MAIN" Id="{89abcdef-0123-4040-99a1-23456789abcd}" SpecialFunc="None">
+    <Declaration><![CDATA[PROGRAM MAIN
+VAR
+	fbAxisX : FB_AxisMove;
+	fbLamp : FB_StackLamp;
+	eState : E_CellState;
+	AxisX : AXIS_REF;
+	bRunning : BOOL;
+	rtStart : R_TRIG;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[rtStart(CLK := GVL_IO.bStartPB);
+IF rtStart.Q AND eState = E_CellState.IDLE AND GVL_IO.bPartPresent THEN
+	eState := E_CellState.PICK;
+	fbAxisX.M_Start(rTarget := 250.0, rVelocity := 400.0);
+END_IF
+IF GVL_IO.bStopPB THEN
+	fbAxisX.A_Stop();
+	eState := E_CellState.IDLE;
+END_IF
+bRunning := eState <> E_CellState.IDLE;
+fbAxisX(bEnable := TRUE, Axis := AxisX);
+IF fbAxisX.bError THEN
+	eState := E_CellState.FAULT;
+END_IF
+PRG_Sequence();
+fbLamp(bRunning := bRunning, bFault := eState = E_CellState.FAULT,
+	bGreen => GVL_IO.bLampGreen, bRed => GVL_IO.bLampRed);]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

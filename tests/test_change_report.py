@@ -143,9 +143,10 @@ class MixedChange(Base):
         rr = self.r["reach"]
         self.assertEqual(sorted(o["tag"] for o in rr["outputs_written"]), ["GVL.bInfeedMotor", "GVL.bPressDown"])
         press = next(a for a in rr["affects"] if a["tag"] == "GVL.bPressDown")
-        # readers of this GVL member only, not of every other member of the GVL
-        self.assertTrue(press["read_by"])
-        self.assertTrue(all("(.bpressdown)" in x for x in press["read_by"]), press["read_by"])
+        # readers of this GVL member only, not of every other member of the GVL. The dependency map files a
+        # qualified global (GVL.bPressDown) under the variable itself (PR #30), so its readers are listed as they
+        # are: line 1 (tDwell IN) and line 3 (NOT GVL.bPressDown), and not line 2, which only writes it
+        self.assertEqual(press["read_by"], ["PRG_Press line 1", "PRG_Press line 3"])
 
     def test_gaps_never_silent(self):
         g = self.r["gaps"]

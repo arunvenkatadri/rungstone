@@ -23,7 +23,9 @@ listed as a gap, and so is an operand it cannot render exactly.
 | PLCopen XML | LD, FBD | fully: every TC6 element, pin negation and edges, positions; execution order when every executing element has its own distinct `executionOrderId` | nothing known |
 | PLCopen XML | SFC | partly: steps, macro steps and their bodies, transitions (inline ST, reference, wired or negated condition), branches, jump steps, action blocks | inline conditions or action bodies in FBD, LD or IL (gaps); divergence legs that can't be told apart (gaps) |
 | PLCopen XML (CODESYS) | CFC | partly: as FBD, with the CFC execution order | CODESYS-only elements (gaps) |
-| TwinCAT native `.TcPOU` | LD, FBD, SFC, CFC | not read: the implementation is a serialized object archive whose element meaning is not published | everything; export the POU as PLCopen XML to read its graph |
+| TwinCAT native `.TcPOU` | ST (body, methods, property accessors, actions, transitions) | fully | nothing known (text) |
+| TwinCAT native `.TcPOU` | LD, FBD, IL (the network editor, `NWL`), CFC, UML | not read: the implementation is a serialized object archive whose element meaning is not published | everything in it; each one is listed as a gap on its POU, method or action, with a fingerprint that shows when it changed. Export the POU as PLCopen XML to read its graph |
+| TwinCAT native `.TcPOU` | SFC | partly: step actions and transitions that TwinCAT keeps as their own `Action` and `Transition` objects are read when written in ST | the chart itself (steps, their order, branches, action qualifiers) is a gap, as above |
 
 ## How the graph is used
 

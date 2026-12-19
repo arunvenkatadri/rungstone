@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <POU Name="FB_AxisMove" Id="{8293a4b5-c6d7-4f80-b901-23456789abcd}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_AxisMove IMPLEMENTS I_Resettable
+VAR_INPUT
+	bEnable : BOOL; // Power the axis
+	stCmd : ST_AxisCmd; // Target and speed
+END_VAR
+VAR_OUTPUT
+	bDone : BOOL;
+	bError : BOOL;
+	nErrorId : UDINT;
+END_VAR
+VAR_IN_OUT
+	Axis : AXIS_REF;
+END_VAR
+VAR
+	fbPower : MC_Power;
+	fbMove : MC_MoveAbsolute;
+	fbReset : MC_Reset;
+	bBusy : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// power stage follows the enable input
+fbPower(Axis := Axis, Enable := bEnable, Enable_Positive := bEnable, Enable_Negative := bEnable);
+fbMove(Axis := Axis, Execute := stCmd.bExecute AND fbPower.Status,
+	Position := stCmd.rTarget, Velocity := stCmd.rVelocity);
+bDone := fbMove.Done;
+bBusy := fbMove.Busy;
+bError := fbPower.Error OR fbMove.Error;
+IF fbMove.Error THEN
+	nErrorId := fbMove.ErrorID;
+END_IF]]></ST>
+    </Implementation>
+    <Folder Name="Methods" Id="{93a4b5c6-d7e8-4091-8a12-3456789abcde}" />
+    <Method Name="M_Reset" Id="{a4b5c6d7-e8f9-41a2-9b23-456789abcdef}" FolderPath="Methods\">
+      <Declaration><![CDATA[METHOD M_Reset : BOOL
+VAR
+	bWasError : BOOL;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[bWasError := bError;
+fbReset(Axis := Axis, Execute := bWasError);
+nErrorId := 0;
+M_Reset := fbReset.Done;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="M_Start" Id="{b5c6d7e8-f901-42b3-8c34-56789abcdef0}" FolderPath="Methods\">
+      <Declaration><![CDATA[METHOD M_Start : BOOL
+VAR_INPUT
+	rTarget : LREAL;
+	rVelocity : LREAL;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF fbPower.Status THEN
+	stCmd.rTarget := rTarget;
+	stCmd.rVelocity := rVelocity;
+	stCmd.bExecute := TRUE;
+	M_Start := TRUE;
+END_IF]]></ST>
+      </Implementation>
+    </Method>
+    <Property Name="P_Busy" Id="{c6d7e8f9-0123-44c4-9d45-6789abcdef01}">
+      <Declaration><![CDATA[PROPERTY P_Busy : BOOL]]></Declaration>
+      <Get Name="Get" Id="{d7e8f901-2345-45d5-8e56-789abcdef012}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[P_Busy := bBusy;]]></ST>
+        </Implementation>
+      </Get>
+    </Property>
+    <Property Name="P_Velocity" Id="{e8f90123-4567-46e6-9f67-89abcdef0123}">
+      <Declaration><![CDATA[PROPERTY P_Velocity : LREAL]]></Declaration>
+      <Get Name="Get" Id="{f9012345-6789-47f7-8078-9abcdef01234}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[P_Velocity := stCmd.rVelocity;]]></ST>
+        </Implementation>
+      </Get>
+      <Set Name="Set" Id="{01234567-89ab-48c8-9189-abcdef012345}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+        <Implementation>
+          <ST><![CDATA[stCmd.rVelocity := P_Velocity;]]></ST>
+        </Implementation>
+      </Set>
+    </Property>
+    <Action Name="A_Stop" Id="{12345678-9abc-49d9-a29a-bcdef0123456}">
+      <Implementation>
+        <ST><![CDATA[stCmd.bExecute := FALSE;]]></ST>
+      </Implementation>
+    </Action>
+    <LineIds Name="FB_AxisMove">
+      <LineId Id="3" Count="9" />
+    </LineIds>
+    <LineIds Name="FB_AxisMove.M_Reset">
+      <LineId Id="3" Count="3" />
+    </LineIds>
+  </POU>
+</TcPlcObject>

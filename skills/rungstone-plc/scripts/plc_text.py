@@ -144,6 +144,11 @@ def tc_objects(root):
             t = pp.twincat_tto_task(o)
             out.append(obj("TASK", name, body=task_lines(t)))
             continue
+        if kind not in TWINCAT_KINDS:
+            out.append(obj(kind.upper(), name, body=[
+                "(TwinCAT %s object: not read by Rungstone, not shown as text)" % kind,
+                "content digest: %s (changes whenever the content changes)" % pp.content_digest(o)]))
+            continue
         label = TWINCAT_KINDS.get(kind, kind.upper())
         lang, body = tc_impl(o)
         out.append(obj(label, name, clean(pp.text_of(pp.kid(o, "Declaration"))), body, lang))
@@ -172,6 +177,21 @@ def task_lines(t):
     for p in t.get("programs") or []:
         lines.append("calls: %s" % p)
     return lines
+
+
+def plcproj_objects(path_, root):
+    """A TwinCAT .plcproj as the files it lists (with Rungstone's read status) and its libraries."""
+    pr = pp.parse_plcproj(path_, root, pp.Ctx(listing_only=True))
+    pl = pr.get("project_listing") or {}
+    name = pl.get("name") or os.path.splitext(os.path.basename(path_))[0]
+    out = [obj("PROJECT FILES", name, body=["%s (%s)" % (f["path"], f.get("status")) for f in
+                                             sorted(pl.get("files") or [], key=lambda f: f["path"].lower())])]
+    libs = ["%s: %s%s" % (x["name"], x.get("resolution") or "-",
+                          "; set to %s" % x["resolution_set"] if x.get("resolution_set") else "")
+            for x in sorted(pl.get("libraries") or [], key=lambda x: x["name"].lower())]
+    if libs:
+        out.append(obj("LIBRARIES", name, body=libs))
+    return out
 
 
 def system_objects(path_, root):
@@ -329,6 +349,8 @@ def objects(path_, ctx=None):
         fmt, objs = "beckhoff-twincat", tc_objects(root)
     elif rn in ("TcSmProject", "TcSmItem"):
         fmt, objs = "beckhoff-twincat-system", system_objects(path_, root)
+    elif rn == "Project" and path_.lower().endswith(".plcproj"):
+        return "beckhoff-twincat-plcproj", plcproj_objects(path_, root)   # no code, so nothing to withhold
     elif rn == "project" and "plcopen" in (root.tag + text[:500]).lower():
         fmt, objs = "plcopen-xml", plcopen_objects(root)
     else:

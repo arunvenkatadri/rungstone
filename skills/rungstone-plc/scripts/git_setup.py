@@ -11,7 +11,7 @@ After that, `git diff`, `git log -p`, `git show` and most git GUIs show POUs, GV
 I/O links as text without GUIDs or line-id tables. The files in the repository are not changed:
 textconv only affects what diffs display, and `git diff --no-textconv` shows the raw XML.
 
-Default patterns: TwinCAT .TcPOU .TcGVL .TcDUT .TcTTO .TcIO .tsproj .xti. CODESYS projects are
+Default patterns: TwinCAT .TcPOU .TcGVL .TcDUT .TcTTO .TcIO .tsproj .xti .plcproj. CODESYS projects are
 binary; commit their PLCopen XML export and add its pattern with --pattern (for example
 --pattern "plc/*.xml"), since a bare *.xml would catch unrelated files.
 
@@ -44,7 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import git_safe  # noqa: E402
 DRIVER = "rungstone"
-DEFAULT_PATTERNS = ("*.TcPOU", "*.TcGVL", "*.TcDUT", "*.TcTTO", "*.TcIO", "*.tsproj", "*.xti")
+DEFAULT_PATTERNS = ("*.TcPOU", "*.TcGVL", "*.TcDUT", "*.TcTTO", "*.TcIO", "*.tsproj", "*.xti", "*.plcproj")
 MARK = "# Rungstone: readable diffs of PLC project files (git_setup.py)"
 
 

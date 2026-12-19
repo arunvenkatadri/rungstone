@@ -53,6 +53,7 @@ CATEGORIES = [
 ]
 INTERLOCK_WORD_RE = re.compile(r"(?i)(interlock|permissive|perm_|_perm\b|guard|estop|e_stop|emerg|light_?curtain|"
                                r"safe|fault|trip|limit|lockout|enable|ready|ok\b|_ok|full|overload|door)")
+COND_RE = re.compile(r"^\s*(IF|ELSIF|WHILE)\b.*\b(THEN|DO)\b", re.I)
 IDENT_RE = re.compile(r"(?<![#\w.])([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
 # a duration literal (T#5S, TIME#1h30m, LT#-2.5s), not a name such as LT#1.OUT (the first LT function block)
 TIME_RE = re.compile(r"\b(L?T|L?TIME)#-?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s)(?:_?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))*\b", re.I)
@@ -324,6 +325,15 @@ def review_logic(rv, res, outputs):
                            % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
                               "it" if len(gl) == 1 else "them", "`%s`" % target,
                               "that condition" if len(gl) == 1 else "those conditions"), ev)
+            elif h["op"] == "changed" and not writes and gone and any(
+                    COND_RE.search(x.get("text") or "") for x in h.get("old") or []):
+                # an IF / ELSIF / WHILE condition lost a term: the statements under it now run without it
+                gl = [g for g in gone if INTERLOCK_WORD_RE.search(g)] or gone
+                rv.ask("interlock", w, "%s no longer appear%s in a condition (%s). Was removing %s intended, and what "
+                       "now stops the statements under that condition when %s is not met?"
+                       % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "",
+                          "; ".join((x.get("text") or "").strip() for x in h.get("new") or []) or "removed",
+                          "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
             if h["op"] == "removed" and h.get("writes_removed"):
                 rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
                        "keep its last value?" % ", ".join("`%s`" % x for x in h["writes_removed"]), ev)
@@ -612,14 +622,50 @@ def review_io(rv, res):
                "last or default value), and does the device on that channel still need driving?" % (x["plc"], "; ".join(x["device"])))
 
 
+def review_listing(rv, res):
+    """Questions about the TwinCAT project file: what is compiled, and which library versions."""
+    pl = res.get("project_listing") or {}
+    for x in pl.get("libraries_changed", []):
+        ch = de.library_changes(x["changes"])
+        rv.ask("library", x["name"], "Library `%s` changed (%s). Which of its blocks does this project call, what do the "
+               "library's release notes say changed in them, and has the machine run with the new version under the "
+               "site's procedure?" % (x["name"], ch))
+    for x in pl.get("libraries_added", []):
+        rv.ask("library", x["name"], "Library `%s` was added (%s). Which blocks from it are used, and is it the version "
+               "the target runtime has?" % (x["name"], x.get("resolution_set") or x.get("resolution") or "version not set"))
+    for x in pl.get("libraries_removed", []):
+        rv.ask("library", x["name"], "Library `%s` was removed. Does any POU still call a block or use a type from it?"
+               % x["name"])
+    cd = pl.get("compiler_defines") or {}
+    if cd.get("added") or cd.get("removed"):
+        what = "; ".join(x for x in ("added %s" % ", ".join(cd["added"]) if cd.get("added") else "",
+                                     "removed %s" % ", ".join(cd["removed"]) if cd.get("removed") else "") if x)
+        rv.ask("library", "compiler defines", "Compiler defines changed (%s). Code inside {IF defined(...)} is "
+               "compiled in or out by these: which parts of the program does that switch, and was the build with "
+               "the new set run on the machine under the site's procedure?" % what)
+    if pl.get("project_settings_changed"):
+        rv.ask("library", "project settings", "Other project settings changed in the .plcproj (%s). Rungstone names "
+               "them but does not compare their content: what changed, and does it affect the compiled program?"
+               % ", ".join(pl["project_settings_changed"]))
+    for x in pl.get("files_removed", []):
+        rv.ask("removed", x["path"], "`%s` is no longer listed in the project, so TwinCAT no longer compiles it. Was it "
+               "meant to leave the build, and does anything still call what it held?" % x["path"])
+    for x in pl.get("not_listed_added", []):
+        rv.ask("removed", x, "`%s` is in the project folder but the project does not list it, so it is not compiled "
+               "(and Rungstone did not read it). Should it be part of the project?" % x)
+
+
 def review_removed_and_safety(rv, res):
     for s in res.get("safety") or []:
         if s["change"] in ("added", "removed"):
             rv.ask("safety", s["name"], "Safety-related item `%s` was %s (%s). Rungstone does not read it. Has the safety "
                    "team reviewed this change in the vendor tool?" % (s["name"], s["change"], s.get("reason") or ""))
         elif s["change"].startswith("changed"):
+            files = [f for f in s.get("files") or [] if f["change"] != "same bytes"]
+            which = (" Files: %s." % ", ".join("`%s` (%s)" % (f["path"], f["change"]) for f in files)) if files else ""
             rv.ask("safety", s["name"], "Safety-related `%s` changed in this commit (its fingerprint differs; Rungstone does "
-                   "not read its content). Has the safety team reviewed the change in the vendor tool?" % s["name"])
+                   "not read its content).%s Has the safety team reviewed the change in the vendor tool?"
+                   % (s["name"], which))
         elif not s["change"].startswith("unchanged"):
             rv.ask("safety", s["name"], "`%s` is safety-related and was not compared (%s). Did it change in this commit? "
                    "If so, the safety team reviews it." % (s["name"], s.get("reason") or ""))
@@ -650,6 +696,7 @@ def review(res):
     review_declared(rv, res)
     review_tasks(rv, res)
     review_io(rv, res)
+    review_listing(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):
@@ -694,13 +741,22 @@ def change_lines(res):
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0))]
     out += ["- " + f % n for f, n in extra if n]
+    if s.get("project_listing_changed"):
+        out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
+    for x in res.get("safety") or []:
+        if x["change"] in ("added", "removed") or x["change"].startswith("changed"):
+            files = [f["path"] for f in x.get("files") or [] if f["change"] != "same bytes"]
+            out.append("- safety-related content changed: `%s` %s%s (not read; its bytes differ)" % (
+                x["name"], x["change"], " (%s)" % ", ".join("`%s`" % f for f in files) if files else ""))
     return out or ["- no differences in what Rungstone compares"]
 
 
 def to_markdown(rv, res):
     cov = rv.get("coverage") or {}
     out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
-           ("Rungstone could not read this change, so it asks nothing about it." if cov.get("status") == "none" else
+           (("Rungstone could not read the logic in this change; the questions below come only from what it "
+             "could compare (file fingerprints and project file entries)." if rv.get("questions") else
+             "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
             "Rungstone read this change and lists what an engineer would usually ask about it.") +
            " These are questions, not findings: nothing here says the change is right or wrong. The engineer who "
            "owns the change answers them and decides.", "", "## The change", ""]
@@ -752,7 +808,8 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-review-")
         try:
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
-            res = de.run(of, nf, a.allow_suspected, 1, cf)
+            res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
+            de.add_git_safety(res, listing)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
