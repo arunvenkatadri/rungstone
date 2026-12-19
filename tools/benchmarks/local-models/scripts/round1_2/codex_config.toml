@@ -1,0 +1,25 @@
+model = "qwen3-coder:30b"
+model_provider = "ollama"
+oss_provider = "ollama"
+model_reasoning_effort = "medium"
+model_context_window = 65536
+check_for_update_on_startup = false
+web_search = "disabled"
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[otel]
+exporter = "none"
+metrics_exporter = "none"
+
+[features]
+omit_skill_descriptions = false
+remote_plugin = false
+plugin_sharing = false
+apps = false
+browser_use = false
+computer_use = false
