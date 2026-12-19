@@ -218,6 +218,34 @@ The engineer who owns the change answers them and decides.
 Leave out empty sections. Questions you add from your own reading say so ("from reading the code").
 Never write a verdict: no "looks good", "fine", "correct", "acceptable" or "ready".
 
+## 7c. Review what changed (one report)
+
+```
+# What changed: <before> -> <after>
+(one paragraph: it describes what changed and does not say whether the change is right; the engineer who
+ owns the change decides; traced by reading, not simulated or hardware-tested)
+(counts of: needs attention, could not read or compare, logic, data, review questions)
+## Needs the engineer's attention   (numbered: changes touching interlocks, permissives, stops, guards,
+                                     bypasses, safety-related items, I/O, tasks, time values, and files
+                                     that changed but were not compared, each with where and its Q<n>;
+                                     found by names and rules, and says it can miss a change)
+## Could not read or compare        (### Not read / ### Read in part / ### Safety-related logic (excluded on
+                                     purpose) / ### Never compared: every item, with whether its bytes differ)
+## Textual logic changes            (per POU/routine: ```diff blocks)
+## Graphical logic changes          (element by element and wire by wire, the before and after drawing of each
+                                     changed network when one was made, and the network as text)
+## Tags, data types and declarations
+## What else the change can reach   (outputs written, | Tag | Changed in | Also read by |, removed items the
+                                     after version still names)
+## Review questions                 (Q<n>, as in 7b)
+## Inputs                           | Side | File | Format | Read | sha256 |
+## How this report was made
+```
+
+Keep the order: attention first, then the gaps, then the changes. Never shorten or drop a gap: a file that
+was not read is a part of the change nobody reviewed. If nothing needs attention, say only that the rules
+found nothing to flag; the list comes from names and rules and can miss a change. Never write a verdict.
+
 ## 8. Unit tests
 
 List the files written, the FB under test, per scenario the number of assertions and what it

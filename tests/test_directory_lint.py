@@ -82,6 +82,10 @@ ALLOWED_LINES = {
         "to git; git_safe.py is not in the directory edition",
     ("skills/rungstone-plc/scripts/git_safe.py", 'TRANSPORTS = ("file", "git", "http", "https", "ssh", "ext", "fd")'):
         "git transport names, as data: each gets protocol.<name>.allow=never so git refuses it; nothing is run",
+    ("docs/review-ai-changes.md",
+     "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
+        "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
+        "editor), not the shell builtin; nothing is run; docs/ is not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts
