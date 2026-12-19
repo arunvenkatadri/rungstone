@@ -44,8 +44,10 @@ FILL_PLC,DASABCIP,FILL_PLC,Yes,No,...
 - **Alarms.** Discrete tags: `AlarmState` On or Off is the state that alarms (None = no alarm), `AlarmPri`.
   Analog tags: `LoLo/Lo/Hi/HiHi` each with `...AlarmState` (Yes/On = configured), `...AlarmValue` (limit),
   `...AlarmPri`; `MinorDev/MajorDev` deviation (percent from `DevTarget`); `ROC` rate of change (percent per
-  `ROCTimeBase`); `AlarmValueDeadband`; `AlarmComment` is the alarm text. `...AlarmDisable` = 1 disables one
-  limit, and an alarm group's own `...AlarmDisable` disables that limit for every tag in the group.
+  `ROCTimeBase`); `AlarmValueDeadband`; `AlarmComment` is the alarm text. A tag's `...AlarmDisable` = 1
+  disables that limit. An alarm group row has its own `...AlarmDisable` flags; AVEVA lists them but does not
+  say how they apply to the tags in the group, so a group flag on a tag's alarm is **experimental**: report
+  that the group's flag is set, not that the alarm is disabled.
 - **Priorities** run 1 to 999 with **1 the most severe**. AVEVA's documentation shows four ranges only as an
   example (1-249, 250-499, 500-749, 750-999); a site's own ranges come from its alarm philosophy. Any mapping
   to another platform's priority names is a review item.
@@ -82,15 +84,38 @@ FillTank3,Line3,Default,,,,,Fill tank 3,...,FILL_DI.Fast.Tank_Level,95.0,...
   no alarm message set, AVEVA shows the object's `ShortDesc`.
 - **Object scripts** (QuickScript .NET): `<script>.ExecuteText` (and `StartupText`, `OnScanText`,
   `OffScanText`, `ShutdownText`, `DeclarationsText`), `<script>.Expression`, `<script>.TriggerType`. Line
-  breaks are written as `\n` (a literal backslash-n as `\\n`). `Me.` is the owning object. `MyContainer`,
-  `MyArea`, `MyPlatform` and `MyEngine` resolve at run time: report them as written. Script library code is
-  not exported.
+  breaks are written as `\n` (a literal backslash-n as `\\n`). In the script, `;` ends a statement, `=`
+  assigns and `==` compares, a line starting with `'` and anything inside `{ }` is a comment. `Me` is the
+  owning object; `MyContainer` and `MyArea` are the instance's Container and Area columns when the row gives
+  them; `MyPlatform`, `MyEngine` and `MyHost` resolve at run time: report them as written. Script library
+  code is not exported. Reads and writes are found by pattern, not by a full QuickScript parser: check any
+  script that matters by reading it.
 - Columns whose cells hold XML (`<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>`) have no public layout: list
   them as not read.
 
 **Tracing to the PLC.** A script that writes `Obj.Attr` reaches the PLC only through that attribute's
 `OutputDest`; a script that reads `Obj.Attr` sees the PLC value through its `InputSource`. A Galaxy object
 writing an item that the PLC logic also writes is a competing writer, exactly as for an HMI button.
+
+## How each part was checked
+
+Every part was checked against AVEVA's own documentation (InTouch HMI and System Platform pages on AVEVA's
+documentation site, page numbers in brackets) and tested only on files written for Rungstone from it. None was
+checked against a real InTouch application or Galaxy.
+
+| Part | Checked against |
+|---|---|
+| DBDump keywords, keyword rows, record name in the keyword column, `:mode`, defaults, `:RESET`, comments, continuation, blank strings | AVEVA documentation [315603, 315605-315607, 315617, 315633, 315634, figures 316004 315973 315987 316005]; authored files |
+| Access names, item names, `ItemUseTagname`, `ReadOnly`, tag types | AVEVA documentation [315615, 315618-315632]; authored files |
+| Alarm states, limits, priorities (1 most severe), deviation, rate of change, deadbands, tag-level disables | AVEVA documentation [315618, 319323, 319341, 321256]; authored files |
+| Alarm group disable flags applied to a tag's alarms | **Experimental**: the flags are documented [315616], how they apply to the tags in the group is not |
+| Galaxy dump layout: comments, `:TEMPLATE=`, `:Tagname` header, one column per attribute, Object Wizard columns, `\n` in scripts, quoting | AVEVA documentation [248985, 248987, 248989, figure 249466, 661621]; authored files |
+| I/O references `.InputSource` / `.OutputDest`, `DIObject.ScanGroup.Item`, auto assignment | AVEVA documentation [248608, 248612, 248623, 248991]; authored files. AVEVA's pages also write `.Output.Dest` once: only `.OutputDest` is read |
+| Alarm and script column names (`.Limit`, `.Priority`, `.Alarmed`, `.DescAttrName`, `.ActiveAlarmState`, `.Category`, `.ExecuteText` ...) | AVEVA attribute documentation [266783, 264919, 267698, Object Scripts tab]; that the dump's headers use these names follows from "one column per attribute", but no public page shows a full header with them |
+| QuickScript statements, comments, `Me` and relative references | AVEVA documentation [247154, 247043, 248888]; read by pattern, not a full parser; authored files |
+| Migration to Ignition alarm modes (`Equality`, `AboveValue`, `BelowValue`) | Ignition 8.1 Tag Properties (alarm `mode`); priority ranges are AVEVA's example [319323] and every remap is a review item |
+| File encoding | Not documented by AVEVA: read as UTF-8, then UTF-16, then cp1252 |
+| `<UDAInfo>`, `<ExtensionInfo>`, `<CmdData>` cells | Not documented: not read, listed as gaps |
 
 ## Scripts in Rungstone
 

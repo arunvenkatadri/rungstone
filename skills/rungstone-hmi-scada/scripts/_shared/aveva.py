@@ -334,8 +334,8 @@ def _it_tag(section, rec, path, res):
 
 
 def _it_link(res):
-    """Attach access-name details to PLC references; flag access names the file does not define,
-    alarms disabled by their group, and alarm groups the file does not define."""
+    """Attach access-name details to PLC references, flag access names the file does not define, and note
+    (as experimental) alarms whose group has its own disable flag set for that alarm kind."""
     acc = dict((a["name"].lower(), a) for a in res["access_names"])
     groups = dict((g["name"].lower(), g) for g in res["alarm_groups"])
     missing = {}
@@ -361,7 +361,9 @@ def _it_link(res):
         g = groups.get((a.get("group") or "").lower())
         kind = a["name"].rsplit(".", 1)[-1]
         if g and kind in (g.get("disabled") or []):
-            a["disabled_by_group"] = g["name"]
+            a["group_disable"] = {"group": g["name"], "status": "experimental",
+                                  "note": "the alarm group's own %s disable flag is set; AVEVA's documentation lists the "
+                                          "flag but does not say how it applies to the tags in the group" % kind}
 
 
 # --------------------------------------------------------------------------------------------- Galaxy dump
@@ -608,9 +610,10 @@ def _gr_link(res):
         inp = [t for t in ts if t.get("io") != "output"]
         if inp:
             a["plc_ref"] = dict(inp[0]["plc_ref"])
+    objs = dict((o["name"], o) for o in res["objects"])
     for s in res["scripts"]:
-        q = quickscript_summary(s["text"], s["object"])
-        s.update(q)
+        o = objs.get(s["object"], {})
+        s.update(quickscript_summary(s["text"], s["object"], o.get("container"), o.get("area")))
 
 
 # --------------------------------------------------------------------------------------------- QuickScript
@@ -630,15 +633,44 @@ def _strip_strings(line):
     return re.sub(r'"(?:[^"]|"")*"', '""', line)
 
 
-def quickscript_summary(text, obj):
-    """Reads, writes and side effects of a QuickScript .NET body, read as text. `Me.` is resolved to
-    the owning object; other relative names (MyContainer, MyArea, MyPlatform, MyEngine) are kept as
-    written because the file does not say what they resolve to."""
+def _strip_brace_comments(text):
+    """Remove { ... } comments (they may span lines), leaving string literals alone and keeping line breaks."""
+    out, i, n, depth, in_str = [], 0, len(text), 0, False
+    while i < n:
+        c = text[i]
+        if depth == 0 and c == '"':
+            in_str = not in_str
+            out.append(c)
+        elif in_str:
+            out.append(c)
+        elif c == "{":
+            depth += 1
+        elif c == "}" and depth:
+            depth -= 1
+        elif depth:
+            if c == "\n":
+                out.append(c)
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+QS_BASIS = ("QuickScript .NET read as text by pattern, not by a full parser: a statement ends at ';', '=' assigns "
+            "and '==' compares, a line starting with ' and anything in { } is a comment (AVEVA: QuickScript .NET "
+            "operators; Script editing styles and syntax; Relative references)")
+QS_RELATIVE = ("mycontainer", "myarea", "myplatform", "myengine", "myhost")
+
+
+def quickscript_summary(text, obj, container=None, area=None):
+    """Reads, writes and side effects of a QuickScript .NET body, read as text. `Me` is the owning object;
+    `MyContainer` and `MyArea` are resolved from the instance's own Container and Area columns when the
+    file gives them; `MyPlatform`, `MyEngine` and `MyHost` are kept as written (the file does not say)."""
     reads, writes, side, rel = set(), set(), set(), set()
-    for raw in text.split("\n"):
-        line = raw.split("{", 1)[0] if raw.strip().startswith("{") else raw
-        s = line.strip()
-        if not s or s.startswith("'") or s.lower().startswith("rem "):
+    ctx = {"me": obj, "mycontainer": container or None, "myarea": area or None}
+    for raw in _strip_brace_comments(text).split("\n"):
+        s = raw.strip()
+        if not s or s.startswith(("'", "\u2019")):
             continue
         code = _strip_strings(s)
         for stmt in code.split(";"):
@@ -652,25 +684,26 @@ def quickscript_summary(text, obj):
             lhs_at = None
             if m and m.group(1).split(".")[0].lower() not in QS_KEYWORDS - {"me"}:
                 lhs_at = len(stmt) - len(body) + m.start(1)
-                writes.add(_me(m.group(1), obj, rel))
+                writes.add(_rel(m.group(1), ctx, rel))
             for r in QS_REF.finditer(stmt):
                 if r.start() == lhs_at:
                     continue
                 head = r.group(1).split(".")[0].lower()
                 if head in QS_KEYWORDS - {"me"} or head == "system":
                     continue
-                reads.add(_me(r.group(1), obj, rel))
+                reads.add(_rel(r.group(1), ctx, rel))
             for se in QS_SIDE.finditer(stmt):
                 side.add(se.group(1))
     return {"reads": sorted(reads), "writes": sorted(writes), "side_effects": sorted(side),
-            "relative_refs": sorted(rel)}
+            "relative_refs": sorted(rel), "reading": QS_BASIS}
 
 
-def _me(ref, obj, rel):
+def _rel(ref, ctx, rel):
     head, _, rest = ref.partition(".")
-    if head.lower() == "me":
-        return "%s.%s" % (obj, rest)
-    if head.lower() in ("mycontainer", "myarea", "myplatform", "myengine"):
+    h = head.lower()
+    if h in ctx and ctx[h]:
+        return "%s.%s" % (ctx[h], rest)
+    if h in QS_RELATIVE:
         rel.add(ref)
     return ref
 

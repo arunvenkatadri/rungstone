@@ -117,8 +117,9 @@ class InTouchDBDump(unittest.TestCase):
         self.assertEqual(a["TankFull.Discrete"]["message"], "Fill tank high level - check XV-301 closes")
         self.assertEqual(a["TankFull.Discrete"]["plc_ref"]["path"], "Tank_Full")
         self.assertEqual(a["TankFull.Discrete"]["priority_scale"], "1 (most severe) to 999")
-        self.assertEqual(a["AirPressure.Lo"]["disabled_by_group"], "Utility")
-        self.assertNotIn("disabled_by_group", a["AirPressure.MinorDev"])
+        self.assertEqual(a["AirPressure.Lo"]["group_disable"]["group"], "Utility")
+        self.assertEqual(a["AirPressure.Lo"]["group_disable"]["status"], "experimental")
+        self.assertNotIn("group_disable", a["AirPressure.MinorDev"])
         self.assertEqual(a["AirPressure.MinorDev"]["target"], 6)
         self.assertIn("rate of change", a["TankLevel.ROC"]["condition"])
 
@@ -219,6 +220,15 @@ class GalaxyDump(unittest.TestCase):
         self.assertEqual(q["writes"], ["Obj.Out", "X.Y"])
         self.assertEqual(q["reads"], ["MyArea.Mode"])
         self.assertEqual(q["relative_refs"], ["MyArea.Mode"])
+        self.assertIn("not by a full parser", q["reading"])
+
+    def test_quickscript_comments_and_relative_references(self):
+        q = aveva.quickscript_summary('{ a comment\nMe.Hidden = 1; }\n\' Me.AlsoHidden = 1;\n'
+                                      'MyContainer.Inlet.Cmd = "{kept}";\nMyEngine.Flag = MyArea.Mode;',
+                                      "Valve1", container="Tank1", area="Line3")
+        self.assertEqual(q["writes"], ["MyEngine.Flag", "Tank1.Inlet.Cmd"])
+        self.assertEqual(q["reads"], ["Line3.Mode"])
+        self.assertEqual(q["relative_refs"], ["MyEngine.Flag"])
 
     def test_io_ref_forms(self):
         self.assertEqual(aveva.io_ref("PLC1.Fast.Program:Main.Tank.Level")[1]["path"], "Program:Main.Tank.Level")
