@@ -61,12 +61,16 @@ import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidenc
 SAFETY_NAME_RE = re.compile(
     r"(?i)(e[-_ ]?stop|emerg|safety|safe[-_ ]?(torque|stop|guard|zone)|"
     r"(?:^|[^a-z])sto(?:[^a-z]|$)|light[-_ ]?curtain|guard[-_ ]?(door|switch|lock|monitor)|"
-    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_|^f-)"
+    r"two[-_ ]?hand|muting|safe[-_ ]?relay|f[-_ ]?runtime|^f_(?!trig(?:_?\d+)?$)|^f-)"
 )
+# ^f_ is the Siemens F-block prefix; F_TRIG (and instance names F_TRIG0, F_TRIG_1) is the IEC 61131-3 standard
+# falling-edge block, so it is not taken for one. F_TRIG_SAFE and other F_ names still are.
 # The same list without the F_ / F- prefix.  In Siemens code (STEP 7 Safety) an F_ or F- name marks a
 # fail-safe block; in TwinCAT and CODESYS F_ is the ordinary prefix for any FUNCTION (an independent run over
 # real TwinCAT projects found it excluded every ordinary function).  Formats that are not Siemens use this one.
-SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern.replace("|^f_|^f-)", ")"))
+_F_PREFIX_ALT = r"|^f_(?!trig(?:_?\d+)?$)|^f-)"
+assert SAFETY_NAME_RE.pattern.endswith(_F_PREFIX_ALT), "SAFETY_NAME_RE changed: update _F_PREFIX_ALT"
+SAFETY_NAME_NO_F_RE = re.compile(SAFETY_NAME_RE.pattern[:-len(_F_PREFIX_ALT)] + ")")
 
 # Rockwell GuardLogix / Compact GuardLogix safety application instructions and
 # integrated safety drive instructions.
@@ -1366,12 +1370,18 @@ def nonzero_literal_init(line):
         return False
 
 
+def text_safety_match(body):
+    """The first PLCopen safety block, safety data type or Siemens safety instruction in a text, or None. The
+    experimental writers apply the same test to everything they copy."""
+    return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+
+
 def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None):
     """Return True if this textual block must be excluded.  f_prefix: an F_ name counts (Siemens only). The
     fingerprint is taken from element when given (an XML object, digested without its GUIDs and line ids), else
     from body."""
     fp_of = body if element is None else element
-    m = PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
+    m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged", content=fp_of)
         return True
