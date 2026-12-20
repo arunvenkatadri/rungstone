@@ -18,7 +18,12 @@ The vendor entries below record how each block is documented by its vendor; ever
 assumptions. Pure functions only: nothing here reads a file or a controller.
 """
 
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shared import safety_names  # noqa: E402  (the one safety-name table, copied into every skill)
 
 # ---------------------------------------------------------------- units
 
@@ -393,12 +398,10 @@ def _scale(get, names):
 
 # ---------------------------------------------------------------- safety names
 
-# A loop named like a safety function is excluded, as everywhere else in Rungstone. Process words that only
-# sound alarming (trip, interlock, high-high) are not on the list: they are ordinary control loops' names.
-SAFETY_LOOP_RE = re.compile(
-    r"(?i)(?:^|[^a-z])(?:sis|sif|esd|hipps|bms|f[-_ ]?block|failsafe|fail[-_ ]safe)(?:[^a-z]|$)"
-    r"|safety|e[-_ ]?stop|emergency|burner[-_ ]?management|guardlogix|light[-_ ]?curtain")
-
-
+# A loop named like a safety function is excluded, as everywhere else in Rungstone, with the same term table and
+# matcher (_shared/safety_names.py: emergency stop, drive safety functions, protective devices, process safety
+# SIS/SIF/ESD/HIPPS/BMS, in English, German and other languages). A heuristic on top of the structural signals
+# (pid_block.py reads a block's safety marking first). Process words that only sound alarming (trip, interlock,
+# high-high) are not on the list: they are ordinary control loops' names.
 def safety_named(*names):
-    return [n for n in names if n and SAFETY_LOOP_RE.search(str(n))]
+    return [n for n in names if n and safety_names.safety_term(str(n))]

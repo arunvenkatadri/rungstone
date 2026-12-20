@@ -14,8 +14,9 @@ values. `pid_loop.py` does all of this; this page is the method behind it and th
   site's procedures and owns the result; that the analysis is from exported data and was not checked on the
   process; and what was not assessed.
 - Safety-related loops are excluded: a loop in safety-rated logic (GuardLogix `Class="Safety"`, Siemens
-  F-blocks) or named as a safety function (SIS, SIF, ESD, HIPPS, BMS, burner management, e-stop, safety) gets
-  no analysis and no values. Say "excluded: safety-related" and point to the safety system's owner.
+  F-blocks) or named as a safety function (SIS, SIF, ESD, HIPPS, BMS, burner management, e-stop, safety, and the
+  other terms of the PLC skill's list, `scripts/_shared/safety_names.py`, the same table and matcher) gets
+  no analysis and no values. Matching by name is a heuristic on top of the block's safety marking. Say "excluded: safety-related" and point to the safety system's owner.
 - A bump-test model is an observation of that test only: the apparent gain, time constant and dead time, with
   the fit quality and the conditions it was fitted under. Values are shown only for a good fit; a poor or
   unreliable fit gets the reasons and the data needed instead. It is not turned into settings.
