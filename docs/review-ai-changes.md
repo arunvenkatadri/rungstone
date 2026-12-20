@@ -184,17 +184,22 @@ software diff:
     networks), by the elements and connections Rungstone read: each element (its kind, operand or expression,
     type, instance, modifiers, its block pins' names, directions, negation and edges as the export stores them
     with the element, and for a comment the element it is attached to; not its id, position or size) one side
-    holds more often must be named by a sentence of its own, a changed connection must be said, and so must a
-    change of the execution order the export stores (when it stores at least two distinct values). A pin, or a
+    holds more often must be named by a sentence of its own, a changed connection (a wire's kind, such as a Logix
+    feedback wire, included) must be said, and so must a change of the execution order the export stores (when it
+    stores at least two distinct values). When all of these are the same as counts, the two networks must still be
+    the same under an exact one-to-one renaming of ids (every wire, pin input, constant, rail feed, wire kind,
+    order and anchor kept), or the net asks for a sentence: an input, a constant or a rail feed moved between two
+    elements that look alike changes no count. A pin, or a
     pin's direction, that the export does not store with the element and Rungstone works out from a wire (an L5X
     block stores no pin directions; a Siemens part lists only some of its pins; an SFC step's actions are
     elements of their own) is a fact of that wire, and the net checks it as a connection. A comment's anchor is
     part of the comment, named by the net's own means and never by the comparison's pairing: by what the element
     is when no other element on either side is the same, else by what it is together with what it is wired to,
     one hop each way, when that is unique on both sides. When neither tells the element apart (two copies wired
-    the same way), the comment counts as changed unless the whole network, anchors included, is the same under a
-    one-to-one renaming of ids, which the net works out exactly; past a work limit (200,000 steps) it does not
-    try and the network is reported. A pure renumbering is the only difference the net lets go unsaid;
+    the same way), the comment counts as changed unless the whole network, anchors included, is the same under
+    that renaming. The net works the renaming out exactly; past a work limit (200,000 steps, reached with a few
+    hundred elements that all look alike) it does not try and the network is reported. A pure renumbering is the
+    only difference the net lets go unsaid;
   - a network with a part Rungstone does not read: its export's own XML (in a fixed form, positions and sizes
     aside) is compared as a whole. When it differs, the network says "this network changed and Rungstone could
     not read all of it: review it in its own tool", in its entry and in what needs the engineer's attention, next
@@ -219,10 +224,12 @@ software diff:
   constant is told as the parameter of what it feeds), and, on the page, a power rail added or removed ("removed
   right rail"). A pin the export gives no name is written "(pin with no name)". Known limits, in plain words: an
   L5X block's pins are the ones the export lists as visible, so showing or hiding a pin in the editor is reported
-  as a pin change; when a comment moves between two copies of an element that nothing in the export's logic
-  tells apart (the same kind, name and wiring), the report says the comment is now attached to another of the
-  identical copies, that only their order in the export tells which, and keeps it under what needs the
-  engineer's attention to check in the vendor software; two identical unwired constants are told apart only by a
+  as a pin change; when a comment moves between, or a connection changes at, one of several copies of an element
+  that look the same, their own connections included, the report names the copy by a number that is only its
+  order in the export, says so, and keeps it under what needs the engineer's attention to check in the vendor
+  software (the page names such an end by its connections, and says when even that does not tell the copies
+  apart); a wire that becomes a feedback wire is said as a wire removed and one added "(feedback wire)", and on
+  the page as "connection ...: a plain wire -> feedback wire"; two identical unwired constants are told apart only by a
   number (`input 100 [] #1`);
 - the work Rungstone does to pair identical elements on the page (a rung of hundreds of the same instruction) is
   limited to 10,000,000 steps per rung or network (a few seconds). Past it, pairing stops where it is, every

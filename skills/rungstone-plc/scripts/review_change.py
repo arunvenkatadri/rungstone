@@ -409,8 +409,9 @@ def review_graph(rv, r, c, outputs):
             for f, v in e["changes"].items():
                 if f == "attached to":
                     if gd.anchor_twins(v):
-                        rv.ask("unexplained", w, "%s is now attached to another of the identical copies of %s, which "
-                               "the export's logic does not tell apart (%s -> %s). Check in the vendor software which "
+                        rv.ask("unexplained", w, "%s is now attached to another of the identical copies of %s, their "
+                               "own connections included, numbered here only by their order in the export (%s -> %s). "
+                               "Check in the vendor software which "
                                "element it is attached to, and that it still explains the right one." % (
                                    name, gd.anchor_twins(v), v["old"], v["new"]), ev)
                     else:
@@ -464,6 +465,13 @@ def review_graph(rv, r, c, outputs):
                 else:
                     rv.ask("output", w, "%s changed (%s: %s -> %s). Is the new behaviour intended in every mode?" % (
                         name, f.replace("_", " "), gd_fmt(v["old"]), gd_fmt(v["new"])), ev)
+        # a change at one of several identical copies that nothing in the export's logic tells apart: the comparison
+        # names it by its number (its order in the export), which does not say which copy it is
+        copies = gd.numbered_copies(d)
+        if copies:
+            rv.ask("unexplained", w, "A change here is at one of several identical copies, their own connections "
+                   "included (%s); the number is only their order in the export, so it does not say which copy "
+                   "changed. Check in the vendor software which one it is." % ", ".join(copies), ev)
         # what each output, coil and block now reads: catches rewired pins and bypassed conditions
         for x in d.get("drives") or []:
             gone = sorted(drive_idents(x["old"]) - drive_idents(x["new"]))

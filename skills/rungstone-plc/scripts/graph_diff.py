@@ -162,7 +162,7 @@ def normalize(net):
     wire_keys = {}
     for i, w in wires:
         if w["from"][0] in key and w["to"][0] in key:
-            wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1])
+            wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1], wire_kind(w))
     if net.get("order") != "export":
         for v in views.values():
             v.pop("order", None)
@@ -209,8 +209,17 @@ def sink_inputs(nets, net):
     return out
 
 
+WIRE_KINDS = (("feedback", "feedback wire"), ("jump", "jump"))
+
+
+def wire_kind(w):
+    """What kind of wire it is, in words ("" for a plain wire): a Logix feedback wire, a GRAPH jump."""
+    return ", ".join(words for f, words in WIRE_KINDS if w.get(f))
+
+
 def wire_text(t):
-    return "%s.%s -> %s.%s" % (t[0], gm.pin_label(t[1]), t[2], gm.pin_label(t[3]))
+    return "%s.%s -> %s.%s%s" % (t[0], gm.pin_label(t[1]), t[2], gm.pin_label(t[3]),
+                                 " (%s)" % t[4] if len(t) > 4 and t[4] else "")
 
 
 def base_of(k):
@@ -242,7 +251,8 @@ def rename(b, pairs):
         b["key"][i] = pairs.get(k, k)
     b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
     b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
-    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
+    b["wires"] = dict((i, (pairs.get(w[0], w[0]), w[1], pairs.get(w[2], w[2])) + tuple(w[3:]))
+                      for i, w in b["wires"].items())
 
 
 def same_twins(a, b):
@@ -844,6 +854,29 @@ def anchor_twins(v):
     return bo if bo == bn and (bo != o or bn != n) else None
 
 
+def numbered_copies(d):
+    """The elements a network's entry names by a copy number (" #2": identical copies, wiring included, told apart
+    only by their order in the export) where a connection, a drive or the element itself changed. A comment's anchor
+    is not counted here (anchor_twins), nor an added or removed copy (its connections went with it, and it is told
+    as itself), nor a Logix rung (its text, shown with it, tells which copy it is)."""
+    if (d.get("language") or "").upper() == "RLL":
+        return []
+    went = set(e["element"] for k in ("added", "removed") for e in (d.get("elements") or {}).get(k, []))
+    out = set()
+    for w in (d.get("wires") or {}).get("added", []) + (d.get("wires") or {}).get("removed", []):
+        for end in re.sub(r" \([^()]*\)$", "", w).split(" -> "):
+            m = re.match(r"(.* #\d+)\.[^.]*$", end)
+            if m:
+                out.add(m.group(1))
+    for x in d.get("drives") or []:
+        if re.search(r" #\d+$", x["element"]):
+            out.add(x["element"])
+    for e in (d.get("elements") or {}).get("changed", []):
+        if re.search(r" #\d+$", e["element"]) and set(e.get("changes") or {}) - set(["attached to"]):
+            out.add(e["element"])
+    return sorted(out - went, key=gm.tkey)
+
+
 def anchor_words(comment, old, new, twin=None):
     """A comment attached to another element, in words (old, new: the elements as named; None for none)."""
     if old and new:
@@ -853,8 +886,8 @@ def anchor_words(comment, old, new, twin=None):
     else:
         text = "%s is no longer attached to anything (it was attached to %s)" % (comment, old)
     if twin:
-        text += ("; the two are identical copies of %s that the export's logic does not tell apart, so which one it "
-                 "is attached to is told only by their order in the export" % twin)
+        text += ("; the two are identical copies of %s, their own connections included, so which one it is attached "
+                 "to is told here only by their order in the export" % twin)
     return text
 
 

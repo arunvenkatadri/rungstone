@@ -334,6 +334,17 @@ class SupersetCheck(unittest.TestCase):
         self.assertTrue(sc.classify([nothing], lines)[0][0].startswith("E18"))
         order = nothing[:3] + (nothing[3].replace("connections", "execution order"),)
         self.assertEqual(sc.classify([order], lines)[0][0], "UNEXPLAINED")   # nothing in the head can match an order
+        elements = nothing[:3] + (nothing[3].replace("connections", "elements"),)
+        wire_only = [l for l in lines if "wire" in l[3]]
+        self.assertEqual(sc.classify([elements], wire_only)[0][0], "UNEXPLAINED")   # a wire line, no element line
+        self.assertTrue(sc.classify([elements], lines)[0][0].startswith("E18"))
+        unnamed = card[:3] + ("This sheet changed and Rungstone could not say exactly what (block was added or changed "
+                              "and no sentence names it).",)
+        self.assertEqual(sc.classify([unnamed], lines + [("elements", "u", w, "  - added block [<-input A.out]")])[0][0],
+                         "UNEXPLAINED")   # an element with no name is matched by nothing
+        odd = card[:3] + ("This sheet changed and Rungstone could not say exactly what (something this check does not "
+                          "know).",)
+        self.assertEqual(sc.classify([odd], lines)[0][0], "UNEXPLAINED")   # a reason it cannot read
 
     def test_relative_paths(self):
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="rs-superset-"))

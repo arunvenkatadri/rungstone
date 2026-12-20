@@ -169,6 +169,72 @@ def chart(with_action):
                     '</Condition></Transition><DirectedLink FromID="0" ToID="1"/>' % act)
 
 
+def W(f, t, tp=None, fp=None):
+    return '<Wire FromID="%s"%s ToID="%s"%s/>' % (f, ' FromParam="%s"' % fp if fp else "", t,
+                                                  ' ToParam="%s"' % tp if tp else "")
+
+
+def twin_adds(second=("1", "3"), ren=0, k=("B", "D")):
+    """L5X FBD: two ADD functions, X = A + B and Y = C + D (second: the reads wired to each SourceB; k: the
+    operands of IRef 1 and 3, a tag or a constant); ren: added to every id."""
+    i = lambda x: str(int(x) + ren)  # noqa: E731
+    return L5xSheet('<IRef ID="%s" X="1" Y="1" Operand="A"/><IRef ID="%s" X="1" Y="2" Operand="%s"/>'
+                    '<IRef ID="%s" X="1" Y="3" Operand="C"/><IRef ID="%s" X="1" Y="4" Operand="%s"/>'
+                    '<Function ID="%s" X="3" Y="1" Type="ADD"/><Function ID="%s" X="3" Y="3" Type="ADD"/>'
+                    '<ORef ID="%s" X="5" Y="1" Operand="X"/><ORef ID="%s" X="5" Y="3" Operand="Y"/>'
+                    % (i(0), i(1), k[0], i(2), i(3), k[1], i(4), i(5), i(6), i(7)) +
+                    W(i(0), i(4), "SourceA") + W(i(second[0]), i(4), "SourceB") + W(i(2), i(5), "SourceA") +
+                    W(i(second[1]), i(5), "SourceB") + W(i(4), i(6), None, "Dest") + W(i(5), i(7), None, "Dest"))
+
+
+def twin_contacts(swap, ids=("1", "2", "3", "4", "5", "6")):
+    """PLCopen LD: A := go and B := h AND go, or (swap) A := h AND go and B := go: the left rail feed moved
+    between the two contacts go."""
+    r, g1, c1, g2, c2, h = ids
+    f1, f2 = (r, h) if not swap else (h, r)
+    return PlcOpen("LD", '<leftPowerRail localId="%s" width="10" height="40"><position x="10" y="10"/>'
+                         '<connectionPointOut formalParameter=""/></leftPowerRail>' % r +
+                   '<contact localId="%s" width="30" height="20"><position x="60" y="90"/><connectionPointIn>'
+                   '<connection refLocalId="%s"/></connectionPointIn><connectionPointOut/><variable>h</variable>'
+                   '</contact>' % (h, r) +
+                   ''.join('<contact localId="%s" width="30" height="20"><position x="60" y="%d"/><connectionPointIn>'
+                           '<connection refLocalId="%s"/></connectionPointIn><connectionPointOut/><variable>go'
+                           '</variable></contact><coil localId="%s" width="30" height="20"><position x="200" y="%d"/>'
+                           '<connectionPointIn><connection refLocalId="%s"/></connectionPointIn><connectionPointOut/>'
+                           '<variable>%s</variable></coil>' % (g, y, f, c, y, g, v)
+                           for g, c, f, y, v in ((g1, c1, f1, 10, "A"), (g2, c2, f2, 50, "B"))))
+
+
+def feedback(fb, ren=0):
+    """L5X FBD: ADD fed by A and by its own output, through a plain wire or a feedback wire."""
+    i = lambda x: str(int(x) + ren)  # noqa: E731
+    loop = ('<FeedbackWire FromID="%s" FromParam="Dest" ToID="%s" ToParam="SourceB"/>' % (i(4), i(4)) if fb else
+            W(i(4), i(4), "SourceB", "Dest"))
+    return L5xSheet('<IRef ID="%s" X="1" Y="1" Operand="A"/><Function ID="%s" X="3" Y="1" Type="ADD"/>'
+                    '<ORef ID="%s" X="5" Y="1" Operand="X"/>' % (i(0), i(4), i(6)) + W(i(0), i(4), "SourceA") + loop +
+                    W(i(4), i(6), None, "Dest"))
+
+
+def two_hop_twins(anchor=None, ren=0, extra_on=None):
+    """L5X FBD: two ADDs each fed by a read of A and feeding a MUL, the MULs feeding X and Y: the ADDs look the
+    same, their own connections included, and differ two connections out. A comment on one (anchor 3 or 4), or an
+    input B wired into one (extra_on)."""
+    i = lambda x: str(int(x) + ren)  # noqa: E731
+    body = ('<IRef ID="%s" X="1" Y="1" Operand="A"/><IRef ID="%s" X="1" Y="5" Operand="A"/>'
+            '<IRef ID="%s" X="1" Y="9" Operand="B"/>' % (i(1), i(2), i(11)) +
+            '<Function ID="%s" X="3" Y="1" Type="ADD"/><Function ID="%s" X="3" Y="5" Type="ADD"/>' % (i(3), i(4)) +
+            '<Function ID="%s" X="5" Y="1" Type="MUL"/><Function ID="%s" X="5" Y="5" Type="MUL"/>' % (i(5), i(6)) +
+            '<ORef ID="%s" X="9" Y="1" Operand="X"/><ORef ID="%s" X="9" Y="5" Operand="Y"/>' % (i(7), i(8)) +
+            W(i(1), i(3), "SourceA") + W(i(2), i(4), "SourceA") + W(i(3), i(5), "SourceA", "Dest") +
+            W(i(4), i(6), "SourceA", "Dest") + W(i(5), i(7), None, "Dest") + W(i(6), i(8), None, "Dest"))
+    if anchor:
+        body += ('<TextBox ID="%s" X="3" Y="0"><Text>bypass</Text></TextBox><Attachment ID="%s" FromID="%s" '
+                 'ToID="%s"/>' % (i(9), i(10), i(9), i(anchor)))
+    if extra_on:
+        body += W(i(11), i(extra_on), "SourceB")
+    return L5xSheet(body)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 class ThreeWays(unittest.TestCase):
@@ -287,6 +353,56 @@ class ThreeWays(unittest.TestCase):
         self.assertIn("Needs the engineer's attention: **1**", md)
         self.assertTrue(any("identical copies of" in x and 'comment "note"' in x for x in said), said)
 
+    # 6. a connection moved between elements that look alike: every count stays the same
+    def test_pin_input_swapped_between_twins_real(self):
+        """X = A + B, Y = C + D becomes X = A + D, Y = C + B (N2 of the review)."""
+        md, said, net = self.real(twin_adds(), twin_adds(("3", "1")),
+                                  "wire added: input D.out -> block ADD [->output X.in, <-input A.out, <-input B.out]"
+                                  ".SourceB", "added input variable D.out -> block ADD [-> output variable X.in, <- "
+                                  "input variable A.out, <- input variable B.out].SourceB", "the network's connections changed between elements that look alike and no change was reported")
+        for s in said:   # never the same connection removed and added
+            m = re.search(r"connection removed (.*?); added (.*?)\)", s)
+            self.assertFalse(m and m.group(1) == m.group(2), s)
+
+    def test_pin_input_near_miss_renumbered(self):
+        self.near_miss(twin_adds(), twin_adds(ren=20), "wire added", "reconnected")
+
+    def test_constant_swapped_between_twins_real(self):
+        """X = A + 100, Y = C + 200 becomes X = A + 200, Y = C + 100 (N3)."""
+        self.real(twin_adds(k=("100", "200")), twin_adds(("3", "1"), k=("100", "200")),
+                  "changed block ADD [->output X.in, <-input A.out]: parameter SourceB 100 -> 200", "reconnected input variable 100 (literal)", "the network's connections changed between elements that look alike and no change was reported")
+
+    def test_constant_near_miss_renumbered(self):
+        self.near_miss(twin_adds(k=("100", "200")), twin_adds(k=("100", "200"), ren=20), "parameter SourceB",
+                       "reconnected")
+
+    def test_rail_feed_swapped_between_twin_contacts_real(self):
+        """A := go, B := h AND go becomes A := h AND go, B := go (N4)."""
+        self.real(twin_contacts(False), twin_contacts(True), "wire added: contact h.out -> contact go [->coil A.in",
+                  "added contact h.out -> contact go [-> coil A.in, <- left rail.out].in", "the network's connections changed between elements that look alike and no change was reported")
+
+    def test_rail_feed_near_miss_renumbered(self):
+        self.near_miss(twin_contacts(False), twin_contacts(False, ids=("11", "12", "13", "14", "15", "16")),
+                       "wire added", "reconnected")
+
+    def test_wire_becomes_a_feedback_wire_real(self):
+        """A Wire that becomes a FeedbackWire (N8): the same ends, another kind of wire."""
+        self.real(feedback(False), feedback(True), "wire added: block ADD.Dest -> block ADD.SourceB (feedback wire)",
+                  "connection block ADD.Dest -> block ADD.SourceB: a plain wire -> feedback wire",
+                  "the network's connections changed and no change was reported")
+
+    def test_feedback_wire_near_miss_renumbered(self):
+        self.near_miss(feedback(True), feedback(True, ren=20), "feedback wire", "feedback wire")
+
+    def test_input_added_at_one_of_two_copies(self):
+        """The two ADDs look the same, their own connections included: the report numbers the one that changed by
+        its order in the export, says that the number does not tell which copy it is, and asks for a check; the
+        page says it cannot tell which copy it is."""
+        md, said, net = self.run_pair(two_hop_twins(), two_hop_twins(extra_on=4))
+        self.assertIn("(unexplained, P/F sheet 1): A change here is at one of several identical copies", md)
+        self.assertTrue(any("so this page cannot tell which copy it is" in s for s in said), said)
+        self.assertIn("the network's connections changed and no change was reported", net)
+
     # 4. a constant wired to nothing
     def test_unwired_constant_real(self):
         self.real(band(), band(extra='<IRef ID="7" X="100" Y="500" Operand="100"/>'), "added input 100",
@@ -308,6 +424,41 @@ class ThreeWays(unittest.TestCase):
 class NetDesign(unittest.TestCase):
     """The net's anchors are its own: no kind-and-name shortcut, and a renumbering only when an exact renaming
     shows it."""
+
+    def test_comment_moved_between_copies_that_differ_two_connections_out(self):
+        """The two ADDs look the same, their own connections included (one ADD each, fed by A, feeding a MUL), and
+        differ two connections out (X against Y): moving the comment is a difference for the net alone, ids
+        renumbered or not; renumbered only, it is none (N1 of the review)."""
+        o = two_hop_twins(3).graph()
+        for n in (two_hop_twins(4), two_hop_twins(4, ren=20)):   # the comment is named, not only the network
+            self.assertIn("comment bypass was removed or changed and no sentence names it",
+                          ci.check_pair(o, n.graph(), None))
+        self.assertEqual(ci.check_pair(o, two_hop_twins(3, ren=20).graph(), None), [])
+
+    def test_order_counts_in_the_renaming(self):
+        """Two copies nothing tells apart but their stored execution order, a comment on one: the comment now on
+        the copy that runs second is a difference; the two copies' ids swapped is not."""
+        def net(anchor, first, second):
+            return {"nodes": [{"id": "1", "kind": "in_var", "expr": "A"}, {"id": "2", "kind": "in_var", "expr": "A"},
+                              {"id": "3", "kind": "block", "type": "ADD", "order": first},
+                              {"id": "4", "kind": "block", "type": "ADD", "order": second},
+                              {"id": "9", "kind": "comment", "text": "c", "attached_to": anchor}],
+                    "wires": [{"from": ["1", "out"], "to": ["3", "IN1"]}, {"from": ["2", "out"], "to": ["4", "IN1"]}]}
+        self.assertTrue(ci.check_pair(net("3", 1, 2), net("3", 2, 1), None))
+        self.assertEqual(ci.check_pair(net("3", 1, 2), net("4", 2, 1), None), [])
+
+    def test_a_ladder_body_with_a_pin_made_from_a_wire_is_drawn(self):
+        """A PLCopen LD body whose contact is fed through a named rail pin: the reader marks the pin it made, and
+        the page still draws the body."""
+        g = PlcOpen("LD", '<leftPowerRail localId="1" width="10" height="40"><position x="10" y="10"/>'
+                          '<connectionPointOut formalParameter=""/></leftPowerRail><contact localId="2" width="30" '
+                          'height="20"><position x="60" y="10"/><connectionPointIn><connection refLocalId="1" '
+                          'formalParameter="left-rail"/></connectionPointIn><connectionPointOut/><variable>go'
+                          '</variable></contact><coil localId="3" width="30" height="20"><position x="200" y="10"/>'
+                          '<connectionPointIn><connection refLocalId="2"/></connectionPointIn><connectionPointOut/>'
+                          '<variable>A</variable></coil>').graph()
+        self.assertTrue(any(p.get("derived") for x in g["nodes"] for p in x.get("pins") or []))
+        self.assertIsNone(rp.po_not_drawn(g))
 
     def test_anchor_target_named_by_more_than_its_kind(self):
         """Moving a comment from input A to input B is a difference even if both are inputs (guards an anchor

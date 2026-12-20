@@ -14,8 +14,10 @@ For a pair of Logix rungs (the rung text):
 For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field but ids,
 positions and sizes, block pins' negation and edges included; a pin or pin direction the reader made from a wire
 is a fact of that wire, see pins_of; a comment with the element it is attached to, see anchors), connections
-(between elements, by what they are) and the export's stored execution order. The only difference left unsaid is
-a pure renumbering of ids, and only where an exact renaming shows it (same_up_to_renumbering). A network with a part that was not read: the export's own XML of it
+(between elements, by what they are, a wire's kind included) and the export's stored execution order. When all of
+these are the same as counts, the two must still be the same network under an exact one-to-one renaming of ids
+(same_up_to_renumbering), or the net reports it: an input, a constant or a rail feed moved between two elements
+that look alike changes no count. The only difference left unsaid is a pure renumbering of ids. A network with a part that was not read: the export's own XML of it
 (graph_model keeps its digest) is compared, and a difference is said ("could not read all of it").
 
 Not compared here: a rung whose text is not in the bracketed form read here (only (a)), textual languages (the
@@ -260,7 +262,8 @@ def element_name(el):
 
 class Side(object):
     """One network read for the checks: each element's description (element_of), and its one-hop wiring: for each
-    wire at it, which end it is, its pin, the description of the element at the other end and that end's pin."""
+    wire at it, which end it is, its pin, the description of the element at the other end and that end's pin. A
+    wire's kind (a feedback wire, a jump) goes with its source pin."""
 
     def __init__(self, net):
         self.nodes = dict((x["id"], x) for x in net.get("nodes", []))
@@ -270,9 +273,11 @@ class Side(object):
         for w in net.get("wires", []):
             f, t = w.get("from") or (None, None), w.get("to") or (None, None)
             if f[0] in self.nodes and t[0] in self.nodes:
-                self.wires.append((f[0], f[1], t[0], t[1]))
-                hop[f[0]].append(("drives", f[1], self.base[t[0]], t[1]))
-                hop[t[0]].append(("driven by", t[1], self.base[f[0]], f[1]))
+                # what kind of wire it is (a feedback wire, a jump): every field but its ends and its route
+                kind = plain(dict((k, v) for k, v in w.items() if k not in ("from", "to", "points")))
+                self.wires.append((f[0], (f[1], kind), t[0], t[1]))
+                hop[f[0]].append(("drives", (f[1], kind), self.base[t[0]], t[1]))
+                hop[t[0]].append(("driven by", t[1], self.base[f[0]], (f[1], kind)))
         self.hop = dict((i, tuple(sorted(v, key=repr))) for i, v in hop.items())
         self.anchors = dict((i, x["attached_to"]) for i, x in self.nodes.items() if x.get("attached_to") is not None)
         self.order = net.get("order")
@@ -327,6 +332,12 @@ def body_facts(s, desc):
 RENUMBER_WORK_LIMIT = 200000
 
 
+def same_ids(a, b):
+    """True when the two sides are the same network under the same ids (nothing to rename)."""
+    return (a.base == b.base and Counter(a.wires) == Counter(b.wires) and a.anchors == b.anchors and
+            dict((i, x.get("order")) for i, x in a.nodes.items()) == dict((i, x.get("order")) for i, x in b.nodes.items()))
+
+
 def same_up_to_renumbering(a, b, limit=RENUMBER_WORK_LIMIT):
     """True only when an exact one-to-one renaming of the element ids maps network a onto b: every element onto one
     with the same description and the same stored execution order rank, every wire onto a wire between the mapped
@@ -335,6 +346,8 @@ def same_up_to_renumbering(a, b, limit=RENUMBER_WORK_LIMIT):
     sides = []
     for s in (a, b):
         ranked = sorted(set(x["order"] for x in s.nodes.values() if isinstance(x.get("order"), (int, float))))
+        if len(ranked) < 2:
+            ranked = []   # no order stored, as in body_facts: none written, or the same everywhere (Beremiz writes 0)
         rank = dict((v, k) for k, v in enumerate(ranked))
         label = dict((i, (s.base[i], rank.get(x.get("order")) if isinstance(x.get("order"), (int, float)) else None,
                           "anchor to %s" % ("an element" if s.anchors.get(i) in s.nodes else "nothing")
@@ -448,7 +461,13 @@ def check_pair(o, n, d, old_said=None, new_said=None):
     ea, wa, qa = body_facts(a, da)
     eb, wb, qb = body_facts(b, db)
     if (ea, wa, qa) == (eb, wb, qb):
-        return []
+        # the same elements, connections and order as counts: the same network only when the ids map one-to-one
+        # onto each other with every wire, pin input, constant, rail feed, wire kind and anchor kept (an input moved
+        # between two elements that look alike leaves every count as it was)
+        if same_ids(a, b) or same_up_to_renumbering(a, b):
+            return []
+        return [] if says_something(d) else [
+            "the network's connections changed between elements that look alike and no change was reported"]
     if any(v[0] == "cannot be told apart" for v in anchor.values()) and same_up_to_renumbering(a, b):
         return []   # the same network, its ids renumbered: shown by an exact renaming, anchors included
     if not says_something(d):
