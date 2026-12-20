@@ -480,6 +480,58 @@ class WordsAndDrawing(Scratch):
                 p, page = self.page_for([(before, "")], [(after, "")])
                 self.assertEqual(len(K.page_cards(page)), 1)
 
+    def order_said(self, before, after):
+        """(cards on the page, the page says the order changes no result) for a one-rung edit."""
+        p, page = self.page_for([(before, "")], [(after, "")])
+        text = K.unescape(re.sub(r"<[^>]+>", " ", page))
+        return len(K.page_cards(page)), "changes no result" in text or "at most one of them runs" in text
+
+    @unittest.expectedFailure
+    def test_swapped_legs_inside_a_nested_branch_are_a_changed_rung(self):
+        """Finding (f885ac4): legs swapped inside an inner branch are not compared for order. The page counts 0
+        changed rungs and says the order "changes no result", though X ends 2 before and 1 after."""
+        for before, after in (("XIC(A) [[MOV(1,X),MOV(2,X)],XIC(B)];", "XIC(A) [[MOV(2,X),MOV(1,X)],XIC(B)];"),
+                              ("[[XIC(A) OTL(X),XIC(B) OTU(X)],XIC(C)] OTE(Y);",
+                               "[[XIC(B) OTU(X),XIC(A) OTL(X)],XIC(C)] OTE(Y);")):
+            with self.subTest(before):
+                self.assertEqual(self.order_said(before, after), (1, False))
+
+    @unittest.expectedFailure
+    def test_swapped_legs_that_write_an_index_are_a_changed_rung(self):
+        """Finding (f885ac4): a leg that writes I and a leg that uses A[I] depend on their order (the index is
+        read), but the page counts 0 changed rungs and says the order changes no result."""
+        for before, after in (("[MOV(1,I),XIC(A[I]) OTL(X)];", "[XIC(A[I]) OTL(X),MOV(1,I)];"),
+                              ("[MOV(1,I),MOV(5,A[I])];", "[MOV(5,A[I]),MOV(1,I)];")):
+            with self.subTest(before):
+                self.assertEqual(self.order_said(before, after), (1, False))
+
+    @unittest.expectedFailure
+    def test_exclusive_legs_still_run_with_a_false_rung(self):
+        """Finding (f885ac4): legs that start with XIC(A) and XIO(A) are said to change no result when swapped
+        ("at most one of them runs in a scan"). In Logix every leg runs each scan, the other with a false rung
+        condition: OTE writes 0, ONS/OSR clear their storage bit, TON resets. [XIC(A) OTE(X),XIO(A) OTE(X)] leaves
+        X = NOT A, the swap leaves X = A. A[I] and A[J] are not the same bit, so those legs are not exclusive."""
+        for before, after in (("[XIC(A) OTE(X),XIO(A) OTE(X)];", "[XIO(A) OTE(X),XIC(A) OTE(X)];"),
+                              ("[XIC(A) OTE(X),XIO(A) OTL(X)];", "[XIO(A) OTL(X),XIC(A) OTE(X)];"),
+                              ("[XIC(A) ONS(S) OTE(X),XIO(A) ONS(S) OTE(Y)];", "[XIO(A) ONS(S) OTE(Y),XIC(A) ONS(S) OTE(X)];"),
+                              ("[XIC(A) TON(T1,100,0),XIO(A) MOV(50,T1.ACC)];", "[XIO(A) MOV(50,T1.ACC),XIC(A) TON(T1,100,0)];"),
+                              ("[XIC(A[I]) MOV(1,X),XIO(A[J]) MOV(2,X)];", "[XIO(A[J]) MOV(2,X),XIC(A[I]) MOV(1,X)];")):
+            with self.subTest(before):
+                self.assertEqual(self.order_said(before, after), (1, False))
+
+    def test_exclusive_legs_that_only_move_data_change_no_result(self):
+        """The exemption where it holds: MOV and CPT do nothing with a false rung condition, A is written by
+        nothing, so the swap of these legs changes no result and is said so."""
+        self.assertEqual(self.order_said("[XIC(A) MOV(1,X),XIO(A) MOV(2,X)];", "[XIO(A) MOV(2,X),XIC(A) MOV(1,X)];"),
+                         (1, True))
+
+    def test_always_false_before_a_stop_is_in_the_attention_list(self):
+        page, c = self.card("XIC(Stop) OTE(Run);", "AFI() XIC(Stop) OTE(Run);")
+        j = page.find('<h2 id="attention">')
+        att = K.unescape(re.sub(r"<[^>]+>", "", page[j:page.find("<h2", j + 5)]))
+        self.assertIn("FALSE", att)
+        self.assertIn("AFI", att)
+
     def test_badges_leave_ghost_labels_readable(self):
         """Finding: the first badge of a removed contact or an added element is drawn over its ghost's "was here" /
         "added here" label (the label reads "was he", "added h")."""
