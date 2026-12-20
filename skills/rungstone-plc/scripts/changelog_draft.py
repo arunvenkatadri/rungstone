@@ -14,15 +14,16 @@ is a draft; it describes what changed and never says whether the change is right
 decides what goes into the changelog.
 
 Text taken from the exports (names, comments, descriptions, and the report's sentences that quote them) is
-untrusted: it can never create structure in the draft. Line breaks, tabs and control characters in it are shown
-on one line (a line break as the mark ⏎, a literal ⏎ as U+23CE), Markdown and HTML characters, entities and the
-starts of automatic links (http://, www., e-mail addresses) are escaped, names are shown as code, and every
-value that had to be altered is marked as such.
+untrusted. Names and values are shown as code spans sized to them. The report's sentences are kept on one line
+(a line break as the mark ⏎, a literal ⏎ as U+23CE), Markdown and HTML characters, entities and the starts of
+automatic links (http://, www., e-mail addresses) are escaped in them, and GitHub @mentions and :emoji:
+shortcodes in them are shown as code; every value that had to be altered is marked as such.
 
 It writes only to a new file named with -o (or to standard output): an existing file or a symbolic link is
-refused, the file is created exclusively, never appended to, and never written inside an input or export folder
-tree, a git work tree (except its top-level .rungstone/ folder), a .git folder or a bare repository, or over the
-report it reads.
+refused, the file is created exclusively and never appended to. It is never written inside an input of the run
+(except its top-level .rungstone/ folder), inside a .git folder (any letter case) or a bare repository, or over
+the report it reads. The folders are opened one by one without following links and checked again before the
+file is created.
 Safety-rated logic stays excluded: the report it reads never contains it.
 
 Usage:
@@ -35,7 +36,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import graph_diff as gd  # noqa: E402
@@ -57,7 +57,7 @@ CONTROL = "�"        # where a control character was
 ALTERED = " _(altered for display)_"
 BREAKS_RE = re.compile("\r\n|[\r\n  \x85\x0b\x0c]")
 CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f​-‏‪-‮⁠-⁤﻿]")
-# Markdown and HTML characters escaped outside code spans, so none of them can open a link, image, emphasis,
+# Markdown and HTML characters escaped outside code spans, so none of them can make a link, image, emphasis,
 # strikethrough, table cell or HTML tag. Line breaks never reach the output and every line starts with the
 # draft's own words, so #, >, - and digits from an export never start a line (a heading, quote or list item).
 # An underscore between two letters or digits cannot open emphasis and is left as it is (FB_Conveyor).
@@ -66,6 +66,10 @@ MARKUP_RE = re.compile(r"[\\`*\[\]<|~&@]|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
 # address needs its @, escaped above); a backslash after the scheme or www stops them
 AUTOLINK_RE = re.compile(r"(?i)(?<![0-9a-z])((?:https?|ftp)(?=://)|(?:mailto|xmpp)(?=:)|www(?=\.))")
 TICKS_RE = re.compile(r"`+")
+# GitHub links @mentions (@user, @org/team) and shows :shortcode: as emoji after Markdown, whatever backslashes
+# say; inside a code span it does neither, so such words outside code spans are shown as code
+GITHUB_WORD_RE = re.compile(r"(?<![0-9A-Za-z_`])@[0-9A-Za-z](?:[0-9A-Za-z-]*)(?:/[0-9A-Za-z_.-]+)?"
+                            r"|:(?=[a-z0-9_+-]*[a-z])[a-z0-9_+-]+:")
 
 
 class Display(object):
@@ -96,7 +100,7 @@ class Display(object):
     def text(self, v):
         """A sentence that may quote export values: kept on one line, markup escaped outside its code spans."""
         s, changed = self.flat(v)
-        out, i = [], 0
+        out, i, words = [], 0, False
         while i < len(s):
             m = TICKS_RE.match(s, i)
             if m:
@@ -111,9 +115,21 @@ class Display(object):
                 continue
             j = s.find("`", i)
             j = len(s) if j < 0 else j
-            out.append(AUTOLINK_RE.sub(r"\1\\", MARKUP_RE.sub(lambda m: "\\" + m.group(0), s[i:j])))
+            k = i
+            for w in GITHUB_WORD_RE.finditer(s, i, j):
+                out.append(self._escape(s[k:w.start()]))
+                out.append("`%s`" % w.group(0))
+                words = True
+                k = w.end()
+            out.append(self._escape(s[k:j]))
             i = j
-        return "".join(out) + (ALTERED if changed else "")
+        if words and not changed:
+            self.altered += 1
+        return "".join(out) + (ALTERED if changed or words else "")
+
+    @staticmethod
+    def _escape(t):
+        return AUTOLINK_RE.sub(r"\1\\", MARKUP_RE.sub(lambda m: "\\" + m.group(0), t))
 
     def codes(self, values):
         return ", ".join(self.code(v) for v in values)
@@ -374,89 +390,134 @@ def draft(r, date=None):
 
 # ---------------------------------------------------------------- writing
 
-def _inside(path, folder):
-    p, f = os.path.normcase(path), os.path.normcase(folder)
-    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+def _is_git_dir(folder):
+    """A .git folder (any letter case) or a folder git keeps a repository in: a bare repository, a renamed or
+    separate git dir, .git/modules/<name> (HEAD with objects/ and refs/)."""
+    return os.path.basename(folder).lower() == ".git" or (
+        os.path.isfile(os.path.join(folder, "HEAD")) and os.path.isdir(os.path.join(folder, "objects")) and
+        os.path.isdir(os.path.join(folder, "refs")))
 
 
-def _first_part(path, folder):
-    return os.path.relpath(path, folder).replace("\\", "/").split("/")[0]
-
-
-def _is_bare_repository(folder):
-    return os.path.isfile(os.path.join(folder, "HEAD")) and os.path.isdir(os.path.join(folder, "objects")) and \
-        os.path.isdir(os.path.join(folder, "refs"))
-
-
-def looks_like_export_folder(folder):
+def _same(a, b):
     try:
-        import diff_exports as de
-        return any(de.wanted(n) for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n)))
-    except (OSError, ImportError):
+        return os.path.samestat(os.stat(a), os.stat(b))
+    except OSError:
         return False
 
 
+def work_tree_top(folder):
+    """The top of the git work tree FOLDER is in (the nearest folder with a .git entry), or FOLDER itself."""
+    d = os.path.realpath(os.path.abspath(folder))
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        if os.path.dirname(d) == d:
+            return os.path.realpath(os.path.abspath(folder))
+        d = os.path.dirname(d)
+
+
+def _real_target(path):
+    """PATH with its folder's links resolved; the last part is kept as given (it must not exist)."""
+    a = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(a)), os.path.basename(a))
+
+
 def check_output(path, report_path=None, report=None, inputs=()):
-    """Refuse any -o target that already exists (a file, a folder or a symbolic link, whatever it points at), that is
-    the report, or whose real path lies inside: a .git folder (in any letter case) or a bare repository; a git work
-    tree, an input, or a folder tree that holds PLC exports, except in the top-level .rungstone/ folder of that
-    work tree, input or folder. INPUTS are the inputs of this run; a saved report's own inputs (file mode) are
-    added. The draft only ever goes to a new file the engineer names, outside what Rungstone reads."""
+    """Refuse an -o target that already exists (a file, a folder or a symbolic link, whatever it points at), that is
+    the report, or whose real path lies inside a git directory (a .git folder in any letter case, or a bare
+    repository) or inside an input of this run, except under that input's top-level .rungstone/ folder. INPUTS
+    are the folders this run reads (in git mode the repository's work tree); a saved report's own input
+    folders (file mode) are added. Folders are compared as the file system sees them (same folder, whatever
+    the letter case or the link that reaches it)."""
     if os.path.lexists(path):
         raise SystemExit("refused: %s already exists%s. The draft is only written to a new file: name one that does "
                          "not exist yet" % (path, " (a symbolic link)" if os.path.islink(path) else ""))
-    t = os.path.realpath(os.path.abspath(path))
-    if report_path and t == os.path.realpath(os.path.abspath(report_path)):
+    t = _real_target(path)
+    if report_path and (t == os.path.realpath(os.path.abspath(report_path))):
         raise SystemExit("refused: -o %s is the report this draft is read from; write the draft somewhere else" % path)
     if any(part.lower() == ".git" for part in t.replace("\\", "/").split("/")[:-1]):
         raise SystemExit("refused: -o %s is inside a .git folder" % path)
-    roots = [os.path.realpath(os.path.abspath(p)) for p in inputs if p]
+    roots = [p for p in inputs if p]
     if report_path and (report or {}).get("mode") != "git":
         base = os.path.dirname(os.path.abspath(report_path))
         for k in ("before", "after"):
             v = (report or {}).get(k)
             if v:
-                roots += [os.path.realpath(os.path.abspath(v)), os.path.realpath(os.path.join(base, v))]
-    for r in roots:
-        if t == r or (os.path.isdir(r) and _inside(t, r) and _first_part(t, r) != ".rungstone"):
-            raise SystemExit("refused: -o %s is inside the input %s; write the draft outside it (or under its "
-                             "top-level .rungstone/ folder)" % (path, r))
-    # shared folders (the file system root, the home folder and the folders above it, the temporary folder) are not
-    # taken for export folders: a stray file there with an export's extension (.db, .xml) says nothing
-    home = os.path.realpath(os.path.expanduser("~"))
-    shared = set([home, os.path.realpath(tempfile.gettempdir())])
-    up = home
-    while os.path.dirname(up) != up:
-        up = os.path.dirname(up)
-        shared.add(up)
+                roots += [os.path.abspath(v), os.path.join(base, v)]
+    roots = [r for r in roots if os.path.isdir(r)]
+    # every existing folder above the target, nearest first
     d = os.path.dirname(t)
     while not os.path.isdir(d) and os.path.dirname(d) != d:
         d = os.path.dirname(d)
     while True:
-        if _is_bare_repository(d):
-            raise SystemExit("refused: -o %s is inside the git repository %s" % (path, d))
-        if os.path.lexists(os.path.join(d, ".git")) and _first_part(t, d) != ".rungstone":
-            raise SystemExit("refused: -o %s is inside the git work tree %s; write the draft outside it (or under "
-                             "its top-level .rungstone/ folder)" % (path, d))
-        if d not in shared and os.path.dirname(d) != d and os.path.basename(d) != ".rungstone" and \
-                looks_like_export_folder(d) and _first_part(t, d) != ".rungstone":
-            raise SystemExit("refused: -o %s is inside %s, a folder that holds PLC exports; write the draft "
-                             "outside it (or under its top-level .rungstone/ folder)" % (path, d))
-        up = os.path.dirname(d)
-        if up == d:
+        if _is_git_dir(d):
+            raise SystemExit("refused: -o %s is inside the git directory %s" % (path, d))
+        for r in roots:
+            if _same(d, r) and os.path.relpath(t, d).replace("\\", "/").split("/")[0].lower() != ".rungstone":
+                raise SystemExit("refused: -o %s is inside the input %s; write the draft outside it (or under its "
+                                 "top-level .rungstone/ folder)" % (path, r))
+        if os.path.dirname(d) == d:
             break
-        d = up
+        d = os.path.dirname(d)
 
 
-def write(path, text):
-    """Create PATH exclusively (never over an existing file, never through a symbolic link) and write TEXT."""
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+def write(path, text, recheck=None):
+    """Create PATH exclusively and write TEXT: never over an existing file and never through a symbolic link,
+    in the last part or in a folder above it that was swapped for a link after the checks. The folders are
+    opened one by one from the nearest existing one without following links, missing ones are made inside the
+    opened folder, and the opened folder must still be the checked one (RECHECK runs the checks again on it)
+    before the file is created in it."""
+    t = _real_target(path)
+    parent, name = os.path.dirname(t), os.path.basename(t)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not (os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd and nofollow and
+            hasattr(os, "O_DIRECTORY")):
+        # no directory descriptors here (Windows): create, then check where the file really went
+        os.makedirs(parent, exist_ok=True)
+        try:
+            fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_BINARY", 0), 0o644)
+        except FileExistsError:
+            raise SystemExit("refused: %s already exists. The draft is only written to a new file" % path)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if os.path.realpath(t) != os.path.realpath(_real_target(path)):
+            os.remove(t)
+            raise SystemExit("refused: a folder of -o %s changed while the draft was written" % path)
+        return
+    missing, d = [], parent
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        missing.insert(0, os.path.basename(d))
+        d = os.path.dirname(d)
+    dflags = os.O_RDONLY | os.O_DIRECTORY | nofollow
     try:
-        fd = os.open(path, flags, 0o644)
-    except FileExistsError:
-        raise SystemExit("refused: %s already exists. The draft is only written to a new file" % path)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        fd = os.open(d, dflags)
+    except OSError as e:
+        raise SystemExit("refused: cannot open the folder %s of -o %s without following a link (%s)" % (d, path, e))
+    try:
+        # the opened folder is still the one checked, and the checks still pass, before anything is made in it
+        if os.path.realpath(d) != d or not os.path.samestat(os.fstat(fd), os.stat(d)):
+            raise SystemExit("refused: a folder of -o %s changed while the draft was written" % path)
+        if recheck:
+            recheck()
+        for part in missing:
+            try:
+                os.mkdir(part, 0o777, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                nfd = os.open(part, dflags, dir_fd=fd)
+            except OSError as e:
+                raise SystemExit("refused: cannot open the folder %s of -o %s without following a link (%s)"
+                                 % (part, path, e))
+            os.close(fd)
+            fd = nfd
+        try:
+            out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o644, dir_fd=fd)
+        except FileExistsError:
+            raise SystemExit("refused: %s already exists. The draft is only written to a new file" % path)
+    finally:
+        os.close(fd)
+    with os.fdopen(out, "w", encoding="utf-8") as f:
         f.write(text)
 
 
@@ -479,7 +540,7 @@ def main(argv=None):
         check_output(a.out, a.report, report)
     text = draft(report, a.date)
     if a.out:
-        write(a.out, text)
+        write(a.out, text, lambda: check_output(a.out, a.report, report))
     else:
         sys.stdout.write(text)
 

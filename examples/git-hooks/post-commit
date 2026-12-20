@@ -5,7 +5,8 @@
 # Rungstone never installs hooks and never writes into your repository. If you want this, install it yourself:
 # copy this file to .git/hooks/post-commit in the exports repository, make it executable, and set RUNGSTONE and
 # EXPORTS below. Add .rungstone/ to .gitignore so the reports are not committed. A post-commit hook runs after
-# the commit is made, so it never blocks or changes a commit; when Rungstone cannot run, it says why.
+# the commit is made, so it never blocks or changes a commit (git ignores its exit status); when Rungstone cannot
+# run or refuses to write the draft, it says why and exits 1.
 RUNGSTONE=/path/to/rungstone-main/rungstone
 EXPORTS=plc
 
@@ -13,15 +14,21 @@ git rev-parse -q --verify HEAD~1 >/dev/null || exit 0   # the first commit has n
 c=$(git rev-parse --short HEAD)
 if [ -z "$(git ls-tree -r --name-only HEAD -- "$EXPORTS" | head -n 1)$(git ls-tree -r --name-only HEAD~1 -- "$EXPORTS" | head -n 1)" ]; then
   echo "rungstone: no file is under $EXPORTS in this commit or its parent; set EXPORTS in .git/hooks/post-commit" >&2
-  exit 0
+  exit 1
 fi
 out=.rungstone/reports
 err=$(python3 "$RUNGSTONE" what-changed --git HEAD~1 HEAD --path "$EXPORTS" --html "$out/$c.html" -o "$out/$c.md" 2>&1 >/dev/null)
 code=$?
 case $code in
-  0|1) [ -e "$out/$c-changelog-draft.md" ] ||
-         python3 "$RUNGSTONE" changelog-draft --git HEAD~1 HEAD --path "$EXPORTS" -o "$out/$c-changelog-draft.md" --exit-zero 2>/dev/null
-       echo "rungstone: what-changed for $c in $out/$c.md and $out/$c.html (exit $code; 1 means there is something to review)" ;;
-  *) echo "rungstone: what-changed for $c did not run (exit $code): $(printf '%s\n' "$err" | tail -n 1)" >&2 ;;
+  0|1) echo "rungstone: what-changed for $c in $out/$c.md and $out/$c.html (exit $code; 1 means there is something to review)" ;;
+  *) echo "rungstone: what-changed for $c did not run (exit $code): $(printf '%s\n' "$err" | tail -n 1)" >&2
+     exit 1 ;;
 esac
+draft="$out/$c-changelog-draft.md"
+if [ -e "$draft" ]; then
+  echo "rungstone: kept the existing $draft"
+elif ! err=$(python3 "$RUNGSTONE" changelog-draft --git HEAD~1 HEAD --path "$EXPORTS" -o "$draft" --exit-zero 2>&1 >/dev/null); then
+  echo "rungstone: no changelog draft for $c: $(printf '%s\n' "$err" | tail -n 1)" >&2
+  exit 1
+fi
 exit 0

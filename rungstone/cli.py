@@ -402,7 +402,7 @@ def cmd_what_changed(a):
 def cmd_changelog_draft(a):
     """The same comparison what-changed runs (or a saved what-changed --json report), drafted as a changelog
     entry by changelog_draft.py. No second comparison: the draft is made from that one report. -o is only ever a
-    new file, never inside an input, a repository (except its .rungstone/ folder) or a .git folder."""
+    new file, never inside an input (except its .rungstone/ folder) or a git directory."""
     cd = _module("changelog_draft")
     if a.date and not cd.DATE_RE.match(a.date):
         a._error("--date must be YYYY-MM-DD")
@@ -422,10 +422,13 @@ def cmd_changelog_draft(a):
                 raise CliError(INPUT, "%s is not a JSON report: %s" % (a.report, e))
             cd.check_report(res)
             if a.output:
-                cd.check_output(a.output, a.report, res)
+                check = lambda: cd.check_output(a.output, a.report, res)
+                check()
         else:
             if a.output:
-                cd.check_output(a.output, inputs=[a.repo] if a.git else [a.old, a.new])
+                inputs = [cd.work_tree_top(a.repo)] if a.git else [a.old, a.new]
+                check = lambda: cd.check_output(a.output, inputs=inputs)
+                check()
                 _module("change_report").outside_inputs(a.output, [a.repo] if a.git else [a.old, a.new], "-o")
             with Scratch() as s:
                 call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json")])
@@ -433,10 +436,16 @@ def cmd_changelog_draft(a):
         md = cd.draft(res, date)
     except SystemExit as e:
         raise CliError(INPUT, str(e.code))
-    try:
-        emit(a, md, {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]})
-    except FileExistsError:
-        raise CliError(INPUT, "refused: %s already exists. The draft is only written to a new file" % a.output)
+    data = {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]}
+    if a.output:
+        text = json.dumps(data, indent=1, ensure_ascii=False) + "\n" if a.json else md.rstrip("\n") + "\n"
+        try:
+            cd.write(a.output, text, check)
+        except SystemExit as e:
+            raise CliError(INPUT, str(e.code))
+        sys.stderr.write("wrote %s\n" % a.output)
+    else:
+        emit(a, md, data)
     return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
 
 

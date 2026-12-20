@@ -607,11 +607,13 @@ GAP_TITLES = [
 
 
 # Text from the exports in the Markdown report. Every value is shown on one line, so text from an export can never
-# start a line of its own: no heading, list item, quote or fence of its own, and no section that looks like
-# Rungstone wrote it. Control and direction characters are shown as U+FFFD, and a literal break mark as U+23CE,
-# so neither can imitate anything. Outside code spans and code blocks, the characters Markdown or HTML read as
-# markup (<, [, ], &) and the starts of automatic links (http:, www., a@b) are escaped, so a value can add no
-# HTML, link, image or entity: it shows as written. The JSON keeps the text as read.
+# start a line of its own: no heading, list item, quote or fence of its own. Control and direction characters are
+# shown as U+FFFD, and a literal break mark as U+23CE, so neither can imitate anything. Outside code spans and code
+# blocks, the characters Markdown or HTML read as markup (<, ](, &) and the starts of automatic links (http:,
+# www., a@b) are escaped, and a value that starts a list item has a first character that would open a block
+# escaped. This works on finished lines, so it is a hardening, not a proof: emphasis, code-span boundaries,
+# @mentions and emoji from an export can still show. Showing every export value as a sized code span where it is
+# inserted is the planned full fix. The JSON keeps the text as read.
 LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
 LINE_BREAK_MARK = " \u23ce "
 CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
@@ -642,11 +644,32 @@ def one_line(o, count):
     return o
 
 
+# backslashes just before a character that is escaped are doubled first, so a backslash from the export cannot
+# cancel the escape (\<h1> would otherwise become \\<h1>: a literal backslash, then a live tag)
+MARKUP_BS_RE = re.compile(r"(\\*)(%s)" % MARKUP_RE.pattern)
+# a value that starts a list item ("- name: added") must not open a heading, quote, task box, nested list or
+# fence there: its first character is escaped (only such characters: a name that starts with a letter, a digit
+# or _ is shown as before)
+LEAD_RE = re.compile(r"^(?:[#>\[~]|`{3}|[-+*](?=\s|$)|\d{1,9}(?=[.)](?:\s|$)))")
+
+
 def _escape(m):
-    t = m.group(0)
+    bs, t = m.group(1), m.group(2)
     if t in "<]&@":
-        return "\\" + t
-    return t + "\\"         # www\. and http\:// : no automatic link
+        return bs * 2 + "\\" + t
+    return bs + t + "\\"         # www\. and http\:// : no automatic link
+
+
+def lead(v, count):
+    """V placed at the start of a list item, with a first character that would make structure escaped."""
+    v = "" if v is None else str(v)
+    m = LEAD_RE.match(v)
+    if not m:
+        return v
+    count[0] += 1
+    if m.group(0)[0].isdigit():
+        return v[:m.end()] + "\\" + v[m.end():]
+    return "\\" + v
 
 
 def inert(text, count):
@@ -660,9 +683,20 @@ def inert(text, count):
             out.append(text[i:end])     # a code span shows its content as written; an unmatched run is literal
             i = end
             continue
-        j = text.find("`", i)
-        j = len(text) if j < 0 else j
-        part, n = MARKUP_RE.subn(_escape, text[i:j])
+        # the next backtick that starts a run: one after an odd number of backslashes is a literal backtick
+        j = i
+        while True:
+            j = text.find("`", j)
+            if j < 0:
+                j = len(text)
+                break
+            k = j
+            while k > i and text[k - 1] == "\\":
+                k -= 1
+            if (j - k) % 2 == 0:
+                break
+            j += 1
+        part, n = MARKUP_BS_RE.subn(_escape, text[i:j])
         count[0] += n
         out.append(part)
         i = j
@@ -727,7 +761,8 @@ def to_markdown(r, link_base=None):
             continue
         out += ["### %s" % title, "", intro, ""]
         for x in items:
-            out.append("- %s%s" % ("`%s` (%s): " % (x["what"], x["side"]) if x["what"] else "", x["why"]))
+            out.append("- %s%s" % ("`%s` (%s): " % (x["what"], x["side"]) if x["what"] else "",
+                                    x["why"] if x["what"] else lead(x["why"], count)))
         out.append("")
 
     lg = r["logic"]
@@ -736,7 +771,7 @@ def to_markdown(r, link_base=None):
         out += ["None.", ""]
     for c in lg["textual"]:
         out += ["### %s%s" % (c["routine"], " (%s)" % c["language"] if c.get("language") else ""), ""]
-        out += routine_body(c)
+        out += routine_body(c, count=count)
     out += ["## Graphical logic changes", ""]
     if not lg["graphical"]:
         out += ["None.", ""]
@@ -755,7 +790,7 @@ def to_markdown(r, link_base=None):
         if "content_digest" in (c.get("meta") or {}):
             out += ["Changed, but its graphical content is not read (see *Could not read or compare*). Open both "
                     "versions in the vendor editor.", ""]
-        out += routine_body(c, graph=True)
+        out += routine_body(c, graph=True, count=count)
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if lg[key]:
             out += ["## %s POUs / routines" % label, ""]
@@ -763,7 +798,7 @@ def to_markdown(r, link_base=None):
                                                  ": writes " + ", ".join("`%s`" % w for w in x["writes"])
                                                  if x["writes"] else "") for x in lg[key]] + [""]
 
-    out += data_section(r["data"])
+    out += data_section(r["data"], count)
     out += reach_section(r["reach"])
 
     out += ["## Review questions", "",
@@ -800,13 +835,14 @@ def to_markdown(r, link_base=None):
     return "\n".join(out) + "\n"
 
 
-def routine_body(c, graph=False):
+def routine_body(c, graph=False, count=None):
+    count = [0] if count is None else count
     out = []
     for g in c.get("graph_gaps") or []:
-        out.append("- %s" % g)
+        out.append("- %s" % lead(g, count))
     for k, v in (c.get("meta") or {}).items():
         if k != "content_digest":
-            out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
+            out.append("- %s: %s -> %s" % (lead(k, count), v["old"], v["new"]))
     for i in c.get("interface") or []:
         out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
     for h in c["hunks"]:
@@ -827,7 +863,8 @@ def routine_body(c, graph=False):
     return out + [""]
 
 
-def data_section(d):
+def data_section(d, count=None):
+    count = [0] if count is None else count
     out = ["## Tags, data types and declarations", ""]
     t = d["tags"]
     empty = True
@@ -855,9 +892,9 @@ def data_section(d):
         out += ["Tasks:", ""]
         for x in d["tasks"]:
             if not x["old"] or not x["new"]:
-                out.append("- %s: %s" % (x["name"], "added" if x["new"] else "removed"))
+                out.append("- %s: %s" % (lead(x["name"], count), "added" if x["new"] else "removed"))
                 continue
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
+            out.append("- %s: %s" % (lead(x["name"], count), "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
                                                           for k in sorted(set(x["old"]).union(x["new"]))
                                                           if x["old"].get(k) != x["new"].get(k))))
         out.append("")
@@ -1070,18 +1107,6 @@ def run_git(a):
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
         sb = de.resolve_rev(top, rev_b)
         sa = de.resolve_rev(top, rev_a) if rev_a else None
-        # a --path that names nothing in either revision would read as "no differences" for files never looked at
-        for p in a.path:
-            listed = de._names(de.git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sb, "--", p))
-            if not listed and sa:
-                listed = de._names(de.git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sa, "--", p))
-            if not listed and not sa:
-                listed = [n for args in (("--cached",), ("--others", "--exclude-standard"))
-                          for n in de._names(de.git(top, "ls-files", "-z", *(args + ("--", p))))]
-            if not listed:
-                raise SystemExit("--path %s matches no file in %s or %s, so nothing under it was compared. Paths are "
-                                 "relative to the top of the repository (%s); check the spelling and letter case"
-                                 % (p, rev_b, rev_a or "the working tree", top))
         # every other changed file, build-output and state folders included, is listed as not compared
         git_others = de.git_changes(top, sb, sa, a.path, wanted=lambda n: bool(n) and not de.wanted(n))
         hashes = dict((f, sha256(f)) for f in of + nf)

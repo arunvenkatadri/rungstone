@@ -122,8 +122,9 @@ Rungstone never installs hooks. If you want a report after every commit without 
 copy it to `.git/hooks/post-commit` in your exports repository, make it executable, and set `RUNGSTONE` (the
 `rungstone` folder of your copy) and `EXPORTS` at its top. After each commit it writes the report, the page and
 a changelog draft for that commit under `.rungstone/reports/`. A post-commit hook runs after the commit is made,
-so it never blocks or changes a commit; when Rungstone cannot run (a wrong `EXPORTS`, a refused repository) it
-prints the reason. Read the hook before you install it, as with any hook. Remove the file
+so it never blocks or changes a commit; when Rungstone cannot run (a wrong `EXPORTS`, a refused repository) or
+refuses to write the draft, it prints the reason and exits 1 (git shows the message; the commit stays as made).
+The review loop does the same: a draft it could not write is reported with the reason, and the loop exits 1. Read the hook before you install it, as with any hook. Remove the file
 to stop it.
 
 ## A changelog draft for each change
@@ -154,21 +155,34 @@ It is made from the what-changed report alone, with no comparison of its own, an
 attention list or the not-read list (`tests/test_changelog_draft.py` checks every item of each sample change).
 It says it is a draft: it describes what changed in what Rungstone read and never says the change is right.
 
-Text taken from the exports (names, comments, descriptions) cannot create structure in the draft: names are
-shown as code, line breaks, tabs and control characters are shown on one line (a line break as ⏎), Markdown and
-HTML characters, entities and the starts of automatic links (`http://`, `www.`, e-mail addresses) are escaped,
-and every value that had to be altered is marked _(altered for display)_. The what-changed Markdown report does
-the same outside its code blocks: export text stays on one line, and HTML tags and comments, links, images,
-entities and automatic links in it are escaped, so it can add no structure, hide nothing and load nothing; a
-note at the top says how many places were altered for display. Ordinary PLC text such as `ARRAY[1..20]` or
-`a < b` is shown as before.
+Text taken from the exports (names, comments, descriptions) is shown so that it cannot create structure in the
+draft: every name and value is shown as a code span sized to it, so nothing inside is markup. Rungstone's own
+sentences that quote export text are kept on one line (a line break shown as ⏎, a control character as �),
+Markdown and HTML characters, entities and the starts of automatic links (`http://`, `www.`, e-mail addresses)
+are escaped in them, and GitHub @mentions and `:emoji:` shortcodes in them are shown as code. Every value that
+had to be altered is marked _(altered for display)_.
+
+The what-changed Markdown report is hardened, but it is not yet proof against a hostile export. Export text in it
+stays on one line, and HTML tags and comments, links, images, entities and automatic links in it are escaped,
+also after a backslash from the export; a name that would start a heading, quote, task box or list inside a list
+is escaped too, and a note at the top says how many places were altered for display. Ordinary PLC text such as
+`ARRAY[1..20]` or `a < b` is shown as before. But the escaping works on finished lines, so an export can still
+make some text bold or struck through, shift where a code span ends, or show an @mention or emoji. Read the report
+as the description of a change, not as text the exports could not shape. The JSON report and the job summary of
+the workflow above carry no markup from the exports, and this draft shows every export value as code. Showing
+every export value as code in the Markdown report too is planned as its own change.
 
 It writes only to a new file named with `-o`, or to the screen: any existing file, and any symbolic link, is
-refused, and the file is created exclusively, so it never overwrites or appends. The target's real path (links
-resolved) must not lie inside an input, inside a folder tree that holds PLC exports (the home folder, the folders
-above it and the temporary folder are not taken for export folders), inside a git work tree
-(except its top-level `.rungstone/` folder), inside a `.git` folder (in any letter case) or inside a bare
-repository; the report itself is never written over. The same rules hold with `--report`. If an AI agent keeps your changelog, compare its entry with
-the draft and with the report; copy what you keep into the changelog yourself. No AI model is needed to run it.
+refused, and the file is created exclusively, so it never overwrites or appends. It is refused when the target's
+real path (links resolved, and the same folder whatever its letter case) lies inside an input of this run
+(except the input's top-level `.rungstone/` folder; in git mode the input is the repository's whole work tree)
+or inside a git directory (a `.git` folder in any letter case, or a bare repository); the report itself is never
+written over. With `--report`, the inputs are the folders a file-mode report names; a git-mode report does not
+say where its repository is, so only the git-directory rule applies there. Other folders, including the
+`.rungstone/` folder of any repository and folders that merely hold exports, are written to. The folders are
+opened one by one without following links, and checked again just before the file is created in them. What
+remains: someone who can move a folder on the path after that last check could still move the new draft with
+it. If an AI agent keeps your changelog, compare its entry with the draft and with the report; copy what you
+keep into the changelog yourself. No AI model is needed to run it.
 
 With the assistant, `/rungstone:changelog-draft git HEAD~1 HEAD` does the same.

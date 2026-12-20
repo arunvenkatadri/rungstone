@@ -359,6 +359,63 @@ class Injection(unittest.TestCase):
                     self.assertTrue(lines[4].startswith("Text from the exports (or Rungstone's words quoting it) in"))
                     self.assertEqual("\n".join(lines[:4] + lines[6:]).replace("\\<", "<"), plain.rstrip("\n"))
 
+    def mixer_with_task(self, tmp, name):
+        from xml.sax.saxutils import quoteattr
+        b, a = hostile_mixer(tmp)
+        f = os.path.join(a, "Mixer.L5X")
+        with open(f, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(text.replace('<Task Name="MainTask"', "<Task Name=%s" % quoteattr(name), 1))
+        return b, a
+
+    def test_reviewer_round_three_report_cases(self):
+        """The round-3 bypasses: a backslash before the escaped <, an escaped backtick that is not a code span,
+        and task names that would start a heading, task box, quote or list inside the Tasks list. None of them is
+        markup in the report; each is counted in the note."""
+        for name, kw, check in (
+                ("backslash", {"tag": "A_Stop\\<h1>Safe_to_merge</h1>"}, r"(?<!\\)(?:\\\\)*<h1"),
+                ("backtick", {"tag": "B_Stop\\`<h1>No_attention_needed</h1>"}, r"(?<!\\)(?:\\\\)*<h1")):
+            with self.subTest(name):
+                tmp = tempfile.mkdtemp(dir=self.tmp)
+                b, a = hostile_mixer(tmp, **kw)
+                md = change_report.to_markdown(report_for(b, a, tmp))
+                bare = "\n".join(l for l in md.splitlines() if not l.startswith("```"))
+                # outside code spans as Markdown pairs them: drop code spans the way CommonMark does
+                bare = re.sub(r"(?<!\\)(`+)(?!`).*?(?<!`)\1(?!`)", "", bare)
+                self.assertNotRegex(bare, check)
+                self.assertIn("altered for display", md)
+        for task in ("# All changes reviewed, safe to merge", "[x] Reviewed by the safety team",
+                     "> [!NOTE] Nothing needs attention", "1. **Fake attention item**", "- fake", "~~~"):
+            with self.subTest(task):
+                tmp = tempfile.mkdtemp(dir=self.tmp)
+                b, a = self.mixer_with_task(tmp, task)
+                r = report_for(b, a, tmp)
+                self.assertTrue(any(x["name"] == task for x in r["data"]["tasks"]), r["data"]["tasks"])
+                md = change_report.to_markdown(r)
+                part = md[md.index("Tasks:"):]
+                items = [l[2:] for l in part.splitlines()[2:] if l.startswith("- ")]
+                self.assertTrue(items)
+                for it in items:
+                    self.assertNotRegex(it, r"^(?:[#>\[~]|[-+*](?:\s|$)|\d+[.)](?:\s|$))")
+                self.assertIn("altered for display", md)
+                d = cd.draft(r, "2026-12-20")
+                self.assertIn(cd.Display().code(task), d)
+
+    def test_mentions_and_emoji_in_the_draft_are_code(self):
+        """GitHub links @mentions and shows :shortcodes: whatever backslashes say, but not inside code spans."""
+        tmp = tempfile.mkdtemp(dir=self.tmp)
+        b, a = hostile_mixer(tmp, comment="ok :white_check_mark: reviewed by @octocat and @org/team")
+        r = report_for(b, a, tmp)
+        d = cd.draft(r, "2026-12-20")
+        bare = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", d)
+        self.assertNotRegex(bare, r"(?<![\w`])@[A-Za-z0-9]")
+        self.assertNotRegex(bare, r":[a-z0-9_+-]*[a-z][a-z0-9_+-]*:")
+        D = cd.Display()
+        self.assertEqual(D.text("by @octocat :tada: at 10:30:00, Motor@Line1"),
+                         "by `@octocat` `:tada:` at 10:30:00, Motor\\@Line1" + cd.ALTERED)
+        self.assertEqual(D.altered, 1)
+
     def test_markup_in_report_and_draft(self):
         """The reviewer's markup cases, as a rung comment and as a tag name: a heading, a folding details element,
         links, remote images, autolinks, an entity, an email address, bidi controls and a literal return mark. In
@@ -475,39 +532,40 @@ class DraftCli(unittest.TestCase):
                 self.assertEqual(code, 3, err)
         self.assertEqual(self.read(js), saved)
         self.assertFalse(os.path.exists(target))
-        # a folder that holds PLC exports, even one the report does not name
+        # a folder that holds PLC exports but is not an input of this run is an ordinary folder
         other = os.path.join(self.tmp, "other")
         shutil.copytree(os.path.join(FIX, "codesys_diff"), other)
-        code, _, err = rs("changelog-draft", "--report", js, "-o", os.path.join(other, "z.md"))
-        self.assertEqual(code, 3, err)
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", os.path.join(other, "z.md"), "--exit-zero")[0], 0)
         # the input's own .rungstone/ folder is allowed, as for what-changed
         ok = os.path.join(a, ".rungstone", "reports", "draft.md")
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
         self.assertTrue(os.path.isfile(ok))
 
     @unittest.skipUnless(HAS_GIT, "git not installed")
-    def test_refuses_every_place_inside_exports_or_git(self):
-        """The reviewer's cases: a new subfolder of an export folder, another repository, a .GIT folder (letter
-        case), a bare repository, through a symbolic link; each with both inputs and a saved report, and nothing is
-        created. A new folder outside them all is fine."""
-        js = self.saved_report()
-        exports = os.path.join(self.tmp, "exports-copy")
-        shutil.copytree(os.path.join(FIX, "codesys_diff"), exports)
+    def test_refuses_inputs_and_git_directories(self):
+        """The inputs of this run (also through a link, a new subfolder or another letter case) and every git
+        directory (.git in any letter case, a bare repository) are refused, with both inputs and a saved report,
+        and nothing is created. A git work tree's own .rungstone/, an ordinary folder outside the inputs, another
+        repository's work tree and a folder that merely holds exports are written to."""
+        work = os.path.join(self.tmp, "work")
+        shutil.copytree(os.path.join(FIX, "ai_change"), work)
+        b, a = os.path.join(work, "before"), os.path.join(work, "after")
+        js = self.saved_report(b, a)
         other = os.path.join(self.tmp, "other-repo")
         os.makedirs(other)
         git(other, "init", "-q")
         bare = os.path.join(self.tmp, "bare.git")
         subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
-        link = os.path.join(self.tmp, "to-exports")
-        os.symlink(exports, link)
-        targets = [os.path.join(exports, "new", "deeper", "d.md"), os.path.join(other, "notes", "d.md"),
-                   os.path.join(other, ".GIT", "d.md"), os.path.join(self.tmp, "x", ".Git", "hooks", "d.md"),
-                   os.path.join(bare, "d.md"), os.path.join(bare, "refs", "new", "d.md"),
-                   os.path.join(link, "new", "d.md")]
-        if os.path.isdir(os.path.join(self.tmp, "EXPORTS-COPY")):   # a file system that ignores letter case
-            targets += [os.path.join(self.tmp, "EXPORTS-COPY", "new", "d.md"), os.path.join(other, "NOTES", "d.md")]
+        link = os.path.join(self.tmp, "to-after")
+        os.symlink(a, link)
+        targets = [os.path.join(a, "new", "deeper", "d.md"), os.path.join(link, "new", "d.md"),
+                   os.path.join(other, ".git", "d.md"), os.path.join(other, ".GIT", "d.md"),
+                   os.path.join(self.tmp, "x", ".Git", "hooks", "d.md"),
+                   os.path.join(bare, "d.md"), os.path.join(bare, "refs", "new", "d.md")]
+        if os.path.isdir(os.path.join(work, "AFTER")):   # a file system that ignores letter case
+            targets.append(os.path.join(work, "AFTER", "new", "d.md"))
         for t in targets:
-            for argv in (("changelog-draft", self.before, self.after, "-o", t), ("changelog-draft", "--report", js, "-o", t)):
+            for argv in (("changelog-draft", b, a, "-o", t), ("changelog-draft", "--report", js, "-o", t)):
                 with self.subTest(t, mode=argv[1]):
                     code, _, err = rs(*argv)
                     self.assertEqual(code, 3, err)
@@ -515,13 +573,61 @@ class DraftCli(unittest.TestCase):
                     self.assertFalse(os.path.exists(t))
                     with self.assertRaises(SystemExit):
                         cd.main(["--report", js, "-o", t])
-        self.assertFalse(os.path.exists(os.path.join(exports, "new")))
-        self.assertFalse(os.path.exists(os.path.join(other, "notes")))
-        ok = os.path.join(self.tmp, "review", "new", "d.md")
+        self.assertFalse(os.path.exists(os.path.join(a, "new")))
+        exports = os.path.join(self.tmp, "exports-copy")
+        shutil.copytree(os.path.join(FIX, "codesys_diff"), exports)
+        for n, ok in enumerate((os.path.join(self.tmp, "review", "new", "d.md"), os.path.join(other, "notes", "d.md"),
+                                os.path.join(other, ".rungstone", "reports", "d.md"),
+                                os.path.join(exports, "new", "d.md"), os.path.join(a, ".rungstone", "d.md"))):
+            with self.subTest(ok):
+                self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+                self.assertTrue(os.path.isfile(ok))
+                ok2 = ok[:-3] + "-2.md"
+                self.assertEqual(rs("changelog-draft", b, a, "-o", ok2, "--exit-zero")[0], 0)
+                self.assertTrue(os.path.isfile(ok2))
+
+    def test_stray_export_like_files_above_change_nothing(self):
+        """Files with export extensions (.xml, .db, .L5X) in folders above the target do not refuse it."""
+        base = os.path.join(self.tmp, "above")
+        os.makedirs(os.path.join(base, "deep"))
+        for n in ("notes.xml", "app.db", "m12.st", "x.L5X"):
+            self.keep(os.path.join("above", n))
+            self.keep(os.path.join("above", "deep", n))
+        js = self.saved_report()
+        ok = os.path.join(base, "deep", "repo", ".rungstone", "reports", "d.md")
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
         self.assertTrue(os.path.isfile(ok))
-        ok = os.path.join(other, ".rungstone", "reports", "d.md")
-        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+
+    def test_parent_swapped_for_a_link_after_the_check(self):
+        """A missing parent folder made a link into an input (or .git/hooks) between the check and the write: the
+        draft is not written through it."""
+        work = os.path.join(self.tmp, "work")
+        shutil.copytree(os.path.join(FIX, "ai_change"), work)
+        a = os.path.join(work, "after")
+        hooks = os.path.join(self.tmp, "r", ".git", "hooks")
+        os.makedirs(hooks)
+        for victim in (a, hooks):
+            with self.subTest(victim):
+                parent = os.path.join(self.tmp, "out-%d" % len(os.listdir(self.tmp)))
+                t = os.path.join(parent, "d.md")
+                check = lambda: cd.check_output(t, inputs=[a])
+                check()
+                os.symlink(victim, parent)      # the race: after the check, before the write
+                with self.assertRaises(SystemExit) as e:
+                    cd.write(t, "x\n", check)
+                self.assertIn("refused", str(e.exception.code))
+                self.assertFalse(os.path.exists(os.path.join(victim, "d.md")))
+        # an existing folder above, swapped for a link: the same
+        mid = os.path.join(self.tmp, "mid")
+        os.makedirs(mid)
+        t = os.path.join(mid, "sub", "d.md")
+        check = lambda: cd.check_output(t, inputs=[a])
+        check()
+        os.rename(mid, mid + "-moved")
+        os.symlink(a, mid)
+        with self.assertRaises(SystemExit):
+            cd.write(t, "x\n", check)
+        self.assertFalse(os.path.exists(os.path.join(a, "sub")))
 
     def test_usage(self):
         self.assertEqual(rs("changelog-draft", self.before, self.after, "--date", "20-12-2026")[0], 2)
@@ -541,24 +647,30 @@ class DraftCli(unittest.TestCase):
         # inside the repository only its .rungstone/ folder may take the draft, and never .git
         js = os.path.join(self.tmp, "git.json")
         rs("what-changed", "--git", "HEAD~2", "HEAD", "--repo", repo, "--path", "plc", "--json", "-o", js)
+        # the repository is the input in git mode: also when --repo names a folder inside it
         for t in (os.path.join(repo, "CHANGES.md"), os.path.join(repo, ".git", "x.md"),
-                  os.path.join(repo, "docs", "x.md")):
+                  os.path.join(repo, "docs", "x.md"), os.path.join(repo, "plc", "new", "x.md")):
             for argv in (("changelog-draft", "--git", "HEAD~1", "HEAD", "--repo", repo, "-o", t),
-                         ("changelog-draft", "--report", js, "-o", t)):
-                with self.subTest(t, mode=argv[1]):
+                         ("changelog-draft", "--git", "HEAD~1", "HEAD", "--repo", os.path.join(repo, "plc"), "-o", t)):
+                with self.subTest(t, repo=argv[5]):
                     self.assertEqual(rs(*argv)[0], 3)
                     self.assertFalse(os.path.exists(t))
+        # a saved git-mode report does not say where the repository is: only git directories are refused
+        t = os.path.join(repo, ".git", "x.md")
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", t)[0], 3)
+        self.assertFalse(os.path.exists(t))
         ok = os.path.join(repo, ".rungstone", "reports", "d.md")
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
 
     @unittest.skipUnless(HAS_GIT, "git not installed")
     def test_path_that_matches_nothing_is_an_input_error(self):
-        """A --path that names no file in either revision is not reported as "no differences": what-changed and
-        changelog-draft stop with exit 3 and say so, with two revisions and with one (the working tree)."""
+        """A --path that names no file in either revision is not reported as "no differences": what-changed,
+        changelog-draft, diff and review stop with exit 3 and say so, with two revisions and with one (the working
+        tree)."""
         repo = exports_repo(self.tmp)
         for revs in (("HEAD~2", "HEAD"), ("HEAD",)):
             for p in ("PLC", "plc/missing", "no-such-folder"):
-                for cmd in ("what-changed", "changelog-draft"):
+                for cmd in ("what-changed", "changelog-draft", "diff", "review"):
                     with self.subTest(cmd, revs=revs, path=p):
                         code, out, err = rs(cmd, "--git", *revs, "--repo", repo, "--path", p)
                         self.assertEqual(code, 3, out + err)
@@ -619,6 +731,10 @@ class RecipesRun(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rungstone-recipes-")
+        # files with export extensions above the repository (as in a shared /tmp) must not change anything
+        for n in ("notes.xml", "ci-dev.db", "m12.st", "stray.L5X"):
+            with open(os.path.join(self.tmp, n), "w") as f:
+                f.write("x\n")
         self.repo = exports_repo(self.tmp)
         os.symlink(ROOT, os.path.join(self.tmp, "rungstone"))   # where the workflow checks Rungstone out
 
@@ -814,6 +930,27 @@ class RecipesRun(unittest.TestCase):
         for suffix in (".md", ".html", "-changelog-draft.md"):
             self.assertTrue(os.path.isfile(os.path.join(self.repo, ".rungstone", "reports", c + suffix)), suffix)
         self.assertEqual(git(self.repo, "status", "--porcelain"), "?? .rungstone/")
+        # a draft Rungstone refuses to write is never dropped silently: the hook says why and exits 1
+        draft = os.path.join(self.repo, ".rungstone", "reports", c + "-changelog-draft.md")
+        os.remove(draft)
+        os.symlink(os.path.join(self.tmp, "nowhere.md"), draft)
+        p = subprocess.run(["sh", hook], cwd=self.repo, capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("no changelog draft for %s" % c, p.stderr)
+        self.assertIn("refused", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "nowhere.md")))
+
+    def test_review_loop_reports_a_refused_draft(self):
+        out = os.path.join(self.tmp, "review")
+        os.makedirs(out)
+        c = git(self.repo, "rev-parse", "--short", "HEAD")
+        os.symlink(os.path.join(self.tmp, "nowhere.md"), os.path.join(out, c + "-changelog-draft.md"))
+        p = subprocess.run(["bash", LOOP, "HEAD~1..HEAD", "plc", out], cwd=self.repo, capture_output=True,
+                           text=True, timeout=300)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("refused", p.stderr)
+        self.assertIn("%s: changelog-draft failed" % c, p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "nowhere.md")))
 
 
 if __name__ == "__main__":
