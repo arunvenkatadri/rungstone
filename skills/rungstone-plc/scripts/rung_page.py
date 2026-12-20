@@ -1235,8 +1235,20 @@ def exact_marks(o, n):
         k = (back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1])
         if k[0] is None or k[2] is None or k not in direct_o:
             res["new_wires"][i] = "added"
+    # Logix runs a branch's legs top to bottom: writing legs listed in another order run in another order
+    nlegs = 0
+    if o.get("branches") and n.get("branches"):
+        for x in gm.leg_order_changes(o, n, pairs):
+            nlegs += 1
+            for side, legs in (("old", x["old"]), ("new", x["new"])):
+                for leg in legs:
+                    for i in leg:
+                        res[side].setdefault(i, "changed")
+            say(gd.legs_sentence({"old": [[element_label(ob[i]) for i in leg] for leg in x["old_legs"]],
+                                  "new": [[element_label(nb[i]) for i in leg] for leg in x["new_legs"]]}),
+                [i for leg in x["old"] for i in leg], [i for leg in x["new"] for i in leg])
     c = {"added": len(added), "removed": len(removed), "changed": len(changed),
-         "reconnected": len([v for v in res["new"].values() if v == "rewired"])}
+         "reconnected": len([v for v in res["new"].values() if v == "rewired"]), "leg orders": nlegs}
     res["counts"] = dict((k, v) for k, v in c.items() if v)
     if not res["lines"]:
         say("no element or connection changed: the same elements connect the same way")
@@ -1939,8 +1951,10 @@ class Page(object):
                                'text below.</div>')
                 elif self.read_as_graphs(k):
                     out.append('<div class="fallback">The rung text changed, but every rung holds the same elements '
-                               'connected the same way (for example branch legs listed in another order), so there is '
-                               'no element to mark in a drawing; the text change is below.</div>')
+                               'connected the same way. Where branch legs are listed in another order, no leg that '
+                               'moved writes a tag another of them writes or reads, and none calls a subroutine or '
+                               'an add-on instruction, so the order (Logix runs legs top to bottom) changes no '
+                               'result. There is no element to mark in a drawing; the text change is below.</div>')
                 elif not c.get("graph_gaps") and "content_digest" not in (c.get("meta") or {}):
                     out.append('<div class="fallback"><b>Not drawn, shown as text:</b> the rungs of this routine could '
                                'not all be read as rung structures, so the change is shown as rung text.</div>')

@@ -334,6 +334,20 @@ def diff_network(old, new, old_nets=None, new_nets=None):
                     # constant to constant is a parameter change, reported with the element
                     if o[0] != w[0] and not (o[1] and w[1]):
                         res["drives"].append({"element": k, "pin": pin, "old": o[0], "new": w[0]})
+    # Logix runs a branch's legs top to bottom: legs that write, listed in another order, are a change
+    res["legs"] = []
+    if old and new and old.get("branches") and new.get("branches"):
+        ida0 = dict((k, i) for i, k in a["key"].items())
+        idb0 = dict((k, i) for i, k in b["key"].items())
+        pairs = dict((ida0[k], idb0[k]) for k in ida0 if k in idb0)
+        nodes_a = dict((x["id"], x) for x in old.get("nodes", []))
+        nodes_b = dict((x["id"], x) for x in new.get("nodes", []))
+        for c in gm.leg_order_changes(old, new, pairs):
+            res["legs"].append({
+                "old": [[gm.instruction_text(nodes_a[i]) for i in leg] for leg in c["old_legs"]],
+                "new": [[gm.instruction_text(nodes_b[i]) for i in leg] for leg in c["new_legs"]],
+                "elements": [a["key"][i] for leg in c["old"] for i in leg if i in a["key"]],
+                "shared": c["shared"], "opaque": c["opaque"], "_ids": (c["old"], c["new"])})
     counts = {"elements": 0, "steps": 0, "transitions": 0, "actions": 0, "parameters": 0, "wires": 0}
     for grp in ("added", "removed", "changed"):
         for e in res["elements"][grp]:
@@ -341,6 +355,7 @@ def diff_network(old, new, old_nets=None, new_nets=None):
             if grp == "changed":
                 counts["parameters"] += len([c for c in e["changes"] if c.startswith("parameter ")])
     counts["wires"] = len(res["wires"]["added"]) + len(res["wires"]["removed"])
+    counts["leg orders"] = len(res["legs"])
     res["counts"] = dict((k, v) for k, v in counts.items() if v)
     # highlight maps (export ids) for graph_svg.side_by_side
     old_hl, new_hl, old_ws, new_ws = {}, {}, {}, {}
@@ -367,12 +382,22 @@ def diff_network(old, new, old_nets=None, new_nets=None):
             if norm["key"].get(w["to"][0]) in [e["element"] for e in res["elements"]["changed"]] and \
                     w["from"][0] not in norm["key"]:
                 hl.setdefault(w["from"][0], "changed")
+    for leg_old, leg_new in (x["_ids"] for x in res["legs"]):   # the writing legs that run in another order
+        for leg in leg_old:
+            for i in leg:
+                old_hl.setdefault(i, "changed")
+        for leg in leg_new:
+            for i in leg:
+                new_hl.setdefault(i, "changed")
+    for x in res["legs"]:
+        del x["_ids"]
     res["_draw"] = {"old_hl": old_hl, "new_hl": new_hl, "old_ws": old_ws, "new_ws": new_ws}
     return res
 
 
 def is_empty(d):
-    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"] or d.get("drives"))
+    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"] or d.get("drives") or
+                d.get("legs"))
 
 
 def net_text(nets, n):
@@ -456,13 +481,35 @@ def diff_routine(old_r, new_r):
         d["new"] = n.get("number") if n else None
         d["kind"] = (n or o).get("kind")
         d["language"] = (n or o).get("language")
-        d["layout_only"] = d["status"] == "changed" and not unread and not any(d["elements"].values()) and not any(d["wires"].values())
+        d["layout_only"] = d["status"] == "changed" and not unread and not any(d["elements"].values()) and not any(d["wires"].values()) and not d.get("legs")
+        if d["layout_only"] and position_order_changed(o, n):
+            # the export stores no execution order, and the elements that run now stand in another order on the
+            # page: a tool that runs the body by position (top to bottom, left to right) runs it in another order
+            d["layout_only"] = False
+            d["order_unknown"] = True
         d["gaps"] = sorted(set((o or {}).get("gaps", []) + (n or {}).get("gaps", [])))
         if not d["gaps"]:
             del d["gaps"]
         d["_nets"] = (o, n)
         out.append(d)
     return out
+
+
+def position_order_changed(o, n):
+    """True when a ladder body whose export stores no full execution order has its executable elements (blocks, coils,
+    outputs, jumps, returns) in another top-to-bottom, left-to-right order on the page than before."""
+    if not o or not n or (o.get("order") == "export" and n.get("order") == "export"):
+        return False
+    if (o.get("language"), n.get("language")) != ("LD", "LD"):
+        return False    # a Logix FBD sheet runs by data flow, a Logix rung by its text: position is layout there
+
+    def seq(net):
+        key = normalize(net)["key"]
+        nodes = [x for x in net.get("nodes", []) if x["kind"] in gm.EXECUTABLE and x.get("pos") and x["id"] in key]
+        return [key[x["id"]] for x in sorted(nodes, key=lambda x: (x["pos"][1], x["pos"][0]))]
+    a, b = seq(o), seq(n)
+    both = set(a) & set(b)
+    return [k for k in a if k in both] != [k for k in b if k in both]
 
 
 def norm_text(t):
@@ -474,6 +521,18 @@ def public(diffs):
     return [dict((k, v) for k, v in d.items() if not k.startswith("_")) for d in diffs]
 
 
+def legs_orders(x):
+    """(before, after): a branch's legs in their old and new order, as rung text."""
+    show = lambda legs: "; ".join("%d: %s" % (k + 1, " ".join(leg) or "(empty)") for k, leg in enumerate(legs))
+    return show(x["old"]), show(x["new"])
+
+
+def legs_sentence(x):
+    """A branch whose writing legs run in another order, in words (the same sentence on the page)."""
+    return ("legs of this branch now run in a different order (Logix runs them top to bottom): %s before, %s now"
+            % legs_orders(x))
+
+
 def summary_line(d):
     c = d.get("counts") or {}
     parts = ["%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())]
@@ -481,6 +540,9 @@ def summary_line(d):
         return "not compared element by element: its rung text was not read (the text change is below)"
     if d.get("layout_only"):
         return "layout only (elements moved, nothing else changed)"
+    if d.get("order_unknown"):
+        return ("elements moved into another order on the page; the export stores no execution order, so a tool "
+                "that runs the body by position (top to bottom, left to right) may now run it in another order")
     return ", ".join(parts) or "no element or wire changes"
 
 
@@ -517,6 +579,8 @@ def markdown(routine, diffs):
             out.append("  - wire added: %s" % w)
         for w in d["wires"]["removed"]:
             out.append("  - wire removed: %s" % w)
+        for x in d.get("legs") or []:
+            out.append("  - %s" % legs_sentence(x))
         for x in d.get("drives") or []:
             out.append("  - input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected", x["old"] or "not connected"))
         if d["moved"] and not d.get("layout_only"):

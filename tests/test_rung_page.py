@@ -561,6 +561,77 @@ class Wording(Base):
         self.assertFalse([w for w in whys if "only in the" in w], whys)
 
 
+class LegOrder(unittest.TestCase):
+    """Logix runs a branch's legs top to bottom: legs that depend on each other, listed in another order, are a
+    change of the logic, in the graph comparison (so the Markdown report and the page both say it)."""
+
+    def legs(self, a, b):
+        import graph_diff as gd
+        d = gd.diff_network(gm.rll_graph(a, 0), gm.rll_graph(b, 0))
+        return d["legs"], gd.is_empty(d)
+
+    def test_legs_that_write_the_same_tag(self):
+        for a, b, tag in (("[MOV(1,X),MOV(2,X)];", "[MOV(2,X),MOV(1,X)];", "X"),
+                          ("XIC(A) [MOV(1,X),ADD(X,1,X)];", "XIC(A) [ADD(X,1,X),MOV(1,X)];", "X"),
+                          ("[XIC(A) OTL(X),XIC(B) OTU(X)];", "[XIC(B) OTU(X),XIC(A) OTL(X)];", "X"),
+                          ("[OTE(X),XIC(X) OTE(Y)];", "[XIC(X) OTE(Y),OTE(X)];", "X"),       # one writes what one reads
+                          ("[TON(T1,100,0),XIC(T1.DN) OTE(Y)];", "[XIC(T1.DN) OTE(Y),TON(T1,100,0)];", "T1")):
+            legs, empty = self.legs(a, b)
+            self.assertFalse(empty, a)
+            self.assertEqual([x["shared"] for x in legs], [[tag]], a)
+
+    def test_subroutine_call_moved_against_a_writing_leg(self):
+        legs, empty = self.legs("[JSR(Sub,0),OTE(Y)];", "[OTE(Y),JSR(Sub,0)];")
+        self.assertEqual([(x["shared"], x["opaque"]) for x in legs], [([], True)])
+
+    def test_legs_that_touch_nothing_in_common_or_only_read(self):
+        for a, b in (("[XIC(A) OTE(X),XIC(B) OTE(Y)];", "[XIC(B) OTE(Y),XIC(A) OTE(X)];"),
+                     ("[XIC(A),XIC(B)] OTE(Y);", "[XIC(B),XIC(A)] OTE(Y);"),
+                     ("[EQU(A,1),GRT(B,2)] OTE(Y);", "[GRT(B,2),EQU(A,1)] OTE(Y);")):
+            legs, empty = self.legs(a, b)
+            self.assertEqual(legs, [], a)
+            self.assertTrue(empty, a)
+
+    def test_markdown_and_page_say_it(self):
+        tmp = tempfile.mkdtemp(prefix="rungstone-legs-")
+        try:
+            for name, text in (("a", "[MOV(1,X),MOV(2,X)];"), ("b", "[MOV(2,X),MOV(1,X)];")):
+                with open(os.path.join(tmp, name + ".L5X"), "w", encoding="utf-8") as f:
+                    f.write(rll_l5x([(text, None)]))
+            md, page = os.path.join(tmp, "r.md"), os.path.join(tmp, "p.html")
+            run_report(os.path.join(tmp, "a.L5X"), os.path.join(tmp, "b.L5X"), "--md", md, "--html", page)
+            with open(md, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("legs of this branch now run in a different order", text)
+            self.assertRegex(text, r"\*\*Q\d+\*\* \(output[^)]*\): The legs of this branch now run in a different "
+                                   r"order: 1: MOV\(1,X\); 2: MOV\(2,X\) before")
+            with open(page, encoding="utf-8") as f:
+                html_ = f.read()
+            self.assertIn("Changed rungs and networks (1)", html_)
+            self.assertNotIn("same elements connected the same way", html_)
+            self.assertEqual(len(re.findall(r'<g class="el changed" data-mnemonic="MOV"', html_)), 4)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class PositionOrder(unittest.TestCase):
+    """A PLCopen ladder body whose export stores no execution order: elements that moved into another order on
+    the page are not called layout only."""
+
+    def net(self, coil_y):
+        return {"number": 1, "kind": "network", "language": "LD", "nodes": [
+            {"id": "1", "kind": "coil", "operand": "X", "pos": [100, coil_y[0]]},
+            {"id": "2", "kind": "coil", "operand": "Y", "pos": [100, coil_y[1]]}], "wires": []}
+
+    def test_swapped_rows(self):
+        import graph_diff as gd
+        self.assertTrue(gd.position_order_changed(self.net((10, 50)), self.net((50, 10))))
+        self.assertFalse(gd.position_order_changed(self.net((10, 50)), self.net((12, 60))))
+        a, b = self.net((10, 50)), self.net((50, 10))
+        a["order"] = b["order"] = "export"
+        self.assertFalse(gd.position_order_changed(a, b))
+
+
 class Pages(Base):
     def two(self, before, after):
         for side, rungs in (("b", before), ("a", after)):
@@ -617,13 +688,17 @@ class Pages(Base):
         self.assertNotIn("0 elements", page)
 
     def test_change_list_has_one_source(self):
-        """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reports changed contacts and
-        "input ... now comes from" lines; the card lists only what the element matching found."""
+        """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reported changed contacts and
+        "input ... now comes from" lines; the card lists only what the element matching found. Both legs write b
+        and Logix runs legs top to bottom, so the swap is a change of order: said once, on the two MOVs only."""
         page = self.two([("[XIC(E)MOV(a,b) ,XIO(E)MOV(a,b) ];", None)], [("[XIO(E)MOV(a,b) ,XIC(E)MOV(a,b) ];", None)])
         card = page.split('id="ladder"', 1)[1].split("<h3>", 1)[1].split('id="routines"')[0]
         self.assertNotIn("now comes from", card)
-        self.assertIn("no element or connection changed", card)
-        self.assertNotIn('class="el ', card)
+        self.assertNotIn("no element or connection changed", card)
+        self.assertEqual(card.count("legs of this branch now run in a different order"), 1)
+        self.assertEqual(sorted(re.findall(r'<g class="el changed" data-mnemonic="(\w+)"', card)), ["MOV"] * 4)
+        self.assertNotIn('class="el removed', card)
+        self.assertNotIn('class="el added', card)
 
     def test_leg_swap_routine_says_what_happened(self):
         page = self.two([("[XIC(a) ,XIO(b) ]OTE(y);", None)], [("[XIO(b) ,XIC(a) ]OTE(y);", None)])

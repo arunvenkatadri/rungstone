@@ -468,7 +468,6 @@ class WordsAndDrawing(Scratch):
         self.assertEqual([s for s in says if s.startswith("changed")], [], says)
         self.assertFalse("normally open" in K.unescape(re.sub(r"<[^>]+>", "", page)), "a contact told as inverted")
 
-    @unittest.expectedFailure
     def test_swapped_legs_that_write_are_a_changed_rung(self):
         """Finding: Logix runs parallel legs top to bottom, so swapping legs that write the same tag changes the
         result ([MOV(1,X),MOV(2,X)] leaves X=2, the swap leaves X=1). The page counts 0 changed rungs and says

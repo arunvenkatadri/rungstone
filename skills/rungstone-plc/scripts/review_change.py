@@ -233,6 +233,25 @@ def review_graph(rv, r, c, outputs):
                        "them intended in every mode?" % e["element"], ev)
             elif e["kind"] in ("connector", "continuation"):
                 rv.ask("output", w, "%s was added. Which value does it carry, and to where?" % e["element"], ev)
+        if d.get("order_unknown"):
+            rv.ask("sequence", w, "Elements of this %s moved into another order on the page (%s), and the export "
+                   "stores no execution order. If the tool runs the body by position, the elements now run in "
+                   "another order. Does any of them write what another reads or writes in the same scan, and is "
+                   "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
+        for x in d.get("legs") or []:
+            import graph_diff as gd
+            before, after = gd.legs_orders(x)
+            if x["shared"]:
+                why = ("%s %s written by one leg and written or read by another, so which leg runs last now decides "
+                       "what %s ends up as in the scan" % (
+                           ", ".join("`%s`" % t for t in x["shared"]), "is" if len(x["shared"]) == 1 else "are",
+                           "it" if len(x["shared"]) == 1 else "they"))
+            else:
+                why = ("one leg holds an instruction whose effect its operands do not tell (a subroutine call or an "
+                       "add-on instruction, say), so it may read or write what another leg writes")
+            rv.ask("output", w, "The legs of this branch now run in a different order: %s before, %s now. Logix runs "
+                   "a branch's legs top to bottom, and %s. Is the new result intended in every mode (auto, manual, "
+                   "fault, restart)?" % (before, after, why), ev)
         for e in d["elements"]["changed"]:
             name = e["element"]
             for f, v in e["changes"].items():

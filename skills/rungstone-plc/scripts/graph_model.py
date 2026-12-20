@@ -314,6 +314,7 @@ def rll_graph(text, number, comment=None):
         return net.done()
     pos = [0]
     count = [0]
+    branches = []   # each branch: its legs top to bottom, each the ids of every instruction in it (nested too)
 
     def seq(sources, stop, depth=0):
         cur = list(sources)
@@ -324,8 +325,12 @@ def rll_graph(text, number, comment=None):
                     raise ValueError("branches nested more than %d deep" % RLL_MAX_NESTING)
                 pos[0] += 1
                 outs = []
+                legs = []
+                branches.append(legs)
                 while True:
+                    first = count[0]
                     leg = seq(cur, (",", "]"), depth + 1)
+                    legs.append(["i%d" % k for k in range(first + 1, count[0] + 1)])
                     outs += [x for x in leg if x not in outs]
                     if pos[0] >= len(toks):
                         raise ValueError("branch not closed")
@@ -365,7 +370,116 @@ def rll_graph(text, number, comment=None):
         net.d["nodes"], net.d["wires"] = [rail], []
         return net.done()
     net.d["order"] = "export"
+    # Logix runs a branch's legs top to bottom: the order of legs that write is part of the logic
+    net.d["branches"] = [legs for legs in branches if len(legs) > 1]
     return net.done()
+
+
+def effect(n):
+    """An instruction that writes or does something when it runs (a coil, any box: MOV, a timer, ONS, JSR...),
+    as opposed to a contact, which only reads."""
+    return n.get("kind") not in ("contact", "left_rail", "right_rail")
+
+
+def tag_base(name):
+    return re.split(r"[.\[]", str(name or "").strip(), 1)[0].upper()
+
+
+# the operands a Logix box writes, by position (0-based)
+RLL_WRITES = {"MOV": (1,), "ADD": (2,), "SUB": (2,), "MUL": (2,), "DIV": (2,), "MOD": (2,), "SQR": (1,), "NEG": (1,),
+              "ABS": (1,), "CPT": (0,), "COP": (1,), "CPS": (1,), "FLL": (1,), "CLR": (0,), "TON": (0,), "TOF": (0,),
+              "RTO": (0,), "CTU": (0,), "CTD": (0,), "RES": (0,), "ONS": (0,), "OSR": (0, 1), "OSF": (0, 1),
+              "BTD": (3,), "AND": (2,), "OR": (2,), "XOR": (2,), "NOT": (1,), "TOD": (1,), "FRD": (1,),
+              "MVM": (2,), "SWPB": (2,), "TRN": (1,), "SIN": (1,), "COS": (1,), "TAN": (1,), "LN": (1,), "LOG": (1,),
+              "XPY": (2,)}
+# boxes that only read their operands
+RLL_READ_ONLY = ("EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MEQ", "CMP", "NOP")
+
+
+def touched(n):
+    """(tags written, tags read, opaque) for one Logix instruction, by base tag name. opaque: what it does is not
+    told by its operands (JSR, an add-on instruction, MSG...), so it may read or write anything."""
+    if n.get("kind") == "contact":
+        return set(), {tag_base(n.get("operand"))}, False
+    if n.get("kind") == "coil":
+        return {tag_base(n.get("operand"))}, set(), False
+    if n.get("kind") != "block":
+        return set(), set(), False
+    args = [v for k, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
+    is_tag = lambda a: re.match(r"\s*[A-Za-z_]", str(a)) is not None
+    names = set(tag_base(a) for a in args if is_tag(a))
+    mn = (n.get("type") or "").upper()
+    if mn in RLL_READ_ONLY:
+        return set(), names, False
+    if mn not in RLL_WRITES:
+        return names, names, True
+    w = set(tag_base(args[i]) for i in RLL_WRITES[mn] if i < len(args) and is_tag(args[i]))
+    return w, names - w, False
+
+
+def instruction_text(n):
+    """A Logix instruction as rung text: XIC(A), MOV(1,X)."""
+    mn = n.get("spelled") or n.get("type") or n.get("kind")
+    if n.get("kind") in ("contact", "coil"):
+        return "%s(%s)" % (mn, n.get("operand") or "")
+    args = [v for k, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
+    return "%s(%s)" % (mn, ",".join(str(a) for a in args))
+
+
+def leg_order_changes(old, new, pairs):
+    """Branches of a Logix rung whose legs now run in an order that can change a result. Logix runs a branch's
+    legs top to bottom, so two legs depend on their order when one writes a tag the other writes or reads, or one
+    holds an instruction whose effect its operands do not tell (JSR, an add-on instruction) and the other writes;
+    legs that do not touch each other's tags give the same result in any order. pairs: {old id: new id} for the
+    instructions both sides hold; a leg is matched to the new leg of the same branch holding most of its
+    instructions. Returns [{"old": [[ids]], "new": [[ids]], "old_legs": [[ids]], "new_legs": [[ids]],
+    "shared": [tags], "opaque": bool}]: the instructions that write in the legs whose order changed (old and new
+    side), the whole branch's legs in their old and new order, the tags those legs share, and whether one of them
+    holds an instruction whose effect its operands do not tell."""
+    out = []
+    ob = dict((x["id"], x) for x in old.get("nodes", []))
+    for legs in old.get("branches") or []:
+        best, choice = 0, None
+        for nlegs in new.get("branches") or []:
+            match = []
+            for leg in legs:
+                got = set(pairs[i] for i in leg if i in pairs)
+                score = [len(got & set(nl)) for nl in nlegs]
+                j = max(range(len(nlegs)), key=lambda k: score[k])
+                match.append(j if score[j] else None)
+            total = sum(1 for leg in legs for i in leg if i in pairs and any(pairs[i] in nl for nl in nlegs))
+            if total > best:
+                best, choice = total, (nlegs, match)
+        if choice is None:
+            continue
+        nlegs, match = choice
+        info = []
+        for leg in legs:
+            w, r, opaque = set(), set(), False
+            for i in leg:
+                a, b, c = touched(ob[i])
+                w, r, opaque = w | a, r | b, opaque or c
+            info.append((w, r, opaque))
+        moved, shared, opaque = set(), set(), False
+        for x in range(len(legs)):
+            for y in range(x + 1, len(legs)):
+                if match[x] is None or match[y] is None or match[x] <= match[y]:
+                    continue        # same order (or merged, split, gone: those show as element and wire changes)
+                (wx, rx, ox), (wy, ry, oy) = info[x], info[y]
+                common = (wx & (wy | ry)) | (wy & rx)
+                common.discard("")
+                if common or ((ox or oy) and (wx or wy)):
+                    moved |= {x, y}
+                    shared |= common
+                    opaque = opaque or ox or oy
+        if not moved:
+            continue
+        order = sorted((k for k in range(len(legs)) if match[k] is not None), key=lambda k: match[k])
+        out.append({"old": [[i for i in legs[k] if effect(ob[i])] for k in sorted(moved)],
+                    "new": [[pairs[i] for i in legs[k] if effect(ob[i]) and i in pairs] for k in sorted(moved)],
+                    "old_legs": legs, "new_legs": [nlegs[match[k]] for k in order],
+                    "shared": sorted(shared), "opaque": opaque})
+    return out
 
 
 # --------------------------------------------------------------------------
