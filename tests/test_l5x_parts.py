@@ -498,6 +498,55 @@ class ContainersAndNames(unittest.TestCase):
             self.assertNotIn("Secret", p.everything())
 
 
+class RoundFour(unittest.TestCase):
+    """The tester's notes at e3c03d1: P37 (AOI local tag order), C31 (a description change beside a value change of
+    the same tag) and the member names of a safety-named UDT's definition in parts lines."""
+
+    LOCALS = '<LocalTags>%s</LocalTags>'
+    LOCAL = '<LocalTag Name="%s" DataType="DINT" Radix="Decimal" ExternalAccess="None"/>'
+
+    def test_local_tag_order(self):  # P37
+        a = project().replace("<LocalTags/>", self.LOCALS % "".join(self.LOCAL % n for n in ("Elapsed", "Limit", "LT")))
+        b = project().replace("<LocalTags/>", self.LOCALS % "".join(self.LOCAL % n for n in ("Limit", "LT", "Elapsed")))
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            items = [c["item"] for x in res["aois"]["changed"] for c in x["changes"]]
+            self.assertEqual(items, ["local tag order"])
+            rc, md = p.run("review")
+            self.assertEqual(rc, 1)
+            self.assertIn("different order", md)
+            self.assertEqual(p.run("what-changed")[0], 1)
+
+    def test_description_part_beside_a_value_change(self):  # C31
+        def one(desc, value):
+            return project().replace('<Data Format="Decorated">', '<Description><![CDATA[d]]><Odd V="%s"/></Description>'
+                                     '<Data Format="Decorated">' % desc, 1).replace('Value="5"', 'Value="%s"' % value, 1)
+        with Pair(one("1", "5"), one("2", "6")) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertIn("Count", [e["name"] for e in res["tag_data"]["changed"]])
+            self.assertIn("Controller/Tags/Tag[Count]/Description", [e["path"] for e in parts(res)])
+
+    def test_safety_type_definition_named_by_place(self):
+        udt = ('<DataType Name="EStop_Data" Family="NoFamily" Class="User"><Members><Member Name="Lim_Kx" '
+               'DataType="DINT" Dimension="0" Radix="Decimal" Hidden="false" ExternalAccess="Read/Write" Qq="%s"/>'
+               '</Members></DataType>')
+        def one(v):
+            return project().replace("<DataTypes>", "<DataTypes>" + udt % v)
+        with Pair(one("1"), one("2")) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            e = [x for x in parts(res) if "EStop_Data" in x["path"]]
+            self.assertEqual([x["path"] for x in e],
+                             ["Controller/DataTypes/DataType[EStop_Data]/Members/Member[1] attribute Qq"])
+            self.assertTrue(e[0].get("safety"))
+            # the member name is in no parts line, no safety item and no review question about the parts
+            self.assertNotIn("Lim_Kx", repr(parts(res)) + repr(res["safety"]))
+            self.assertNotIn("Lim_Kx", p.run("review")[1])
+            self.assertNotIn("Lim_Kx", p.run("what-changed")[1])
+
+
 class Docs(unittest.TestCase):
     """Every part left out on purpose, and every fold in the fingerprint, is listed in docs/no-ai-mode.md."""
 

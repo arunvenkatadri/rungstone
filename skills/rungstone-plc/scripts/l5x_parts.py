@@ -137,7 +137,7 @@ def _keyed(el, spec, siblings, by_place=False):
     index or id), else its place among the siblings of the same name when there is more than one. by_place: only
     its place (a part no reader knows, under a safety-related part: its attributes are not shown)."""
     if by_place:
-        return "[%d]" % siblings if siblings else ""
+        return "[%d]" % siblings if siblings else "[1]" if spec is not None else ""
     for k in ((spec.key,) if spec.key else ()) if spec is not None else KEY_ATTRS:
         v = el.attrib.get(k)
         if v is not None:
@@ -157,6 +157,7 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
     safety_ids = safety_ids or {}
     out = {"walked": {}, "items": {}, "checks": {}}
     walked, items, checks = out["walked"], out["items"], out["checks"]
+    datakey = {}
 
     def safety_of(el, name):
         if id(el) in safety_ids:
@@ -206,7 +207,10 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
                 cs = None   # a second container or description: the readers read the first only
             csafety = safety or safety_of(c, n)
             # under a safety-related part, a part no reader knows is named by its place, never by its own attributes
-            seg = n + _keyed(c, cs, place[n] if count[n] > 1 else 0, by_place=bool(csafety) and cs is None)
+            # under a safety-related part, a part is never named by its own Name (a member of a safety type, a part no
+            # reader knows): only by its place. Its own key is kept when it is not a name (a data form, a number).
+            hide = bool(csafety) and (cs is None or (bool(safety) and cs.key == "Name"))
+            seg = n + _keyed(c, cs, place[n] if count[n] > 1 else 0, by_place=hide)
             seen[seg] = seen.get(seg, 0) + 1
             if seen[seg] > 1:
                 seg += "#%d" % seen[seg]   # the same name twice: kept apart, in file order
@@ -238,8 +242,16 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
                 cowner = owner_key("type", cname)
             elif n == "Task":
                 cowner = owner_key("task", cname)
+            # the data of a tag, an AOI default or a module's configuration: tag data reports its change ("data:" owner),
+            # which says nothing about the tag's other parts (its description, its attributes)
+            if n == "Tag":
+                datakey[cpath] = owner_key("data", "program:" + program if program else "controller", cname)
+            elif n in ("Parameter", "LocalTag") and (program or "").startswith("AOI:"):
+                datakey[cpath] = owner_key("data", "aoi:" + program[4:], cname)
             elif n == "ConfigTag" and module:
-                cowner = owner_key("tag", "controller", module.rsplit("Module[", 1)[-1].rstrip("]") + ":C")
+                datakey[cpath] = owner_key("data", "controller", module.rsplit("Module[", 1)[-1].rstrip("]") + ":C")
+            elif n in ("Data", "DefaultData"):
+                cowner = datakey.get(path)
             walked[cpath] = (cs.anchor, path, cowner, csafety, cmodule)
             if cs.whole:
                 continue

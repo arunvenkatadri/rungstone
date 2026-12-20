@@ -669,10 +669,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     read_owners |= set(l5x_parts.owner_key("type", n if isinstance(n, str) else n.get("name"))
                   for k in ("added", "removed", "changed") for n in res["data_types"][k])
     read_owners |= set(l5x_parts.owner_key("task", t.get("name")) for t in res["tasks"])
-    read_owners |= set(l5x_parts.owner_key("tag", e.get("scope"), e.get("name")) for k in ("changed", "not_detailed",
+    # tag data reports a change in a tag's data only: its Data forms, not its other parts
+    read_owners |= set(l5x_parts.owner_key("data", e.get("scope"), e.get("name")) for k in ("changed", "not_detailed",
                        "running_only", "only_in_one") for e in res["tag_data"].get(k) or [])
-    read_owners |= set(l5x_parts.owner_key("aoi", e["scope"][4:]) for k in ("changed", "not_detailed", "running_only",
-                       "only_in_one") for e in res["tag_data"].get(k) or [] if (e.get("scope") or "").startswith("aoi:"))
     res["parts"] = l5x_parts.compare(old_projects, new_projects, [c["routine"] for k in ("changed", "added", "removed")
                                                                   for c in res["routines"][k]], read_owners)
     res["safety"] += l5x_parts.safety_items(res["parts"])

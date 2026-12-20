@@ -297,7 +297,10 @@ elements a later Logix version adds. So that a change in any of them is never re
    module, a part with "safety" in its name, a `Class="Safety"` element) is listed as a safety-related change for
    the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again. Under a
    safety-related part, a part no reader knows is named by its place (`Odd`, or `Odd[2]` among several), never by
-   its own attributes.
+   its own attributes, and a part with a name is named by its place too (`Member[1]` in the definition of a UDT
+   excluded as safety-related, whose parts are listed as safety-related). The data type comparison still lists the
+   members of such a definition by name when they change, as it does on main: the exclusion hides the values,
+   member names and uses of the type's instances, not the definition's own member list.
 
 The routine comparison folds runs of spaces inside a rung or line (see *Not compared*); the backstop compares rung
 and line text exactly, so a rung that differs only in its spaces is listed here.

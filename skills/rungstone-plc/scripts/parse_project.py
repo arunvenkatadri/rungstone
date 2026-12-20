@@ -731,6 +731,11 @@ def l5x_safety_types(project, root, ctx):
         why = excluded.get(tag_data.base_type(rec.get("data_type")))
         if why and not rec.get("safety"):
             tag_data.make_safety(rec, why)
+    # the definitions of the excluded UDTs: their parts are safety-related, and their members named by place only
+    project["_type_els"] = dict((id(dt), "the definition of data type %s, excluded as safety-related"
+                                 % (dt.attrib.get("Name") or ""))
+                                for dt in (kids(dts, "DataType") if dts is not None else [])
+                                if (dt.attrib.get("Name") or "").upper() in excluded)
 
 
 def parse_l5x(path_, root, ctx, summaries=None, all_safety=None):
@@ -740,6 +745,7 @@ def parse_l5x(path_, root, ctx, summaries=None, all_safety=None):
     l5x_safety_types(project, root, ctx)
     covered = project.pop("_covered", {})
     safety_ids = dict((id(el), rec["safety"]) for el, rec in project.pop("_tag_els", []) if rec.get("safety"))
+    safety_ids.update(project.pop("_type_els", {}))
     project["_parts"] = l5x_parts.walk(root, covered, safety_ids, summaries, SAFETY_MODULE_RE)
     if all_safety:
         l5x_parts.mark_all_safety(project["_parts"], all_safety)
