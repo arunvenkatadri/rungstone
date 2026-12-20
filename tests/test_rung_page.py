@@ -41,7 +41,9 @@ ALLOWED_ATTRS = {"charset", "http-equiv", "content", "name", "lang", "class", "i
                  "height", "viewbox", "role", "x", "y", "rx", "d", "fill", "stroke", "stroke-width", "stroke-dasharray",
                  "font-family", "font-size", "font-weight", "text-anchor", "data-mnemonic",
                  # the numbered badges and ghosts in the layer over each drawing, and the sentences they belong to
-                 "data-id", "data-item", "data-for", "data-old", "data-new", "opacity", "overflow"}
+                 "data-id", "data-item", "data-for", "data-old", "data-new", "opacity", "overflow",
+                 # an attention question nested under the change sentence it is about names that sentence
+                 "data-of"}
 
 
 class Audit(html.parser.HTMLParser):
@@ -725,9 +727,11 @@ class WordsAndDrawing(Base):
         page = self.page(MIXER1, MIXER2)
         cards = self.assert_agree(page)
         self.assertEqual(audit(page).bad, [])
-        # the attention questions about the rung are numbered under it, and the top list links down to them
-        self.assertTrue(any(k == "attention" for c in cards for k, _, _, _ in c["items"]))
-        self.assertRegex(page, r'<a href="#n\d+-\d+">sentence \d+, beside its rung</a>')
+        # the attention questions about an element are numbered under the sentence for that element (1a, 1b),
+        # and the top list links down to them
+        self.assertRegex(page, r'<li class="question attention" id="n\d+-\d+[a-z]" data-of="\d+">'
+                               r'<span class="num attention">\d+[a-z]</span>')
+        self.assertRegex(page, r'<a href="#n\d+-\d+[a-z]?">sentence \d+[a-z]?, beside its rung</a>')
         self.assertIn('<h2 id="rungs">Changed rungs and networks', page)
         # FBD shown as text: its sentences are numbered too, and the numbers sit beside the text rows
         text = [c for c in cards_of(page) if not c["drawn"]]

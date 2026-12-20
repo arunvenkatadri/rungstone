@@ -1226,15 +1226,33 @@ def element_names(x):
     return out
 
 
+def base_names(names):
+    """A tag's base names: the array of an element (ARR of ARR[0]), the structure of a member (Motor of
+    Motor.Run)."""
+    out = set()
+    for x in names:
+        for cut in ("[", "."):
+            if cut in x and not x.startswith(cut):
+                out.add(x.split(cut, 1)[0])
+    return out
+
+
 def attention_ids(a, o, n, m):
-    """The marked elements an attention sentence is about: those whose names it quotes."""
+    """The marked elements an attention sentence is about: those whose names it quotes, or, when it quotes none
+    of theirs, those whose tag it names by its array or structure (ARR for XIC(ARR[0]))."""
     want = sentence_names(a.get("why"))
-    got = {"old": [], "new": []}
-    for side, net in (("old", o), ("new", n)):
-        nodes = dict((x["id"], x) for x in (net or {}).get("nodes", []))
-        for x in in_order(net or {}):
-            if m[side].get(x["id"]) and want & element_names(nodes[x["id"]]):
-                got[side].append(x["id"])
+    for widen in (False, True):
+        got = {"old": [], "new": []}
+        for side, net in (("old", o), ("new", n)):
+            nodes = dict((x["id"], x) for x in (net or {}).get("nodes", []))
+            for x in in_order(net or {}):
+                names = element_names(nodes[x["id"]])
+                if widen:
+                    names = base_names(names)
+                if m[side].get(x["id"]) and want & names:
+                    got[side].append(x["id"])
+        if got["old"] or got["new"]:
+            return got
     return got
 
 
@@ -1268,14 +1286,79 @@ def badge_svg(x, y, num, kind, for_id):
 
 
 def badge_spot(box, k):
-    """Where the k-th badge of an element goes: beside a contact or coil below its wire, on the top right corner
-    of a box, above and right of a PLCopen element."""
+    """Where the k-th badge of an element goes first: beside a contact or coil below its wire, on the top right
+    corner of a box, above and right of a PLCopen element. Placer moves it when that spot covers a text."""
     x, y, w, h, ly, kind = box
     if kind == "cc":
         return x + w / 2 + 21 + 18 * k, ly + 13
     if kind == "box":
         return x + w - 2 - 18 * k, y
     return x + w + 9 + 18 * k, y - 6
+
+
+_TEXT = re.compile(r'<text ([^>]*)>([^<]*)</text>')
+_ATTR = re.compile(r'([a-z-]+)="([^"]*)"')
+
+
+def text_boxes(markup):
+    """(x1, y1, x2, y2) of every text in a piece of SVG markup, from its anchor and the width of its characters."""
+    out = []
+    for m in _TEXT.finditer(markup):
+        a = dict(_ATTR.findall(m.group(1)))
+        try:
+            x, y = float(a["x"]), float(a["y"])
+        except (KeyError, ValueError):
+            continue
+        w = text_w(html.unescape(m.group(2)))
+        anchor = a.get("text-anchor", "start")
+        x1 = x - w / 2 if anchor == "middle" else (x - w if anchor == "end" else x)
+        out.append((x1 - 1, y - 10, x1 + w + 1, y + 4))
+    return out
+
+
+def hits(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+class Placer(object):
+    """Puts the numbered badges of one drawing where they cover no text (the drawing's names and values, the
+    ghosts' labels) and no other badge. Each badge tries spots around its element, nearest first; several badges
+    of one element end up side by side along its edge. When every spot near the element covers a text the badge
+    takes its first spot, as before."""
+    R = 8
+
+    def __init__(self, texts, boxes, size):
+        self.texts = list(texts)
+        self.boxes = dict(boxes)       # element id -> (x1, y1, x2, y2) of the element, avoided by others' badges
+        self.badges = []
+        self.size = size
+
+    def spots(self, box, first):
+        x, y, w, h, ly, kind = box
+        x1, y1, x2, y2 = (x, y + 2, x + w, y + h - 2) if kind == "cc" else (x, y, x + w, y + h)
+        out = [first]
+        for d in (9, 19):               # just outside the element's edges, then one badge further out
+            for i in range(0, int(w / 18) + 2):    # along the top and bottom, right to left
+                out += [(x2 - 4 - 18 * i, y1 - d), (x2 - 4 - 18 * i, y2 + d)]
+            for j in range(0, int(h / 18) + 2):    # down the right side, then the left
+                out += [(x2 + d, y1 + 4 + 18 * j), (x1 - d, y1 + 4 + 18 * j)]
+        return out
+
+    def free(self, c, own, strict):
+        r = self.R
+        b = (c[0] - r - 1, c[1] - r - 1, c[0] + r + 1, c[1] + r + 1)
+        if b[0] < 0 or b[1] < 0 or b[2] > self.size[0] + 40 or b[3] > self.size[1]:
+            return False
+        if any(hits(b, t) for t in self.texts) or any(hits(b, o) for o in self.badges):
+            return False
+        return not strict or not any(hits(b, o) for k, o in self.boxes.items() if k != own)
+
+    def place(self, box, first, own):
+        cands = self.spots(box, first)
+        got = next((c for c in cands if self.free(c, own, True)), None) or \
+            next((c for c in cands if self.free(c, own, False)), None) or first
+        self.badges.append((got[0] - self.R, got[1] - self.R, got[0] + self.R, got[1] + self.R))
+        return got
 
 
 def ghost_svg(fmt, status, item, x, y, w, h, scale):
@@ -1316,10 +1399,11 @@ def ghost_svg(fmt, status, item, x, y, w, h, scale):
     return "".join(out)
 
 
-def layer_svg(fmt, geo, badges, ghost_badges):
-    """The layer drawn over a drawing, the same size: its ghosts, then the numbered badges.
+def layer_svg(fmt, geo, badges, ghost_badges, drawing=""):
+    """The layer drawn over a drawing, the same size: its ghosts, then the numbered badges, placed clear of the
+    drawing's texts (drawing: the drawing's own SVG) and of the ghosts' labels.
     badges: {element id of this drawing: [(number, kind)]}; ghost_badges: the same, by the other side's ids."""
-    out = []
+    out, todo = [], []
     for g in geo.ghosts:
         status, item, x, y, w, h = g
         out.append(ghost_svg(fmt, status, item, x, y, w, h, geo.scale))
@@ -1331,16 +1415,17 @@ def layer_svg(fmt, geo, badges, ghost_badges):
                 (x + 8, y + LINE - 14, w - 16, h - (LINE - 14), y + LINE, "box")
         else:
             box = (x, y, w, h, None, "po")
-        for k, (num, kind) in enumerate(ghost_badges.get(nid) or []):   # the ghost carries its element's badges
-            bx, by = badge_spot(box, k)
-            out.append(badge_svg(bx, by, num, kind, nid).replace('<g class="badge ', '<g class="badge ghost-badge ', 1))
+        todo.append((nid, box, ghost_badges.get(nid) or [], True))   # the ghost carries its element's badges
     for nid, nums in badges.items():
-        box = geo.at.get(nid)
-        if box is None:
-            continue
+        if geo.at.get(nid) is not None:
+            todo.append((nid, geo.at[nid], nums, False))
+    places = Placer(text_boxes(drawing) + text_boxes("".join(out)),
+                    [(nid, (b[0], b[1], b[0] + b[2], b[1] + b[3])) for nid, b in geo.at.items()], geo.size)
+    for nid, box, nums, ghost in todo:
         for k, (num, kind) in enumerate(nums):
-            bx, by = badge_spot(box, k)
-            out.append(badge_svg(bx, by, num, kind, nid))
+            bx, by = places.place(box, badge_spot(box, k), nid)
+            b = badge_svg(bx, by, num, kind, nid)
+            out.append(b.replace('<g class="badge ', '<g class="badge ghost-badge ', 1) if ghost else b)
     w, h = geo.size
     return ('<svg xmlns="http://www.w3.org/2000/svg" class="layer" width="%d" height="%d" viewBox="0 0 %d %d" '
             'overflow="visible">%s</svg>' % (w, h, w, h, "".join(out)))
@@ -1445,9 +1530,12 @@ class Page(object):
             out.append("<p>Found by names and rules, so this list can miss a change: read every change below.</p><ol>")
             for a in att:
                 go = self.placed.get(id(a))
+                # placed beside its rung: the first sentence here, the whole question there
+                why = first_sentence(a.get("why")) if go else a.get("why")
                 out.append("<li><b>%s</b>: %s%s%s</li>" % (
-                    e(a.get("where")), say_html(a.get("why")), " (%s)" % e(a["ref"]) if a.get("ref") else "",
-                    ' <a href="#%s">sentence %s, beside its rung</a>' % (go, go.split("-")[1]) if go else ""))
+                    e(a.get("where")), say_html(why), " (%s)" % e(a["ref"]) if a.get("ref") else "",
+                    (' <a href="#%s">%s, beside its rung</a>' % (go[0], "the note" if go[1] == "about the rung" else
+                                                               "sentence " + go[1])) if go else ""))
             out.append("</ol>")
         else:
             out.append("<p>The rules found nothing to list here. That does not mean nothing important changed: read "
@@ -1505,18 +1593,13 @@ class Page(object):
         self.seq += 1
         cid = "n%d" % self.seq
         where = "%s %s %s" % (routine, word.lower(), num)
-        # the numbered sentences: what changed, element by element, then what the attention rules ask about it
-        items = [dict(it, kind="change") for it in m["items"]]
-        for a in self.att_where.get(where, []):
-            items.append(dict(attention_ids(a, o, n, m), text=a["why"], ref=a.get("ref"), kind="attention", att=a))
-        for k, it in enumerate(items, 1):
-            if it.get("att") is not None:
-                self.placed[id(it["att"])] = "%s-%d" % (cid, k)
+        items, notes = self.card_items(cid, m, o, n, self.att_where.get(where, []))
         out = ['<a class="anchor" id="%s"></a>' % cid,
                '<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
                % (head, e(status), e(status), e(summary(d, m)))]
         entry = {"id": cid, "where": where, "summary": summary(d, m), "items": len(items),
-                 "attention": len([it for it in items if it["kind"] == "attention"]), "text": False, "disagree": False}
+                 "attention": len([it for it in items if it["kind"] == "attention"]) + len(notes) +
+                 sum(len(it["subs"]) for it in items), "text": False, "disagree": False}
         self.toc.append(entry)
         if ok_o and ok_n:
             self.stats["drawn"] += 1
@@ -1534,23 +1617,24 @@ class Page(object):
                     ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
                     ghosts = {"new": [("removed", ob[x]) for x, st in sorted(m["old"].items()) if st == "removed"],
                               "old": [("added", nb[x]) for x, st in sorted(m["new"].items()) if st == "added"]}
-            cells, notes, widest, drawn = [], [], 0, {"old": set(), "new": set()}
+            cells, lnotes, widest, drawn = [], [], 0, {"old": set(), "new": set()}
             for side, key, net, fmt, hl, ws, other in (("Before", "old", o, fmt_old, m["old"], m["old_wires"], n),
                                                        ("After", "new", n, fmt_new, m["new"], m["new_wires"], o)):
                 lab = "%s: %s" % (side, self.labels[0 if side == "Before" else 1])
                 cell = ['<div class="side"><div class="lab">%s</div>' % e(lab)]
                 if net is None:
                     cell.append('<div class="none">Not in this version (%s).</div>' % ("added" if side == "Before" else "removed"))
-                    notes.append(None)
+                    lnotes.append(None)
                 else:
                     cell.append(self.comment_html(net, other))
                     geo = Geo()
                     svg, ns = draw_net(net, fmt, hl, ws, geo, ghosts[key])
                     drawn[key] = set(geo.at)
                     widest = max(widest, int(re.match(r'<svg[^>]* width="(\d+)"', svg).group(1)))
-                    notes.append(" ".join(ns))
+                    lnotes.append(" ".join(ns))
                     other_key = "new" if key == "old" else "old"
-                    layer = layer_svg("rll" if net.get("language") == "RLL" else "po", geo, badges[key], badges[other_key])
+                    layer = layer_svg("rll" if net.get("language") == "RLL" else "po", geo, badges[key], badges[other_key],
+                                      svg)
                     cell.append('<div class="draw">%s%s</div>' % (svg, layer))
                 cell.append("</div>")
                 cells += cell
@@ -1565,12 +1649,12 @@ class Page(object):
                 self.stats["disagree"].append({"where": where, "problems": problems})
                 out.append('<div class="disagree"><b>The report and the drawing disagree here; read the rung text.</b> '
                            '%s.</div>' % e("; ".join(problems)))
-            out += self.items_html(cid, items)
-            given = [x for x in notes if x]
+            out += self.items_html(cid, items, notes)
+            given = [x for x in lnotes if x]
             if len(set(given)) == 1:
                 layout = given[0]
             else:
-                layout = " ".join("%s: %s" % (sd, x) for sd, x in zip(("Before", "After"), notes) if x)
+                layout = " ".join("%s: %s" % (sd, x) for sd, x in zip(("Before", "After"), lnotes) if x)
             out.append('<div class="mono">Layout: %s</div>' % e(layout))
             if m["moved"]:
                 out.append('<div class="mono">Moved (layout only): %s</div>' % e(", ".join(m["moved"])))
@@ -1587,10 +1671,11 @@ class Page(object):
                     out.append('<div class="none">Not in this version.</div>')
                 else:
                     out.append(self.comment_html(net, None))
-                    out.append('<div class="draw">%s</div>' % text_rows_html(net_text(net), items, key, net))
+                    out.append('<div class="draw">%s</div>' % text_rows_html(net_text(net), items, key, net,
+                                                                             n if key == "old" else o))
                 out.append("</div>")
             out.append('</div><div class="pbody">')
-            out += self.items_html(cid, items)
+            out += self.items_html(cid, items, notes)
             for g in d.get("gaps") or []:
                 out.append('<div class="mono">Not read from the export (not compared): %s</div>' % e(g))
         texts = [(lbl, net.get("text")) for lbl, net in (("before", o), ("after", n)) if net and net.get("text") is not None]
@@ -1600,9 +1685,38 @@ class Page(object):
         out.append("</div></div>")
         return out
 
-    def items_html(self, cid, items):
-        """The numbered sentences of one rung, each with the badge its elements carry in the drawings."""
-        if not items:
+    def card_items(self, cid, m, o, n, att):
+        """(numbered items, rung-level notes) of one card. One item per change, element by element; each attention
+        question about an element a change is about is nested under that change (1a, 1b...) instead of repeating
+        it; a question about no changed element gets its own number (and, with no element to point at, the
+        cross-check says so); a note the name rules make about the rung as a whole is a rung-level line with no
+        number on the drawing."""
+        items = [dict(it, kind="change", subs=[]) for it in m["items"]]
+        notes = []
+        for a in att:
+            ids = attention_ids(a, o, n, m)
+            host = next((it for it in items if it["kind"] == "change" and (set(it["old"]) & set(ids["old"]) or
+                                                                           set(it["new"]) & set(ids["new"]))), None)
+            sub = dict(ids, text=a["why"], ref=a.get("ref"), kind="attention", att=a, subs=[])
+            if host is not None:
+                host["subs"].append(sub)
+            elif a.get("scope") == "names":
+                notes.append(sub)
+            else:
+                items.append(sub)
+        for k, it in enumerate(items, 1):
+            if it.get("att") is not None:
+                self.placed[id(it["att"])] = ("%s-%d" % (cid, k), "%d" % k)
+            for j, sub in enumerate(it["subs"]):
+                self.placed[id(sub["att"])] = ("%s-%d%s" % (cid, k, LETTERS[j % 26]), "%d%s" % (k, LETTERS[j % 26]))
+        for j, sub in enumerate(notes, 1):
+            self.placed[id(sub["att"])] = ("%s-r%d" % (cid, j), "about the rung")
+        return items, notes
+
+    def items_html(self, cid, items, notes=()):
+        """The numbered sentences of one rung, each with the badge its elements carry in the drawings, the
+        attention questions about the same element nested under it, then the notes about the rung as a whole."""
+        if not items and not notes:
             return []
         out = ['<ol class="changes items">']
         for k, it in enumerate(items, 1):
@@ -1610,6 +1724,19 @@ class Page(object):
                        '</span><span class="say">%s%s</span></li>' % (
                            it["kind"], cid, k, k, e(" ".join(it.get("old") or [])), e(" ".join(it.get("new") or [])),
                            it["kind"], k, say_html(it["text"]), (" (%s)" % e(it["ref"])) if it.get("ref") else ""))
+            if it.get("subs"):
+                out.append('<li class="subs" data-of="%d"><ol class="questions">' % k)
+                for j, sub in enumerate(it["subs"]):
+                    tag = "%d%s" % (k, LETTERS[j % 26])
+                    out.append('<li class="question attention" id="%s-%s" data-of="%d"><span class="num attention">%s'
+                               '</span><span class="say">%s%s</span></li>' % (
+                                   cid, tag, k, tag, say_html(sub["text"]),
+                                   (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
+                out.append("</ol></li>")
+        for j, sub in enumerate(notes, 1):
+            out.append('<li class="rung-note attention" id="%s-r%d"><span class="num attention rung">rung</span>'
+                       '<span class="say">%s%s</span></li>' % (cid, j, say_html(sub["text"]),
+                                                               (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
         out.append("</ol>")
         return out
 
@@ -1632,7 +1759,7 @@ class Page(object):
             single = len(set(str(x.get("number")) for side in ("old", "new") for x in h.get(side) or [])) == 1
             rows = {}
             for k, it in enumerate(items, 1):
-                self.placed[id(it["att"])] = "%s-%d" % (hid, k)
+                self.placed[id(it["att"])] = ("%s-%d" % (hid, k), "%d" % k)
                 want = sentence_names(it["text"])
                 hit = [(side, i) for side in ("old", "new") for i, x in enumerate(h.get(side) or [])
                        if single or want & names_of(x.get("text"))]
@@ -1658,7 +1785,7 @@ class Page(object):
                'routine; not tied to one drawing:</div>' % rid]
         rows = []
         for k, a in enumerate(items, 1):
-            self.placed[id(a)] = "%s-%d" % (rid, k)
+            self.placed[id(a)] = ("%s-%d" % (rid, k), "%d" % k)
             rows.append({"text": "%s: %s" % (a["where"], a["why"]), "ref": a.get("ref"), "kind": "attention",
                          "old": [], "new": []})
         return out + self.items_html(rid, rows)
@@ -1834,30 +1961,54 @@ def fmt_v(v):
     return str(v)
 
 
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+
+def first_sentence(text):
+    """The first sentence of a report sentence (up to its first full stop or question mark followed by a space)."""
+    m = re.match(r"(.+?[.?])\s", text or "")
+    return m.group(1) if m else (text or "")
+
+
 def say_html(text):
     """A sentence of the report, escaped, with the names it quotes (`...`) set as code."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", e(text))
 
 
-def text_rows_html(text, items, side, net):
+def words_of(text):
+    """Every word and number of a text, lower case (names, literals, comment words), without the short ones."""
+    return set(x.lower() for x in re.findall(r"[\w#.:\[\]]+", str(text or "")) if len(x) > 1 or x.isdigit())
+
+
+def text_rows_html(text, items, side, net, other=None):
     """A network shown as text, one row per line, with the number of each sentence beside the rows that name what
-    it is about (on this side)."""
+    it is about (on this side). Every sentence about this side gets at least one row: the rows naming its
+    elements (names, literals, comment words), else the rows sharing the most words with the sentence itself,
+    else the first row. other: the other side's net (a sentence about neither side is shown on the after side)."""
     nodes = dict((x["id"], x) for x in (net or {}).get("nodes", []))
-    wants = []
-    for it in items:
+    lines = (text or "").split("\n")
+    got = [words_of(line) for line in lines]
+    marks = [[] for _ in lines]
+    for k, it in enumerate(items, 1):
         want = set()
         for x in it.get(side) or []:
             if x in nodes:
-                want |= element_names(nodes[x])
-        if it["kind"] == "attention":
-            want |= sentence_names(it["text"])
-        wants.append(want)
+                want |= words_of(" ".join(str(v) for a, v in nodes[x].items() if a not in LAYOUT and a != "pins"))
+        for sub in [it] + list(it.get("subs") or []):
+            if sub["kind"] == "attention":
+                want |= sentence_names(sub["text"])
+        hit = [i for i, g in enumerate(got) if want & g]
+        about_here = bool(it.get(side)) or (not it.get("old") and not it.get("new") and (side == "new" or other is None))
+        if not hit and about_here:
+            words = words_of(it["text"]) - set(("removed", "added", "changed", "reconnected", "the", "of", "to"))
+            best = max([len(words & g) for g in got] + [0])
+            hit = [i for i, g in enumerate(got) if best and len(words & g) == best] or [0]
+        for i in hit:
+            marks[i].append((k, it["kind"]))
     rows = []
-    for line in (text or "").split("\n"):
-        got = names_of(line)
-        nums = "".join('<span class="num %s">%d</span>' % (it["kind"], k)
-                       for k, (it, want) in enumerate(zip(items, wants), 1) if want & got)
-        rows.append('<div class="trow">%s<span class="mono">%s</span></div>' % (nums, e(line)))
+    for line, nums in zip(lines, marks):
+        rows.append('<div class="trow">%s<span class="mono">%s</span></div>' % (
+            "".join('<span class="num %s">%d</span>' % (kind, k) for k, kind in nums), e(line)))
     return '<div class="rows">%s</div>' % "".join(rows)
 
 

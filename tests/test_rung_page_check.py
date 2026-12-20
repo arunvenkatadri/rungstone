@@ -438,7 +438,6 @@ class WordsAndDrawing(Scratch):
         self.assertEqual([x for x in r["problems"] if " says " in x], [], r["problems"])
         self.assertFalse(r["disagree"], r["problems"])
 
-    @unittest.expectedFailure
     def test_badges_leave_ghost_labels_readable(self):
         """Finding: the first badge of a removed contact or an added element is drawn over its ghost's "was here" /
         "added here" label (the label reads "was he", "added h")."""
@@ -446,7 +445,6 @@ class WordsAndDrawing(Scratch):
             page, c = self.card(before, after)
             self.assertEqual([x for x in K.check_words(c)["problems"] if GHOST_LABEL.search(x)], [])
 
-    @unittest.expectedFailure
     def test_badges_leave_box_names_readable(self):
         """Finding: a third or fourth badge on a narrow box covers its name (XRP, TON)."""
         page, c = self.card("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
@@ -465,7 +463,6 @@ class WordsAndDrawing(Scratch):
         page, c = self.card("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
         self.assertEqual([x for x in K.check_words(c)["problems"] if " says " in x], [])
 
-    @unittest.expectedFailure
     def test_base_tag_sentence_is_not_a_disagreement(self):
         """Finding (false alarm): "ARR no longer appears in the logic that writes OUT.0" names the array of the
         removed contact XIC(ARR[0]); the page says the words and the drawing disagree, though both are right."""

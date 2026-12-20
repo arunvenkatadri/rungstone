@@ -447,11 +447,11 @@ def attention_items(res, questions):
     every change in the report."""
     out, seen = [], set()
 
-    def add(where, why, ref=None):
+    def add(where, why, ref=None, scope=None):
         key = (where, why)
         if key not in seen:
             seen.add(key)
-            out.append({"where": where, "why": why, "ref": ref})
+            out.append(dict({"where": where, "why": why, "ref": ref}, **({"scope": scope} if scope else {})))
     asked_safety = set(q["where"] for q in questions if q["category"] == "safety")
     for s in res.get("safety") or []:
         if not s["change"].startswith("unchanged") and s["name"] not in asked_safety:
@@ -468,7 +468,8 @@ def attention_items(res, questions):
             hit = sorted(n for n in names_in((h.get("old") or []) + (h.get("new") or [])) if attention_name(n))
             if hit:
                 add(rc.where(c["routine"], h), "This change is in logic that reads or writes %s, whose names read "
-                    "like a stop, interlock, permissive, guard or bypass signal." % ", ".join("`%s`" % n for n in hit))
+                    "like a stop, interlock, permissive, guard or bypass signal." % ", ".join("`%s`" % n for n in hit),
+                    scope="names")
         for d in c.get("graph") or []:
             if d.get("layout_only") or rc.graph_where(c["routine"], d) in asked:
                 continue
@@ -477,7 +478,8 @@ def attention_items(res, questions):
             hit = sorted(set(e.split(" ", 1)[1] if " " in e else e for e in els if attention_name(e)))
             if hit:
                 add(rc.graph_where(c["routine"], d), "Graphical elements that read like a stop, interlock, "
-                    "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit))
+                    "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit),
+                    scope="names")
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
         if w in asked:
