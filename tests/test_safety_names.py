@@ -2,9 +2,9 @@
 
 Rule the tests hold the matcher to: a missed safety name is the dangerous direction and a wrongly excluded ordinary
 name the cheap one (it can be released with --allow-suspected). So nothing the matcher on main (fcc49fb, kept in
-safety_names_main_fcc49fb.py as the reference) excluded by name may be let through unless every letter that was
-set aside is one of the explicit ordinary words (written out again here, independently of the code) and main's own
-matcher finds nothing in the rest. Every name here is written for the test."""
+safety_names_main_fcc49fb.py as the reference) excluded by name may be let through unless everything that looks
+like safety in it lies inside one explicit ordinary word: main's own hits, main's German terms and a plain list of
+stems, all written here independently of the code. Every name here is written for the test."""
 import itertools
 import json
 import os
@@ -61,7 +61,8 @@ SAFETY = (
     "Schaltmatte", "Trittmatte", "Schaltleiste", "Sicherheitsleiste", "FC_Tuerverriegelung", "fc_tuerverriegelungen",
     "Tür_Verriegelung", "Schutztuer_1", "SchutzTür", "SchutzTueren", "Schutzgitter", "Schutzzaun", "Schutzhaube",
     "Schutzeinrichtung", "Lichtgitter_Ein", "Lichtgitterueberwachung", "LichtVorhang", "Zuhaltung_Tor1",
-    "Stillstandsueberwachung", "Stillstandsüberwachung", "SiTuer", "SiRelais", "SiSPS",
+    "SafeMachineStop", "Safe_Machine_Stop", "SafeLineStop", "SafeCycleStop", "SafeTimeStop", "Safe_Time_Stop",
+    "ProtectiveMachineStop", "Protective_Machine_Stop", "GuardLineStop", "Stillstandsueberwachung", "Stillstandsüberwachung", "SiTuer", "SiRelais", "SiSPS",
     "Sicherheit_Ueberwachung", "SicherheitsTuer", "FB_Sicherheitsabschaltung",
     "SichererStopp", "Sicherer_Stopp_1", "Sicherer_Betriebshalt", "SichererBetriebshalt",
     "SicherBegrenzteGeschwindigkeit", "Sicher_begrenzte_Geschwindigkeit", "SicherAbgeschaltetesMoment",
@@ -82,6 +83,10 @@ DOUBTFUL_EXCLUDED = (
     "haupte-stop", "LinE_Stop", "mainline_stop",  # e-stop letters not shown to belong to a listed ordinary word
     "FiresTopTemp",        # not on the list of ordinary words before Stop
     "Emerge_Stop", "EmergingStop", "EmergedHalt",  # emerge next to a word of a safety function
+    "EmergePB", "Emerge_PB", "EMERGE_PB", "EmergeBtn", "EmergeBrake", "Emerging_Brake", "EmergeLamp", "EMERGE",
+    "Emergence", "Emergent", "EmergingFault",    # emerge is short for emergency more often than it is the verb
+    "NotAusgewaehlt", "Not_Ausreichend", "Not_Ausgerichtet", "Not_Ausblenden",   # could be Not-Aus gewaehlt...
+    "Urgences", "Memory_Emo", "Emo_Icon", "NotausgangTor", "Line_Stop_Note", "LineStop_CycleStop",
     "SCHUTZTUERNOTAUSGANG", "NOTHALTNOTAUSGANG", "SICHERHEITSABFRAGENOTHALT", "SICHERHEITSKOPIENOTAUS",
     "sicherheitsfragezuhaltung", "LICHTGITTERNOTAUSGANG", "NotausgangTuer", "Notausgangstuer", "NOTAUSGANGSTUER",
     "SafetyStock",         # inventory term, but "safety" in a block name is the general safety word
@@ -91,19 +96,22 @@ DOUBTFUL_EXCLUDED = (
     "Seilzug", "SeilzugKran",                    # rope hoist or pull-cord switch: the name does not say
     "DeadManTimer", "TwoHandShake", "PullCordFeeder", "SafeZoneCheck", "Nothaltestelle", "Not_Aus_Gabe",
     "SDI_Interface", "SLS_Printer", "SBC_Board", "SOS_Alarm", "EDM_Machining", "STO_Store", "Sto_Storage",
-    "ESD_Bag", "UrgencyLevel",
+    "ESD_Bag",
 )
 
 ORDINARY = (
     "LineStop", "Line_Stop", "line_stop", "LINE_STOP", "CycleStop", "Cycle_Stop", "MachineStop", "TimeStop",
     "PipeStop", "SequenceStop", "Phase_Stop", "PauseStop", "STAGE_STOP", "MainLineStop", "Line_Stop_Ok",
-    "Emergence", "Emergent", "EmergingFault", "Commuting", "safety_factor", "SafetyFactor",
+    "Commuting", "safety_factor", "SafetyFactor",
     "Stock", "Storage", "FB_Conveyor", "F_TRIG", "F_TRIG_1", "PlcStore", "Distance", "SOSystem", "Enable",
     "EnableMotor", "Pull_Pin", "Cordless", "Scanner_Barcode", "JogEnable", "UrgentOrder",
     "Datensicherheit", "Kontaktsicherheit", "Notausgang", "NotAusgang", "AnnotAusgabe", "KnotAusgang", "Schutzturm",
     "not_ausgefuehrt", "IsNot_Austausch", "FB_Foerderband", "NotizAusgabe", "Turmsteuerung", "Sicherheitskopie",
     "Sicherheitsabfrage", "Sicherheitsfaktor", "Sicherung", "Datensicherung", "SicherSpeichern", "Zustimmung",
     "Schalter_Matte", "Schaltung", "Haltezeit", "Betriebshalt", "Bremsansteuerung", "Seilwinde", "Matte",
+    "NotStopped", "Not_Stopped", "bNotStopped", "NotStoppable", "NotHalted", "bNotHalted", "Cannot_Halt",
+    "CannotHalt", "TorqueOffset", "Torque_Offset", "bpause_command", "bpaused_status", "BPAUSE", "urgency",
+    "UrgencyLevel", "LineStops", "SafetyFactors",
 )
 
 
@@ -178,31 +186,73 @@ class SafetyNameVocabulary(unittest.TestCase):
             self.assertTrue(group["terms"], group)
         for label, _spans, reason in sn.ORDINARY_WORDS:
             self.assertTrue(label and reason.strip())
-        self.assertLessEqual(len(sn.ORDINARY_WORDS), 5, "the exception list is short on purpose")
+        self.assertLessEqual(len(sn.ORDINARY_WORDS), 4, "the exception list is short on purpose")
+        self.assertNotIn("emerge", " ".join(label for label, _s, _r in sn.ORDINARY_WORDS))
 
     def test_match_says_which_term(self):
         self.assertEqual(pp.SAFETY_NAME_RE.search("Sicherer_Betriebshalt").group(0), "sicherer betriebshalt")
         self.assertEqual(pp.SAFETY_NAME_RE.search("FB_STO").group(0), "sto")
 
 
-# The ordinary words, written out here independently of safety_names.py: the only letters that may be set aside.
-ORDINARY_SPAN_RE = re.compile(
-    r"(?i)^(?:(?:line|cycle|machine|sequence|phase|pause|stage|time|pipe)[-_ ]*stop|commuting|transmuting|"
-    r"emerg(?:ence|ent|ing|ed|es|e)|safety[-_ ]?factor|not[-_ ]?aus(?:gang|stieg|gabe|tausch|gefuehrt)|"
-    r"(?:daten|kontakt|zugriffs|netzwerk|informations|versorgungs)sicherheit|"
-    r"sicherheits?(?:kopie|abfrage|faktor|frage))+$")
+# What the test takes for safety-looking, independently of safety_names.py: main's matcher (its regex spans and its
+# German terms) and this plain list of stems, found in the letters of a name with the separators taken out.
+LOOKING = ("estop", "estp", "emerg", "emg", "safe", "safty", "saftey", "sfty", "guard", "protect", "not",
+           "schutz", "sicher", "secur", "sicur", "segur", "urgen", "arret", "parad", "kill", "panic", "interlock",
+           "curtain", "muting", "ossd", "zweihand", "twohand", "zuhaltung", "verriegel", "lichtgitter", "pnoz",
+           "torque", "pullcord")
+# The ordinary words a name may be let through for, written out here, not taken from safety_names.py
+ORDINARY_WORD_RE = re.compile(
+    r"(?i)(?:line|cycle|machine|sequence|phase|pause|stage|time|pipe)[-_ ]*stop|commuting|transmuting|"
+    r"safety[-_ ]?factors?|not[-_ ]?aus(?:gang|stieg|gabe|tausch|gefuehrt)|sicherheits?(?:kopie|abfrage|faktor|frage)|"
+    r"(?:daten|kontakt|zugriffs|netzwerk|informations|versorgungs)sicherheit")
 
 
-def set_aside(name):
-    """The runs of letters safety_names masked in a name, and what is left."""
-    rest, _used = sn.masked(name)
-    runs = re.findall(r"[^ ]+", "".join(c if r == " " and c != " " else " " for c, r in zip(name, rest)))
-    return runs, rest
+def every(rx, s):
+    """Every (start, end) of rx in s, overlapping ones included."""
+    out, pos = [], 0
+    while pos <= len(s):
+        m = rx.search(s, pos)
+        if not m:
+            return out
+        out.append((m.start(), max(m.end(), m.start() + 1)))
+        pos = m.start() + 1
+    return out
+
+
+def letters(name):
+    """The letters of a name, lower-cased with ue/ae/oe/ss, and where each came from."""
+    out, where = [], []
+    for i, c in enumerate(name):
+        if c.isalnum():
+            f = c.lower().replace("ü", "ue").replace("ä", "ae").replace("ö", "oe").replace("ß", "ss")
+            out.append(f)
+            where.extend([i] * len(f))
+    return "".join(out), where
+
+
+def safety_looking(name, main_rx):
+    """Every place in a name that looks like safety: main's regex hits, main's German terms and the LOOKING stems
+    as letters anywhere (a superset of main's German matching), as (start, end) in the name."""
+    spans = every(main_rx, name)
+    s, where = letters(name)
+    for stem in LOOKING + main_ref.GERMAN_SAFETY_TERMS:
+        for a, b in every(re.compile(re.escape(stem)), s):
+            spans.append((where[a], where[b - 1] + 1))
+    return spans
+
+
+def may_pass(name, main_rx):
+    """A name may be let through only when one ordinary word holds every place in it that looks like safety."""
+    looking = safety_looking(name, main_rx)
+    return any(all(a <= x and y <= b for x, y in looking) for a, b in every(ORDINARY_WORD_RE, name))
+
+
+MAIN_RX = {True: main_ref.SAFETY_NAME_RE.rx, False: main_ref.SAFETY_NAME_NO_F_RE.rx}
 
 
 class SupersetOfMain(unittest.TestCase):
-    """Every name main excluded is excluded now, unless only explicit ordinary words were set aside and main's
-    matcher finds nothing in the rest of the name."""
+    """Every name main excluded is excluded now, unless a single ordinary word is the whole of what looks like
+    safety in it: main's hits, main's German terms and the stems above all lie inside that one word."""
 
     def check(self, names):
         names = sorted(set(names))
@@ -211,9 +261,8 @@ class SupersetOfMain(unittest.TestCase):
             for n in names:
                 if main_excludes(n, f_prefix) and not head_excludes(n, f_prefix):
                     let_through.append(n)
-                    runs, rest = set_aside(n)
-                    if not runs or any(not ORDINARY_SPAN_RE.match(r) for r in runs) or main_excludes(rest, f_prefix):
-                        wrong.append((n, runs, rest))
+                    if not may_pass(n, MAIN_RX[f_prefix]):
+                        wrong.append(n)
         return names, let_through, wrong
 
     def test_generated_names(self):
@@ -222,29 +271,58 @@ class SupersetOfMain(unittest.TestCase):
         self.assertEqual(wrong, [])
         self.assertIn("LineStop", let_through)
         for n in ("LINESTOP", "FBEStop", "Anlagenmuting", "xe_stop", "Celle_stop", "haupte-stop", "Emerge_Stop",
-                  "SCHUTZTUERNOTAUSGANG"):
+                  "SCHUTZTUERNOTAUSGANG", "Emergence"):
             self.assertNotIn(n, let_through)
 
     def test_names_listed_here(self):
         _names, _let, wrong = self.check(SAFETY + DOUBTFUL_EXCLUDED + ORDINARY)
         self.assertEqual(wrong, [])
 
+    def test_the_check_catches_a_leak(self):
+        # the test's own judgement, on names an exception must not let through
+        for n in ("SafeMachineStop", "GuardLineStop", "ProtectiveMachineStop", "Notausgang_NotHalt",
+                  "Sicherheitskopie_Schutz", "SafeCommuting", "EmergePB", "LineStop_CycleStop_Not"):
+            self.assertFalse(may_pass(n, MAIN_RX[True]), n)
+        self.assertTrue(may_pass("LineStop", MAIN_RX[True]))
+
 
 # Safety stems, as words; abbreviations only ever stand as whole words, so they are glued with separators only
 SAFETY_STEMS = (
-    ("e", "stop"), ("emergency", "stop"), ("emergency",), ("emerg", "stop"), ("emergencia",), ("safety",), ("safe", "torque"),
-    ("safe", "stop"), ("light", "curtain"), ("guard", "door"), ("guard", "lock"), ("two", "hand"), ("muting",),
-    ("safe", "relay"), ("not", "aus"), ("not", "halt"), ("not", "stopp"), ("sicherheit",), ("zwei", "hand"),
-    ("licht", "gitter"), ("schutz", "tuer"), ("schutz", "gitter"), ("tuer", "verriegelung"), ("zuhaltung",),
-    ("pull", "cord"), ("enabling", "switch"), ("schalt", "matte"), ("sicherer", "betriebshalt"),
+    ("e", "stop"), ("emergency", "stop"), ("emergency",), ("emerg", "stop"), ("emergencia",), ("safety",),
+    ("safe", "torque"), ("safe", "stop"), ("light", "curtain"), ("guard", "door"), ("guard", "lock"), ("two", "hand"),
+    ("muting",), ("safe", "relay"), ("not", "aus"), ("not", "halt"), ("not", "stopp"), ("sicherheit",),
+    ("zwei", "hand"), ("licht", "gitter"), ("schutz", "tuer"), ("schutz", "gitter"), ("tuer", "verriegelung"),
+    ("zuhaltung",), ("pull", "cord"), ("enabling", "switch"), ("schalt", "matte"), ("sicherer", "betriebshalt"),
     ("safely", "limited", "speed"), ("burner", "management"),
 )
 SAFETY_ABBREVIATIONS = (("sto",), ("ss", "1"), ("sls",), ("sbc",), ("ossd",), ("sis",), ("esd",))
+# Words that look like safety next to an ordinary word, though most are not terms alone (Safe, Guard, Not)
+CONTEXT = ("safe", "safety", "guard", "protective", "protect", "e_stop", "estop", "emergency", "emerg", "emerge",
+           "emg", "not", "not_aus", "notaus", "not_halt", "nothalt", "schutz", "sicher", "sicherheit",
+           "muting", "light_curtain", "zweihand", "zuhaltung", "verriegelung", "urgence", "securite", "sicurezza",
+           "seguridad", "pull_cord", "torque_off", "interlock", "kill", "panic", "arret", "parada", "pnoz")
 # every exception word, in the casings the exceptions accept
-EXCEPTION_FORMS = ("LineStop", "Line_Stop", "LINE_STOP", "line_stop", "CycleStop", "MACHINE_STOP", "TimeStop",
-                   "Emergence", "Emerging", "emergent", "Commuting", "transmuting", "safety_factor", "SafetyFactor",
-                   "Notausgang", "NOTAUSGANG", "notausstieg", "Notausgabe", "Sicherheitskopie", "SICHERHEITSABFRAGE",
-                   "sicherheitsfrage", "Sicherheitsfaktor")
+EXCEPTION_FORMS = ("LineStop", "Line_Stop", "LINE_STOP", "line_stop", "CycleStop", "MACHINE_STOP", "MachineStop",
+                   "TimeStop", "Time_Stop", "PipeStop", "PauseStop", "SequenceStop", "PhaseStop", "StageStop",
+                   "Commuting", "transmuting", "safety_factor", "SafetyFactor", "Notausgang", "NOTAUSGANG",
+                   "notausstieg", "Notausgabe", "Not_Austausch", "not_ausgefuehrt", "Sicherheitskopie",
+                   "SICHERHEITSABFRAGE", "sicherheitsfrage", "Sicherheitsfaktor", "Datensicherheit",
+                   "Versorgungssicherheit")
+
+
+def context_casings(word):
+    parts = word.split("_")
+    yield "".join(p.capitalize() for p in parts)
+    yield word
+    yield word.upper()
+    yield "".join(parts)
+
+
+def english_not(words, written, suffix):
+    """Not + Halted, Halting, Stopped or Stopping as their own words (NotHalted, not_stopped): English "not
+    halted", let through as on main. Written as one word (nothalted, NOTSTOPPED) they stay excluded."""
+    return words[0] == "not" and words[1] in ("halt", "stop", "stopp") and suffix in ("ed", "ing") and \
+        bool(re.search(r"[-_ ]|[a-z][A-Z]", written))
 
 
 class NoSafetyStemLetThrough(unittest.TestCase):
@@ -255,6 +333,8 @@ class NoSafetyStemLetThrough(unittest.TestCase):
         for words in SAFETY_STEMS:
             for c, pre, suf in itertools.product(list(casings(words)), PREFIXES, SUFFIXES):
                 n = pre + c + suf
+                if english_not(words, c, suf) and not main_excludes(n):
+                    continue
                 if not head_excludes(n, f_prefix=False):
                     missed.append(n)
         for words in SAFETY_ABBREVIATIONS:
@@ -278,6 +358,22 @@ class NoSafetyStemLetThrough(unittest.TestCase):
                         missed.append(n)
         self.assertGreater(count, 30000)
         self.assertEqual(missed, [])
+
+    def test_safety_looking_word_before_and_after_every_exception_word(self):
+        missed, count = [], 0
+        for w, x, sep in itertools.product(CONTEXT, EXCEPTION_FORMS, ("", "_", "-", " ")):
+            for c in context_casings(w):
+                for n in (c + sep + x, x + sep + c, c + sep + x + sep + c):
+                    count += 1
+                    if not head_excludes(n, f_prefix=False):
+                        missed.append(n)
+        self.assertGreater(count, 10000)
+        self.assertEqual(missed, [])
+
+    def test_exception_word_alone_and_with_ordinary_words(self):
+        for x in EXCEPTION_FORMS:
+            for n in (x, "FB_" + x, x + "_1", "Main_" + x, x + "_Ok", x + "_Cmd"):
+                self.assertFalse(head_excludes(n, f_prefix=False), n)
 
 
 # pid_forms.py's own pattern before it used the shared table (rungstone-ops, fcc49fb): the reference for PID loops
@@ -312,9 +408,7 @@ class PidLoopNames(unittest.TestCase):
             for c in casings(words):
                 names.add(pre + c + suf)
         unexplained = [n for n in sorted(names)
-                       if PID_MAIN_RE.search(n) and not self.pf.safety_named(n)
-                       and not (set_aside(n)[0] and all(ORDINARY_SPAN_RE.match(r) for r in set_aside(n)[0])
-                                and not PID_MAIN_RE.search(set_aside(n)[1]))]
+                       if PID_MAIN_RE.search(n) and not self.pf.safety_named(n) and not may_pass(n, PID_MAIN_RE)]
         self.assertGreater(len(names), 3500)
         self.assertEqual(unexplained, [])
 
