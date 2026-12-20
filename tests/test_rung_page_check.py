@@ -862,5 +862,34 @@ class SafetyNet(Scratch):
                 self.assertTrue("None." not in tags or listed, tags[:300])
 
 
+class RealDataNoise(Scratch):
+    """Round 6 findings: vague cards on real git pairs that are false alarms."""
+
+    FBD = ('<Routine Name="F" Type="FBD"><FBDContent SheetSize="Letter - 8.5 x 11 in" SheetOrientation="Landscape">'
+           '<Sheet Number="1"><IRef ID="0" X="100" Y="100" Operand="A" HideDesc="false"/>'
+           '<IRef ID="1" X="100" Y="200" Operand="B" HideDesc="false"/>'
+           '<Block Type="BAND" ID="2" X="300" Y="100" Operand="BAND_01" VisiblePins="In1 In2 Out" HideDesc="false"/>'
+           '<ORef ID="3" X="500" Y="100" Operand="X" HideDesc="false"/>'
+           '<Wire FromID="0" ToID="2" ToParam="In1"/>%s<Wire FromID="2" FromParam="Out" ToID="3"/>'
+           '</Sheet></FBDContent></Routine>')
+
+    @unittest.expectedFailure
+    def test_wiring_an_unwired_fbd_input_is_not_a_vague_card(self):
+        """Finding at 65cc4ce: wiring a free FBD block input (In2) is told exactly ("wire added: input B.out ->
+        block BAND_01.In2"), yet the card also says "this sheet changed and Rungstone could not say exactly what"
+        and the net reports "block BAND_01 was removed or changed and no sentence names it". The block's pin
+        direction is guessed from its wires ('?' unwired, 'in' wired), so the block counts as changed. Seen on 6
+        of the 15 real git pages with a vague card (L5Sharp TOFR_01, PLC_Defuser valves_handler0, SFC steps)."""
+        def doc(wire):
+            return K.l5x_doc([("XIC(A) OTE(Y);", "")]).replace("</Routines>", self.FBD % wire + "</Routines>")
+        a, b, page = self.path("a.L5X"), self.path("b.L5X"), self.path("p.html")
+        open(a, "w", encoding="utf-8").write(doc(""))
+        open(b, "w", encoding="utf-8").write(doc('<Wire FromID="1" ToID="2" ToParam="In2"/>'))
+        md = what_changed(a, b, page).stdout
+        self.assertIn("BAND_01.In2", md)
+        self.assertNotIn("could not say exactly what", md)
+        self.assertNotIn("could not say exactly what", open(page, encoding="utf-8").read())
+
+
 if __name__ == "__main__":
     unittest.main()
