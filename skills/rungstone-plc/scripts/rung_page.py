@@ -103,7 +103,7 @@ def drawable(net, fmt):
     if fmt == "plcopen-xml" and lang == "LD":
         if net.get("coords") is not True:
             return False, "the export does not store a position for every element of this ladder body"
-        why = po_not_drawn(net)
+        why = po_not_drawn(net) or po_overlap(net)
         if why:
             return False, why
         return True, None
@@ -354,6 +354,27 @@ def po_not_drawn(net):
     return None
 
 
+def po_overlap(net):
+    """Why this body cannot be drawn at the export's positions (two elements placed on top of each other), or
+    None. A drawing there would hide one element under another."""
+    boxes = []
+    for n in net.get("nodes", []):
+        if n["kind"] == "comment" or not n.get("pos"):
+            continue
+        dw, dh = PO_DEFAULT.get(n["kind"], (60, 20))   # the size the page draws it at when the export gives none
+        w, h = (n.get("size") or [dw, dh])[:2]
+        boxes.append((n, n["pos"][0], n["pos"][1], w or dw, h or dh))
+    for i, (n, x, y, w, h) in enumerate(boxes):
+        for m, x2, y2, w2, h2 in boxes[i + 1:]:
+            if n["kind"] in RAILS and m["kind"] in RAILS:
+                continue   # rails drawn over each other still read as one rail
+            if min(x + w, x2 + w2) - max(x, x2) > 2 and min(y + h, y2 + h2) - max(y, y2) > 2:
+                return "the export places %s and %s on top of each other (at the sizes it gives, or the page's " \
+                       "default size where it gives none), so a drawing at its positions would hide one under the " \
+                       "other" % (po_label(n), po_label(m))
+    return None
+
+
 PO_DEFAULT = {"contact": (30, 20), "coil": (30, 20), "left_rail": (10, 60), "right_rail": (10, 60), "block": (80, 60),
               "comment": (200, 40)}
 
@@ -407,17 +428,61 @@ def po_ld_svg(net, hl=None, ws=None):
             i = [q["name"] for q in side].index(name) if name in [q["name"] for q in side] else 0
             return (x + w if right else x), y + 24 + 16 * i
         return (x + w if right or name == "out" else x), y + h / 2
-    out = []
+    def exact_pin(n, name, source):
+        """Where the export itself puts pin `name` (None for a block pin it gives no position for)."""
+        p = next((p for p in n.get("pins", []) if p["name"] == name), {})
+        if n["kind"] == "block" and not p.get("rel"):
+            return None
+        if n["kind"] in RAILS and not p.get("rel"):
+            x, y, w, h = boxes[n["id"]]
+            return (x + w if n["kind"] == "left_rail" else x), None
+        return pin(n, name, source=source)
+
+    def meets(pt, at):
+        if at is None:
+            return True
+        tol = 4 * s
+        return abs(pt[0] - at[0]) <= tol and (at[1] is None or abs(pt[1] - at[1]) <= tol)
+
+    routes, bad_routes = [], 0
     for i, w in enumerate(net.get("wires", [])):
         a, b = by_id.get(w["from"][0]), by_id.get(w["to"][0])
         if a is None or b is None:
             continue
-        stroke, _, sw = status_attrs(ws.get(i))
-        pts = w.get("points") or []
+        pts = [(X(p[0]), Y(p[1])) for p in (w.get("points") or [])]
         if len(pts) >= 2:
-            d = "M" + "L".join("%.1f %.1f" % (X(p[0]), Y(p[1])) for p in pts)
+            sp, tp = exact_pin(a, w["from"][1], True), exact_pin(b, w["to"][1], False)
+            if (meets(pts[0], sp) and meets(pts[-1], tp)) or (meets(pts[0], tp) and meets(pts[-1], sp)):
+                routes.append((i, w, a, b, pts))
+                continue
+            bad_routes += 1   # the stored route does not end on the pins it connects: not drawn along it
+        routes.append((i, w, a, b, None))
+    # a rail is drawn long enough to reach every connection made to it (some exports size it shorter)
+    reach = {}
+    for i, w, a, b, pts in routes:
+        for end, other in ((a, b), (b, a)):
+            if end["kind"] not in RAILS:
+                continue
+            if pts:
+                ys = [p[1] for p in (pts[0], pts[-1]) if abs(p[0] - exact_pin(end, (w["from"] if end is a else w["to"])[1],
+                                                                                end is a)[0]) <= 4 * s]
+            else:
+                ys = [pin(other, (w["to"] if end is a else w["from"])[1], source=end is not a)[1]]
+            reach.setdefault(end["id"], []).extend(ys)
+    longer = []
+    for rid, ys in reach.items():
+        x, y, w, h = boxes[rid]
+        top, bottom = min([y] + [v - 6 for v in ys]), max([y + h] + [v + 6 for v in ys])
+        if (top, bottom) != (y, y + h):
+            boxes[rid] = (x, top, w, bottom - top)
+            longer.append(rid)
+    out = []
+    for i, w, a, b, pts in routes:
+        stroke, _, sw = status_attrs(ws.get(i))
+        if pts:
+            d = "M" + "L".join("%.1f %.1f" % p for p in pts)
         else:
-            approx_wires += 1
+            approx_wires += len(w.get("points") or []) < 2
             if a["kind"] == "left_rail":
                 tx, ty = pin(b, w["to"][1])
                 sx, sy = pin(a, w["from"][1], ty, source=True)
@@ -429,6 +494,12 @@ def po_ld_svg(net, hl=None, ws=None):
         cls = ' class="wire %s"' % ws[i] if ws.get(i) else ' class="wire"'
         title = "<title>%s</title>" % e("wire %s" % STATUS_TEXT[ws[i]]) if ws.get(i) else ""
         out.append('<path%s d="%s" stroke="%s" stroke-width="%s" fill="none">%s</path>' % (cls, d, stroke, sw, title))
+    if bad_routes:
+        notes.append("The route this export stores for %d connection(s) does not end on the pins it connects, so "
+                     "Rungstone drew those connections as right-angle lines between the pins instead." % bad_routes)
+    if longer:
+        notes.append("The export sizes %d power rail(s) shorter than the connections made to them; the rail is "
+                     "drawn long enough to reach them." % len(longer))
     for n in nodes:
         po_node(n, boxes[n["id"]], hl.get(n["id"]), out, s)
     if approx_wires:

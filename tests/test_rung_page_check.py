@@ -360,7 +360,6 @@ class Hostile(Scratch):
 
 
 class PlcopenShortRail(Scratch):
-    @unittest.expectedFailure
     def test_rail_reaches_every_wire(self):
         """Finding: in the repository's own AI-change fixture the added jog bypass contact GVL.bJogCmd sits below
         the end of the left rail as the export sizes it (rail y 20..100, contact y 120). The page draws its wire
