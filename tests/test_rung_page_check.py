@@ -642,5 +642,229 @@ class KeywordBranches(Scratch):
             if c["after"]:
                 self.assertEqual(K.compare_rll(c["after"], text)["kind"], "same")
 
+
+# The comparison silenced, as a bug in it would silence it: graph_diff's entries emptied after it runs, and the
+# page's own matching told that every element pairs with the one at the same place, unchanged, with no connection,
+# leg order or run order changed. What is left to report a change is the safety net (change_invariants.py).
+SILENCE = """
+import graph_diff as G, graph_model as M, rung_page as R
+_diff = G.diff_network
+def _blank(*a, **k):
+    d = _diff(*a, **k)
+    for s in d["elements"]:
+        d["elements"][s] = []
+    for s in d["wires"]:
+        d["wires"][s] = []
+    d["moved"], d["legs"] = [], []
+    for x in ("drives", "run_order", "twins"):
+        d.pop(x, None)
+    d["_draw"] = {"old_hl": {}, "new_hl": {}, "old_ws": {}, "new_ws": {}}
+    return d
+G.diff_network = _blank
+R.pair_elements = lambda o, n, ambiguous: (dict(zip([x["id"] for x in o["nodes"]], [x["id"] for x in n["nodes"]])), set())
+R.link_diff = lambda *a, **k: (set(), set())
+M.leg_order_changes = lambda *a, **k: []
+M.run_order_change = lambda *a, **k: None
+"""
+
+PLCOPEN_TON = """<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0200">
+  <fileHeader companyName="t" productName="t" productVersion="1" creationDateTime="2026-01-01T00:00:00"/>
+  <contentHeader name="t"><coordinateInfo><fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>
+  <types><dataTypes/><pous><pou name="P" pouType="program">
+    <interface><localVars><variable name="Go"><type><BOOL/></type></variable><variable name="Lamp"><type><BOOL/></type></variable><variable name="T0"><type><derived name="TON"/></type></variable></localVars></interface>
+    <body><LD>
+      <leftPowerRail localId="1"><position x="0" y="0"/><connectionPointOut formalParameter="none"/></leftPowerRail>
+      <contact localId="2" negated="false"><position x="20" y="10"/><connectionPointIn><connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>Go</variable></contact>
+      <inVariable localId="3" height="20" width="60"><position x="20" y="60"/><connectionPointOut><relPosition x="60" y="10"/></connectionPointOut><expression>T#2s</expression></inVariable>
+      <block localId="4" width="80" height="60" typeName="TON" instanceName="T0"><position x="100" y="10"/>
+        <inputVariables>
+          <variable formalParameter="IN"%s><connectionPointIn><relPosition x="0" y="20"/><connection refLocalId="2"/></connectionPointIn></variable>
+          <variable formalParameter="PT"><connectionPointIn><relPosition x="0" y="40"/><connection refLocalId="3"/></connectionPointIn></variable>
+        </inputVariables><inOutVariables/>
+        <outputVariables><variable formalParameter="Q"><connectionPointOut><relPosition x="80" y="20"/></connectionPointOut></variable><variable formalParameter="ET"><connectionPointOut><relPosition x="80" y="40"/></connectionPointOut></variable></outputVariables>
+      </block>
+      <coil localId="5" negated="false"><position x="220" y="10"/><connectionPointIn><connection refLocalId="4" formalParameter="Q"/></connectionPointIn><connectionPointOut/><variable>Lamp</variable></coil>
+      <rightPowerRail localId="6"><position x="300" y="0"/><connectionPointIn><connection refLocalId="5"/></connectionPointIn></rightPowerRail>
+    </LD></body>
+  </pou></pous></types>
+  <instances><configurations><configuration name="C"><resource name="R"><task name="t" interval="T#10ms" priority="0"><pouInstance name="i" typeName="P"/></task></resource></configuration></configurations></instances>
+</project>
+"""
+
+
+class SafetyNet(Scratch):
+    """The safety net under the comparison (change_invariants.py), tested by silencing the comparison."""
+
+    def run_silenced(self, a, b, silence=True):
+        """(page text, Markdown) of what-changed a b with the comparison silenced (SILENCE) or as shipped."""
+        page = self.path("p.html")
+        code = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r)\n%s\n"
+                "from rungstone import cli; sys.exit(cli.main(sys.argv[1:]))"
+                % (ROOT, os.path.join(ROOT, "skills", "rungstone-plc", "scripts"), SILENCE if silence else ""))
+        p = subprocess.run([sys.executable, "-c", code, "what-changed", a, b, "--html", page], cwd=ROOT,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr)
+        q = subprocess.run([sys.executable, "-c", code, "what-changed", a, b], cwd=ROOT, capture_output=True,
+                           text=True)
+        self.assertNotIn("Traceback", q.stderr)
+        return open(page, encoding="utf-8").read(), q.stdout
+
+    def rungs(self, before, after, silence=True):
+        a, b = self.path("a.L5X"), self.path("b.L5X")
+        open(a, "w", encoding="utf-8").write(K.l5x_doc([(t, "") for t in before]))
+        open(b, "w", encoding="utf-8").write(K.l5x_doc([(t, "") for t in after]))
+        return self.run_silenced(a, b, silence)
+
+    EDITS = (("XIC(A) OTE(X);", "XIC(B) OTE(X);"),
+             ("XIC(A) OTE(X);", "XIO(A) OTE(X);"),
+             ("TON(T1,100,0);", "TON(T1,1000,0);"),
+             ("[XIC(A),XIC(B)] OTE(X);", "[XIC(B),XIC(A)] OTE(X);"),
+             ("XIC(A) MOV(1,X) MOV(2,X);", "XIC(A) MOV(2,X) MOV(1,X);"),
+             ("XIC(A) XIC(B) OTE(X);", "[XIC(A),XIC(B)] OTE(X);"),
+             ("XIC(A) [OTE(X),OTE(Y)];", "XIC(A) OTE(X) OTE(Y);"),
+             ("XIC(A) OTE(X);", "XIC(A) XIC(C) OTE(X);"),
+             ("XIC(A) XIC(C) OTE(X);", "XIC(A) OTE(X);"))
+
+    def test_every_edited_rung_reported_with_the_comparison_silenced(self):
+        """Round 5 (102bfb4): with graph_diff's entries emptied and the page's matching saying every element is
+        unchanged, each edited rung still has a card and a Markdown line, both saying the rung changed and
+        Rungstone could not say exactly what. On the 1,847 corpus edits and the 900 leg-order swaps the same
+        mutation left no edited rung unreported."""
+        for before, after in self.EDITS:
+            with self.subTest(before + " -> " + after):
+                page, md = self.rungs(["XIC(U) OTE(V);", before], ["XIC(U) OTE(V);", after])
+                cards = K.page_cards(page)
+                self.assertEqual([c["number"] for c in cards], ["1"])
+                self.assertIn("could not say exactly what", cards[0]["html"])
+                line = re.search(r"(?m)^- rung 1:.*", md)
+                self.assertTrue(line, md[-1500:])
+                self.assertIn("could not say exactly what", line.group(0))
+
+    def test_net_silent_as_shipped_on_these_edits(self):
+        """The control: as shipped, the comparison itself says each of these (no rescue sentence), except the
+        series swap of two instructions of one kind, which the Markdown pairs by place (see the next test)."""
+        for before, after in self.EDITS:
+            if "MOV(1,X) MOV(2,X)" in before:
+                continue
+            with self.subTest(before + " -> " + after):
+                page, md = self.rungs(["XIC(U) OTE(V);", before], ["XIC(U) OTE(V);", after], silence=False)
+                self.assertEqual([c["number"] for c in K.page_cards(page)], ["1"])
+                self.assertNotIn("could not say exactly what", page)
+                self.assertNotIn("could not say exactly what", md)
+
+    @unittest.expectedFailure
+    def test_series_swap_of_one_kind_told_as_an_order_in_markdown(self):
+        """Finding (102bfb4): XIC(A) MOV(1,X) MOV(2,X) -> XIC(A) MOV(2,X) MOV(1,X) leaves X=1 instead of 2. The
+        page says the instructions now run in another order; the Markdown pairs the two MOVs by place ("changed
+        block MOV: parameter arg1 1 -> 2", "2 -> 1"), says nothing about order, and only the safety net adds "this
+        rung changed and Rungstone could not say exactly what". Real data: 3 of 54 corpus rung moves (JSR, EQU,
+        MUL swaps)."""
+        page, md = self.rungs(["XIC(A) MOV(1,X) MOV(2,X);"], ["XIC(A) MOV(2,X) MOV(1,X);"], silence=False)
+        line = re.search(r"(?ms)^- rung 0:.*?(?=^\S|\Z)", md).group(0)
+        self.assertNotIn("could not say exactly what", line)
+        self.assertIn("different order", line)
+
+    def plcopen(self, before_pin, after_pin, silence):
+        a, b = self.path("a.xml"), self.path("b.xml")
+        open(a, "w", encoding="utf-8").write(PLCOPEN_TON % before_pin)
+        open(b, "w", encoding="utf-8").write(PLCOPEN_TON % after_pin)
+        return self.run_silenced(a, b, silence)
+
+    def test_plcopen_contact_change_reported_with_the_comparison_silenced(self):
+        a, b = self.path("a.xml"), self.path("b.xml")
+        open(a, "w", encoding="utf-8").write(PLCOPEN_TON % "")
+        open(b, "w", encoding="utf-8").write((PLCOPEN_TON % "").replace('<contact localId="2" negated="false">',
+                                                                         '<contact localId="2" negated="true">'))
+        page, md = self.run_silenced(a, b)
+        self.assertIn("could not say exactly what", md)
+        self.assertEqual(len(K.page_cards(page)), 1)
+
+    def test_plcopen_block_pin_negation_said_as_shipped(self):
+        page, md = self.plcopen("", ' negated="true"', silence=False)
+        self.assertIn("NOT Go", md)
+        self.assertEqual(len(K.page_cards(page)), 1)
+
+    @unittest.expectedFailure
+    def test_plcopen_block_pin_negation_reported_with_the_comparison_silenced(self):
+        """Finding (102bfb4): the net compares a PLCopen element by every field but its id, position, size and
+        pins, so a block input that becomes negated (or edge-triggered) is outside it: with the comparison
+        silenced the body has no card and no Markdown line, though the logic changed (IN := Go -> IN := NOT Go).
+        Also with edge="rising" on the pin."""
+        page, md = self.plcopen("", ' negated="true"', silence=True)
+        self.assertEqual(len(K.page_cards(page)), 1)
+        self.assertRegex(md, r"(?m)^- body 1:")
+
+    def test_jump_and_zone_scope_named(self):
+        """Round 5: an added JMP names its label's rung and the rungs it skips, a backward one says the rungs run
+        again, an MCR pair names its zone, and a removed JMP is not asked about as a condition."""
+        base = ["XIC(A%d) OTE(X%d);" % (i, i) for i in range(8)]
+        after = list(base)
+        after[1], after[4] = "XIC(J) JMP(L1);", "LBL(L1) XIC(A4) OTE(X4);"
+        p, page = self.page_for([(t, "") for t in base], [(t, "") for t in after])
+        text = K.unescape(re.sub(r"<[^>]+>", " ", page))
+        self.assertIn("to rung 4 (LBL(L1)); rungs 2 to 3 in between do not run", text)
+        before = list(base)
+        before[1] = "LBL(L1) XIC(A1) OTE(X1);"
+        after = list(before)
+        after[5] = "XIC(J) JMP(L1);"
+        p, page = self.page_for([(t, "") for t in before], [(t, "") for t in after])
+        self.assertIn("jumps back, when its rung condition is true, to rung 1 (LBL(L1)): rungs 1 to 5 run again",
+                      K.unescape(re.sub(r"<[^>]+>", " ", page)))
+        after = list(base)
+        after[1], after[5] = "XIC(M) MCR();", "MCR();"
+        p, page = self.page_for([(t, "") for t in base], [(t, "") for t in after])
+        self.assertIn("from rung 1 to rung 5; inside it: rungs 2 to 4", K.unescape(re.sub(r"<[^>]+>", " ", page)))
+        p, page = self.page_for([("XIC(B) JMP(L1);", "")], [("XIC(B) OTE(Y);", "")])
+        self.assertNotRegex(K.unescape(re.sub(r"<[^>]+>", " ", page)), r"`?(JMP|L1)`? no longer appears?")
+
+    def test_moved_rung_told_as_moved(self):
+        p, page = self.page_for([("XIC(A) OTE(X);", ""), ("XIC(X) OTE(Y);", "")],
+                                [("XIC(X) OTE(Y);", ""), ("XIC(A) OTE(X);", "")])
+        text = K.unescape(re.sub(r"<[^>]+>", " ", page))
+        self.assertIn("moved from rung 0 to rung 1", text)
+        self.assertNotIn("Logic that wrote", text)
+
+    @unittest.skipUnless(os.environ.get("RUNG_PAGE_SLOW"), "takes up to a minute; set RUNG_PAGE_SLOW=1")
+    @unittest.expectedFailure
+    def test_page_finishes_on_a_doubled_rung_of_repeated_instructions(self):
+        """Finding (102bfb4): the page's twin pairing grows about with the cube of identical elements. A rung of
+        40 copies of "[XIC(A) TRN(B,C),MOV(1,X) XIC(A)] OTE(X)" (200 instructions) pasted twice takes 12 s for
+        the page (the Markdown alone 1 s); 424 instructions of this kind doubled ran over 300 s."""
+        body = " ".join(["[XIC(A) TRN(B,C),MOV(1,X) XIC(A)] OTE(X)"] * 60)
+        a, b, page = self.path("a.L5X"), self.path("b.L5X"), self.path("p.html")
+        open(a, "w", encoding="utf-8").write(K.l5x_doc([(body + ";", "")]))
+        open(b, "w", encoding="utf-8").write(K.l5x_doc([(body + " " + body + ";", "")]))
+        try:
+            subprocess.run([sys.executable, "-m", "rungstone", "what-changed", a, b, "--html", page], cwd=ROOT,
+                           capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("the page took over 20 s")
+
+    @unittest.expectedFailure
+    def test_tag_dimensions_usage_and_access_reported_or_listed(self):
+        """Finding (also on main): an L5X tag whose Dimensions (32 -> 64), Usage (Input -> Output) or
+        ExternalAccess (Read/Write -> None) changes gives "Tags: None." and exit code 0, and none of the three is
+        listed under "Never compared by Rungstone" (which does list tag data values)."""
+        def doc(**kw):
+            attrs = dict(Name="A", TagType="Base", DataType="BOOL", Dimensions="32", ExternalAccess="Read/Write")
+            attrs.update(kw)
+            tag = "<Tag %s/>" % " ".join('%s="%s"' % kv for kv in sorted(attrs.items()))
+            return K.l5x_doc([("XIC(A[0]) OTE(X);", "")]).replace('<Controller Name="T">',
+                                                                    '<Controller Name="T"><Tags>%s</Tags>' % tag)
+        for change in (dict(Dimensions="64"), dict(Usage="Output"), dict(ExternalAccess="None")):
+            with self.subTest(change):
+                a, b = self.path("a.L5X"), self.path("b.L5X")
+                open(a, "w", encoding="utf-8").write(doc(**({"Usage": "Input"} if "Usage" in change else {})))
+                open(b, "w", encoding="utf-8").write(doc(**change))
+                p = subprocess.run([sys.executable, "-m", "rungstone", "what-changed", a, b], cwd=ROOT,
+                                   capture_output=True, text=True)
+                field = list(change)[0]
+                listed = re.search(r"(?is)### Never compared by Rungstone.*?%s" % {
+                    "Dimensions": "dimension", "Usage": "usage", "ExternalAccess": "external access"}[field], p.stdout)
+                tags = p.stdout.split("## Tags, data types and declarations", 1)[1].split("\n## ", 1)[0]
+                self.assertTrue("None." not in tags or listed, tags[:300])
+
+
 if __name__ == "__main__":
     unittest.main()
