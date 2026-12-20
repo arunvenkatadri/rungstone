@@ -18,6 +18,7 @@ The result feeds diff_exports.py (JSON, Markdown, side-by-side SVG) and review_c
 import difflib
 import re
 
+import change_invariants as ci
 import graph_model as gm
 
 VIEW_FIELDS = ("kind", "type", "instance", "operand", "expr", "negated", "edge", "storage", "name", "initial",
@@ -29,8 +30,10 @@ CATEGORY = {"step": "steps", "macro_step": "steps", "jump_step": "steps", "stop"
             "action": "actions", "action_block": "actions"}
 
 
-def routine_graphs(r):
-    """The routine's networks as graphs: parse_project's graphs, or Logix/neutral rung text read as ladder."""
+def routine_graphs(r, partial=False):
+    """The routine's networks as graphs: parse_project's graphs, or Logix/neutral rung text read as ladder.
+    A rung whose text is not read makes the whole list empty, unless partial: then that rung is kept as a
+    network that holds only its rail, its text and the gap, and the routine's other rungs are graphs as usual."""
     out = []
     for n in r.get("networks") or []:
         if n.get("graph"):
@@ -42,16 +45,20 @@ def routine_graphs(r):
             if x.get("withheld"):
                 continue
             if gm.rll_depth(x.get("text")) > gm.RLL_MAX_NESTING:
+                if partial:   # kept as an unread rung, so its counterpart is not shown as removed or added
+                    g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
+                    g["gap_listed"] = True   # the reader already lists it under the routine's graph_gaps
+                    out.append(g)
                 continue    # listed in the routine's graph_gaps; the text diff covers the rung
             g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
-            if g.get("gaps"):
+            if g.get("gaps") and not partial:
                 return []   # rung text not in the bracketed form: the text diff covers it
             out.append(g)
     return out
 
 
 def has_graph(r):
-    return bool(routine_graphs(r))
+    return bool(routine_graphs(r, partial=True))
 
 
 def base_key(n):
@@ -128,7 +135,7 @@ def normalize(net):
         p.update(params.get(n["id"], {}))
         if p:
             v["params"] = p
-        neg = sorted(x["name"] for x in n.get("pins", []) if x.get("negated"))
+        neg = sorted((x["name"] for x in n.get("pins", []) if x.get("negated")), key=gm.tkey)
         if neg:
             v["negated_pins"] = neg
         edges = sorted("%s %s" % (x["name"], x["edge"]) for x in n.get("pins", []) if x.get("edge"))
@@ -196,12 +203,165 @@ def wire_text(t):
     return "%s.%s -> %s.%s" % t
 
 
-def diff_network(old, new, old_nets=None, new_nets=None):
+def base_of(k):
+    """An element key without what tells twins apart (their connections, their number)."""
+    return re.sub(r" #\d+$", "", k).split(" [", 1)[0]
+
+
+
+def rll_net(net):
+    return bool(net) and (net.get("language") or "").upper() == "RLL"
+
+
+def control_of(d, key, args=None):
+    """(instruction, what it does in plain words) when the element key of a Logix rung's diff names a control-flow
+    instruction (AFI, JMP, JSR, MCR, ...), else None. Where the diff worked out what it does where it stands (an
+    AFI in a branch leg, the rungs a JMP skips, an MCR zone), that is the note."""
+    if (d.get("language") or "").upper() != "RLL":
+        return None
+    base = base_of(key)
+    if not base.startswith("block "):
+        return None
+    mn = base.split(" ", 1)[1].split("(")[0].strip().upper()
+    note = (d.get("control") or {}).get(key) or gm.control_note(mn, args)
+    return (mn, note) if note else None
+
+def rename(b, pairs):
+    """Give the new side's elements the keys in pairs ({new key: old key}), all at once."""
+    for i, k in list(b["key"].items()):
+        b["key"][i] = pairs.get(k, k)
+    b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
+    b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
+    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
+
+
+def same_twins(a, b):
+    """Twins with the same connections are numbered (#1, #2) in document order, so two such twins that changed
+    places (the legs of a branch swapped) would be compared each with the other's old self and read as changed,
+    an XIC "inverted" to XIO and back. Within one numbered group present on both sides, a new twin whose view is
+    exactly an old twin's view takes that twin's key. Returns {new key: old key} for the renamed ones."""
+    groups = {}
+    for side, net in (("a", a), ("b", b)):
+        for k in net["views"]:
+            if re.search(r" #\d+$", k):
+                groups.setdefault(re.sub(r" #\d+$", "", k), {"a": [], "b": []})[side].append(k)
+    pairs = {}
+    for stem, g in groups.items():
+        if len(g["a"]) < 2 or len(g["b"]) < 2:
+            continue
+        free = list(g["a"])
+        took = {}
+        for kn in g["b"]:      # its own key first when the view is the same, then any old twin with that view
+            want = b["views"][kn]
+            ko = kn if kn in free and a["views"][kn] == want else \
+                next((x for x in free if a["views"][x] == want), None)
+            if ko is not None:
+                took[kn] = ko
+                free.remove(ko)
+        rest = [kn for kn in g["b"] if kn not in took]
+        top = max(int(re.search(r"#(\d+)$", k).group(1)) for k in g["a"] + g["b"])
+        for kn in rest:        # the others keep their key if it is free, else take a free one in order
+            ko = kn if kn in free else (free[0] if free else None)
+            if ko is None:
+                # no old twin left for it: it is new. A key no old twin has (its own key may be another
+                # new twin's now, and two elements with one key would hide one of them)
+                top += 1
+                ko = "%s #%d" % (stem, top)
+            else:
+                free.remove(ko)
+            took[kn] = ko
+        pairs.update((kn, ko) for kn, ko in took.items() if kn != ko)
+    final = [pairs.get(k, k) for k in b["views"]]
+    if len(set(final)) != len(final):
+        return {}          # never let two elements share a key: keep the plain numbering instead
+    if pairs:
+        rename(b, pairs)
+    return pairs
+
+
+def same_elements(a, b):
+    """Twins (elements with the same kind and operand) are told apart by their connections, so a twin whose
+    neighbour changed gets a new key and would read as removed and added although it is the same element, with
+    the same instruction and operands. Such a pair is given one key: the new side takes the old key, so the
+    element is compared as itself (unchanged, or changed in its own fields) and only its connections that
+    changed are reported, as connections. Pairs are made within one base key: same view first, in document
+    order, then the rest in order. Returns {new key: old key} for the renamed ones."""
+    renamed = same_twins(a, b)
+    gone = [k for k in a["views"] if k not in b["views"]]
+    new = [k for k in b["views"] if k not in a["views"]]
+    if not gone or not new:
+        return renamed
+    order_a = dict((k, i) for i, k in enumerate(a["key"].values()))
+    order_b = dict((k, i) for i, k in enumerate(b["key"].values()))
+    gone.sort(key=lambda k: order_a.get(k, 0))
+    new.sort(key=lambda k: order_b.get(k, 0))
+    pairs = {}
+    for same_view in (True, False):
+        for ko in gone:
+            if ko in pairs.values():
+                continue
+            for kn in new:
+                if kn in pairs or base_of(kn) != base_of(ko):
+                    continue
+                if same_view and a["views"][ko] != b["views"][kn]:
+                    continue
+                pairs[kn] = ko
+                break
+    if not pairs:
+        return renamed
+    rename(b, pairs)
+    back = dict((v, k) for k, v in renamed.items())
+    out = dict(renamed)
+    for kn, ko in pairs.items():   # chain: original new key -> final key
+        out[back.get(kn, kn)] = ko
+    return out
+
+
+def swapped_views(a, b):
+    """Elements of one kind kept on both sides whose fields changed, where a new one is exactly another one's old
+    self (MOV(1,X) MOV(2,X) -> MOV(2,X) MOV(1,X), keyed by place): each takes the key of the old element it equals,
+    so the swap reads as instructions that now run in another order, not as each one changed into the other.
+    A permutation within each kind (no two elements share a key). Returns {new key: old key} for the renamed."""
+    groups = {}
+    for k in b["views"]:
+        if k in a["views"] and a["views"][k] != b["views"][k]:
+            groups.setdefault(base_of(k), []).append(k)
+    perm = {}
+    for ks in groups.values():
+        if len(ks) < 2:
+            continue
+        free, took = list(ks), {}
+        for kn in ks:
+            ko = next((x for x in free if x != kn and a["views"][x] == b["views"][kn]), None)
+            if ko is not None:
+                took[kn] = ko
+                free.remove(ko)
+        if not took:
+            continue
+        for kn in ks:
+            if kn not in took:
+                ko = kn if kn in free else free[0]
+                free.remove(ko)
+                took[kn] = ko
+        perm.update((kn, ko) for kn, ko in took.items() if kn != ko)
+    if perm:
+        rename(b, perm)
+    return perm
+
+
+def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     """Element and wire changes between two versions of one network, plus highlight maps for drawing.
     "drives": for each element present in both versions whose inputs now come from a different expression
     (a rewired pin, a contact added in parallel, a condition dropped), the old and new expression per pin."""
     a = normalize(old) if old else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     b = normalize(new) if new else {"key": {}, "views": {}, "pos": {}, "wires": {}}
+    renamed = same_elements(a, b)
+    if rll_net(old) and rll_net(new):
+        perm = swapped_views(a, b)
+        if perm:
+            renamed = dict((k, perm.get(v, v)) for k, v in renamed.items())
+            final = set(renamed.values())
+            renamed.update((k, v) for k, v in perm.items() if k not in renamed and k not in final)
     rank_orders(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
@@ -216,7 +376,7 @@ def diff_network(old, new, old_nets=None, new_nets=None):
             for f in sorted(set(va).union(vb)):
                 if f == "params":
                     pa, pb = va.get("params") or {}, vb.get("params") or {}
-                    for p in sorted(set(pa).union(pb)):
+                    for p in sorted(set(pa).union(pb), key=gm.tkey):
                         if pa.get(p) != pb.get(p):
                             ch["parameter %s" % p] = {"old": pa.get(p), "new": pb.get(p)}
                 elif va.get(f) != vb.get(f):
@@ -225,18 +385,58 @@ def diff_network(old, new, old_nets=None, new_nets=None):
         elif k in a["pos"] and k in b["pos"] and a["pos"][k] != b["pos"][k]:
             res["moved"].append(k)
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
-    res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa)]
-    res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb)]
+    res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa, key=gm.tkey)]
+    res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb, key=gm.tkey)]
     res["drives"] = []
     if old and new and (res["wires"]["added"] or res["wires"]["removed"] or any(res["elements"].values())):
         sa, sb = sink_inputs(old_nets, old), sink_inputs(new_nets, new)
+        sb = dict((renamed.get(k, k), v) for k, v in sb.items())
         for k in sorted(set(sa) & set(sb)):
             if sa[k] != sb[k]:
-                for pin in sorted(set(sa[k]).union(sb[k])):
+                for pin in sorted(set(sa[k]).union(sb[k]), key=gm.tkey):
                     o, w = sa[k].get(pin, (None, False)), sb[k].get(pin, (None, False))
                     # constant to constant is a parameter change, reported with the element
                     if o[0] != w[0] and not (o[1] and w[1]):
                         res["drives"].append({"element": k, "pin": pin, "old": o[0], "new": w[0]})
+    # Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order, and
+    # instructions that now run in another order, are a change (Rungstone does not work out the result)
+    res["legs"], skip = [], []
+    rll = bool(old and new and old.get("language") == "RLL" and new.get("language") == "RLL")
+    if rll:
+        ida0 = dict((k, i) for i, k in a["key"].items())
+        idb0 = dict((k, i) for i, k in b["key"].items())
+        pairs = dict((ida0[k], idb0[k]) for k in ida0 if k in idb0)
+        nodes_a = dict((x["id"], x) for x in old.get("nodes", []))
+        nodes_b = dict((x["id"], x) for x in new.get("nodes", []))
+    if rll and old.get("branches") and new.get("branches"):
+        for c in gm.leg_order_changes(old, new, pairs, aliases):
+            skip += c["moved_ids"]
+            res["legs"].append({
+                "old": [[gm.instruction_text(nodes_a[i]) for i in leg] for leg in c["old_legs"]],
+                "new": [[gm.instruction_text(nodes_b[i]) for i in leg] for leg in c["new_legs"]],
+                "elements": [a["key"][i] for leg in c["old"] for i in leg if i in a["key"]],
+                "dependent": c["dependent"], "shared": c["shared"], "opaque": c["opaque"],
+                "contacts_only": c["contacts_only"], "_ids": (c["old"], c["new"])})
+    ro = gm.run_order_change(old, new, pairs, skip, aliases) if rll else None
+    if ro:
+        txt = lambda nodes, i: gm.instruction_text(nodes[i]) if i is not None else None
+        res["run_order"] = {"moved": [{"element": a["key"].get(i), "text": txt(nodes_a, i),
+                                       "after_old": txt(nodes_a, pa), "after_new": txt(nodes_b, pb)}
+                                      for i, j, pa, pb in ro["moved"]],
+                            "dependent": ro["dependent"], "shared": ro["shared"], "opaque": ro["opaque"],
+                            "_ids": ([i for i, _, _, _ in ro["moved"]], [j for _, j, _, _ in ro["moved"]])}
+    # control-flow instructions told where they stand (AFI in a leg, the rungs a JMP skips, an MCR zone)
+    control, by_id = {}, {"old": {}, "new": {}}
+    for side, net, nets, other, norm in (("new", new, new_nets, old_nets, b), ("old", old, old_nets, new_nets, a)):
+        for x in (net or {}).get("nodes", []) if rll_net(net) else []:
+            if (x.get("type") or "").upper() in ("AFI", "JMP", "LBL", "MCR") and x["id"] in norm["key"]:
+                note = gm.control_in_context(x, net, nets, other)
+                if note:
+                    control.setdefault(norm["key"][x["id"]], note)
+                    by_id[side][x["id"]] = note
+    if control:
+        res["control"] = control
+        res["_control_ids"] = by_id   # the same notes by element id, for the drawings
     counts = {"elements": 0, "steps": 0, "transitions": 0, "actions": 0, "parameters": 0, "wires": 0}
     for grp in ("added", "removed", "changed"):
         for e in res["elements"][grp]:
@@ -244,93 +444,332 @@ def diff_network(old, new, old_nets=None, new_nets=None):
             if grp == "changed":
                 counts["parameters"] += len([c for c in e["changes"] if c.startswith("parameter ")])
     counts["wires"] = len(res["wires"]["added"]) + len(res["wires"]["removed"])
+    counts["leg orders"] = len(res["legs"])
+    counts["run orders"] = len(res["run_order"]["moved"]) if res.get("run_order") else 0
     res["counts"] = dict((k, v) for k, v in counts.items() if v)
     # highlight maps (export ids) for graph_svg.side_by_side
     old_hl, new_hl, old_ws, new_ws = {}, {}, {}, {}
     ida = dict((v, k) for k, v in a["key"].items())
     idb = dict((v, k) for k, v in b["key"].items())
+    # the element each sentence is about, one per sentence and side (for the safety net: every instruction one
+    # side holds more often must have a sentence of its own, not only a mark)
+    said = {"old": [], "new": []}
     for e in res["elements"]["removed"]:
         old_hl[ida[e["element"]]] = "removed"
+        said["old"].append(ida[e["element"]])
     for e in res["elements"]["added"]:
         new_hl[idb[e["element"]]] = "added"
+        said["new"].append(idb[e["element"]])
     for e in res["elements"]["changed"]:
         old_hl[ida[e["element"]]] = "changed"
         new_hl[idb[e["element"]]] = "changed"
+        said["old"].append(ida[e["element"]])
+        said["new"].append(idb[e["element"]])
     for i, t in a["wires"].items():
         if t not in wb:
             old_ws[i] = "removed"
     for i, t in b["wires"].items():
         if t not in wa:
             new_ws[i] = "added"
-    # a literal parameter that changed: mark the constant's own element too
-    for side, net, hl, norm in (("old", old, old_hl, a), ("new", new, new_hl, b)):
+    # a literal parameter that changed: mark the constant's own element too; the constants wired into an element
+    # that was added or removed went with it
+    for side, net, hl, norm, gone in (("old", old, old_hl, a, "removed"), ("new", new, new_hl, b, "added")):
         if not net:
             continue
+        changed_keys = set(e["element"] for e in res["elements"]["changed"])
+        went = set(e["element"] for e in res["elements"][gone])
         for w in net.get("wires", []):
-            if norm["key"].get(w["to"][0]) in [e["element"] for e in res["elements"]["changed"]] and \
-                    w["from"][0] not in norm["key"]:
+            to = norm["key"].get(w["to"][0])
+            if w["from"][0] not in norm["key"] and to in changed_keys:
                 hl.setdefault(w["from"][0], "changed")
+                said[side].append(w["from"][0])   # said as the element's parameter
+            elif w["from"][0] not in norm["key"] and to in went:
+                hl.setdefault(w["from"][0], gone)
+                said[side].append(w["from"][0])   # went with the element it fed
+    # an added or removed element with an identical twin beside it: which one it was cannot be told apart, so every
+    # candidate is marked (an extra mark rather than a missing one)
+    res["twins"] = []
+    for side, net, hl, norm, other_hl, other_id, grp in (("new", new, new_hl, b, old_hl, ida, "added"),
+                                                          ("old", old, old_hl, a, new_hl, idb, "removed")):
+        if not rll_net(net):
+            continue
+        ids = dict((v, k) for k, v in norm["key"].items())
+        went = set(e["element"] for e in res["elements"][grp])
+        for e in res["elements"][grp]:
+            # only a kept twin can be mistaken for it (one added or removed too is marked anyway)
+            cands = [c for c in gm.twin_candidates(net, ids[e["element"]]) if norm["key"].get(c) not in went]
+            if cands:
+                res["twins"].append({"element": e["element"], "side": side, "count": len(cands) + 1})
+                for c in cands:
+                    hl.setdefault(c, "changed")
+                    if norm["key"].get(c) in other_id:
+                        other_hl.setdefault(other_id[norm["key"][c]], "changed")
+    if not res["twins"]:
+        del res["twins"]
+    for leg_old, leg_new in (x["_ids"] for x in res["legs"]):   # the writing legs that run in another order
+        for leg in leg_old:
+            for i in leg:
+                old_hl.setdefault(i, "changed")
+        for leg in leg_new:
+            for i in leg:
+                new_hl.setdefault(i, "changed")
+    if res.get("run_order"):
+        for i in res["run_order"]["_ids"][0]:
+            old_hl.setdefault(i, "changed")
+        for i in res["run_order"]["_ids"][1]:
+            new_hl.setdefault(i, "changed")
+        del res["run_order"]["_ids"]
+    for x in res["legs"]:
+        del x["_ids"]
     res["_draw"] = {"old_hl": old_hl, "new_hl": new_hl, "old_ws": old_ws, "new_ws": new_ws}
+    res["_said"] = said
     return res
 
 
 def is_empty(d):
-    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"] or d.get("drives"))
+    return not (any(d["elements"].values()) or any(d["wires"].values()) or d["moved"] or d.get("drives") or
+                d.get("legs") or d.get("run_order"))
 
 
 def net_text(nets, n):
     return re.sub(r"\(\* order: [^*]*\*\)\n?", "", gm.describe(nets, n)[0]).strip()
 
 
-def diff_routine(old_r, new_r):
-    """[{network old/new numbers, status, elements, wires, moved, counts}] for networks that differ, or []."""
-    ga, gb = routine_graphs(old_r) if old_r else [], routine_graphs(new_r) if new_r else []
-    ta = [norm_text(net_text(ga, n)) for n in ga]
-    tb = [norm_text(net_text(gb, n)) for n in gb]
-    pairs = []
+def merge_short_equal(ops, short=3, limit=4000):
+    """difflib's opcodes with a short equal stretch between two changed ones merged into one changed stretch.
+    Two identical rungs next to each other (NOP(); NOP();) make the match ambiguous: difflib takes the first,
+    so with the first of them edited, the old first was matched to the new second, and the edited rung read as
+    added and its twin as removed. Merged, the pairing inside the stretch (by similarity, never crossing) pairs
+    each with itself again."""
+    ops = [list(o) for o in ops]
+    out = []
+    for k, o in enumerate(ops):
+        if out and out[-1][0] != "equal" and o[0] != "equal":
+            prev = out.pop()   # two changed stretches meet (after a merge): one stretch
+            o = ["replace", prev[1], o[2], prev[3], o[4]]
+        elif (o[0] == "equal" and o[2] - o[1] <= short and out and out[-1][0] != "equal" and k + 1 < len(ops)
+              and ops[k + 1][0] != "equal"):
+            nxt = ops[k + 1]
+            if (nxt[2] - out[-1][1]) * (nxt[4] - out[-1][3]) <= limit:
+                prev = out.pop()
+                o = ["replace", prev[1], o[2], prev[3], o[4]]
+        out.append(o)
+    return [tuple(o) for o in out]
+
+
+def diff_routine(old_r, new_r, aliases=None):
+    """[{network old/new numbers, status, elements, wires, moved, counts}] for networks that differ, or [].
+    aliases: {ALIAS: BASE} (upper case) of the project's alias tags, so that an alias and its base tag count as
+    one tag where order matters."""
+    ga = routine_graphs(old_r, partial=True) if old_r else []
+    gb = routine_graphs(new_r, partial=True) if new_r else []
+    # a rung that was not read is matched by its rung text; its graph holds only the rail
+    # a rung is matched by its rung text (two rungs that draw the same, such as a one-leg branch and the same
+    # contact in series, are still different rungs); other networks by their text description
+    ta = [norm_text("rung text: " + n["text"] if "text" in n else net_text(ga, n)) for n in ga]
+    tb = [norm_text("rung text: " + n["text"] if "text" in n else net_text(gb, n)) for n in gb]
+    pairs, moves = [], set()
     sm = difflib.SequenceMatcher(a=ta, b=tb, autojunk=False)
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    for op, i1, i2, j1, j2 in merge_short_equal(sm.get_opcodes()):
         if op == "equal":
             pairs += [(ga[i1 + k], gb[j1 + k]) for k in range(i2 - i1)]
             continue
-        # inside a changed stretch, pair each old network with the most similar new one (text similarity at
-        # least 0.4); the rest are added or removed
-        cand = []
-        for i in range(i1, i2):
-            for j in range(j1, j2):
-                r = difflib.SequenceMatcher(a=ta[i], b=tb[j], autojunk=False).ratio()
+        # inside a changed stretch, pair old and new networks in order (a pairing never crosses another, so two
+        # neighbours edited in place stay paired with themselves), keeping the pairing with the greatest total
+        # similarity; a pair needs a similarity of at least 0.4 (of the network text, or of the rung text), or
+        # the same number in a stretch of equal length. The rest are added or removed.
+        # the same text scores double: two rungs swapped pair with themselves (the one left over is a move, below),
+        # while a far-away twin that would break many neighbouring pairs does not win
+        used_a, used_b = set(), set()
+        la = [i for i in range(i1, i2) if i not in used_a]
+        lb = [j for j in range(j1, j2) if j not in used_b]
+        m, k = len(la), len(lb)
+        score = {}
+        for i in la:
+            for j in lb:
+                if ta[i] == tb[j] and not ga[i].get("gaps") and not gb[j].get("gaps"):
+                    score[(i, j)] = 2.0 + (0.001 if str(ga[i].get("number")) == str(gb[j].get("number")) else 0)
+                    continue
+                r = similarity(ta[i], tb[j])
+                if "text" in ga[i] and "text" in gb[j]:
+                    r = max(r, similarity(norm_text(ga[i]["text"]), norm_text(gb[j]["text"])))
                 same_no = str(ga[i].get("number")) == str(gb[j].get("number"))
                 if r >= 0.4 or (same_no and i2 - i1 == j2 - j1):
-                    cand.append((-r, -int(same_no), i, j))
-        used_a, used_b = set(), set()
-        for _, _, i, j in sorted(cand):
-            if i not in used_a and j not in used_b:
-                used_a.add(i)
-                used_b.add(j)
-                pairs.append((ga[i], gb[j]))
+                    score[(i, j)] = r + (0.001 if same_no else 0)
+        best = [[0.0] * (k + 1) for _ in range(m + 1)]
+        for i in range(m - 1, -1, -1):
+            for j in range(k - 1, -1, -1):
+                best[i][j] = max(best[i + 1][j], best[i][j + 1],
+                                 best[i + 1][j + 1] + score[(la[i], lb[j])] if (la[i], lb[j]) in score else 0.0)
+        i = j = 0
+        while i < m and j < k:
+            sc = score.get((la[i], lb[j]))
+            if sc is not None and abs(best[i][j] - (best[i + 1][j + 1] + sc)) < 1e-12:
+                used_a.add(la[i])
+                used_b.add(lb[j])
+                pairs.append((ga[la[i]], gb[lb[j]]))
+                i, j = i + 1, j + 1
+            elif best[i][j] == best[i + 1][j]:
+                i += 1
+            else:
+                j += 1
         pairs += [(ga[i], None) for i in range(i1, i2) if i not in used_a]
         pairs += [(None, gb[j]) for j in range(j1, j2) if j not in used_b]
     def sort_key(p):
         n = p[1] or p[0]
         return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(n.get("number")))]
+    # a network removed in one place and added in another with the same text moved: one entry, not two
+    text_of = dict([(id(x), t) for x, t in zip(ga, ta)] + [(id(x), t) for x, t in zip(gb, tb)])
+    gone = [p for p in pairs if p[1] is None and not (p[0].get("gaps"))]
+    came = [p for p in pairs if p[0] is None and not (p[1].get("gaps"))]
+    for g in gone:
+        hit = next((c for c in came if text_of[id(c[1])] == text_of[id(g[0])]), None)
+        if hit is not None:
+            came.remove(hit)
+            pairs.remove(g)
+            pairs.remove(hit)
+            pairs.append((g[0], hit[1]))
+            moves.add((id(g[0]), id(hit[1])))
     pairs.sort(key=sort_key)
+    # the safety net: a network the pairing left out (or used twice) is listed on its own, unexplained
+    lost = ci.check_cover(ga, gb, pairs)
+    pairs += [(x, None) if side == "old" else (None, x) for side, x in lost]
+    lost = set(id(x) for _, x in lost)
     out = []
     for o, n in pairs:
-        d = diff_network(o, n, ga, gb)
-        if o is not None and n is not None and is_empty(d):
+        gapped = (o or {}).get("gaps") or (n or {}).get("gaps")
+        # a Logix rung whose text was not read holds only its rail: it is compared by its text alone. Any other
+        # network with a part not read is compared element by element as far as it was read, and its export's
+        # own XML (canonical, positions aside) tells whether anything changed in it at all
+        unread = gapped and "text" in (o or n)
+        d = None
+        if unread:
+            # not read on one side at least: nothing of it is compared element by element (its gap says so)
+            if (o is not None and n is not None and o.get("text") == n.get("text")) or \
+                    ((o is None or o.get("gap_listed")) and (n is None or n.get("gap_listed"))):
+                pass   # same text; or too deep on every side it is on: the reader lists it, the text diff shows it
+            else:
+                d = diff_network(None, None)
+        else:
+            d = diff_network(o, n, ga, gb, aliases)
+            if o is not None and n is not None and is_empty(d) and (id(o), id(n)) not in moves:
+                d = None
+        partly = bool(gapped and not unread and ci.source_changed(o, n))
+        # the safety net: facts read from the two texts or bodies by change_invariants, not by this module
+        fails = ci.check_pair(o, n, d) if not unread else []   # an unread rung is shown as its text
+        if id(o) in lost or id(n) in lost:
+            fails.append("the comparison did not pair this network")
+        if (fails or partly) and d is None:
+            d = diff_network(o, n, ga, gb, aliases) if not unread else diff_network(None, None)
+        if partly:
+            d["partly_read"] = True
+        if fails:
+            d["unexplained"] = fails
+        if d is None:
             continue
         d["status"] = "added" if o is None else "removed" if n is None else "changed"
+        if (id(o), id(n)) in moves:
+            d["status"] = "moved"
+            d["moved_rung"] = moved_rung(o, n, pairs, ga, gb, aliases)
+        if unread:
+            d["not_read"] = True
+            if (o or {}).get("gap_listed") or (n or {}).get("gap_listed"):
+                d["gap_listed"] = True
         d["old"] = o.get("number") if o else None
         d["new"] = n.get("number") if n else None
         d["kind"] = (n or o).get("kind")
         d["language"] = (n or o).get("language")
-        d["layout_only"] = d["status"] == "changed" and not any(d["elements"].values()) and not any(d["wires"].values())
+        d["layout_only"] = (d["status"] == "changed" and not unread and not any(d["elements"].values()) and
+                            not any(d["wires"].values()) and not d.get("legs") and not d.get("run_order") and
+                            not d.get("unexplained") and not d.get("partly_read"))
+        if d["layout_only"] and position_order_changed(o, n):
+            # the export stores no execution order, and the elements that run now stand in another order on the
+            # page: a tool that runs the body by position (top to bottom, left to right) runs it in another order
+            d["layout_only"] = False
+            d["order_unknown"] = True
         d["gaps"] = sorted(set((o or {}).get("gaps", []) + (n or {}).get("gaps", [])))
         if not d["gaps"]:
             del d["gaps"]
         d["_nets"] = (o, n)
+        d["_aliases"] = aliases
         out.append(d)
     return out
+
+
+def moved_rung(o, n, pairs, ga, gb, aliases=None):
+    """A network that moved: its old and new number, the networks it passed (now on its other side, new
+    numbers), and whether one of them touches what it writes or writes what it reads (by base tag, as for
+    branch legs; an instruction whose effect its operands do not tell counts as touching everything)."""
+    ia = next(k for k, x in enumerate(ga) if x is o)
+    ib = next(k for k, x in enumerate(gb) if x is n)
+    pos_a = dict((id(x), k) for k, x in enumerate(ga))
+    pos_b = dict((id(x), k) for k, x in enumerate(gb))
+
+    def tags(net):
+        w, r, op = set(), set(), False
+        for x in net.get("nodes", []):
+            a, b, c = gm.touched(x, aliases)
+            w, r, op = w | a, r | b, op or c
+        return w, r, op
+    passed, shared, dependent, opaque = [], set(), False, False
+    rll = (n.get("language") or "").upper() == "RLL"
+    w, r, op = tags(n) if rll else (set(), set(), True)
+    for p, q in pairs:
+        if p is None or q is None or p is o:
+            continue
+        if (pos_a[id(p)] < ia) != (pos_b[id(q)] < ib):
+            passed.append(q)
+            w2, r2, op2 = tags(q) if rll else (set(), set(), True)
+            common = (w & (w2 | r2)) | (w2 & r)
+            if common or op or op2:
+                dependent = True
+                shared |= common
+                opaque = opaque or op or op2
+    passed.sort(key=lambda x: pos_b[id(x)])
+    return {"from": o.get("number"), "to": n.get("number"), "passed": [x.get("number") for x in passed],
+            "dependent": dependent, "shared": sorted(gm.spelled_tags(shared, n.get("nodes", []))), "opaque": opaque}
+
+
+def moved_sentence(d):
+    m = d["moved_rung"]
+    word = d.get("kind") or "network"
+    others = ", ".join(str(x) for x in m["passed"])
+    return ("moved from %s %s to %s %s, its text unchanged; %s%s" % (
+        word, m["from"], word, m["to"],
+        "Logix runs a routine's rungs top to bottom, so " if word == "rung" else "",
+        ("it and %s %s now run in the other order relative to each other (Rungstone does not work out whether the "
+         "result changes)" % (word + ("s" if len(m["passed"]) > 1 else ""), others)) if m["passed"] else
+        "no other %s changed places with it" % word))
+
+
+def position_order_changed(o, n):
+    """True when a ladder body whose export stores no full execution order has its executable elements (blocks, coils,
+    outputs, jumps, returns) in another top-to-bottom, left-to-right order on the page than before."""
+    if not o or not n or (o.get("order") == "export" and n.get("order") == "export"):
+        return False
+    if (o.get("language"), n.get("language")) != ("LD", "LD"):
+        return False    # a Logix FBD sheet runs by data flow, a Logix rung by its text: position is layout there
+
+    def seq(net):
+        key = normalize(net)["key"]
+        nodes = [x for x in net.get("nodes", []) if x["kind"] in gm.EXECUTABLE and x.get("pos") and x["id"] in key]
+        return [key[x["id"]] for x in sorted(nodes, key=lambda x: (x["pos"][1], x["pos"][0]))]
+    a, b = seq(o), seq(n)
+    both = set(a) & set(b)
+    return [k for k in a if k in both] != [k for k in b if k in both]
+
+
+# the longest pair of texts whose similarity is worked out in full (the product of their lengths: the full measure
+# takes time that grows with it); longer pairs are scored by difflib's quick_ratio, an upper bound that takes time
+# in proportion to the lengths, so no pair of long rungs runs unbounded
+SIMILARITY_WORK_LIMIT = 2000000
+
+
+def similarity(a, b):
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    if len(a) * len(b) > SIMILARITY_WORK_LIMIT:
+        return sm.quick_ratio()
+    return sm.ratio()
 
 
 def norm_text(t):
@@ -342,11 +781,46 @@ def public(diffs):
     return [dict((k, v) for k, v in d.items() if not k.startswith("_")) for d in diffs]
 
 
+def legs_orders(x):
+    """(before, after): a branch's legs in their old and new order, as rung text."""
+    show = lambda legs: "; ".join("%d: %s" % (k + 1, " ".join(leg) or "(empty)") for k, leg in enumerate(legs))
+    return show(x["old"]), show(x["new"])
+
+
+def legs_sentence(x):
+    """A branch whose legs run in another order, in words (the same sentence on the page). No conclusion about
+    the result: Rungstone reads, it does not simulate."""
+    return ("legs of this branch now run in a different order (Logix runs a branch's legs top to bottom; "
+            "Rungstone does not work out whether the result changes): %s before, %s now" % legs_orders(x))
+
+
+def run_order_sentence(r):
+    """Instructions that now run in another order, in words (the same sentence on the page). No conclusion
+    about the result."""
+    said = "; ".join("%s ran %s and now runs %s" % (
+        m["text"], "after %s" % m["after_old"] if m["after_old"] else "first",
+        "after %s" % m["after_new"] if m["after_new"] else "first") for m in r["moved"])
+    return ("instructions of this rung now run in a different order (Logix runs a rung's instructions left to right "
+            "and a branch's legs top to bottom; Rungstone does not work out whether the result changes): %s"
+            % said)
+
+
 def summary_line(d):
     c = d.get("counts") or {}
     parts = ["%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())]
+    if d.get("moved_rung"):
+        return moved_sentence(d)
+    if d.get("unexplained") or d.get("partly_read"):
+        return "; ".join(([ci.unexplained_sentence(d.get("kind"))] if d.get("unexplained") else []) +
+                         ([ci.partly_read_sentence(d.get("kind"))] if d.get("partly_read") else []) +
+                         ([", ".join(parts)] if parts else []))
+    if d.get("not_read"):
+        return "not compared element by element: its rung text was not read (the text change is below)"
     if d.get("layout_only"):
         return "layout only (elements moved, nothing else changed)"
+    if d.get("order_unknown"):
+        return ("elements moved into another order on the page; the export stores no execution order, so a tool "
+                "that runs the body by position (top to bottom, left to right) may now run it in another order")
     return ", ".join(parts) or "no element or wire changes"
 
 
@@ -369,20 +843,35 @@ def markdown(routine, diffs):
     out = []
     for d in diffs:
         where = "%s %s" % (d.get("kind") or "network", d["new"] if d["new"] is not None else d["old"])
+        if d["status"] == "moved":
+            out.append("- %s: %s" % (where, summary_line(d)))
+            continue
         if d["status"] != "changed":
             out.append("- %s %s (%s)" % (where, d["status"], summary_line(d)))
             continue
         out.append("- %s: %s" % (where, summary_line(d)))
-        for e in d["elements"]["added"]:
-            out.append("  - added %s" % e["element"])
-        for e in d["elements"]["removed"]:
-            out.append("  - removed %s" % e["element"])
+        for f in d.get("unexplained") or []:
+            out.append("  - the safety net found: %s" % f)
+        for grp in ("added", "removed"):
+            for e in d["elements"][grp]:
+                flow = control_of(d, e["element"])
+                out.append("  - %s %s%s" % (grp, e["element"], " (control-flow instruction: %s)" % flow[1] if flow
+                                            else ""))
+        for t in d.get("twins") or []:
+            out.append("  - %s has %d identical copies side by side on the %s side: which of them was %s cannot be "
+                       "told apart, so each is marked in the drawing" % (
+                           t["element"], t["count"], "after" if t["side"] == "new" else "before",
+                           "added" if t["side"] == "new" else "removed"))
         for e in d["elements"]["changed"]:
             out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
         for w in d["wires"]["added"]:
             out.append("  - wire added: %s" % w)
         for w in d["wires"]["removed"]:
             out.append("  - wire removed: %s" % w)
+        for x in d.get("legs") or []:
+            out.append("  - %s" % legs_sentence(x))
+        if d.get("run_order"):
+            out.append("  - %s" % run_order_sentence(d["run_order"]))
         for x in d.get("drives") or []:
             out.append("  - input %s.%s now comes from: %s (was: %s)" % (x["element"], x["pin"], x["new"] or "not connected", x["old"] or "not connected"))
         if d["moved"] and not d.get("layout_only"):

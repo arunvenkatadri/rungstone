@@ -38,10 +38,12 @@ import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 CATEGORIES = [
+    ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
     ("output", "What drives outputs"),
+    ("flow", "Execution order and control flow (branch legs, jumps, subroutines, AFI)"),
     ("sequence", "Sequences (steps, transitions) and execution order"),
     ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
@@ -83,6 +85,46 @@ def idents(lines):
     return out
 
 
+# operands of control-flow instructions that are not data: labels, and the routine or task an instruction runs
+# (its other operands, such as a JSR's input and return parameters or a FOR's index and limits, are tags)
+NOT_DATA_OPERANDS = {"JMP": None, "LBL": None, "JSR": 1, "FOR": 1, "SFP": 1, "SFR": 1, "EVENT": 1, "JXR": 1}
+
+
+def rll_idents(lines):
+    """Tags a Logix rung text uses: not the instruction names, and not the labels or routine and task names that
+    control-flow instructions take (JMP, LBL, JSR's routine...), which the flow questions ask about."""
+    names = sorted(NOT_DATA_OPERANDS, key=len, reverse=True)
+    call = re.compile(r"(?<![\w.])(%s)\s*\(((?:[^()]|\([^()]*\))*)\)" % "|".join(names), re.I)
+
+    def keep_data(m):
+        k = NOT_DATA_OPERANDS[m.group(1).upper()]
+        if k is None:
+            return " "
+        return "(%s)" % ",".join(split_operands(m.group(2))[k:])
+    out = []
+    for l in lines:
+        text = call.sub(keep_data, l.get("text") or "")
+        out.append(dict(l, text=re.sub(r"(?<![\w.])[A-Za-z_]\w*\s*\(", "(", text)))
+    return idents(out)
+
+
+def split_operands(text):
+    """A Logix instruction's operands, split at the commas outside brackets and parentheses."""
+    out, cur, level = [], [], 0
+    for ch in text:
+        if ch in "([":
+            level += 1
+        elif ch in ")]":
+            level -= 1
+        if ch == "," and level == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
 def stl_idents(lines):
     """Operands an STL network's statements use (mnemonics and labels are not conditions)."""
     import stl_source
@@ -116,6 +158,7 @@ class Review(object):
     def __init__(self):
         self.items = []
         self.seen = set()
+        self.rll_presets = set()   # (old, new) Logix timer presets already asked about from the rung's graph
 
     def ask(self, category, where_, question, evidence=None):
         key = (category, where_, question)
@@ -140,6 +183,54 @@ def graph_evidence(d):
 LADDER = ("LD", "LAD", "RLL")
 
 
+RLL_CONDITIONS = ("XIC", "XIO", "ONS", "OSR", "OSF", "EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MEQ", "CMP")
+RLL_INS_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)")
+
+
+def rll_inputs_only(c, h, names):
+    """True when every name, in the old Logix rung text of hunk h, is read only by box instructions (a MOV source,
+    an ADD operand) and never by a contact or a compare, so it was an input of the rung, not a condition."""
+    if (c.get("language") or "").upper() != "RLL":
+        return False
+    text = " ".join(x.get("text") or "" for x in h.get("old") or [])
+    uses = {}
+    for m in RLL_INS_RE.finditer(text):
+        for a in m.group(2).split(","):
+            base = re.split(r"[.\[]", a.strip(), 1)[0]
+            uses.setdefault(base, set()).add(m.group(1).upper())
+    return all(uses.get(re.split(r"[.\[]", n, 1)[0]) and not uses[re.split(r"[.\[]", n, 1)[0]] & set(RLL_CONDITIONS)
+               for n in names)
+
+
+FLOW_QUESTION = {
+    "added": "Which rungs, outputs or routines does it now stop, skip or start, and is that intended in every mode "
+             "(auto, manual, fault, restart)?",
+    "removed": "What did it stop, skip or start, and is it intended that this now runs differently in every mode "
+               "(auto, manual, fault, restart)?",
+    "changed": "What did it stop, skip or start before, what does it now, and is that intended in every mode "
+               "(auto, manual, fault, restart)?",
+    "moved": "Which instructions are now before or after it, and does what it stops, skips or starts still match "
+             "what the rung should do in every mode?",
+}
+
+
+def control_of(d, key, args=None):
+    import graph_diff as gd
+    return gd.control_of(d, key, args)
+
+def rll_operand(d, e, f):
+    """(instruction, operand name as the editor labels it) for an operand of a Logix rung's box instruction, which
+    the graph numbers arg1, arg2, ...; None for anything else."""
+    m = re.match(r"parameter arg(\d+)$", f)
+    if not m or (d.get("language") or "").upper() != "RLL" or e.get("kind") != "block":
+        return None
+    from rung_page import RLL_OPERANDS
+    mn = e["element"].split(" ")[-1].upper()
+    names = RLL_OPERANDS.get(mn, ())
+    k = int(m.group(1)) - 1
+    return mn, (names[k] if k < len(names) else "operand %d" % (k + 1))
+
+
 def review_graph(rv, r, c, outputs):
     """Questions from the element-by-element graph diff of a graphical routine. Returns True when every change
     in it was turned into at least one question (the caller then still asks the catch-all question when not)."""
@@ -148,15 +239,88 @@ def review_graph(rv, r, c, outputs):
         ev = graph_evidence(d)
         if d.get("svg"):
             ev = ev + ["side-by-side drawing: %s" % d["svg"]]
+        if d.get("unexplained"):
+            rv.ask("unexplained", w, "This %s changed and Rungstone could not say exactly what (%s). Read the %s "
+                   "before and after: what changed, and is it intended?" % (
+                       d.get("kind") or "network", "; ".join(d["unexplained"]),
+                       "rung text" if (d.get("kind") or "rung") == "rung" else "network in the vendor software"), ev)
+        if d.get("partly_read"):
+            rv.ask("unexplained", w, "This %s changed and Rungstone could not read all of it (%s): review it in its "
+                   "own tool. What changed in the part not read, and is it intended?" % (
+                       d.get("kind") or "network", "; ".join(d.get("gaps") or [])), ev)
         if d.get("gaps"):
             rv.ask("graphical", w, "Part of this network was not read from the export (%s), so it was not compared. Has "
                    "someone compared that part in the vendor software?" % "; ".join(d["gaps"]), ev)
         if d["status"] in ("added", "removed"):
             rv.ask("output" if d["status"] == "added" else "removed", w, "This %s was %s. What did it drive, and is that "
                    "now done elsewhere or no longer needed?" % (d.get("kind") or "network", d["status"]), ev)
+            for e in d["elements"].get(d["status"]) or []:
+                note = control_of(d, e["element"])
+                if note:
+                    rv.ask("flow", w, "This %s, with `%s`, was %s. It is a control-flow instruction, not a function "
+                           "block: %s. %s" % (d.get("kind") or "network", note[0], d["status"], note[1],
+                                              FLOW_QUESTION[d["status"]]), ev)
             continue
+        mv = d.get("moved_rung")
+        if mv and mv["passed"] and mv["dependent"]:
+            word = d.get("kind") or "network"
+            others = "%s %s" % (word + ("s" if len(mv["passed"]) > 1 else ""), ", ".join(str(x) for x in mv["passed"]))
+            if mv["shared"]:
+                one = len(mv["shared"]) == 1
+                why = ("%s %s written by one of them and read or written by another, so which runs first now decides "
+                       "what %s in the scan" % (", ".join("`%s`" % t for t in mv["shared"]), "is" if one else "are",
+                                               "it reads or ends up as" if one else "they read or end up as"))
+            else:
+                why = ("one of them holds an instruction whose effect its operands do not tell (a subroutine call or "
+                       "an add-on instruction, say), so it may read or write what another writes")
+            rv.ask("flow", w, "%s %s moved from %s %s to %s %s, its text unchanged, so it and %s now run in the other "
+                   "order; %s. Is the new order intended in every mode (auto, manual, fault, restart)?" % (
+                       word.capitalize(), mv["to"], word, mv["from"], word, mv["to"], others, why), ev)
+        flow_done = set()
+        for e in d["elements"]["changed"]:
+            ops = dict((f, v) for f, v in e["changes"].items() if f.startswith("parameter arg"))
+            note = control_of(d, e["element"], [ops["parameter arg1"]["new"]] if "parameter arg1" in ops else None)
+            if note and ops:
+                flow_done.add(e["element"])
+                said = "; ".join("%s %s -> %s" % ((rll_operand(d, e, f) or (None, f))[1],
+                                                   "(none)" if v["old"] is None else v["old"],
+                                                   "(none)" if v["new"] is None else v["new"])
+                                 for f, v in sorted(ops.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
+                rv.ask("flow", w, "`%s` changed (%s). It is a control-flow instruction, not a function block: %s. %s"
+                       % (note[0], said, note[1], FLOW_QUESTION["changed"]), ev)
+        for grp, verb in (("added", "added"), ("removed", "removed")):
+            for e in d["elements"][grp]:
+                note = control_of(d, e["element"])
+                if note:
+                    flow_done.add(e["element"])
+                    rv.ask("flow", w, "`%s` was %s. It is a control-flow instruction, not a function block: %s. %s" % (
+                        note[0], verb, note[1], FLOW_QUESTION[verb]), ev)
+        # moved: it lost a connection to an element still there and gained one to an element that was already
+        # there. A neighbour added, removed or replaced (its tag renamed) next to it is not a move of its own.
+        gone = set(e["element"] for e in d["elements"]["removed"])
+        new_ = set(e["element"] for e in d["elements"]["added"])
+        ends = {}
+        for side, other_ok in (("removed", lambda k: k not in gone), ("added", lambda k: k not in new_)):
+            for x in d.get("wires", {}).get(side, []):
+                m = re.match(r"(.+?)\.\w+ -> (.+?)\.\w+$", x)
+                if not m:
+                    continue
+                a, b = m.group(1), m.group(2)
+                for end, other in ((a, b), (b, a)):
+                    if other_ok(other):
+                        ends.setdefault(end, set()).add(side)
+        for end in sorted(ends):
+            if len(ends[end]) == 2:
+                note = control_of(d, end)
+                if note and end not in flow_done and not any(end == e["element"] for g in d["elements"].values()
+                                                               for e in g):
+                    flow_done.add(end)
+                    rv.ask("flow", w, "`%s` moved in the rung (its connections changed). It is a control-flow "
+                           "instruction, not a function block: %s. %s" % (note[0], note[1], FLOW_QUESTION["moved"]), ev)
         for e in d["elements"]["removed"]:
             name = e["element"].split(" ", 1)[1] if " " in e["element"] else e["element"]
+            if e["element"] in flow_done:
+                continue
             if e["kind"] in ("contact", "in_var"):
                 rv.ask("interlock", w, "`%s` was removed from this %s. Was dropping it as a condition intended, and what now "
                        "stops the outputs it gated when it is not met?" % (name, d.get("kind") or "network"), ev)
@@ -177,6 +341,8 @@ def review_graph(rv, r, c, outputs):
                        "nothing: is that intended?" % e["element"], ev)
         for e in d["elements"]["added"]:
             name = e["element"].split(" ", 1)[1] if " " in e["element"] else e["element"]
+            if e["element"] in flow_done:
+                continue
             if e["kind"] in ("coil", "out_var"):
                 kind = outputs.get(name.split(" (")[0].lstrip("#"))
                 rv.ask("output", w, "`%s`%s is now written here. What should it do in every mode (auto, manual, fault, "
@@ -200,8 +366,47 @@ def review_graph(rv, r, c, outputs):
                        "them intended in every mode?" % e["element"], ev)
             elif e["kind"] in ("connector", "continuation"):
                 rv.ask("output", w, "%s was added. Which value does it carry, and to where?" % e["element"], ev)
+        if d.get("order_unknown"):
+            rv.ask("flow", w, "Elements of this %s moved into another order on the page (%s), and the export "
+                   "stores no execution order. If the tool runs the body by position, the elements now run in "
+                   "another order. Does any of them write what another reads or writes in the same scan, and is "
+                   "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
+        for x in d.get("legs") or []:
+            import graph_diff as gd
+            if not x.get("dependent"):
+                continue    # said in the change list; asked about when the legs touch the same tag
+            before, after = gd.legs_orders(x)
+            if x["shared"]:
+                one = len(x["shared"]) == 1
+                why = ("%s %s written by one leg and written or read by another, so which leg runs last now decides "
+                       "what %s up as in the scan" % (", ".join("`%s`" % t for t in x["shared"]), "is" if one else "are",
+                                                      "it ends" if one else "they end"))
+            else:
+                why = ("one leg holds an instruction whose effect its operands do not tell (a subroutine call or an "
+                       "add-on instruction, say), so it may read or write what another leg writes")
+            rv.ask("flow", w, "The legs of this branch now run in a different order: %s before, %s now. Logix runs "
+                   "a branch's legs top to bottom, and %s. Is the new result intended in every mode (auto, manual, "
+                   "fault, restart)?" % (before, after, why), ev)
+        ro = d.get("run_order")
+        if ro and ro.get("dependent"):
+            said = "; ".join("%s ran %s and now runs %s" % (
+                m["text"], "after %s" % m["after_old"] if m["after_old"] else "first",
+                "after %s" % m["after_new"] if m["after_new"] else "first") for m in ro["moved"])
+            if ro["shared"]:
+                one = len(ro["shared"]) == 1
+                why = ("%s %s written by one of them and written or read by another, so which runs first now "
+                       "decides what %s" % (", ".join("`%s`" % t for t in ro["shared"]), "is" if one else "are",
+                                           "it reads or ends up as" if one else "they read or end up as"))
+            else:
+                why = ("one of them holds an instruction whose effect its operands do not tell (a subroutine call or "
+                       "an add-on instruction, say), so it may read or write what another writes")
+            rv.ask("flow", w, "Instructions of this rung now run in a different order: %s. Logix runs a rung left to "
+                   "right, and %s. Is the new order intended in every mode (auto, manual, fault, restart)?"
+                   % (said, why), ev)
         for e in d["elements"]["changed"]:
             name = e["element"]
+            if name in flow_done:
+                continue
             for f, v in e["changes"].items():
                 if f == "negated":
                     rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (
@@ -212,6 +417,19 @@ def review_graph(rv, r, c, outputs):
                 elif f in ("storage", "edge"):
                     rv.ask("output", w, "%s changed its %s (%s -> %s). Does the output still behave as intended on a "
                            "restart and when the condition drops?" % (name, f, v["old"] or "none", v["new"] or "none"), ev)
+                elif f.startswith("parameter ") and rll_operand(d, e, f):
+                    mn, label = rll_operand(d, e, f)
+                    shown = tuple("wired, not a constant" if x is None else x for x in (v["old"], v["new"]))
+                    if mn in ("TON", "TOF", "RTO") and label == "Preset":
+                        # the rung text's own timer question (review_timers) would ask this again: it is asked once
+                        rv.rll_presets.add((v["old"], v["new"]))
+                        rv.ask("timer", w, "The Preset of %s changed (%s -> %s). Is the new delay what the process "
+                               "needs, and does anything downstream (alarm delays, HMI text, other logic) assume the "
+                               "old one?" % ((name,) + shown), ev)
+                    else:
+                        rv.ask("parameter", w, "The %s operand of %s changed (%s -> %s). What sets the new value, and "
+                               "does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
+                               % ((label, name) + shown), ev)
                 elif f.startswith("parameter "):
                     pin = f.split(" ", 1)[1]
                     is_time = TIME_RE.search("%s %s" % (v["old"], v["new"])) or (e.get("kind") == "block" and
@@ -300,13 +518,29 @@ def review_logic(rv, res, outputs):
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
         asked_before = len(rv.items)
+        # rungs that only moved (the same text removed in one place and added in another, and the graph comparison
+        # says a rung moved): asked about as a move above, not as logic removed or added
+        moved = set()
+        if any(d.get("moved_rung") for d in c.get("graph") or []):
+            norm = lambda x: " ".join((x.get("text") or "").split())  # noqa: E731
+            gone = set(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
+            came = set(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
+            for h in c["hunks"]:
+                for side, other in (("old", came), ("new", gone)):
+                    for x in h.get(side) or []:
+                        if norm(x) in other:
+                            moved.add((side, str(x.get("number"))))
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
+            if moved and h.get("kind") != "network" and h["op"] in ("removed", "added") and all(
+                    (side, str(x.get("number"))) in moved for side in ("old", "new") for x in h.get(side) or []):
+                continue
             w = where(r, h)
             ev = snippet(h)
-            ids = stl_idents if (c.get("language") or "").upper() == "STL" else idents
+            lang = (c.get("language") or "").upper()
+            ids = stl_idents if lang == "STL" else rll_idents if lang == "RLL" else idents
             old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])
             writes = set(h.get("writes") or [])
             gone = sorted(i for i in old_ids - new_ids if i not in writes and i.split(".")[0] not in writes)
@@ -320,6 +554,14 @@ def review_logic(rv, res, outputs):
                 pairs = [(t, sorted(g)) for t, g in per.items() if g] if per is not None else [(", ".join(sorted(writes)), gone)]
                 for target, gl in pairs:
                     gl = [g for g in gl if INTERLOCK_WORD_RE.search(g)] or gl
+                    if rll_inputs_only(c, h, gl):
+                        # in a Logix rung a tag read by a box (a MOV source, an ADD operand) is an input, not a
+                        # condition of the rung
+                        rv.ask("interlock", w, "%s no longer appear%s in the logic that writes %s. Was removing %s as "
+                               "an input intended, and where does %s get its value from now?"
+                               % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
+                                  "it" if len(gl) == 1 else "them", "`%s`" % target), ev)
+                        continue
                     rv.ask("interlock", w, "%s no longer appear%s in the logic that writes %s. Was removing %s as a "
                            "condition intended, and what now stops %s when %s is not met?"
                            % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
@@ -492,7 +734,7 @@ def review_timers(rv, w, h, ev):
     op = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(old_text))
     np_ = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(new_text))
     for t in sorted(set(op).intersection(np_)):
-        if op[t] != np_[t]:
+        if op[t] != np_[t] and (op[t], np_[t]) not in rv.rll_presets:
             rv.ask("timer", w, "Timer `%s` preset changed from %s to %s. Is the new delay what the process needs?" % (t, op[t], np_[t]), ev)
     of, nf = set(TIMER_FB_RE.findall(old_text)), set(TIMER_FB_RE.findall(new_text))
     if of != nf and (of or nf):
@@ -581,7 +823,7 @@ def review_declared(rv, res):
             rv.ask("type", "type %s" % d["name"], "Values of enum `%s` were added or removed. Does every CASE on it handle the "
                    "new values, and does nothing still use a removed one?" % d["name"])
     for c in res["routines"]["changed"]:
-        members = [i["name"] for i in c["interface"] if i["name"].split(" ")[0] in ("METHOD", "PROPERTY")]
+        members = [i["name"] for i in c["interface"] if (i["name"] or "").split(" ")[0] in ("METHOD", "PROPERTY")]
         if members:
             rv.ask("parameter", c["routine"], "The methods or properties of interface `%s` changed (%s). Every function "
                    "block that implements it, and every caller, must change the same way: were they all updated?"
@@ -846,6 +1088,8 @@ def main(argv=None):
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
             res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
             de.add_git_safety(res, listing)
+            res = de.scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                       for side in ("old", "new")])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing

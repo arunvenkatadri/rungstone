@@ -541,9 +541,12 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["removed"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
     drawings = []
+    # alias tags of either version, by base name: an alias and its base are one tag where order matters
+    aliases = dict((name.split("::", 1)[-1].upper(), gd.gm.tag_base(t["alias_for"]))
+                   for tags in (to, tn) for name, t in tags.items() if t.get("alias_for"))
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
-        graph = gd.diff_routine(ro[k], rn[k]) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
+        graph = gd.diff_routine(ro[k], rn[k], aliases) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
         if graph and "content_digest" in meta and not any(d.get("gaps") for d in graph) \
                 and gd.has_graph(ro[k]) and gd.has_graph(rn[k]):
             del meta["content_digest"]   # the graph diff shows what changed; the digest is no longer needed
@@ -559,9 +562,16 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                 entry["graph_gaps"] = sorted(set((rn[k].get("graph_gaps") or []) + (ro[k].get("graph_gaps") or [])))
             res["routines"]["changed"].append(entry)
     res["_drawings"] = drawings
+    # for the visual page (rung_page.py): each side's routines with the format of the file that holds them
+    fmt = dict((id(r), pr.get("format")) for pr in list(old_projects) + list(new_projects) for r in pr.get("routines", []))
+    res["_routines"] = {"old": dict((k, (r, fmt.get(id(r)))) for k, r in ro.items()),
+                        "new": dict((k, (r, fmt.get(id(r)))) for k, r in rn.items())}
 
     def tag_view(t):
-        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant")
+        # dimensions (array size), usage (Input/Output/InOut of a program tag) and external access (what an HMI or
+        # another controller may read or write) are part of a tag's declaration
+        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
+                                   "dimensions", "usage", "external_access")
              if t.get(k) is not None}
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])
@@ -1350,11 +1360,13 @@ def compact_entry(d):
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
-        roots=None, listing_only=False):
+        roots=None, listing_only=False, keep=None):
     """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
     each side, including the ones left out of the comparison (for a report of what was not read). roots (the
     two input folders) name files by their path inside the input when a name is defined in two files.
-    listing_only: the files were copied out of git without their whole project folder (see pp.Ctx)."""
+    listing_only: the files were copied out of git without their whole project folder (see pp.Ctx). keep,
+    when given, is a dict that receives the graph diffs with their networks ("drawings") and each side's
+    routines ("routines"), for drawing."""
     nr_old, nr_new, covs = [], [], []
     po, oo = load_side(old_files, allow, nr_old, covs, seen[0] if seen else None, listing_only)
     pn, on = load_side(new_files, allow, nr_new, covs, seen[1] if seen else None, listing_only)
@@ -1377,6 +1389,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
+    routines = res.pop("_routines", {})
+    if keep is not None:
+        keep["drawings"], keep["routines"] = drawings, routines
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
@@ -1433,6 +1448,24 @@ def mark_safety_changes(res, old_objs, new_objs):
             s["change"] = "changed (content not compared)" if sorted(a[n]) != sorted(b[n]) else "unchanged (content not compared)"
 
 
+def scrub_roots(x, roots):
+    """x with every root/ in its strings removed (root/exp/A.L5X -> exp/A.L5X), longest root first."""
+    roots = sorted((os.path.join(r, "") for r in roots), key=len, reverse=True)
+    if isinstance(x, str):
+        for r in roots:
+            x = x.replace(r, "")
+            if os.sep != "/":
+                x = x.replace(r.replace(os.sep, "/"), "")
+        return x
+    if isinstance(x, dict):
+        return dict((scrub_roots(k, roots), scrub_roots(v, roots)) for k, v in x.items())
+    if isinstance(x, list):
+        return [scrub_roots(v, roots) for v in x]
+    if isinstance(x, tuple):
+        return tuple(scrub_roots(v, roots) for v in x)
+    return x
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", nargs="?", help="older export: a file or a project folder")
@@ -1456,6 +1489,8 @@ def main(argv=None):
             res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
                       listing_only=True)
             add_git_safety(res, listing)
+            res = scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                    for side in ("old", "new")])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing

@@ -77,7 +77,7 @@ appears once as a file and once for its graphical body.
 
 | Section | What it shows |
 |---|---|
-| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), branch legs and instructions that now run in another order, rungs that moved, rungs the safety net found changed where the comparison could not say what, control-flow instructions (AFI, JMP, JSR, MCR...) added, removed, moved or given another operand, ladder bodies without a stored execution order whose elements moved into another order, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
 | Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
 | Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
 | Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |
@@ -108,6 +108,125 @@ everything else appears under "Could not read or compare".
 Graphical coverage is tested against files written for Rungstone, including edited copies built to break the
 readers, not against a corpus of real vendor exports. Anything a reader does not recognise, at any depth, is
 listed as a gap on its network rather than guessed.
+
+## The visual page (`--html`)
+
+`python3 -m rungstone what-changed <before> <after> --html what-changed.html` (or with `--git`) also writes one
+HTML file to open in any browser. The page is experimental: its drawings are built from the export and have not
+been compared with the vendor editor's view, so read the rung text and the Markdown report alongside it; the
+Markdown report is the same with or without `--html`. It shows the change the way a code-review site shows a
+software diff:
+
+- each changed ladder rung drawn twice, before and after, side by side (one above the other when the rung is
+  wide): contacts, coils, instruction boxes with their operands, branches, and the rung comment. Removed
+  elements are marked red on the before side, added ones green on the after side, changed ones amber, and an
+  element that stayed but is connected differently (moved into or out of a branch) purple. Added and removed
+  rungs are drawn on their one side only;
+- under each pair of drawings, numbered sentences: what changed, element by element, each with the attention
+  questions about that element numbered under it (1a, 1b), then the questions about the rung as a whole. An
+  element whose own instruction and operands did not change, and whose neighbours did, is "reconnected", never
+  removed and added. The same number sits on the element each sentence is about, in the before drawing, the
+  after drawing or both, placed clear of the names and values. A removed element leaves a faint dashed ghost
+  marked "was here" in the after drawing, and an added one a dashed empty slot marked "added here" in the
+  before drawing, where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost
+  leg under what is left of its branch (or under the run its one remaining leg became). Elsewhere there is no
+  ghost, only the number on the side where the element is. Numbers and ghosts sit in a layer over the drawing
+  and are not part of the logic. The rung text is under the sentences;
+- order is logic, and Rungstone reads it, it does not simulate it, so it never concludes that an order change
+  has no effect. Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order,
+  at any depth, are a changed rung with the sentence "legs of this branch now run in a different order (...;
+  Rungstone does not work out whether the result changes): ... before, ... now", and instructions that now run in
+  another order outside such legs (`XIC(A) XIC(B)` -> `XIC(B) XIC(A)`) get "instructions of this rung now run in a
+  different order". An attention question asks whether the new order is intended when the instructions that moved
+  touch the same tag, counted conservatively: by base name, so members and elements of one tag are one tag
+  (`Motor.Run` and `Motor.Stop`, `A[1]` and `A[I]`, a `COP` or `FLL` over an array and anything in it), an index
+  read counts as a read (`MOV(1,I)` before `XIC(A[I])`), an alias counts as the tag it stands for, and a
+  subroutine call or add-on instruction counts as touching everything. The writing instructions of those legs are
+  marked amber; legs that touch nothing in common (plain contacts, say) are said about the rung, with no mark
+  and no question;
+- a rung whose text now stands in another place moved: one entry, "moved from rung 3 to rung 7, its text
+  unchanged", naming the rungs it now runs before or after, with an attention question when one of them reads or
+  writes what it writes or writes what it reads, never as logic removed in one place and added in another;
+- a safety net under the comparison (`change_invariants.py`), with its own reading of the rung text and none of
+  the comparison's pairing. What it compares, and only this:
+  - a pair of Logix rungs, by their rung text: if the text differs (spacing that means nothing aside), the rung
+    must be reported with a sentence; each instruction with its operands that one side holds more often than the
+    other must be named by a sentence of its own (an added, removed or changed sentence about that instruction:
+    two more `XIC(A)` need two, and a mark another sentence puts on it does not count); if the instructions both
+    sides hold run in another order, a sentence must say so;
+  - a pair of other networks (PLCopen LD/FBD/SFC bodies, L5X FBD sheets and SFC charts, Siemens LAD/FBD
+    networks), by the elements and connections Rungstone read: each element (its kind, operand or expression,
+    type, instance, modifiers, and its block pins' names, negation and edges; not its id, position or size) one
+    side holds more often must be named by a sentence of its own, a changed connection must be said, and so must
+    a change of the execution order the export stores (when it stores at least two distinct values);
+  - a network with a part Rungstone does not read: its export's own XML (in a fixed form, positions and sizes
+    aside) is compared as a whole. When it differs, the network says "this network changed and Rungstone could
+    not read all of it: review it in its own tool", in its entry and in what needs the engineer's attention, next
+    to whatever the comparison found in the part it read;
+  - every network of either side must be in exactly one pair (or be added or removed).
+
+  Where the comparison falls short, the rung says "this rung changed and Rungstone could not say exactly what:
+  read the rung text" and is listed under what needs the engineer's attention; `rungstone what-changed` then
+  exits with its code for a change found (as it does whenever anything changed; the skill's `change_report.py`
+  exits 0 either way). What the net does not compare: a Logix rung whose text Rungstone cannot read (it is shown
+  as its text, and listed as read in part); textual languages (ST, SCL, IL, STL), which the line-by-line text
+  diff covers; whether a sentence is right in what it says beyond naming the instruction; connections inside a
+  network part that was not read; and anything outside the logic (tags, types, tasks), which the report
+  compares on its own. A bug in the comparison of what the net compares gives an extra or vague report rather
+  than silence; elsewhere the net is no guarantee;
+- the work Rungstone does to pair identical elements on the page (a rung of hundreds of the same instruction) is
+  limited to 10,000,000 steps per rung or network (a few seconds). Past it, pairing stops where it is, every
+  identical element that may have changed is marked as one that cannot be told apart, and the card says that the
+  work limit was reached and that the connections listed may be more than changed. In the report, two long rungs
+  (whose text lengths multiply to more than 2,000,000) are compared for pairing by an upper bound of their
+  similarity, not the full measure, so no input runs the pairing unbounded;
+- control-flow instructions (AFI, NOP, JMP and LBL, TND, MCR, JSR, SBR, RET, FOR, BRK, EVENT, SFP, SFR, EOT,
+  UID, UIE) act on the rung, the scan or what runs, not on data. They are drawn light blue with an inner
+  rounded frame, the drawing's tooltip says what each does, and adding, removing or moving one (or a whole rung
+  that holds one), or changing its operand (`JSR(Fill,0)` -> `JSR(Drain,0)`), is an attention question that says, in plain words, what it does to the rung or the scan (`AFI` makes the rung condition false
+  from that point, or, inside a branch leg, that leg's condition only; `JMP` names its label's rung and the rungs
+  it skips, or repeats when it jumps back; `LBL` names the rungs that jump to it; `MCR` names the rungs of its
+  zone; where the label or the zone's other end is not found, it says which could not be worked out; `TND` ends
+  the scan of the routine). A removed control-flow instruction is asked about as control flow, never as a
+  condition that no longer gates an output. What drives
+  an output reads `FALSE` after an `AFI`, and passes through the others. Control-flow instructions Rungstone
+  does not describe (JXR, NXT) say to check their effect in the vendor documentation;
+- rung text written with keyword branches (`BST ... NXB ... BND`) is read as branches. A bare word the page does
+  not know as an instruction stops the rung: it is not drawn, its text is shown, and it is listed as read in
+  part, so an unknown word can never hide a branch;
+- a check made while the page is built: every numbered sentence must point at a marked element in the drawings,
+  and every marked element must have a sentence. Where they do not agree, the rung says "the report and the
+  drawing disagree here; read the rung text", both are still shown, the top of the page counts those rungs, and
+  the command's exit code is the usual one for a change found;
+- networks shown as text and text changes carry the same numbers beside the rows they refer to;
+- at the top, a list of every changed rung and network linking down to it, and each attention item links to
+  its numbered sentence beside its rung;
+- what needs the engineer's attention and everything that could not be read or compared, before the changes
+  and in full;
+- changed Structured Text (and other textual logic) as a line diff;
+- the full Markdown report at the end, for tags, data types, tasks, I/O, reach, questions and inputs.
+
+What is drawn, and how faithfully:
+
+| Source | Drawn | How |
+|---|---|---|
+| Rockwell L5X ladder rungs | yes | From the rung text, in the editor's order: series left to right, branches as stacked legs. Spacing is Rungstone's own. Operand names in boxes (Timer, Preset, Accum...) for common instructions; other instructions show their operands in order |
+| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact. Execution order: compared only when the export stores an `executionOrderId` for every executable element. Without one, the order a vendor runs the elements in is not in the export; when elements that run (coils, blocks, jumps, returns) moved into another top-to-bottom, left-to-right order, the network is not called "layout only", and a question asks whether any of them writes what another reads or writes in the same scan and whether the new order is intended. A change of the run order that keeps the elements' order on the page is not seen |
+| FBD, SFC, CFC, Siemens LAD/FBD/GRAPH, other ladder text, TwinCAT native graphics | no | Shown as the text description (and the change list) with a note saying it is not drawn |
+| PLCopen bodies whose stored positions put two elements on top of each other | no | Shown as text, with a note naming the two elements: a drawing at those positions would hide one under the other |
+| Any network with a part Rungstone did not read | no | Shown as text, with what was not read |
+
+The page is one self-contained file: no scripts, no fonts, images or anything else loaded from the network, and a
+Content-Security-Policy that blocks scripts. Every name, comment and operand taken from the exports is escaped,
+so an export cannot put markup or script into the page. It is written only where `--html` says, never inside an
+input folder (except its top-level `.rungstone/`).
+
+The page needs Rungstone's scripts, so it comes with the command line and the full plugin (`/rungstone:what-changed`
+writes it next to the Markdown report). The plugin directory's skills-only edition does not include it: that
+edition ships no scripts and does the work by reading, and a rung drawn by reading instead of by the script's
+exact reader would be an approximation, which this page never draws.
+
+To review changes commit by commit when the exports are kept in git, see [exports-in-git.md](exports-in-git.md).
 
 ## What it is not
 

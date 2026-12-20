@@ -82,7 +82,8 @@ class RoundTripTests(Base):
             self.assertTrue(res["graph_identical"])
             src = self.read_pou(BATCH, pou)
             back = self.read_pou(out, pou)
-            self.assertEqual(gd.routine_graphs(back), gd.routine_graphs(src))
+            # connection-point offsets (rel) are drawing data; the writer adds defaults where the export has none
+            self.assertEqual(pd.without_rel(gd.routine_graphs(back)), pd.without_rel(gd.routine_graphs(src)))
             self.assertEqual(back["interface"], src["interface"])
             self.assertEqual(back["kind"], src["kind"])
 

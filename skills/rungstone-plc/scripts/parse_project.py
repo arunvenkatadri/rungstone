@@ -452,7 +452,7 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         content = kid(rt, "RLLContent")
         for r in kids(content, "Rung") if content is not None else []:
             txt = text_of(kid(r, "Text")) or ""
-            num = int(r.attrib.get("Number", len(rungs)))
+            num = gm.to_int(r.attrib.get("Number"), len(rungs))    # its place when Number is not a whole number
             m = ROCKWELL_SAFETY_RE.search(txt)
             if m:
                 exclude(project, "rung", "%s rung %d" % (rid, num),
@@ -472,7 +472,9 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         content = kid(rt, "STContent")
         lines = []
         for ln in kids(content, "Line") if content is not None else []:
-            lines.append({"number": int(ln.attrib.get("Number", len(lines))), "text": (ln.text or "").strip("\r\n").rstrip()})
+            # its place when Number is not a whole number
+            lines.append({"number": gm.to_int(ln.attrib.get("Number"), len(lines)),
+                          "text": (ln.text or "").strip("\r\n").rstrip()})
         body = "\n".join(l["text"] for l in lines)
         m = ROCKWELL_SAFETY_RE.search(body)
         if m:
@@ -737,7 +739,7 @@ def parse_l5x(path_, root, ctx):
             l5x_routine(project, rt, pname, "routine", ctx, None)
         if p.attrib.get("MainRoutineName"):
             for r in project["routines"]:
-                if r["program"] == pname and r["name"] == p.attrib["MainRoutineName"]:
+                if r.get("program") == pname and r.get("name") == p.attrib["MainRoutineName"]:
                     r["main"] = True
     return project
 
@@ -3086,8 +3088,9 @@ def parse_file(p, ctx):
 
 
 def name_unnamed(pr):
-    """A block, AOI or data type the export gives no name (templates, generated or damaged files) gets a
-    placeholder name, "(unnamed 1)" and so on, and a warning, so every command can list it instead of failing."""
+    """A block, a block's interface variable, an AOI, AOI parameter or local tag, or a data type the export gives
+    no name (templates, generated or damaged files) gets a placeholder name, "(unnamed 1)" and so on, and a
+    warning, so every command can list it instead of failing."""
     def placeholder(kind):
         return placeholder_name(pr, kind)
     for r in pr.get("routines") or []:
@@ -3095,9 +3098,16 @@ def name_unnamed(pr):
             name = r.get("name") or placeholder(r.get("kind") or "block")
             r["name"] = name
             r["id"] = r.get("id") or ("%s/%s" % (r["program"], name) if r.get("program") else name)
+        for sec in r.get("interface") or []:
+            for m in sec.get("members") or []:
+                if not m.get("name"):
+                    m["name"] = placeholder("variable of %s" % r["name"])
     for a in pr.get("aois") or []:
         if not a.get("name"):
             a["name"] = placeholder("AOI")
+        for p in (a.get("parameters") or []) + (a.get("local_tags") or []):
+            if not p.get("name"):
+                p["name"] = placeholder("parameter or local tag of AOI %s" % a["name"])
     for d in pr.get("data_types") or []:
         if not d.get("name"):
             d["name"] = placeholder("data type")

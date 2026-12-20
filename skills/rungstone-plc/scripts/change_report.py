@@ -51,6 +51,9 @@ import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
+import rung_page  # noqa: E402
+
+PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
 
 TOOL = "rungstone/change_report"
 LABEL = "traced by reading, not simulated or hardware-tested"
@@ -113,7 +116,7 @@ def attention_name(name):
 
 # question categories that go to the attention list: conditions that no longer gate something, safety-related
 # items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
-ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer")
+ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer", "flow", "unexplained")
 GRAPHICAL_LANGS = ("LD", "LAD", "FBD", "CFC", "SFC", "GRAPH", "NWL", "RLL")
 
 
@@ -386,6 +389,8 @@ def collect_gaps(seen, others, listing, git_others, res):
                            "in the vendor editor, or export the POU as PLCopen XML for an element-by-element "
                            "comparison" % (de.graphical_label(c.get("language")), prints)))
         for d in c.get("graph") or []:
+            if d.get("gap_listed"):
+                continue   # the reader already listed this rung as read in part
             for g in d.get("gaps") or []:
                 out.append(gap("partly_read", "both", "%s %s %s" % (c["routine"], d.get("kind") or "network",
                                                                    d["new"] if d.get("new") is not None else d.get("old")),
@@ -444,11 +449,13 @@ def attention_items(res, questions):
     every change in the report."""
     out, seen = [], set()
 
-    def add(where, why, ref=None):
+    def add(where, why, ref=None, scope=None, removed=False):
         key = (where, why)
         if key not in seen:
             seen.add(key)
-            out.append({"where": where, "why": why, "ref": ref})
+            # removed: about a network that was removed (named by its old number, which a kept one can share)
+            out.append(dict({"where": where, "why": why, "ref": ref}, **dict(
+                ({"scope": scope} if scope else {}), **({"removed": True} if removed else {}))))
     asked_safety = set(q["where"] for q in questions if q["category"] == "safety")
     for s in res.get("safety") or []:
         if not s["change"].startswith("unchanged") and s["name"] not in asked_safety:
@@ -465,7 +472,8 @@ def attention_items(res, questions):
             hit = sorted(n for n in names_in((h.get("old") or []) + (h.get("new") or [])) if attention_name(n))
             if hit:
                 add(rc.where(c["routine"], h), "This change is in logic that reads or writes %s, whose names read "
-                    "like a stop, interlock, permissive, guard or bypass signal." % ", ".join("`%s`" % n for n in hit))
+                    "like a stop, interlock, permissive, guard or bypass signal." % ", ".join("`%s`" % n for n in hit),
+                    scope="names")
         for d in c.get("graph") or []:
             if d.get("layout_only") or rc.graph_where(c["routine"], d) in asked:
                 continue
@@ -474,7 +482,8 @@ def attention_items(res, questions):
             hit = sorted(set(e.split(" ", 1)[1] if " " in e else e for e in els if attention_name(e)))
             if hit:
                 add(rc.graph_where(c["routine"], d), "Graphical elements that read like a stop, interlock, "
-                    "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit))
+                    "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit),
+                    scope="names", removed=d["status"] == "removed")
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
         if w in asked:
@@ -831,6 +840,11 @@ def note_bytes(report):
     sides = {}
     for x in report["inputs"]:
         sides.setdefault(x["path"], {})[x["side"]] = x.get("sha256")
+    by_side = dict((sd, [p for p, h in sides.items() if sd in h]) for sd in ("before", "after"))
+    if len(by_side["before"]) == 1 and len(by_side["after"]) == 1 and len(sides) == 2:
+        # one file compared with one file of another name: they are each other's other side
+        pair = dict(sides[by_side["before"][0]], **sides[by_side["after"][0]])
+        sides = dict((p, pair) for p in sides)
     for g in report["gaps"]:
         key = g.get("file") or g["what"]
         if g["kind"] not in ("not_read", "partly_read", "safety_excluded") or key not in sides:
@@ -920,7 +934,7 @@ def run_files(a):
     seen = ([], [])
     res = de.run(b["plc"], af["plc"], a.allow_suspected, a.context, None, a.svg_dir,
                  (base(a.before) or "before", base(a.after) or "after"), seen=seen,
-                 roots=(a.before, a.after))
+                 roots=(a.before, a.after), keep=a.keep)
     changed = [f for sd in sides for f in sd["plc"] + sd["other"]
                if sd["hashes"].get(f) and try_sha256(f)[0] != sd["hashes"][f]]
     labels = dict(b["labels"])
@@ -957,6 +971,11 @@ def run_git(a):
         raise SystemExit("--git takes one or two revisions and no BEFORE/AFTER paths")
     rev_b, rev_a = a.git[0], (a.git[1] if len(a.git) > 1 else None)
     tmp = tempfile.mkdtemp(prefix="rungstone-change-")
+    top_dir = git_safe._git_dir(a.repo)[1]
+    if os.path.realpath(tmp).startswith(os.path.join(os.path.realpath(top_dir), "")):
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SystemExit("refused: the temporary folder (%s) is inside the repository; set TMPDIR to a folder outside "
+                         "it, so nothing is written into the repository" % tmp)
     try:
         of, nf, cf, listing = de.git_sides(a.repo, rev_b, rev_a, a.path, tmp)
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
@@ -967,7 +986,8 @@ def run_git(a):
         hashes = dict((f, sha256(f)) for f in of + nf)
         seen = ([], [])
         res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen,
-                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")), listing_only=True)
+                     roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")), listing_only=True,
+                     keep=a.keep)
         de.add_git_safety(res, listing)   # changed files in a TwinSAFE folder: named, bytes compared, never read
         if not rev_a:
             res.setdefault("not_compared", []).append(
@@ -979,6 +999,9 @@ def run_git(a):
             pr["_label"] = labels.get(pr.get("file"), pr.get("file"))
         inputs = describe_inputs("before", of, seen[0], labels, hashes) + describe_inputs("after", nf, seen[1], labels, hashes)
         report = build(res, seen, ([], []), listing, git_others, inputs, rev_b, rev_a or "working tree", "git", a.svg_dir)
+        # the revisions were checked out into a temporary folder: a path in it reads as the repository path
+        report = de.scrub_roots(report, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                      for side in ("old", "new")])
         status = dict((x.get("path"), x.get("status")) for x in listing)
         for g in report["gaps"]:
             if g["kind"] in ("not_read", "partly_read") and g["what"] in status and \
@@ -1003,6 +1026,8 @@ def main(argv=None):
     ap.add_argument("--path", action="append", default=[], help="with --git: only these folders or files")
     ap.add_argument("--svg-dir", help="write a side-by-side before/after SVG of each changed graphical network here")
     ap.add_argument("--md", help="write the Markdown report here")
+    ap.add_argument("--html", help="write the visual page here: one self-contained HTML file with changed ladder rungs "
+                                   "drawn before and after (rung_page.py)")
     ap.add_argument("-o", "--out", help="write the JSON report here")
     ap.add_argument("--link-base", help="folder the Markdown's drawing links are relative to (default: the --md folder)")
     ap.add_argument("--context", type=int, default=1)
@@ -1014,10 +1039,16 @@ def main(argv=None):
         inputs = [a.before, a.after]
     else:
         ap.error("give BEFORE and AFTER (files or folders), or --git REV [REV]")
-    for what, p in (("--md", a.md), ("-o", a.out), ("--svg-dir", a.svg_dir)):
+    for what, p in (("--md", a.md), ("-o", a.out), ("--svg-dir", a.svg_dir), ("--html", a.html)):
         if p:
             outside_inputs(p, inputs, what)
+    a.keep = {} if a.html else None
     if a.git:
+        if not os.path.isdir(a.repo):
+            raise SystemExit("--repo %s is not a folder" % a.repo)
+        if git_safe._git_dir(a.repo) is None:
+            raise SystemExit("refused: %s is not inside a git repository, so --git has no revisions to read. Give the "
+                             "repository with --repo, or compare two folders of exports instead." % a.repo)
         git_safe.check_repo(a.repo)
         report = run_git(a)
     else:
@@ -1027,17 +1058,37 @@ def main(argv=None):
         os.makedirs(os.path.dirname(os.path.abspath(a.md)), exist_ok=True)
         with open(a.md, "w", encoding="utf-8") as f:
             f.write(to_markdown(report, link_base))
+    page_error = None
+    if a.html:
+        # the page must never take the text report down: if building it raises, the Markdown and JSON are still
+        # written in full, the reason is printed, and the exit code is the internal-error one
+        try:
+            page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
+        except Exception as e:  # a bug in the page builder
+            page_error = "the page could not be built (%s: %s); no page was written; the text report is complete" % (
+                type(e).__name__, e)
+            report["page"] = {"html": None, "error": page_error}
+            sys.stderr.write("change_report: %s\n" % page_error)
+        else:
+            report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
+                              "words_and_drawing_disagree": stats["disagree"]}
+            os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
+            with open(a.html, "w", encoding="utf-8") as f:
+                f.write(page)
     text = json.dumps(report, indent=1, ensure_ascii=False)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
-    for p in (a.md, a.out, a.svg_dir):
-        if p:
-            mark_state_dir(p, inputs)
-        print(json.dumps({"written": a.out, "md": a.md, "summary": report["summary"]}))
+    written = [p for p in (a.md, a.out, a.svg_dir, None if page_error else a.html) if p]
+    for p in written:
+        mark_state_dir(p, inputs)
+    if written:
+        print(json.dumps({"written": a.out, "md": a.md, "html": None if page_error else a.html,
+                          "summary": report["summary"]}))
     else:
         print(text)
+    return PAGE_FAILED if page_error else None
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
