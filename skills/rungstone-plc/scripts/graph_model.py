@@ -136,9 +136,36 @@ def pins_text(n):
     parts = ["%s %s" % (label, ", ".join(name(p) for p in pins if p.get("dir") == d)) for d, label in PIN_GROUPS
              if any(p.get("dir") == d for p in pins)]
     rest = [p for p in pins if p.get("dir") not in known]
-    if rest:
-        parts.append("pins %s" % ", ".join(name(p) for p in rest))
+    if rest:   # the export stores no direction for these: named only (an L5X block lists its visible pins)
+        parts.append(("other pins %s" if parts else "%s") % ", ".join(name(p) for p in rest))
     return "; ".join(parts)
+
+
+def pin_differences(x, y):
+    """What differs between the stored pins of two versions of an element, pin by pin, in words: ["pin IN1 negated:
+    no -> yes", "pin STOP removed", "pins now in another order: ..."]. Empty when they are the same."""
+    def fmt(v):
+        return "(none)" if v is None else ("yes" if v else "no") if isinstance(v, bool) else str(v)
+    a, b = stored_pins(x), stored_pins(y)
+    if a == b:
+        return []
+    an, bn = [pin_label(p.get("name")) for p in a], [pin_label(p.get("name")) for p in b]
+    out = ["pin %s removed" % k for k in an if k not in bn] + ["pin %s added" % k for k in bn if k not in an]
+    pa, pb = dict((pin_label(p.get("name")), p) for p in a), dict((pin_label(p.get("name")), p) for p in b)
+    for k in an:
+        if k in pb and pa[k] != pb[k]:
+            for f in sorted(set(pa[k]).union(pb[k])):
+                if f != "name" and pa[k].get(f) != pb[k].get(f):
+                    out.append("pin %s %s: %s -> %s" % (k, f.replace("dir", "direction"), fmt(pa[k].get(f)),
+                                                         fmt(pb[k].get(f))))
+    common_a, common_b = [k for k in an if k in bn], [k for k in bn if k in an]
+    if common_a != common_b:
+        out.append("pins now in another order: %s -> %s" % (", ".join(common_a), ", ".join(common_b)))
+    if not out:   # the same names twice on one side, say: the whole list, as stored
+        out.append("pins %r -> %r" % (a, b))
+    return out
+
+
 
 
 def to_int(v, default=None):

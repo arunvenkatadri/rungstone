@@ -36,6 +36,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
+import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 CATEGORIES = [
@@ -177,7 +178,6 @@ def graph_where(r, d):
 
 
 def graph_evidence(d):
-    import graph_diff as gd
     return gd.markdown("", [d])[:12]
 
 
@@ -216,7 +216,6 @@ FLOW_QUESTION = {
 
 
 def control_of(d, key, args=None):
-    import graph_diff as gd
     return gd.control_of(d, key, args)
 
 def rll_operand(d, e, f):
@@ -373,7 +372,6 @@ def review_graph(rv, r, c, outputs):
                    "another order. Does any of them write what another reads or writes in the same scan, and is "
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
         for x in d.get("legs") or []:
-            import graph_diff as gd
             if not x.get("dependent"):
                 continue    # said in the change list; asked about when the legs touch the same tag
             before, after = gd.legs_orders(x)
@@ -409,6 +407,17 @@ def review_graph(rv, r, c, outputs):
             if name in flow_done:
                 continue
             for f, v in e["changes"].items():
+                if f == "attached to":
+                    if gd.anchor_twins(v):
+                        rv.ask("unexplained", w, "%s is now attached to another of the identical copies of %s, which "
+                               "the export's logic does not tell apart (%s -> %s). Check in the vendor software which "
+                               "element it is attached to, and that it still explains the right one." % (
+                                   name, gd.anchor_twins(v), v["old"], v["new"]), ev)
+                    else:
+                        rv.ask("output", w, "%s moved: it was attached to %s and is now attached to %s. Does it still "
+                               "explain the element it sits on?" % (name, v["old"] or "nothing", v["new"] or "nothing"),
+                               ev)
+                    continue
                 if f == "negated":
                     rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (
                         name, "normally closed" if v["old"] else "normally open", "normally closed" if v["new"] else "normally open"), ev)
@@ -493,7 +502,6 @@ def short(e, n=160):
 
 
 def gd_fmt(v):
-    import graph_diff as gd
     return gd.fmt(v)
 
 
@@ -508,7 +516,6 @@ def review_logic(rv, res, outputs):
         if graph_logic_changed(c) and any(d.get("language") != "RLL" for d in c.get("graph") or []):
             # never ask less than the content-digest path did: the targeted questions above come from rules, and a
             # change they don't cover must still reach a person
-            import graph_diff as gd
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed (%s). The questions above come from rules "
                    "over the exported graph and can miss a change. Has someone compared both versions network by "
                    "network in the vendor software?" % (
@@ -1015,7 +1022,6 @@ def change_lines(res):
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
         g = ""
         if c.get("graph"):
-            import graph_diff as gd
             g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
                                                        gd.summary_line(d)) for d in c["graph"])
         out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))

@@ -521,7 +521,9 @@ PO_DRAWN = {"left_rail": (), "right_rail": (), "contact": ("operand", "negated",
             "in_var": ("expr", "literal", "negated"), "out_var": ("expr", "negated"), "inout_var": ("expr",),
             "connector": ("name",), "continuation": ("name",), "label": ("name",), "jump": ("target",),
             "return": (), "comment": ("text",)}
-PO_PIN_DRAWN = ("name", "dir", "rel", "negated", "edge")
+# "derived" is the reader's own note that it made the pin, or its direction, from a wire (graph_model.Net.pin): the
+# pin is drawn like any other, and its wire with it
+PO_PIN_DRAWN = ("name", "dir", "rel", "negated", "edge", "derived")
 PO_KIND_TEXT = {"left_rail": "left rail", "right_rail": "right rail", "in_var": "input variable",
                 "out_var": "output variable", "inout_var": "in/out variable"}
 
@@ -1109,6 +1111,12 @@ def element_key(n):
     return json.dumps(k, sort_keys=True, default=str)
 
 
+def short_text(x):
+    """A comment's text in a few words, for a sentence about it."""
+    t = " ".join((x.get("text") or "").split())
+    return '"%s"' % (t if len(t) <= 40 else t[:37] + "...")
+
+
 def anchor_changes(o, n, pairs):
     """Paired comments now attached to another element: [(old id, new id)]. Anchors are element ids, so they are
     compared through the pairing (the old anchor's partner against the new anchor)."""
@@ -1125,11 +1133,30 @@ def anchor_changes(o, n, pairs):
 
 
 def anchor_label(net, anchor):
-    """The element a comment is attached to, named as on the page."""
+    """The element a comment is attached to, named as on the page; when another element on that side has the same
+    name, with its connections ("input variable A [-> block T1.TimerEnable]"). (name, True) when even that does not
+    tell it apart from another element."""
     if anchor is None:
-        return "(none)"
-    x = next((m for m in net["nodes"] if m["id"] == anchor), None)
-    return element_label(x) if x is not None else "an element not in the network (id %s)" % anchor
+        return None, False
+    by = dict((m["id"], m) for m in net["nodes"])
+    if anchor not in by:
+        return "an element not in the network (id %s)" % anchor, False
+
+    def ctx(i):
+        out = []
+        for w in net.get("wires", []):
+            if w["from"][0] == i and w["to"][0] in by:
+                out.append("-> %s.%s" % (element_label(by[w["to"][0]]), gm.pin_label(w["to"][1])))
+            if w["to"][0] == i and w["from"][0] in by:
+                out.append("<- %s.%s" % (element_label(by[w["from"][0]]), gm.pin_label(w["from"][1])))
+        return ", ".join(sorted(out))
+    label = element_label(by[anchor])
+    same = [m["id"] for m in net["nodes"] if m["kind"] != "comment" and element_label(m) == label]
+    if len(same) < 2:
+        return label, False
+    mine = ctx(anchor)
+    twin = sum(1 for i in same if ctx(i) == mine) > 1
+    return ("%s [%s]" % (label, mine) if mine else "%s [not connected]" % label), twin
 
 
 def element_identity(n):
@@ -1503,18 +1530,26 @@ def exact_marks(o, n, aliases=None):
             la, lb = element_label(x), element_label(y)
             fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x).union(y))
                       if a not in LAYOUT and a not in ("pins", "attached_to") and x.get(a) != y.get(a)]
+            words = ["%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) if fmt_v(u) != fmt_v(v) else
+                     "%s %r -> %r (the same when written out, stored differently)" % (a, u, v) for a, u, v in fields]
             if gm.stored_pins(x) != gm.stored_pins(y):
-                fields.append(("pins", gm.pins_text(x), gm.pins_text(y)))
+                if gm.pins_text(x) != gm.pins_text(y):
+                    words.append("pins %s -> %s" % (gm.pins_text(x), gm.pins_text(y)))
+                else:   # the same pin names and directions: say what differs on them (negation, edge, left open)
+                    words += gm.pin_differences(x, y)
             if la != lb:
                 say("changed %s -> %s" % (la, lb), [x["id"]], [y["id"]])
             else:
-                say("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) for a, u, v in fields)
-                                        or "its pins"), [x["id"]], [y["id"]])
+                say("changed %s: %s" % (la, "; ".join(words) or "its stored form (%s)" % "; ".join(
+                    "%s %r -> %r" % (k, x.get(k), y.get(k)) for k in sorted(set(x).union(y))
+                    if k not in LAYOUT and x.get(k) != y.get(k))), [x["id"]], [y["id"]])
     anchored = anchor_changes(o, n, pairs)
     for a, b in anchored:   # a comment attached to another element: said as exactly that
         res["old"][a] = res["new"][b] = "changed"
-        say("changed %s: attached to %s -> %s" % (element_label(ob[a]), anchor_label(o, ob[a].get("attached_to")),
-                                                   anchor_label(n, nb[b].get("attached_to"))), [a], [b])
+        (was, tw_a), (now, tw_b) = anchor_label(o, ob[a].get("attached_to")), anchor_label(n, nb[b].get("attached_to"))
+        twin = was if (tw_a or tw_b) and was == now else None
+        say(gd.anchor_words("comment %s" % short_text(ob[a]), was, now, twin), [a], [b])
+        res["items"][-1]["own"] = True
     # connections, compared through the matching
     gone, new = link_diff(o, n, pairs, set())
     moved = explain(o, n, pairs, gone, new) if gone or new else set()
@@ -1638,7 +1673,7 @@ def exact_marks(o, n, aliases=None):
             "moved": sorted(moved, key=tkey) + sorted(bypass, key=tkey)}
     # the element each added, removed or changed sentence is about, once per sentence: every instruction one side
     # holds more often needs a sentence of its own
-    own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed "))]
+    own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed ")) or it.get("own")]
     fails = ci.check_pair(o, n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
     if fails:
         res["unexplained"] = fails

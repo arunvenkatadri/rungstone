@@ -300,40 +300,71 @@ NET_ELEMENT = re.compile(r"^(?:.*the safety net found: )?(%s)(?: (.*))? was (?:r
 NET_KIND_WORDS = {"in var": "input", "out var": "output", "inout var": "in/out"}
 
 
-def net_elements(raw):
-    """(kind, name) of each element the safety net named in an item: its reasons are joined by "; ", in brackets
-    in a vague card's sentence."""
-    m = re.search(r"\((.*)\)", raw)
-    body = m.group(1) if m and "could not say exactly what" in raw else raw.strip(" -")
-    out = []
-    for part in body.split("; "):
-        x = NET_ELEMENT.match(part.strip())
-        if x:
-            out.append((x.group(1), x.group(2) or ""))
-    return out
+NET_NOTHING = re.compile(r"^the network's (elements|connections|execution order)(?:, (elements|connections|execution "
+                         r"order))*(?:, (elements|connections|execution order))? changed and no change was reported$")
+ELEMENT_LINE = re.compile(r"^\s*- (?:added |removed |changed |comment .* (?:moved from|is now attached|is no longer "
+                          r"attached))")
+WIRE_LINE = re.compile(r"^\s*- (?:wire (?:added|removed): |input .* now comes from: |reconnected )")
 
 
 NET_ANY = re.compile(r"the network's [\w, ]+ changed and no change was reported|could not say exactly what|safety net "
                      r"found")
 
 
+def net_reasons(raw):
+    """The safety net's reasons in an item, each as written: in brackets in a vague card's sentence, after "the
+    safety net found:" in an element line. None when the item holds none that can be read."""
+    m = re.search(r"could not say exactly what \((.*)\)\.", raw)
+    if m:
+        body = m.group(1)
+    else:
+        m = re.match(r"^\s*- the safety net found: (.*)$", raw)
+        if not m:
+            return None
+        body = m.group(1)
+    parts = [x.strip() for x in body.split("; ") if x.strip()]
+    return parts or None
+
+
 def net_finding_covered(raw, w, head):
-    """Main's item is the safety net's (a vague card, its question, or a "the safety net found" line). The head has
-    no net finding at that place, reports that network with at least one element line, and every element the net
-    named ("block TOFR_01 was removed or changed and no sentence names it") is named by a head element line there:
-    the comparison now says what the net saw. The element is matched by its kind and name together."""
-    if not NET_ANY.search(raw):
+    """Main's item is the safety net's (a vague card, its question, or a "the safety net found" line), and every
+    reason in it is matched by something real in the head's element lines at that place, with no net finding of
+    the head's own there:
+      - "<kind> <name> was removed/added or changed and no sentence names it": a head line names that element by
+        its kind and name together ("block TOFR_01", also in "block TOFR_01.ACC"; the net's "in var 100" is the
+        report's "input 100"), never by its name alone, and never an element with no name;
+      - "the network's elements/connections changed and no change was reported": the head has an element line
+        (added, removed, changed, a comment moved) for elements and a wire line for connections.
+    Any other reason (an execution order, a rung text, a kind this does not know) or an item whose reasons cannot be
+    read is never explained here."""
+    reasons = net_reasons(raw)
+    if not reasons:
         return False
     here = [h[3] for h in head if h[2] == w]
-    lines = [h[3] for h in head if h[2] == w and h[0] == "elements"]
-    if not lines or any(NET_ANY.search(h) for h in here):
+    lines = [h[3] for h in head if h[2] == w and h[0] == "elements"]   # every reason below needs one of these
+    if any(NET_ANY.search(h) for h in here):
         return False
-    for kind, name in net_elements(raw):
-        # the element by its kind and name together, as the report writes it ("block TOFR_01", also in
-        # "block TOFR_01.ACC"; the net's "in var 100" is the report's "input 100"), never by its name alone
-        label = ("%s %s" % (NET_KIND_WORDS.get(kind, kind), name)).strip()
-        if not any(re.search(re.escape(label) + r"(?![\w])", l) for l in lines):
-            return False
+    for r in reasons:
+        x = NET_ELEMENT.match(r)
+        if x:
+            kind, name = x.group(1), (x.group(2) or "").strip()
+            if not name:
+                return False
+            label = "%s %s" % (NET_KIND_WORDS.get(kind, kind), name)
+            if not any(re.search(re.escape(label) + r"(?![\w])", l) for l in lines):
+                return False
+            continue
+        x = NET_NOTHING.match(r)
+        if x:
+            what = set(g for g in x.groups() if g)
+            if "execution order" in what:
+                return False
+            if "elements" in what and not any(ELEMENT_LINE.match(l) for l in lines):
+                return False
+            if "connections" in what and not any(WIRE_LINE.match(l) for l in lines):
+                return False
+            continue
+        return False
     return True
 
 

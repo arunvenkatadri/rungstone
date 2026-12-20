@@ -13,8 +13,9 @@ For a pair of Logix rungs (the rung text):
       sentence says that something moved or now runs in another order.
 For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field but ids,
 positions and sizes, block pins' negation and edges included; a pin or pin direction the reader made from a wire
-is a fact of that wire, see pins_of), connections (between elements, by what they are; a comment's anchor too) and
-the export's stored execution order. A network with a part that was not read: the export's own XML of it
+is a fact of that wire, see pins_of; a comment with the element it is attached to, see anchors), connections
+(between elements, by what they are) and the export's stored execution order. The only difference left unsaid is
+a pure renumbering of ids, and only where an exact renaming shows it (same_up_to_renumbering). A network with a part that was not read: the export's own XML of it
 (graph_model keeps its digest) is compared, and a difference is said ("could not read all of it").
 
 Not compared here: a rung whose text is not in the bracketed form read here (only (a)), textual languages (the
@@ -238,18 +239,14 @@ def pins_of(x):
     return out
 
 
-def element_of(x, nodes=None):
+def element_of(x):
     """A network element as a hashable description: every field but its id, position, size and order (also inside
     nested fields, such as a pin's place on its block; the pins' names, negation and edges are kept, see pins_of),
-    text with its meaningless whitespace taken out (squeeze). A comment's anchor is the kind and name of the
-    element it is attached to (nodes: the network's elements by id), not that element's id."""
-    f = dict(x)
+    text with its meaningless whitespace taken out (squeeze). A comment's anchor is not part of it: it names an
+    element by its id, and is compared on its own (anchors)."""
+    f = dict((k, v) for k, v in x.items() if k != "attached_to")
     if "pins" in f:
         f["pins"] = pins_of(x)
-    if "attached_to" in f:
-        t = (nodes or {}).get(f["attached_to"])
-        f["attached_to"] = ("element", element_name(plain(dict((k, v) for k, v in t.items() if k != "attached_to")))
-                            if t is not None else ("not in the network", f["attached_to"]))
     return plain(f)
 
 
@@ -261,24 +258,148 @@ def element_name(el):
     return ("%s %s" % (str(f.get("kind", "element")).replace("_", " "), name[:60])).strip()
 
 
-def body_facts(net):
-    """(elements Counter, connections Counter, order sequence) of a network read as a graph."""
-    nodes = dict((x["id"], x) for x in net.get("nodes", []))
-    desc = dict((i, element_of(x, nodes)) for i, x in nodes.items())
+class Side(object):
+    """One network read for the checks: each element's description (element_of), and its one-hop wiring: for each
+    wire at it, which end it is, its pin, the description of the element at the other end and that end's pin."""
+
+    def __init__(self, net):
+        self.nodes = dict((x["id"], x) for x in net.get("nodes", []))
+        self.base = dict((i, element_of(x)) for i, x in self.nodes.items())
+        self.wires = []
+        hop = dict((i, []) for i in self.nodes)
+        for w in net.get("wires", []):
+            f, t = w.get("from") or (None, None), w.get("to") or (None, None)
+            if f[0] in self.nodes and t[0] in self.nodes:
+                self.wires.append((f[0], f[1], t[0], t[1]))
+                hop[f[0]].append(("drives", f[1], self.base[t[0]], t[1]))
+                hop[t[0]].append(("driven by", t[1], self.base[f[0]], f[1]))
+        self.hop = dict((i, tuple(sorted(v, key=repr))) for i, v in hop.items())
+        self.anchors = dict((i, x["attached_to"]) for i, x in self.nodes.items() if x.get("attached_to") is not None)
+        self.order = net.get("order")
+
+
+def anchors(a, b):
+    """{(side, comment id): what its anchor is} for the two sides of a pair. The element a comment is attached to
+    is named by its description when no other element on either side has that description, else by its description
+    and its one-hop wiring when that is unique on both sides. When neither tells the element apart, the anchor is
+    one that matches nothing on the other side ("cannot be told apart"): the comment counts as changed unless the
+    whole network is the same up to renumbering (same_up_to_renumbering). An anchor to an element that is not in
+    the network is said as such. Nothing here uses the comparison's pairing."""
+    by_base = [Counter(s.base.values()) for s in (a, b)]
+    by_hop = [Counter((s.base[i], s.hop[i]) for i in s.nodes) for s in (a, b)]
+    out = {}
+    for k, s in enumerate((a, b)):
+        for c, t in s.anchors.items():
+            if t not in s.nodes:
+                out[(k, c)] = ("not in the network",)
+            elif all(x[s.base[t]] == 1 for x in by_base):
+                out[(k, c)] = ("element", s.base[t])
+            elif all(x[(s.base[t], s.hop[t])] == 1 for x in by_hop):
+                out[(k, c)] = ("element", s.base[t], s.hop[t])
+            else:
+                out[(k, c)] = ("cannot be told apart", k, c)
+    return out
+
+
+def described(s, k, anchor):
+    """{id: description} of one side, a comment's anchor included."""
+    out = dict(s.base)
+    for c in s.anchors:
+        out[c] = tuple(sorted(s.base[c] + (("attached_to", anchor[(k, c)]),), key=repr))
+    return out
+
+
+def body_facts(s, desc):
+    """(elements Counter, connections Counter, order sequence) of one side, from its descriptions."""
     els = Counter(desc.values())
-    con = Counter()
-    for w in net.get("wires", []):
-        f, t = w.get("from") or (None, None), w.get("to") or (None, None)
-        if f[0] in nodes and t[0] in nodes:
-            con[(desc[f[0]], f[1], desc[t[0]], t[1])] += 1
-    for i, x in nodes.items():   # a comment's anchor, also as a connection between the two whole elements
-        if x.get("attached_to") in nodes:
-            con[(desc[i], "attached to", desc[x["attached_to"]], None)] += 1
-    ordered = sorted((x for x in nodes.values() if isinstance(x.get("order"), (int, float))),
+    # a comment's anchor is part of the comment (anchors); a change to the wiring of the element it is attached to
+    # is a change of these connections
+    con = Counter((desc[f], fp, desc[t], tp) for f, fp, t, tp in s.wires)
+    ordered = sorted((x for x in s.nodes.values() if isinstance(x.get("order"), (int, float))),
                      key=lambda x: x["order"])
     if len(set(x["order"] for x in ordered)) < 2:
         ordered = []    # no order stored: none written, or the same id everywhere (Beremiz writes 0)
     return els, con, [desc[x["id"]] for x in ordered]
+
+
+# the most work same_up_to_renumbering may do (steps of colour refinement and search); past it, the networks are
+# taken as different, and the net reports them
+RENUMBER_WORK_LIMIT = 200000
+
+
+def same_up_to_renumbering(a, b, limit=RENUMBER_WORK_LIMIT):
+    """True only when an exact one-to-one renaming of the element ids maps network a onto b: every element onto one
+    with the same description and the same stored execution order rank, every wire onto a wire between the mapped
+    elements with the same pins, and every comment's anchor onto the mapped element. Found by colour refinement
+    and a bounded search; when the mapping cannot be established within the work limit, False."""
+    sides = []
+    for s in (a, b):
+        ranked = sorted(set(x["order"] for x in s.nodes.values() if isinstance(x.get("order"), (int, float))))
+        rank = dict((v, k) for k, v in enumerate(ranked))
+        label = dict((i, (s.base[i], rank.get(x.get("order")) if isinstance(x.get("order"), (int, float)) else None,
+                          "anchor to %s" % ("an element" if s.anchors.get(i) in s.nodes else "nothing")
+                          if i in s.anchors else None)) for i, x in s.nodes.items())
+        edges = [(f, ("wire", fp, tp), t) for f, fp, t, tp in s.wires] + \
+                [(c, ("attached to",), t) for c, t in s.anchors.items() if t in s.nodes]
+        sides.append((label, edges))
+    (la, ea), (lb, eb) = sides
+    if Counter(la.values()) != Counter(lb.values()) or len(ea) != len(eb):
+        return False
+    adj = []
+    for label, edges in sides:
+        x = dict((i, []) for i in label)
+        for f, lab, t in edges:
+            x[f].append(("out", lab, t))
+            x[t].append(("in", lab, f))
+        adj.append(x)
+    work = [0]
+    names = {}
+
+    def colour(v):
+        if v not in names:
+            names[v] = len(names)
+        return names[v]
+
+    def refine(ca, cb):
+        while True:
+            work[0] += len(ca) + len(cb) + 2 * len(ea)
+            if work[0] > limit:
+                return None
+            na, nb = {}, {}
+            for col, new, x in ((ca, na, adj[0]), (cb, nb, adj[1])):
+                for i in col:
+                    new[i] = colour((col[i], tuple(sorted((d, repr(lab), col[j]) for d, lab, j in x[i]))))
+            if Counter(na.values()) != Counter(nb.values()):
+                return False
+            if len(set(na.values())) == len(set(ca.values())):
+                return na, nb
+            ca, cb = na, nb
+
+    def search(ca, cb):
+        r = refine(ca, cb)
+        if not r:
+            return r
+        ca, cb = r
+        groups = Counter(ca.values())
+        multi = [c for c, k in groups.items() if k > 1]
+        if not multi:
+            m = dict((i, next(j for j in cb if cb[j] == ca[i])) for i in ca)
+            return Counter((m[f], repr(lab), m[t]) for f, lab, t in ea) == \
+                Counter((f, repr(lab), t) for f, lab, t in eb)
+        c = min(multi, key=lambda c: (groups[c], c))
+        i = min((i for i in ca if ca[i] == c), key=repr)
+        for j in sorted((j for j in cb if cb[j] == c), key=repr):
+            mark = colour(("chosen", len(names)))
+            got = search(dict(ca, **{i: mark}), dict(cb, **{j: mark}))
+            if got is None:
+                return None
+            if got:
+                return True
+        return False
+
+    got = search(dict((i, colour(("label", repr(v)))) for i, v in la.items()),
+                 dict((i, colour(("label", repr(v)))) for i, v in lb.items()))
+    return bool(got)
 
 
 # --------------------------------------------------------------------------
@@ -321,10 +442,15 @@ def check_pair(o, n, d, old_said=None, new_said=None):
         if sa != sb and not says_order(d):
             fails.append("instructions now run in another order and no sentence says so")
         return fails
-    ea, wa, qa = body_facts(o)
-    eb, wb, qb = body_facts(n)
+    a, b = Side(o), Side(n)
+    anchor = anchors(a, b)
+    da, db = described(a, 0, anchor), described(b, 1, anchor)
+    ea, wa, qa = body_facts(a, da)
+    eb, wb, qb = body_facts(b, db)
     if (ea, wa, qa) == (eb, wb, qb):
         return []
+    if any(v[0] == "cannot be told apart" for v in anchor.values()) and same_up_to_renumbering(a, b):
+        return []   # the same network, its ids renumbered: shown by an exact renaming, anchors included
     if not says_something(d):
         fails.append("the network's %s changed and no change was reported" % ", ".join(
             w for w, x, y in (("elements", ea, eb), ("connections", wa, wb), ("execution order", qa, qb)) if x != y))
@@ -334,7 +460,8 @@ def check_pair(o, n, d, old_said=None, new_said=None):
     nodes_b = dict((x["id"], x) for x in n.get("nodes", []))
     for side, surplus, nodes, said in (("before", ea - eb, nodes_a, old_said), ("after", eb - ea, nodes_b,
                                                                                  new_said)):
-        for el in check_marks(surplus, nodes, said, lambda x, nodes=nodes: element_of(x, nodes)):
+        desc = da if side == "before" else db
+        for el in check_marks(surplus, nodes, said, lambda x, desc=desc: desc[x["id"]]):
             fails.append("%s was %s and no sentence names it" % (
                 element_name(el), "removed or changed" if side == "before" else "added or changed"))
     sa, sb = common_sequence(qa, qb)

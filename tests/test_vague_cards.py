@@ -114,7 +114,7 @@ class ComparisonSaysIt(unittest.TestCase):
         (ch,) = d["elements"]["changed"]
         self.assertEqual(ch["changes"], {"attached to": {"old": None, "new": "block BAND_01"}})
         self.assertNotIn("unexplained", marks)
-        self.assertIn("changed comment: attached to (none) -> block BAND_01", marks["lines"])
+        self.assertIn('comment "note" is now attached to block BAND_01 (it was attached to nothing)', marks["lines"])
 
     def test_unwired_constant_is_an_element(self):
         """L5Sharp 5f13d4b824: two constants placed on the sheet and wired to nothing were not told at all."""
@@ -258,6 +258,24 @@ class Wording(unittest.TestCase):
                             text=True).stdout
         self.assertIn("Logic that wrote `Q1`", md)
 
+    def test_one_of_two_copies_removed_still_asks(self):
+        """Two sheets hold the same statements and only one comes back, moved: the moved copy is not asked about as
+        removed, the one that went is (a moved network is matched only when as many copies come back)."""
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        import test_rung_page as T
+        body = [T.ADD_SHEET % 1, T.PLAIN_SHEET % (2, 100, "A1", 1, ""), T.PLAIN_SHEET % (3, 100, "A1", 1, "")]
+        after = [T.PLAIN_SHEET % (1, 100, "A1", 1, ""), T.ADD_SHEET % 2]
+        tmp = tempfile.mkdtemp(prefix="rs-moved-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        a, b = os.path.join(tmp, "a.L5X"), os.path.join(tmp, "b.L5X")
+        for path, sheets in ((a, body), (b, after)):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(T.FBD_SHEET % "".join(sheets))
+        md = subprocess.run([sys.executable, "-m", "rungstone", "what-changed", a, b], cwd=ROOT, capture_output=True,
+                            text=True).stdout
+        self.assertIn("Logic that wrote `Q1` was removed", md)
+        self.assertIn("This sheet was removed", md)
+
 
 class SupersetCheck(unittest.TestCase):
     """tools/superset_check.py: E3 matches by kind, and relative paths work."""
@@ -307,6 +325,15 @@ class SupersetCheck(unittest.TestCase):
         lines = [("elements", "a", w, "  - added input 100"), ("elements", "b", w, "  - wire added: block TOFR_01.ACC -> x")]
         self.assertTrue(sc.classify([card], lines)[0][0].startswith("E18"))
         self.assertEqual(sc.classify([card], lines[:1])[0][0], "UNEXPLAINED")
+        elsewhere = [(k, i, ("P/F", "2"), t) for k, i, _, t in lines]   # the same lines at another place
+        self.assertEqual(sc.classify([card], elsewhere)[0][0], "UNEXPLAINED")
+        self.assertEqual(sc.classify([card], [])[0][0], "UNEXPLAINED")
+        nothing = ("attention", "d", w, "This sheet changed and Rungstone could not say exactly what (the network's "
+                   "connections changed and no change was reported).")
+        self.assertEqual(sc.classify([nothing], lines[:1])[0][0], "UNEXPLAINED")   # an element line, no wire line
+        self.assertTrue(sc.classify([nothing], lines)[0][0].startswith("E18"))
+        order = nothing[:3] + (nothing[3].replace("connections", "execution order"),)
+        self.assertEqual(sc.classify([order], lines)[0][0], "UNEXPLAINED")   # nothing in the head can match an order
 
     def test_relative_paths(self):
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="rs-superset-"))

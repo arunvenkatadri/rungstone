@@ -125,6 +125,8 @@ class UnnamedBlocks(unittest.TestCase):
         pr = parsed(p, rc=1)   # 1: not everything was read
         self.assertEqual([r["program"] for r in pr["routines"]], ["Other"])
         self.assertEqual([n["item"] for n in pr["not_read"]], ["Program 1 of the controller (it has no Name)"])
+        self.assertTrue(any("it has no Name" in w and "not read" in w for w in pr.get("warnings") or []),
+                        pr.get("warnings"))
         old = self.f.write("old.L5X", L5X % ("", program("Main", ["XIC(A)OTE(B);"])))
         res = cli("what-changed", old, p, rc=1)
         self.assertIn("it has no Name", res.stdout)

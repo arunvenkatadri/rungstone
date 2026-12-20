@@ -189,7 +189,12 @@ software diff:
     pin's direction, that the export does not store with the element and Rungstone works out from a wire (an L5X
     block stores no pin directions; a Siemens part lists only some of its pins; an SFC step's actions are
     elements of their own) is a fact of that wire, and the net checks it as a connection. A comment's anchor is
-    checked both ways: as part of the comment and as a connection;
+    part of the comment, named by the net's own means and never by the comparison's pairing: by what the element
+    is when no other element on either side is the same, else by what it is together with what it is wired to,
+    one hop each way, when that is unique on both sides. When neither tells the element apart (two copies wired
+    the same way), the comment counts as changed unless the whole network, anchors included, is the same under a
+    one-to-one renaming of ids, which the net works out exactly; past a work limit (200,000 steps) it does not
+    try and the network is reported. A pure renumbering is the only difference the net lets go unsaid;
   - a network with a part Rungstone does not read: its export's own XML (in a fixed form, positions and sizes
     aside) is compared as a whole. When it differs, the network says "this network changed and Rungstone could
     not read all of it: review it in its own tool", in its entry and in what needs the engineer's attention, next
@@ -206,15 +211,19 @@ software diff:
   compares on its own. A bug in the comparison of what the net compares gives an extra or vague report rather
   than silence; elsewhere the net is no guarantee;
 - what the comparison says about a network element beyond its name: a block whose pins changed ("pins inputs
-  IN1, STOP; outputs OUT -> inputs IN1; outputs OUT"), a comment now attached to another element ("attached to
-  (none) -> block TOFR_01"), a constant placed on a sheet and wired to nothing (an element of its own; a wired
+  IN1, STOP; outputs OUT -> inputs IN1; outputs OUT", or for a pin's negation or edge alone "pin STOP negated:
+  (none) -> yes"), a comment now attached to another element ("comment note is now attached to block TOFR_01 (it
+  was attached to nothing)", "comment why moved from input A [->block T1.TimerEnable] to input A [->block
+  T2.TimerEnable]", where the brackets tell two elements of the same kind and name apart by their wiring), a
+  constant placed on a sheet and wired to nothing (an element of its own; a wired
   constant is told as the parameter of what it feeds), and, on the page, a power rail added or removed ("removed
   right rail"). A pin the export gives no name is written "(pin with no name)". Known limits, in plain words: an
   L5X block's pins are the ones the export lists as visible, so showing or hiding a pin in the editor is reported
-  as a pin change; the net knows a comment's anchor by the kind and first name of that element, so a comment
-  moved between two identical unnamed blocks is seen by the net only as a changed connection (the network is
-  still reported, but no sentence about the comment is required); two identical unwired constants are told apart
-  only by a number (`input 100 [] #1`);
+  as a pin change; when a comment moves between two copies of an element that nothing in the export's logic
+  tells apart (the same kind, name and wiring), the report says the comment is now attached to another of the
+  identical copies, that only their order in the export tells which, and keeps it under what needs the
+  engineer's attention to check in the vendor software; two identical unwired constants are told apart only by a
+  number (`input 100 [] #1`);
 - the work Rungstone does to pair identical elements on the page (a rung of hundreds of the same instruction) is
   limited to 10,000,000 steps per rung or network (a few seconds). Past it, pairing stops where it is, every
   identical element that may have changed is marked as one that cannot be told apart, and the card says that the

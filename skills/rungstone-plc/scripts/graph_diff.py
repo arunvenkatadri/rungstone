@@ -834,6 +834,36 @@ def summary_line(d):
     return ", ".join(parts) or "no element or wire changes"
 
 
+def anchor_twins(v):
+    """For a comment's anchor change {"old", "new"}: the element both anchors are copies of when they are identical
+    copies told apart only by their number ("block ADD #1" -> "block ADD #2"), else None."""
+    o, n = v.get("old"), v.get("new")
+    if not o or not n:
+        return None
+    bo, bn = re.sub(r" #\d+$", "", o), re.sub(r" #\d+$", "", n)
+    return bo if bo == bn and (bo != o or bn != n) else None
+
+
+def anchor_words(comment, old, new, twin=None):
+    """A comment attached to another element, in words (old, new: the elements as named; None for none)."""
+    if old and new:
+        text = "%s moved from %s to %s" % (comment, old, new)
+    elif new:
+        text = "%s is now attached to %s (it was attached to nothing)" % (comment, new)
+    else:
+        text = "%s is no longer attached to anything (it was attached to %s)" % (comment, old)
+    if twin:
+        text += ("; the two are identical copies of %s that the export's logic does not tell apart, so which one it "
+                 "is attached to is told only by their order in the export" % twin)
+    return text
+
+
+def anchor_sentence(e):
+    """A comment now attached to another element, in words."""
+    v = e["changes"]["attached to"]
+    return anchor_words(e["element"], v["old"], v["new"], anchor_twins(v))
+
+
 def describe_change(e):
     ch = e.get("changes") or {}
     return "; ".join("%s %s -> %s" % (f, fmt(v["old"]), fmt(v["new"])) for f, v in ch.items())
@@ -873,6 +903,12 @@ def markdown(routine, diffs):
                            t["element"], t["count"], "after" if t["side"] == "new" else "before",
                            "added" if t["side"] == "new" else "removed"))
         for e in d["elements"]["changed"]:
+            if "attached to" in e["changes"]:
+                out.append("  - %s" % anchor_sentence(e))
+                rest = dict(e, changes=dict((f, v) for f, v in e["changes"].items() if f != "attached to"))
+                if not rest["changes"]:
+                    continue
+                e = rest
             out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
         for w in d["wires"]["added"]:
             out.append("  - wire added: %s" % w)
