@@ -59,7 +59,9 @@ moved is said as a move; a rung the comparison could not explain says "this rung
 say exactly what: read the rung text" and is in the attention list; control-flow instructions (AFI, JMP, JSR, MCR...) are drawn light blue with an inner frame,
 and adding, removing or moving one is an attention question that says what it does. Rungs and networks that
 are not drawn are shown as text, with the numbers beside the rows. If the numbered sentences and the marks in a
-drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings.
+drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings:
+laid out one branch leg per line, before and after side by side, with the drawing's marks and numbers on its
+instructions, and the exact one-line text under it for copying.
 [review-ai-changes.md](review-ai-changes.md) describes what is drawn and how.
 
 ## How the files are read
