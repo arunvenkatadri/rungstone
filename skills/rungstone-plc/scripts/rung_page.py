@@ -652,8 +652,9 @@ def in_order(net):
     return sorted(nodes, key=lambda n: (tuple((n.get("pos") or [0, 0])[::-1]), n["id"]))
 
 
-def pair_elements(o, n):
-    """{old id: new id} for the elements that are the same element on both sides, and the changed pairs."""
+def pair_elements(o, n, ambiguous=None):
+    """{old id: new id} for the elements that are the same element on both sides, and the changed pairs.
+    ambiguous, when given, receives the groups of identical elements that can be paired more than one way."""
     A, B = in_order(o), in_order(n)
     ka, kb = [element_key(x) for x in A], [element_key(x) for x in B]
     pairs = {}
@@ -680,7 +681,7 @@ def pair_elements(o, n):
             got.append(x["id"])
         return got
     pair_left(lambda x, y: element_key(x) == element_key(y))
-    twins(o, n, pairs)
+    twins(o, n, pairs, ambiguous=ambiguous)
     changed = pair_left(lambda x, y: element_identity(x) == element_identity(y))
     return pairs, set(changed)
 
@@ -692,7 +693,7 @@ def link_changes(o, n, pairs):
     return len(lo ^ ln)
 
 
-def twins(o, n, pairs, rounds=5, limit=720):
+def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
     """Identical elements (same kind, operands and modifiers) can be paired in more than one way, and the order or
     position alone cannot say which is which. Within each group of identical elements, keep the pairing under
     which the fewest connections change; among equal ones, the one that moves elements least (PLCopen), then the
@@ -703,9 +704,13 @@ def twins(o, n, pairs, rounds=5, limit=720):
     for side, net in ((0, o), (1, n)):
         for x in net.get("nodes", []):
             groups.setdefault(element_key(x), ([], []))[side].append(x["id"])
-    po = dict((x["id"], x.get("pos") or [0, 0]) for x in o.get("nodes", []))
-    pn = dict((x["id"], x.get("pos") or [0, 0]) for x in n.get("nodes", []))
+    if rll:   # a rung element's place is where it sits in the branch structure
+        po, pn = rll_places(o), rll_places(n)
+    else:
+        po = dict((x["id"], x.get("pos") or [0, 0]) for x in o.get("nodes", []))
+        pn = dict((x["id"], x.get("pos") or [0, 0]) for x in n.get("nodes", []))
     first = dict(pairs)
+    group = set()   # the old ids of the group being paired (their places are compared)
     seen = {}   # the connections between kept elements depend only on which elements are kept
 
     def kept_links(side, net, keep):
@@ -718,7 +723,10 @@ def twins(o, n, pairs, rounds=5, limit=720):
         back = dict((b, a) for a, b in p.items())
         lo = kept_links(0, o, set(p))
         ln = set((back[a], q, back[b], r) for a, q, b, r in kept_links(1, n, set(back)))
-        far = 0 if rll else sum(abs(po[a][0] - pn[b][0]) + abs(po[a][1] - pn[b][1]) for a, b in p.items())
+        if rll:
+            far = sum(po.get(a) != pn.get(b) for a, b in p.items() if a in group)
+        else:
+            far = sum(abs(po[a][0] - pn[b][0]) + abs(po[a][1] - pn[b][1]) for a, b in p.items() if a in group)
         return (len(lo ^ ln), far, len([a for a, b in p.items() if first.get(a) != b]))
 
     def tries(A, B, rest):
@@ -732,6 +740,7 @@ def twins(o, n, pairs, rounds=5, limit=720):
                 yield dict(rest, **dict(zip(perm, B)))
             return
         cur = dict((a, b) for a, b in pairs.items() if a in A)
+        yield dict(rest, **anchored(A, B, rest))
         for a1, a2 in itertools.combinations(A, 2):   # exchange the partners of two, or give one's to the other
             t = dict(cur)
             b1, b2 = t.pop(a1, None), t.pop(a2, None)
@@ -744,15 +753,35 @@ def twins(o, n, pairs, rounds=5, limit=720):
             for b in B:
                 if b not in cur.values():
                     yield dict(rest, **dict(cur, **{a: b}))
+    nbr_o, nbr_n = {}, {}
+    for net, nbr in ((o, nbr_o), (n, nbr_n)):
+        for w in net.get("wires", []):
+            nbr.setdefault(w["from"][0], set()).add(("out", w["to"][0]))
+            nbr.setdefault(w["to"][0], set()).add(("in", w["from"][0]))
+
+    def anchored(A, B, rest):
+        """Each twin paired with the one whose neighbours are the same elements (through the pairing so far):
+        in a rung, the coil of its own branch leg, say."""
+        sig_o = dict((a, set((d, rest.get(x)) for d, x in nbr_o.get(a, ()) if x in rest)) for a in A)
+        sig_n = dict((b, set(nbr_n.get(b, ()))) for b in B)
+        cand = sorted(((-len(sig_o[a] & sig_n[b]), i, j, a, b) for i, a in enumerate(A) for j, b in enumerate(B)))
+        got, used = {}, set()
+        for _, _, _, a, b in cand:
+            if a not in got and b not in used:
+                got[a] = b
+                used.add(b)
+        return got
     for _ in range(rounds):
         better = False
         for A, B in groups.values():
             if not A or not B or len(A) + len(B) < 3:
                 continue
             rest = dict((a, b) for a, b in pairs.items() if a not in A)
+            group.clear()
+            group.update(A)
             best, low = None, cost(pairs)
-            if low[0] == 0 and (rll or all(po[a] == pn[pairs[a]] for a in A if a in pairs)):
-                continue   # no connection changes and none of these twins moved: nothing to improve
+            if low[0] == 0 and low[1] == 0:
+                continue   # no connection changes and every twin keeps its place: nothing to improve
             for t in tries(A, B, rest):
                 c = cost(t)
                 if c < low:
@@ -762,7 +791,44 @@ def twins(o, n, pairs, rounds=5, limit=720):
                 pairs.update(best)
                 better = True
         if not better:
-            return
+            break
+    if ambiguous is None:
+        return
+    # a group whose best pairing is not the only best one: which of its members changed cannot be told apart
+    # (identical coils in parallel legs, say). In a rung, a twin's place in rung order is not an identity.
+    for A, B in groups.values():
+        if not A or not B or len(A) + len(B) < 3:
+            continue
+        rest = dict((a, b) for a, b in pairs.items() if a not in A)
+        group.clear()
+        group.update(A)
+        want = cost(pairs)[:1 if rll else 2]
+        ties = 0
+        for t in tries(A, B, rest):
+            if cost(t)[:1 if rll else 2] == want and t != pairs:
+                ties += 1
+                break
+        if ties:
+            ambiguous.append((set(A), set(B)))
+
+
+def rll_places(net):
+    """{element id: its address in the rung (series position, branch leg, position in the leg, ...)}."""
+    out = {}
+    try:
+        tree = rll_tree(net.get("text") or "")
+    except ValueError:
+        return out
+
+    def walk(items, at):
+        for i, it in enumerate(items):
+            if it[0] == "ins":
+                out[it[1]] = at + (i,)
+            else:
+                for j, leg in enumerate(it[1]):
+                    walk(leg, at + (i, j))
+    walk(tree, ())
+    return out
 
 
 def count(m, k):
@@ -773,8 +839,9 @@ def count(m, k):
     return out
 
 
-def links(net, keep):
-    """The connections between kept elements, looking through the others: (from, pin, to, pin)."""
+def links(net, keep, via=None):
+    """The connections between kept elements, looking through the others (only those in `via`, when given):
+    (from, pin, to, pin)."""
     outs = {}
     for w in net.get("wires", []):
         outs.setdefault(w["from"][0], []).append(w)
@@ -788,15 +855,70 @@ def links(net, keep):
             t = w["to"][0]
             if t in keep:
                 found.add((w0["from"][0], w0["from"][1], t, w["to"][1]))
-            elif t not in seen:
+            elif t not in seen and (via is None or t in via):
                 seen.add(t)
                 todo += outs.get(t, [])
     return found
 
 
+def link_diff(o, n, pairs, still):
+    """The connections that differ between the sides when the matched elements in `still` (old ids) are looked
+    through like added and removed ones: (gone from old, new in new), in old ids. A changed connection that
+    exists only through an added or removed element is that element's change (it is marked itself), so it is
+    left out; one made by a wire, or through looked-through matched elements only, counts."""
+    back = dict((v, k) for k, v in pairs.items())
+    keep_o = set(a for a in pairs if a not in still)
+    keep_n = set(pairs[a] for a in keep_o)
+    still_n = set(pairs[a] for a in still)
+    lo = links(o, keep_o)
+    ln = set((back[a], p, back[b], q) for a, p, b, q in links(n, keep_n))
+    ok_o = links(o, keep_o, via=set(still))
+    ok_n = set((back[a], p, back[b], q) for a, p, b, q in links(n, keep_n, via=still_n))
+    return (lo - ln) & ok_o, (ln - lo) & ok_n
+
+
+def between(net, u, v, matched):
+    """The matched elements on some path from u to v (u and v excluded), passing matched elements only."""
+    outs, ins = {}, {}
+    for w in net.get("wires", []):
+        outs.setdefault(w["from"][0], set()).add(w["to"][0])
+        ins.setdefault(w["to"][0], set()).add(w["from"][0])
+
+    def reach(start, nxt):
+        seen, todo = set(), [start]
+        while todo:
+            x = todo.pop()
+            for y in nxt.get(x, ()):
+                if y not in seen and y in matched:
+                    seen.add(y)
+                    todo.append(y)
+        return seen
+    return (reach(u, outs) & reach(v, ins)) - {u, v}
+
+
+def explain(o, n, pairs, gone, new, limit=12):
+    """The smallest set (one or two) of matched elements whose own placement explains every connection change:
+    looking through them, the two sides connect the same way. Every equally small explanation is kept, so
+    nothing that may have moved goes unmarked. None when no such set is found."""
+    cand = sorted(set(x for a, p, b, q in gone | new for x in (a, b)
+                      if x in pairs and next((m["kind"] for m in o["nodes"] if m["id"] == x), "") not in RAILS))
+    if not cand or len(cand) > limit:
+        return None
+    for k in (1, 2):
+        found = [set(c) for c in itertools.combinations(cand, k) if link_diff(o, n, pairs, set(c)) == (set(), set())]
+        if found:
+            return set().union(*found)
+    return None
+
+
 def exact_marks(o, n):
-    """Marks for both drawings and the change list, from matching the elements of the two sides."""
-    res = {"old": {}, "new": {}, "old_wires": {}, "new_wires": {}, "lines": [], "counts": {}, "moved": []}
+    """Marks for both drawings and the change list, from matching the elements of the two sides. "items" holds
+    each sentence with the elements it is about ({"text", "old": [ids], "new": [ids]}); "lines" the sentences."""
+    res = {"old": {}, "new": {}, "old_wires": {}, "new_wires": {}, "lines": [], "items": [], "counts": {}, "moved": []}
+
+    def say(text, old=(), new=()):
+        res["items"].append({"text": text, "old": list(old), "new": list(new)})
+        res["lines"].append(text)
     if (o or {}).get("gaps") or (n or {}).get("gaps"):
         res["unread"] = True   # not read on one side at least: nothing of it is compared (its gaps say why)
         return res
@@ -808,19 +930,22 @@ def exact_marks(o, n):
                 res[side][x["id"]] = st
         res[side + "_wires"] = dict((i, st) for i in range(len(net.get("wires", []))))
         res["counts"] = {st: len(res[side])} if res[side] else {}
-        res["lines"] = ["%s %s" % (st, element_label(x)) for x in in_order(net) if x["kind"] not in RAILS]
+        for x in in_order(net):
+            if x["kind"] not in RAILS:
+                say("%s %s" % (st, element_label(x)), *(((), [x["id"]]) if o is None else ([x["id"]], ())))
         return res
-    pairs, changed = pair_elements(o, n)
+    ambiguous = []
+    pairs, changed = pair_elements(o, n, ambiguous)
     back = dict((v, k) for k, v in pairs.items())
     ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
     removed = [x for x in in_order(o) if x["id"] not in pairs and x["kind"] not in RAILS]
     added = [x for x in in_order(n) if x["id"] not in back and x["kind"] not in RAILS]
     for x in removed:
         res["old"][x["id"]] = "removed"
-        res["lines"].append("removed %s" % element_label(x))
+        say("removed %s" % element_label(x), [x["id"]])
     for x in added:
         res["new"][x["id"]] = "added"
-        res["lines"].append("added %s" % element_label(x))
+        say("added %s" % element_label(x), (), [x["id"]])
     for x in in_order(o):
         if x["id"] in changed:
             y = nb[pairs[x["id"]]]
@@ -829,28 +954,55 @@ def exact_marks(o, n):
             fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x).union(y))
                       if a not in LAYOUT and a != "pins" and x.get(a) != y.get(a)]
             if la != lb:
-                res["lines"].append("changed %s -> %s" % (la, lb))
+                say("changed %s -> %s" % (la, lb), [x["id"]], [y["id"]])
             else:
-                res["lines"].append("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v))
-                                                                      for a, u, v in fields) or "its pins"))
-    # connections, compared through the matching; a connection through an added or removed element is that element's
-    lo = links(o, set(pairs))
-    ln = set((back[a], p, back[b], q) for a, p, b, q in links(n, set(back)))
-    name = lambda net, i, p: "%s.%s" % (element_label(net[i]), p)  # noqa: E731
-    for side, gone, net in (("old", lo - ln, ob), ("new", ln - lo, ob)):
-        for a, p, b, q in sorted(gone):
-            for end in (a, b):
-                nid = end if side == "old" else pairs[end]
-                if ob[end]["kind"] not in RAILS and res[side].get(nid) is None:
-                    res[side][nid] = "rewired"
-            res["lines"].append("connection %s: %s -> %s" % ("removed" if side == "old" else "added",
-                                                            name(net, a, p), name(net, b, q)))
-    for x in in_order(o):   # a reconnected element on one side is reconnected on the other
-        y = nb.get(pairs.get(x["id"]))
-        if y is not None and res["old"].get(x["id"]) == "rewired":
-            res["new"][y["id"]] = res["new"].get(y["id"]) or "rewired"
-        if y is not None and res["new"].get(y["id"]) == "rewired":
-            res["old"][x["id"]] = res["old"].get(x["id"]) or "rewired"
+                say("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) for a, u, v in fields)
+                                        or "its pins"), [x["id"]], [y["id"]])
+    # connections, compared through the matching
+    gone, new = link_diff(o, n, pairs, set())
+    moved = explain(o, n, pairs, gone, new) if gone or new else set()
+    if moved is None:   # no small explanation: every element at either end of a changed connection is marked
+        moved = set(x for a, p, b, q in gone | new for x in (a, b) if ob[x]["kind"] not in RAILS)
+    name = lambda i, p: "%s.%s" % (element_label(ob[i]), p)  # noqa: E731
+    # a connection added beside a path that is still there bypasses the elements on that path (an empty branch
+    # leg around a contact); one removed un-bypasses them. Those elements are marked, whatever else explains it.
+    bypass = {}
+    for what, links_, net, ids in (("now bypassed", new, n, pairs), ("no longer bypassed", gone, o, None)):
+        for a, p, b, q in links_:
+            u, v = (pairs[a], pairs[b]) if ids else (a, b)
+            for x in between(net, u, v, set(back) if ids else set(pairs)):
+                xo = back[x] if ids else x
+                if ob[xo]["kind"] not in RAILS:
+                    bypass.setdefault(xo, (what, a, b))
+    for x in [m["id"] for m in in_order(o) if m["id"] in bypass]:
+        what, a, b = bypass[x]
+        for side, nid in (("old", x), ("new", pairs[x])):
+            if res[side].get(nid) is None:
+                res[side][nid] = "rewired"
+        say("%s %s: a connection from %s to %s %s beside it" % (
+            element_label(ob[x]), what, element_label(ob[a]), element_label(ob[b]),
+            "now runs" if what == "now bypassed" else "no longer runs"), [x], [pairs[x]])
+    moved = set(x for x in moved if x not in bypass)
+    for x in [m["id"] for m in in_order(o) if m["id"] in moved]:
+        for side, nid in (("old", x), ("new", pairs[x])):
+            if res[side].get(nid) is None:
+                res[side][nid] = "rewired"
+        mine = [("removed", l) for l in sorted(gone) if x in (l[0], l[2])] + \
+               [("added", l) for l in sorted(new) if x in (l[0], l[2])]
+        detail = "; ".join("%s %s -> %s" % (what, name(a, p), name(b, q)) for what, (a, p, b, q) in mine)
+        say("reconnected %s%s" % (element_label(ob[x]), (" (connection %s)" % detail) if detail else
+                                  " (it sits in another place among the same elements)"), [x], [pairs[x]])
+    # identical elements that can be paired more than one way: when one of them is marked, each is, so the
+    # change is never shown on the wrong twin only
+    for A, B in ambiguous:
+        if not any(res["old"].get(a) for a in A) and not any(res["new"].get(b) for b in B):
+            continue
+        for side, ids in (("old", A), ("new", B)):
+            for x in ids:
+                res[side][x] = res[side].get(x) or "rewired"
+        x = next(iter(sorted(A)))
+        say("%s appears %d time(s) before and %d after; which of them changed cannot be told apart, so each is "
+            "marked" % (element_label(ob[x]), len(A), len(B)), sorted(A), sorted(B))
     for x in in_order(o):
         y = nb.get(pairs.get(x["id"]))
         if y is not None and (x.get("pos"), x.get("size")) != (y.get("pos"), y.get("size")) and x["kind"] != "comment":
@@ -870,7 +1022,7 @@ def exact_marks(o, n):
          "reconnected": len([v for v in res["new"].values() if v == "rewired"])}
     res["counts"] = dict((k, v) for k, v in c.items() if v)
     if not res["lines"]:
-        res["lines"].append("no element or connection changed: the same elements connect the same way")
+        say("no element or connection changed: the same elements connect the same way")
     return res
 
 

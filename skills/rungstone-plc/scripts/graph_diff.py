@@ -293,32 +293,49 @@ def diff_routine(old_r, new_r):
     ga = routine_graphs(old_r, partial=True) if old_r else []
     gb = routine_graphs(new_r, partial=True) if new_r else []
     # a rung that was not read is matched by its rung text; its graph holds only the rail
-    ta = [norm_text("rung text: " + n["text"] if n.get("gaps") and "text" in n else net_text(ga, n)) for n in ga]
-    tb = [norm_text("rung text: " + n["text"] if n.get("gaps") and "text" in n else net_text(gb, n)) for n in gb]
+    # a rung is matched by its rung text (two rungs that draw the same, such as a one-leg branch and the same
+    # contact in series, are still different rungs); other networks by their text description
+    ta = [norm_text("rung text: " + n["text"] if "text" in n else net_text(ga, n)) for n in ga]
+    tb = [norm_text("rung text: " + n["text"] if "text" in n else net_text(gb, n)) for n in gb]
     pairs = []
     sm = difflib.SequenceMatcher(a=ta, b=tb, autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "equal":
             pairs += [(ga[i1 + k], gb[j1 + k]) for k in range(i2 - i1)]
             continue
-        # inside a changed stretch, pair each old network with the most similar new one (text similarity at
-        # least 0.4); the rest are added or removed
-        cand = []
+        # inside a changed stretch, pair old and new networks in order (a pairing never crosses another, so two
+        # neighbours edited in place stay paired with themselves), keeping the pairing with the greatest total
+        # similarity; a pair needs a similarity of at least 0.4 (of the network text, or of the rung text), or
+        # the same number in a stretch of equal length. The rest are added or removed.
+        m, k = i2 - i1, j2 - j1
+        score = {}
         for i in range(i1, i2):
             for j in range(j1, j2):
-                x, y = ta[i], tb[j]
-                if (ga[i].get("gaps") or gb[j].get("gaps")) and "text" in ga[i] and "text" in gb[j]:
-                    x, y = norm_text(ga[i]["text"]), norm_text(gb[j]["text"])
-                r = difflib.SequenceMatcher(a=x, b=y, autojunk=False).ratio()
+                r = difflib.SequenceMatcher(a=ta[i], b=tb[j], autojunk=False).ratio()
+                if "text" in ga[i] and "text" in gb[j]:
+                    r = max(r, difflib.SequenceMatcher(a=norm_text(ga[i]["text"]), b=norm_text(gb[j]["text"]),
+                                                       autojunk=False).ratio())
                 same_no = str(ga[i].get("number")) == str(gb[j].get("number"))
-                if r >= 0.4 or (same_no and i2 - i1 == j2 - j1):
-                    cand.append((-r, -int(same_no), i, j))
+                if r >= 0.4 or (same_no and m == k):
+                    score[(i, j)] = r + (0.001 if same_no else 0)
+        best = [[0.0] * (k + 1) for _ in range(m + 1)]
+        for i in range(m - 1, -1, -1):
+            for j in range(k - 1, -1, -1):
+                best[i][j] = max(best[i + 1][j], best[i][j + 1],
+                                 best[i + 1][j + 1] + score[(i1 + i, j1 + j)] if (i1 + i, j1 + j) in score else 0.0)
         used_a, used_b = set(), set()
-        for _, _, i, j in sorted(cand):
-            if i not in used_a and j not in used_b:
-                used_a.add(i)
-                used_b.add(j)
-                pairs.append((ga[i], gb[j]))
+        i = j = 0
+        while i < m and j < k:
+            sc = score.get((i1 + i, j1 + j))
+            if sc is not None and abs(best[i][j] - (best[i + 1][j + 1] + sc)) < 1e-12:
+                used_a.add(i1 + i)
+                used_b.add(j1 + j)
+                pairs.append((ga[i1 + i], gb[j1 + j]))
+                i, j = i + 1, j + 1
+            elif best[i][j] == best[i + 1][j]:
+                i += 1
+            else:
+                j += 1
         pairs += [(ga[i], None) for i in range(i1, i2) if i not in used_a]
         pairs += [(None, gb[j]) for j in range(j1, j2) if j not in used_b]
     def sort_key(p):

@@ -248,7 +248,6 @@ class MarksForKnownEdits(Scratch):
                                                   "after": {2 * perm.index(e): {"changed", "added"}}})
             self.assertTrue(j["exact"], (n, j))
 
-    @unittest.expectedFailure
     def test_twins_nine_and_more(self):
         """Known limit: with 9 or more identical contacts in branch legs that are reordered, more elements are
         marked than were edited (never fewer)."""
@@ -264,7 +263,6 @@ class MarksForKnownEdits(Scratch):
         self.assertEqual(j["missing"], [])
         self.assertTrue(j["exact"], j)
 
-    @unittest.expectedFailure
     def test_two_edited_neighbours_not_drawn_as_removed_and_added(self):
         """Finding: two neighbouring rungs, one branch leg removed from each, are drawn as "Rung 0 removed" (all
         six elements marked removed) and "Rung 1 added" (four elements marked added); the real edits appear only
@@ -276,7 +274,6 @@ class MarksForKnownEdits(Scratch):
              ("[XIC(Agitator)] XIO(Stop_PB) XIC(Lid_Closed) OTE(Agitator);", "")])
         self.assertEqual([(c["number"], c["status"]) for c in K.page_cards(page)], [("0", "changed"), ("1", "changed")])
 
-    @unittest.expectedFailure
     def test_rungs_edited_in_place_stay_paired(self):
         """Finding: two rungs each edited in place are drawn as one rung added, one removed and a cross-paired
         "Rung 1 (was 0)" card marking XIO(C) removed, which was never removed."""

@@ -317,6 +317,28 @@ class ExactMarks(unittest.TestCase):
         old, new, m = marks_of("XIC(a)XIC(b)XIC(a)OTE(y);", "XIC(a)XIC(a)OTE(y);")
         self.assertEqual((old, new), ([("XIC(b)", "removed")], []))
 
+    def test_added_parallel_leg_marks_only_the_new_contact(self):
+        """From the independent check: the change list said "connection added: left rail.out -> XIO(B).in"."""
+        old, new, m = marks_of("XIC(A)XIO(B)OTE(D);", "[XIC(A),XIC(N)]XIO(B)OTE(D);")
+        self.assertEqual((old, new), ([], [("XIC(N)", "added")]))
+        self.assertEqual(m["lines"], ["added XIC(N)"])
+
+    def test_removed_leg_marks_only_its_contact(self):
+        old, new, m = marks_of("[XIC(A),XIC(N)]XIO(B)OTE(D);", "XIC(A)XIO(B)OTE(D);")
+        self.assertEqual((old, new), ([("XIC(N)", "removed")], []))
+
+    def test_moved_contact_marks_the_moved_one(self):
+        old, new, m = marks_of("XIC(a)XIC(b)XIC(c)XIC(d)XIC(e)OTE(y);", "XIC(a)XIC(c)XIC(d)XIC(e)XIC(b)OTE(y);")
+        self.assertEqual(old, [("XIC(b)", "rewired")])
+        self.assertEqual(new, [("XIC(b)", "rewired")])
+        self.assertEqual(len(m["items"]), 1)
+        self.assertEqual(m["items"][0]["old"], ["i2"])
+
+    def test_bypass_of_a_contact_is_marked(self):
+        """An empty leg added around a contact removes it from the logic: it must be marked."""
+        old, new, m = marks_of("XIC(a)XIC(b)OTE(y);", "XIC(a)[XIC(b),]OTE(y);")
+        self.assertIn(("XIC(b)", "rewired"), new)
+
     def test_removed_twin_leaves_its_neighbours_unmarked(self):
         old, new, m = marks_of("[XIO(a)XIO(p) ,XIO(p) ,XIC(q) ]OTE(y);", "[XIO(a) ,XIO(p) ,XIC(q) ]OTE(y);")
         self.assertEqual((old, new), ([("XIO(p)", "removed")], []))
