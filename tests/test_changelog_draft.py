@@ -239,7 +239,10 @@ class DraftCli(unittest.TestCase):
                             "--date", "2026-12-20")
         self.assertEqual(code, 1, err)
         self.assertTrue(out.startswith("## 2026-12-20: HEAD~2 -> HEAD (draft)"))
-        self.assertIn("`plc/Press_Cell.project`", out)
+        self.assertIn("`plc/Press_Cell.project`", out, "\n".join([
+            git(repo, "ls-tree", "-r", "--name-only", "HEAD~2"), git(repo, "diff", "--name-status", "HEAD~2", "HEAD"),
+            git(repo, "status", "--porcelain", "--ignored"), git(repo, "--version"),
+            subprocess.run(["git", "config", "--show-origin", "--list"], capture_output=True, text=True).stdout]))
         self.assertEqual(git(repo, "status", "--porcelain", "--ignored"), "")
         self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
         # inside the repository only its .rungstone/ folder may take the draft
