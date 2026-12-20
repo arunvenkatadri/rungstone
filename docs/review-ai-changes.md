@@ -185,8 +185,14 @@ software diff:
     type, instance, modifiers, its block pins' names, directions, negation and edges as the export stores them
     with the element, and for a comment the element it is attached to; not its id, position or size) one side
     holds more often must be named by a sentence of its own, a changed connection (a wire's kind, such as a Logix
-    feedback wire, included) must be said, and so must a change of the execution order the export stores (when it
-    stores at least two distinct values). When all of these are the same as counts, the two networks must still be
+    feedback wire, included) must be said, and so must a change of the execution order the export stores. For the
+    order, exactly one thing is treated as equal: order 0 on more than one element of a network is the same as no
+    `executionOrderId` at all, because Beremiz writes 0 on every element that has no order of its own where other
+    exports leave the attribute out. Every other stored value, a single 0 included (CODESYS counts from 0), is a
+    position, compared relative to the others (every value renumbered alike is no change), and an element with no
+    order of its own stands apart from the ordered ones. Any other difference (an order given to one element,
+    removed, or moved to another element or to another of two copies; all 0 against all 3) is a change.
+    When all of these are the same as counts, the two networks must still be
     the same under an exact one-to-one renaming of ids (every wire, pin input, constant, rail feed, wire kind,
     order and anchor kept), or the net asks for a sentence: an input, a constant or a rail feed moved between two
     elements that look alike changes no count. A pin, or a
@@ -268,7 +274,7 @@ What is drawn, and how faithfully:
 | Source | Drawn | How |
 |---|---|---|
 | Rockwell L5X ladder rungs | yes | From the rung text, in the editor's order: series left to right, branches as stacked legs. Spacing is Rungstone's own. Operand names in boxes (Timer, Preset, Accum...) for common instructions; other instructions show their operands in order |
-| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact. Execution order: compared only when the export stores an `executionOrderId` for every executable element. Without one, the order a vendor runs the elements in is not in the export; when elements that run (coils, blocks, jumps, returns) moved into another top-to-bottom, left-to-right order, the network is not called "layout only", and a question asks whether any of them writes what another reads or writes in the same scan and whether the new order is intended. A change of the run order that keeps the elements' order on the page is not seen |
+| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact. Execution order: compared as positions among the elements both versions have when the export stores an `executionOrderId` for every executable element. When only some elements store one, an order given, removed or moved ("changed block ADD: execution order (none) -> 5") is said, with a question under what needs the engineer's attention; order 0 on more than one element counts as no order, as Beremiz writes it (see the safety net above). Without any, the order a vendor runs the elements in is not in the export; when elements that run (coils, blocks, jumps, returns) moved into another top-to-bottom, left-to-right order, the network is not called "layout only", and a question asks whether any of them writes what another reads or writes in the same scan and whether the new order is intended. A change of the run order that keeps the elements' order on the page is not seen |
 | FBD, SFC, CFC, Siemens LAD/FBD/GRAPH, other ladder text, TwinCAT native graphics | no | Shown as the text description (and the change list) with a note saying it is not drawn |
 | PLCopen bodies whose stored positions put two elements on top of each other | no | Shown as text, with a note naming the two elements: a drawing at those positions would hide one under the other |
 | Any network with a part Rungstone did not read | no | Shown as text, with what was not read |

@@ -14,7 +14,8 @@ For a pair of Logix rungs (the rung text):
 For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field but ids,
 positions and sizes, block pins' negation and edges included; a pin or pin direction the reader made from a wire
 is a fact of that wire, see pins_of; a comment with the element it is attached to, see anchors), connections
-(between elements, by what they are, a wire's kind included) and the export's stored execution order. When all of
+(between elements, by what they are, a wire's kind included) and the export's stored execution order (as positions,
+see stored_orders: order 0 on several elements is the same as none, and nothing else is). When all of
 these are the same as counts, the two must still be the same network under an exact one-to-one renaming of ids
 (same_up_to_renumbering), or the net reports it: an input, a constant or a rail feed moved between two elements
 that look alike changes no count. The only difference left unsaid is a pure renumbering of ids. A network with a part that was not read: the export's own XML of it
@@ -192,7 +193,8 @@ def says_order(d):
     if (d.get("legs") or d.get("run_order") or d.get("moved") or d.get("order_unknown") or d.get("not_read") or
             d.get("unexplained")):
         return True
-    return any("order" in (e.get("changes") or {}) for e in (d.get("elements") or {}).get("changed", []))
+    return any(set(("order", "execution order")) & set(e.get("changes") or {})
+               for e in (d.get("elements") or {}).get("changed", []))
 
 
 def check_marks(surplus, nodes, said, describe):
@@ -266,7 +268,10 @@ class Side(object):
     wire's kind (a feedback wire, a jump) goes with its source pin."""
 
     def __init__(self, net):
-        self.nodes = dict((x["id"], x) for x in net.get("nodes", []))
+        # the stored execution order as compared (stored_orders): a position, or None for an element with no order
+        # of its own
+        orders = stored_orders(net.get("nodes", []))
+        self.nodes = dict((x["id"], dict(x, order=orders[x["id"]])) for x in net.get("nodes", []))
         self.base = dict((i, element_of(x)) for i, x in self.nodes.items())
         self.wires = []
         hop = dict((i, []) for i in self.nodes)
@@ -314,17 +319,31 @@ def described(s, k, anchor):
     return out
 
 
+def stored_orders(nodes):
+    """{id: execution order position, or None} for a network's elements. An element with no executionOrderId has
+    no order of its own (None). Order 0 on more than one element is the same as none: Beremiz writes 0 on every
+    element that has no order of its own, where other exports leave the attribute out. Every other stored value,
+    a single 0 included (CODESYS counts from 0), is a position. Nothing else is treated as equal."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    zeros = sum(1 for x in nodes if num(x.get("order")) and x.get("order") == 0)
+    return dict((x["id"], x["order"] if num(x.get("order")) and not (x["order"] == 0 and zeros > 1) else None)
+                for x in nodes)
+
+
 def body_facts(s, desc):
-    """(elements Counter, connections Counter, order sequence) of one side, from its descriptions."""
+    """(elements Counter, connections Counter, order) of one side, from its descriptions. The order is the elements
+    grouped by stored order position, lowest first (elements with the same value form one group, so their place in
+    the export does not count); an element with no order of its own (stored_orders) is in no group, and a network
+    where no element has an order stores none."""
     els = Counter(desc.values())
     # a comment's anchor is part of the comment (anchors); a change to the wiring of the element it is attached to
     # is a change of these connections
     con = Counter((desc[f], fp, desc[t], tp) for f, fp, t, tp in s.wires)
-    ordered = sorted((x for x in s.nodes.values() if isinstance(x.get("order"), (int, float))),
-                     key=lambda x: x["order"])
-    if len(set(x["order"] for x in ordered)) < 2:
-        ordered = []    # no order stored: none written, or the same id everywhere (Beremiz writes 0)
-    return els, con, [desc[x["id"]] for x in ordered]
+    values = sorted(set(x["order"] for x in s.nodes.values() if x["order"] is not None))
+    if not values:
+        return els, con, []   # no order stored
+    return els, con, [tuple(sorted((desc[i] for i, x in s.nodes.items() if x["order"] == v), key=repr))
+                      for v in values]
 
 
 # the most work same_up_to_renumbering may do (steps of colour refinement and search); past it, the networks are
@@ -345,11 +364,10 @@ def same_up_to_renumbering(a, b, limit=RENUMBER_WORK_LIMIT):
     and a bounded search; when the mapping cannot be established within the work limit, False."""
     sides = []
     for s in (a, b):
-        ranked = sorted(set(x["order"] for x in s.nodes.values() if isinstance(x.get("order"), (int, float))))
-        if len(ranked) < 2:
-            ranked = []   # no order stored, as in body_facts: none written, or the same everywhere (Beremiz writes 0)
-        rank = dict((v, k) for k, v in enumerate(ranked))
-        label = dict((i, (s.base[i], rank.get(x.get("order")) if isinstance(x.get("order"), (int, float)) else None,
+        # positions as ranks; an element with no order of its own has none (stored_orders)
+        rank = dict((v, k) for k, v in enumerate(sorted(set(x["order"] for x in s.nodes.values()
+                                                            if x["order"] is not None))))
+        label = dict((i, (s.base[i], rank.get(x["order"]),
                           "anchor to %s" % ("an element" if s.anchors.get(i) in s.nodes else "nothing")
                           if i in s.anchors else None)) for i, x in s.nodes.items())
         edges = [(f, ("wire", fp, tp), t) for f, fp, t, tp in s.wires] + \
@@ -467,7 +485,7 @@ def check_pair(o, n, d, old_said=None, new_said=None):
         if same_ids(a, b) or same_up_to_renumbering(a, b):
             return []
         return [] if says_something(d) else [
-            "the network's connections changed between elements that look alike and no change was reported"]
+            "the network's connections or execution order changed between elements that look alike and no change was reported"]
     if any(v[0] == "cannot be told apart" for v in anchor.values()) and same_up_to_renumbering(a, b):
         return []   # the same network, its ids renumbered: shown by an exact renaming, anchors included
     if not says_something(d):
@@ -483,7 +501,9 @@ def check_pair(o, n, d, old_said=None, new_said=None):
         for el in check_marks(surplus, nodes, said, lambda x, desc=desc: desc[x["id"]]):
             fails.append("%s was %s and no sentence names it" % (
                 element_name(el), "removed or changed" if side == "before" else "added or changed"))
-    sa, sb = common_sequence(qa, qb)
+    # the order of the elements both sides hold as often (an added or removed element is said as itself)
+    keep = set(k for k in ea if ea[k] == eb.get(k))
+    sa, sb = [[g for g in (tuple(x for x in grp if x in keep) for grp in q) if g] for q in (qa, qb)]
     if sa != sb and not says_order(d):
         fails.append("elements now run in another order and no sentence says so")
     return fails

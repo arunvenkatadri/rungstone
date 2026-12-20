@@ -163,10 +163,38 @@ def normalize(net):
     for i, w in wires:
         if w["from"][0] in key and w["to"][0] in key:
             wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1], wire_kind(w))
+    stored = dict((key[n["id"]], n.get("order")) for n in nodes)   # as the export stores it (partial_order_changes)
     if net.get("order") != "export":
         for v in views.values():
             v.pop("order", None)
-    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params}
+    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params, "stored_order": stored}
+
+
+def stored_positions(stored):
+    """{key: execution order position, or None} from {key: stored executionOrderId}: an element with none has no
+    order of its own, and order 0 on more than one element is the same as none (Beremiz writes 0 on every element
+    that has no order of its own); every other stored value, a single 0 included, is a position (the safety net
+    reads the order the same way, change_invariants.stored_orders)."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    zeros = sum(1 for v in stored.values() if num(v) and v == 0)
+    return dict((k, v if num(v) and not (v == 0 and zeros > 1) else None) for k, v in stored.items())
+
+
+def partial_order_changes(a, b):
+    """{element key: (old, new)} for a pair of networks that do not both store a full execution order: the elements
+    both versions have whose stored order position (stored_positions; None for none) now stands elsewhere relative
+    to the others. Nothing when neither side stores an order, or when the relative order of those elements is the
+    same (every value renumbered alike)."""
+    sa, sb = stored_positions(a.get("stored_order") or {}), stored_positions(b.get("stored_order") or {})
+    if all(v is None for v in sa.values()) and all(v is None for v in sb.values()):
+        return {}
+    common = sorted(set(sa) & set(sb))
+
+    def ranks(st):
+        vals = sorted(set(st[k] for k in common if st[k] is not None))
+        return dict((k, None if st[k] is None else vals.index(st[k])) for k in common)
+    ra, rb = ranks(sa), ranks(sb)
+    return dict((k, (sa[k], sb[k])) for k in common if ra[k] != rb[k])
 
 
 def rank_orders(a, b):
@@ -383,6 +411,8 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
             final = set(renamed.values())
             renamed.update((k, v) for k, v in perm.items() if k not in renamed and k not in final)
     rank_orders(a, b)
+    partial = {} if (old and new and old.get("order") == "export" and new.get("order") == "export") else \
+        partial_order_changes(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
     for k in sorted(kb - ka):
@@ -402,8 +432,15 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
                 elif va.get(f) != vb.get(f):
                     ch[f] = {"old": va.get(f), "new": vb.get(f)}
             res["elements"]["changed"].append({"element": k, "kind": vb["kind"], "changes": ch})
+        elif k in partial:
+            res["elements"]["changed"].append({"element": k, "kind": vb["kind"], "changes": {}})
         elif k in a["pos"] and k in b["pos"] and a["pos"][k] != b["pos"][k]:
             res["moved"].append(k)
+    for e in res["elements"]["changed"]:   # a stored execution order that now stands elsewhere (partial orders)
+        if e["element"] in partial and "order" not in e["changes"]:
+            x, y = partial[e["element"]]
+            e["changes"]["execution order"] = {"old": x, "new": y}
+    res["elements"]["changed"] = [e for e in res["elements"]["changed"] if e["changes"]]
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
     res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa, key=gm.tkey)]
     res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb, key=gm.tkey)]
@@ -858,7 +895,7 @@ def numbered_copies(d):
     """The elements a network's entry names by a copy number (" #2": identical copies, wiring included, told apart
     only by their order in the export) where a connection, a drive or the element itself changed. A comment's anchor
     is not counted here (anchor_twins), nor an added or removed copy (its connections went with it, and it is told
-    as itself), nor a Logix rung (its text, shown with it, tells which copy it is)."""
+    as itself), nor a power rail, nor a Logix rung (its text, shown with it, tells which copy it is)."""
     if (d.get("language") or "").upper() == "RLL":
         return []
     went = set(e["element"] for k in ("added", "removed") for e in (d.get("elements") or {}).get(k, []))
@@ -874,7 +911,10 @@ def numbered_copies(d):
     for e in (d.get("elements") or {}).get("changed", []):
         if re.search(r" #\d+$", e["element"]) and set(e.get("changes") or {}) - set(["attached to"]):
             out.add(e["element"])
-    return sorted(out - went, key=gm.tkey)
+    # a power rail is one rail however many pieces the export draws it in: which piece a wire meets is no copy to
+    # tell apart (the wire itself is still listed, and still asked about where it matters)
+    rails = set(k for k in out if re.match(r"(left|right) rail\b", k))
+    return sorted(out - went - rails, key=gm.tkey)
 
 
 def anchor_words(comment, old, new, twin=None):

@@ -449,6 +449,12 @@ def review_graph(rv, r, c, outputs):
                            "new value, and does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
                            % (pin, name, "wired, not a constant" if v["old"] is None else v["old"],
                               "wired, not a constant" if v["new"] is None else v["new"]), ev)
+                elif f == "execution order":
+                    rv.ask("flow", w, "The execution order the export stores for %s changed (%s -> %s), so it may now "
+                           "run before or after other elements than it did. Does every block still read the values it "
+                           "needs from this scan, not the previous one?" % (
+                               name, "none" if v["old"] is None else v["old"], "none" if v["new"] is None else v["new"]),
+                           ev)
                 elif f == "order":
                     rv.ask("sequence", w, "The execution order of %s changed (position %s -> %s among the elements both "
                            "versions have). Does every block still read the values it needs from this scan, not the "

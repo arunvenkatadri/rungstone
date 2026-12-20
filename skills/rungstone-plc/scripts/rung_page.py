@@ -1148,7 +1148,7 @@ def context_label(net, i):
         return ", ".join(sorted(out))
     label = element_label(by[i])
     same = [m["id"] for m in net["nodes"] if m["kind"] != "comment" and element_label(m) == label]
-    if len(same) < 2:
+    if len(same) < 2 or by[i]["kind"] in RAILS:   # a power rail is one rail, however many pieces it is drawn in
         return label, False
     mine = ctx(i)
     twin = sum(1 for j in same if ctx(j) == mine) > 1
@@ -1508,6 +1508,19 @@ def explain(o, n, pairs, gone, new, limit=12):
     return None
 
 
+def order_as_compared(net):
+    """The network with each element's stored execution order as the page compares it (graph_diff.stored_positions:
+    order 0 on more than one element is the same as none)."""
+    pos = gd.stored_positions(dict((x["id"], x.get("order")) for x in net.get("nodes", [])))
+    nodes = []
+    for x in net.get("nodes", []):
+        y = dict((k, v) for k, v in x.items() if k != "order")
+        if pos[x["id"]] is not None:
+            y["order"] = pos[x["id"]]
+        nodes.append(y)
+    return dict(net, nodes=nodes)
+
+
 def exact_marks(o, n, aliases=None):
     """Marks for both drawings and the change list, from matching the elements of the two sides. "items" holds
     each sentence with the elements it is about ({"text", "old": [ids], "new": [ids]}); "lines" the sentences."""
@@ -1520,6 +1533,9 @@ def exact_marks(o, n, aliases=None):
     if ((o or {}).get("gaps") or (n or {}).get("gaps")) and "text" in (o or n or {}):
         res["unread"] = True   # a rung whose text was not read: nothing of it is compared (its gaps say why)
         return res
+    src_o, src_n = o, n   # as read, for the safety net
+    if o is not None and n is not None and "text" not in o and "text" not in n:
+        o, n = order_as_compared(o), order_as_compared(n)
     if o is None or n is None:
         side, net = ("new", n) if o is None else ("old", o)
         st = "added" if o is None else "removed"
@@ -1714,7 +1730,7 @@ def exact_marks(o, n, aliases=None):
     # the element each added, removed or changed sentence is about, once per sentence: every instruction one side
     # holds more often needs a sentence of its own
     own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed ")) or it.get("own")]
-    fails = ci.check_pair(o, n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
+    fails = ci.check_pair(src_o, src_n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
     if fails:
         res["unexplained"] = fails
         res["counts"]["unexplained"] = 1

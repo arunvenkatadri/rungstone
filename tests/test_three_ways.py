@@ -235,6 +235,43 @@ def two_hop_twins(anchor=None, ren=0, extra_on=None):
     return L5xSheet(body)
 
 
+def po_order(order, twins=False):
+    """PLCopen FBD with stored execution orders ({localId: executionOrderId}, absent when not given). Two chains,
+    X := A + B (block 3, output 4) and Y := C - D (block 7, output 8); or (twins) two ADD(A, B) -> MOVE chains that
+    look the same but for their outputs X and Y (ADD 3 and 13, MOVE 4 and 14, outputs 5 and 15)."""
+    def eo(i):
+        return ' executionOrderId="%s"' % order[i] if i in order else ""
+
+    def inv(i, e, y):
+        return ('<inVariable localId="%d"%s><position x="10" y="%d"/><connectionPointOut/><expression>%s</expression>'
+                '</inVariable>' % (i, eo(i), y, e))
+
+    def blk(i, t, ins, y):
+        return ('<block localId="%d" typeName="%s"%s><position x="60" y="%d"/><inputVariables>%s</inputVariables>'
+                '<inOutVariables/><outputVariables><variable formalParameter="OUT"><connectionPointOut/></variable>'
+                '</outputVariables></block>' % (i, t, eo(i), y, "".join(
+                    '<variable formalParameter="%s"><connectionPointIn><connection refLocalId="%d"/>'
+                    '</connectionPointIn></variable>' % (p, r) for p, r in ins)))
+
+    def outv(i, e, src, y):
+        return ('<outVariable localId="%d"%s><position x="200" y="%d"/><connectionPointIn><connection refLocalId="%d" '
+                'formalParameter="OUT"/></connectionPointIn><expression>%s</expression></outVariable>'
+                % (i, eo(i), y, src, e))
+    if twins:
+        return PlcOpen("FBD", inv(1, "A", 10) + inv(2, "B", 40) + inv(11, "A", 110) + inv(12, "B", 140) +
+                       blk(3, "ADD", [("IN1", 1), ("IN2", 2)], 10) + blk(13, "ADD", [("IN1", 11), ("IN2", 12)], 110) +
+                       blk(4, "MOVE", [("IN", 3)], 10) + blk(14, "MOVE", [("IN", 13)], 110) + outv(5, "X", 4, 10) +
+                       outv(15, "Y", 14, 110))
+    return PlcOpen("FBD", inv(1, "A", 10) + inv(2, "B", 40) + blk(3, "ADD", [("IN1", 1), ("IN2", 2)], 10) +
+                   outv(4, "X", 3, 10) + inv(5, "C", 110) + inv(6, "D", 140) + blk(7, "SUB", [("IN1", 5), ("IN2", 6)], 110) +
+                   outv(8, "Y", 7, 110))
+
+
+ALL_IDS = (1, 2, 3, 4, 5, 6, 7, 8)
+ORDER_NET = ["the network's execution order changed and no change was reported",
+             "elements now run in another order and no sentence says so"]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 class ThreeWays(unittest.TestCase):
@@ -359,7 +396,7 @@ class ThreeWays(unittest.TestCase):
         md, said, net = self.real(twin_adds(), twin_adds(("3", "1")),
                                   "wire added: input D.out -> block ADD [->output X.in, <-input A.out, <-input B.out]"
                                   ".SourceB", "added input variable D.out -> block ADD [-> output variable X.in, <- "
-                                  "input variable A.out, <- input variable B.out].SourceB", "the network's connections changed between elements that look alike and no change was reported")
+                                  "input variable A.out, <- input variable B.out].SourceB", "the network's connections or execution order changed between elements that look alike and no change was reported")
         for s in said:   # never the same connection removed and added
             m = re.search(r"connection removed (.*?); added (.*?)\)", s)
             self.assertFalse(m and m.group(1) == m.group(2), s)
@@ -370,7 +407,7 @@ class ThreeWays(unittest.TestCase):
     def test_constant_swapped_between_twins_real(self):
         """X = A + 100, Y = C + 200 becomes X = A + 200, Y = C + 100 (N3)."""
         self.real(twin_adds(k=("100", "200")), twin_adds(("3", "1"), k=("100", "200")),
-                  "changed block ADD [->output X.in, <-input A.out]: parameter SourceB 100 -> 200", "reconnected input variable 100 (literal)", "the network's connections changed between elements that look alike and no change was reported")
+                  "changed block ADD [->output X.in, <-input A.out]: parameter SourceB 100 -> 200", "reconnected input variable 100 (literal)", "the network's connections or execution order changed between elements that look alike and no change was reported")
 
     def test_constant_near_miss_renumbered(self):
         self.near_miss(twin_adds(k=("100", "200")), twin_adds(k=("100", "200"), ren=20), "parameter SourceB",
@@ -379,7 +416,7 @@ class ThreeWays(unittest.TestCase):
     def test_rail_feed_swapped_between_twin_contacts_real(self):
         """A := go, B := h AND go becomes A := h AND go, B := go (N4)."""
         self.real(twin_contacts(False), twin_contacts(True), "wire added: contact h.out -> contact go [->coil A.in",
-                  "added contact h.out -> contact go [-> coil A.in, <- left rail.out].in", "the network's connections changed between elements that look alike and no change was reported")
+                  "added contact h.out -> contact go [-> coil A.in, <- left rail.out].in", "the network's connections or execution order changed between elements that look alike and no change was reported")
 
     def test_rail_feed_near_miss_renumbered(self):
         self.near_miss(twin_contacts(False), twin_contacts(False, ids=("11", "12", "13", "14", "15", "16")),
@@ -402,6 +439,74 @@ class ThreeWays(unittest.TestCase):
         self.assertIn("(unexplained, P/F sheet 1): A change here is at one of several identical copies", md)
         self.assertTrue(any("so this page cannot tell which copy it is" in s for s in said), said)
         self.assertIn("the network's connections changed and no change was reported", net)
+
+    # 7. a stored execution order, where not every element has one: an absent order reads as 0
+    def test_order_given_to_one_element_real(self):
+        """O1 of the review: the other elements store none, ADD now stores 5."""
+        self.real(po_order({}), po_order({3: 5}), "changed block ADD: execution order (none) -> 5",
+                  "changed block ADD: order (none) -> 5", ORDER_NET[0])
+        md, said, net = self.run_pair(po_order({}), po_order({3: 5}))
+        self.assertEqual(net, ORDER_NET)
+        self.assertIn("(flow, P body 1): The execution order the export stores for block ADD changed (none -> 5)", md)
+
+    def test_only_order_removed_real(self):
+        """O2."""
+        self.real(po_order({3: 5}), po_order({}), "changed block ADD: execution order 5 -> (none)",
+                  "changed block ADD: order 5 -> (none)", ORDER_NET[0])
+
+    def test_only_order_moved_real(self):
+        """O3: which of ADD and SUB runs first."""
+        md, said, net = self.real(po_order({3: 5}), po_order({7: 5}), "changed block SUB: execution order (none) -> 5",
+                                  "changed block SUB: order (none) -> 5", ORDER_NET[0])
+        self.assertIn("changed block ADD: execution order 5 -> (none)", md)
+
+    def test_order_moved_between_twins_real(self):
+        """O11: the only stored order moves from one of two ADDs that look the same to the other."""
+        md, said, net = self.run_pair(po_order({3: 5}, twins=True), po_order({13: 5}, twins=True))
+        self.assertIn("#1: execution order 5 -> (none)", md)
+        self.assertIn("#2: execution order (none) -> 5", md)
+        self.assertIn("(unexplained, P body 1): A change here is at one of several identical copies", md)
+        self.assertIn("(flow, P body 1): The execution order the export stores for block ADD", md)
+        self.assertTrue(net)
+
+    def test_order_near_misses(self):
+        """Absent and 0 are the same, and one value everywhere is no order: all 0 against none (what Beremiz writes
+        against an export that leaves the attribute out), one 0 left out, all 4 against all 7."""
+        zero = dict((i, 0) for i in ALL_IDS)
+        for before, after in ((zero, {}), (zero, dict((i, 0) for i in ALL_IDS if i != 3)),
+                              (dict((i, 4) for i in ALL_IDS), dict((i, 7) for i in ALL_IDS))):
+            self.near_miss(po_order(before), po_order(after), "execution order", "order")
+        # beside another change, so that the page is drawn: still no word about the order
+        md, said, net = self.run_pair(po_order(zero), PlcOpen("FBD", po_order({}).body.replace(">D<", ">E<")))
+        self.assertIn("input E", md)
+        self.assertNotIn("execution order", md)
+        self.assertFalse(any("order" in x for x in said), said)
+
+    def test_an_element_added_with_its_own_order(self):
+        """A full order and one more element at its end: the others still run in the same order relative to each
+        other, so the net asks for the added element only, not for another order."""
+        full = dict((i, i) for i in ALL_IDS)
+        o = po_order(full).graph()
+        n = PlcOpen("FBD", po_order(full).body + '<outVariable localId="9" executionOrderId="9"><position x="200" '
+                    'y="200"/><connectionPointIn><connection refLocalId="7" formalParameter="OUT"/></connectionPointIn>'
+                    '<expression>Z</expression></outVariable>').graph()
+        got = ci.check_pair(o, n, None)
+        self.assertIn("out var Z was added or changed and no sentence names it", got)
+        self.assertNotIn(ORDER_NET[1], got)
+
+    def test_a_single_zero_is_a_position(self):
+        """CODESYS counts from 0: a single order 0 is a position like any other. ADD at 0 and SUB at 1 swapped is a
+        change; every value shifted by 10 is not; all 0 (no order, as Beremiz writes it) against all 3 is."""
+        self.real(po_order({3: 0, 7: 1}), po_order({3: 1, 7: 0}), "changed block ADD: execution order 0 -> 1",
+                  "changed block ADD: order 0 -> 1", ORDER_NET[0])
+        self.near_miss(po_order({3: 0, 7: 1}), po_order({3: 10, 7: 11}), "execution order", "order (none)")
+        md, said, net = self.run_pair(po_order(dict((i, 0) for i in ALL_IDS)), po_order(dict((i, 3) for i in ALL_IDS)))
+        self.assertIn("changed block ADD: execution order (none) -> 3", md)
+        self.assertEqual(net, ORDER_NET)
+
+    def test_order_renumbered_alike_near_miss(self):
+        """Every stored value renumbered alike (3, 7 -> 4, 8): the same relative order."""
+        self.near_miss(po_order({3: 3, 7: 7}), po_order({3: 4, 7: 8}), "execution order", "order (none)")
 
     # 4. a constant wired to nothing
     def test_unwired_constant_real(self):
@@ -459,6 +564,27 @@ class NetDesign(unittest.TestCase):
                           '<variable>A</variable></coil>').graph()
         self.assertTrue(any(p.get("derived") for x in g["nodes"] for p in x.get("pins") or []))
         self.assertIsNone(rp.po_not_drawn(g))
+
+    def test_numbered_copies_rules(self):
+        """Which copies the attention item names: a change at a numbered copy, not a copy added or removed, not a
+        comment's anchor alone, not a power rail, and not in a Logix rung."""
+        d = {"language": "FBD", "elements": {"added": [{"element": "block ADD [] #3"}], "removed": [], "changed": [
+            {"element": "comment c", "changes": {"attached to": {"old": "block ADD [] #1", "new": "block ADD [] #2"}}},
+            {"element": "block MUL [] #2", "changes": {"attached to": {}}},
+            {"element": "block SUB [] #1", "changes": {"parameter IN1": {}}}]},
+             "wires": {"added": ["input A.out -> block ADD [] #3.IN1", "left rail [->contact go.in] #2.out -> contact h.in"],
+                       "removed": ["input B.out -> block OR [->output Y.in] #1.IN2"]},
+             "drives": [{"element": "output Z [<-block AND.OUT] #2", "pin": "in", "old": "a", "new": "b"}]}
+        self.assertEqual(gd.numbered_copies(d), ["block OR [->output Y.in] #1", "block SUB [] #1",
+                                                 "output Z [<-block AND.OUT] #2"])
+        self.assertEqual(gd.numbered_copies(dict(d, language="RLL")), [])
+
+    def test_a_power_rail_is_not_a_copy_on_the_page(self):
+        g = PlcOpen("LD", '<leftPowerRail localId="1"><position x="10" y="10"/><connectionPointOut/></leftPowerRail>'
+                          '<leftPowerRail localId="2"><position x="10" y="90"/><connectionPointOut/></leftPowerRail>'
+                          '<contact localId="3"><position x="60" y="10"/><connectionPointIn><connection refLocalId="1"/>'
+                          '</connectionPointIn><connectionPointOut/><variable>go</variable></contact>').graph()
+        self.assertEqual(rp.context_label(g, "1"), ("left rail", False))
 
     def test_anchor_target_named_by_more_than_its_kind(self):
         """Moving a comment from input A to input B is a difference even if both are inputs (guards an anchor
