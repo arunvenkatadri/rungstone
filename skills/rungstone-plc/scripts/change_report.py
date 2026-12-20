@@ -1071,7 +1071,9 @@ def main(argv=None):
             sys.stderr.write("change_report: %s\n" % page_error)
         else:
             report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
-                              "words_and_drawing_disagree": stats["disagree"]}
+                              "words_and_drawing_disagree": stats["disagree"],
+                              "rung_text_laid_out": stats["rung_text_laid_out"],
+                              "rung_text_shown_as_one_line": stats["rung_text_plain"]}
             os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
             with open(a.html, "w", encoding="utf-8") as f:
                 f.write(page)
