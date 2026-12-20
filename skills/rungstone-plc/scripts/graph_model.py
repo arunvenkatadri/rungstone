@@ -327,8 +327,14 @@ RLL_COILS = {"OTE": None, "OTL": "set", "OTU": "reset"}
 
 
 def split_args(s):
-    out, depth, cur, quote = [], 0, "", False
-    for ch in s:
+    return [s[a:b].strip() for a, b in arg_spans(s)]
+
+
+def arg_spans(s):
+    """[(start, end)] of each top-level operand of an operand list (the text between an instruction's
+    parentheses), commas excluded; split_args gives the same operands, stripped."""
+    out, depth, start, quote = [], 0, 0, False
+    for i, ch in enumerate(s):
         if ch == "'" or ch == '"':
             quote = not quote
         if not quote and ch in "([":
@@ -336,12 +342,10 @@ def split_args(s):
         elif not quote and ch in ")]":
             depth -= 1
         if ch == "," and depth == 0 and not quote:
-            out.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    if cur.strip() or out:
-        out.append(cur.strip())
+            out.append((start, i))
+            start = i + 1
+    if s[start:].strip() or out:
+        out.append((start, len(s)))
     return out
 
 
@@ -355,14 +359,21 @@ RLL_BARE = ("NOP", "AFI", "TND", "MCR", "UID", "UIE", "EOT", "SBR", "RET")
 def rll_tokens(text, keep_case=False):
     """[("ins", mnemonic, args) | ("[",) | (",",) | ("]",)] or raises ValueError. Mnemonics are upper-cased
     for comparison unless keep_case (a drawing names them as the export spells them)."""
+    return [t for t, _, _ in rll_scan(text, keep_case)]
+
+
+def rll_scan(text, keep_case=False):
+    """rll_tokens with where each token stands: [(token, start, end)], start and end indexes into text itself.
+    Only whitespace lies between two tokens; after the last one only whitespace and ";"."""
     up = (lambda x: x) if keep_case else (lambda x: x.upper())
     toks, i, s = [], 0, text.strip().rstrip(";").strip()
+    lead = len(text) - len(text.lstrip())   # where s starts in text
     while i < len(s):
         c = s[i]
         if c.isspace():
             i += 1
         elif c in "[,]":
-            toks.append((c,))
+            toks.append(((c,), lead + i, lead + i + 1))
             i += 1
         else:
             m = re.match(r"([A-Za-z_][\w.:]*)\s*\(", s[i:])
@@ -371,9 +382,9 @@ def rll_tokens(text, keep_case=False):
                 if m2:
                     word = m2.group(1).upper()
                     if word in RLL_KEYWORD_BRANCH:   # BST a NXB b BND: the keyword form of [a ,b ]
-                        toks.append((RLL_KEYWORD_BRANCH[word],))
+                        toks.append(((RLL_KEYWORD_BRANCH[word],), lead + i, lead + i + m2.end()))
                     elif word in RLL_BARE:           # an instruction without operands (NOP, AFI, TND...)
-                        toks.append(("ins", up(m2.group(1)), []))
+                        toks.append((("ins", up(m2.group(1)), []), lead + i, lead + i + m2.end()))
                     else:
                         # a bare word Rungstone does not know could be rung structure in some dialect; reading it
                         # as a box could hide that structure, so the rung is not read
@@ -392,7 +403,7 @@ def rll_tokens(text, keep_case=False):
                 j += 1
             if depth:
                 raise ValueError("unbalanced parentheses")
-            toks.append(("ins", up(m.group(1)), split_args(s[i + m.end():j - 1])))
+            toks.append((("ins", up(m.group(1)), split_args(s[i + m.end():j - 1])), lead + i, lead + j))
             i = j
     return toks
 
