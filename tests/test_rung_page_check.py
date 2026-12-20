@@ -452,7 +452,6 @@ class WordsAndDrawing(Scratch):
         page, c = self.card("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
         self.assertEqual([x for x in K.check_words(c)["problems"] if "covers the label" in x], [])
 
-    @unittest.expectedFailure
     def test_sentences_spell_names_as_exported(self):
         """Finding: the drawing spells an add-on instruction as exported (My_Aoi) but the sentence upper-cases it
         ("added MY_AOI(inst,D)"); 317 corpus rungs."""

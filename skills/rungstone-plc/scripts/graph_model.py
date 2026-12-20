@@ -308,7 +308,7 @@ def rll_graph(text, number, comment=None):
     rail = net.node("rail", "left_rail")
     net.pin(rail, "out", "out")
     try:
-        toks = rll_tokens(text or "")
+        toks = rll_tokens(text or "", keep_case=True)   # mnemonics compared upper-case, spelled as exported
     except ValueError as e:
         net.gap("rung text not read (%s); the rung is shown as text only" % e)
         return net.done()
@@ -339,7 +339,8 @@ def rll_graph(text, number, comment=None):
                 raise ValueError("unexpected %s" % t[0])
             pos[0] += 1
             count[0] += 1
-            _, mn, args = t
+            _, spelled, args = t
+            mn = spelled.upper()
             nid = "i%d" % count[0]
             if mn in RLL_CONTACTS:
                 n = net.node(nid, "contact", operand=args[0] if args else None, negated=RLL_CONTACTS[mn], type=mn)
@@ -347,6 +348,8 @@ def rll_graph(text, number, comment=None):
                 n = net.node(nid, "coil", operand=args[0] if args else None, storage=RLL_COILS[mn], type=mn)
             else:
                 n = net.node(nid, "block", type=mn, params=dict(("arg%d" % (k + 1), a) for k, a in enumerate(args)))
+            if spelled != mn:   # an add-on instruction written My_Aoi: named so on the page, compared as MY_AOI
+                n["spelled"] = spelled
             net.pin(n, "in", "in")
             net.pin(n, "out", "out")
             for s_ in cur:

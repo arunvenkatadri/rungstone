@@ -752,7 +752,7 @@ def draw_net(net, fmt, hl=None, ws=None, geo=None, ghosts=None):
 # --------------------------------------------------------------------------
 
 RAILS = ("left_rail", "right_rail")
-LAYOUT = ("id", "pos", "size")
+LAYOUT = ("id", "pos", "size", "spelled")   # not what an element is: where it is drawn, how its name is written
 
 
 def element_label(n):
@@ -760,7 +760,7 @@ def element_label(n):
     if n.get("type") and "pos" not in n and ("params" in n or n["kind"] in ("contact", "coil")):
         args = [n.get("operand") or ""] if n["kind"] in ("contact", "coil") else \
             [v for _, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0))]
-        return "%s(%s)" % (n["type"], ",".join(args))
+        return "%s(%s)" % (n.get("spelled") or n["type"], ",".join(args))
     label = po_label(n)
     if n.get("negated"):
         label = "NOT " + label
