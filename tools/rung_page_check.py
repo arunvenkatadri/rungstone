@@ -1980,8 +1980,9 @@ def judge_words(page, routine, number, exp, before_text, after_text):
             if k >= len(flat[side]):
                 continue
             mn, args = flat[side][k]
-            hits = [(t, sd) for t, named in said for sd, m2, a2 in named if (m2.upper(), a2) == (mn.upper(), args)
-                    and (sd == side or sd == "both")]
+            hits = [(t, sd) for t, named in said for sd, m2, a2 in named if (m2.upper(), a2) == (mn.upper(), args)]
+            # an element only one side has, told with the other side's verb ("added" for a removed one)
+            only_here = not any((m3.upper(), a3) == (mn.upper(), args) for m3, a3 in flat["after" if side == "before" else "before"])
             byname = [t for t, _ in said if (("%s(" % mn.upper()) in t.upper() and all(a in t for a in args[:1]))
                       or (not args and re.search(r"\bblock %s\b" % re.escape(mn), t, re.I))]
             if not hits and not byname:
@@ -1989,7 +1990,7 @@ def judge_words(page, routine, number, exp, before_text, after_text):
                 continue
             for t, sd in hits:
                 verb = t.split(" ", 1)[0]
-                if verb == "removed" and side == "after" or verb == "added" and side == "before":
+                if only_here and (verb == "removed" and side == "after" or verb == "added" and side == "before"):
                     wrong.append((side, k, t))
                 if "any" not in kinds and verb == "removed" and not ({"removed", "changed"} & set(kinds)):
                     wrong.append((side, k, t))
