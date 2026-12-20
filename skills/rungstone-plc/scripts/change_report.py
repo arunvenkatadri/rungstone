@@ -647,9 +647,10 @@ def one_line(o, count):
 # backslashes just before a character that is escaped are doubled first, so a backslash from the export cannot
 # cancel the escape (\<h1> would otherwise become \\<h1>: a literal backslash, then a live tag)
 MARKUP_BS_RE = re.compile(r"(\\*)(%s)" % MARKUP_RE.pattern)
-# a value that starts a list item ("- name: added") must not open a heading, quote, task box, nested list or
+# a value that starts a list item ("- name: added") must not open a heading, quote, nested list or
 # fence there: its first character is escaped (only such characters: a name that starts with a letter, a digit
-# or _ is shown as before)
+# or _ is shown as before). "[" is escaped too, which stops a task box in CommonMark but not on GitHub, whose
+# task-list step ignores the backslash; the planned code-span redesign closes that.
 LEAD_RE = re.compile(r"^(?:[#>\[~]|`{3}|[-+*](?=\s|$)|\d{1,9}(?=[.)](?:\s|$)))")
 
 

@@ -22,8 +22,8 @@ shortcodes in them are shown as code; every value that had to be altered is mark
 It writes only to a new file named with -o (or to standard output): an existing file or a symbolic link is
 refused, the file is created exclusively and never appended to. It is never written inside an input of the run
 (except its top-level .rungstone/ folder), inside a .git folder (any letter case) or a bare repository, or over
-the report it reads. The folders are opened one by one without following links and checked again before the
-file is created.
+the report it reads. On macOS and Linux the folders are opened one by one without following links and checked
+again before the file is created; on Windows the file is only created exclusively.
 Safety-rated logic stays excluded: the report it reads never contains it.
 
 Usage:
@@ -171,7 +171,7 @@ def hunk_sentence(D, h):
 
 
 def graph_sentences(D, d):
-    where = D.text("%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old")))
+    where = "%s %s" % (D.text(d.get("kind") or "network"), D.code(d["new"] if d.get("new") is not None else d.get("old")))
     status = d.get("status")
     if status in ("changed", "moved"):
         out = ["%s: %s" % (where, D.text(gd.summary_line(d)))]
@@ -215,7 +215,7 @@ def routine_lines(D, c, graphical):
         out.append("its graphical content changed but is not read (see *Could not read or compare*)")
     for k, v in sorted(meta.items()):
         if k != "content_digest":
-            out.append("%s changed: %s -> %s" % (D.text(k), D.code(v.get("old")), D.code(v.get("new"))))
+            out.append("%s changed: %s -> %s" % (D.code(k), D.code(v.get("old")), D.code(v.get("new"))))
     for i in c.get("interface") or []:
         if not i.get("old"):
             out.append("declaration %s added: %s" % (D.code(i["name"]), D.code(i.get("new"))))
@@ -257,11 +257,11 @@ def data_lines(D, d):
     t = d.get("tags") or {}
     for grp in ("added", "removed"):
         for x in t.get(grp) or []:
-            out.append("tag %s %s (%s%s)" % (D.code(x["name"]), grp, D.text(x.get("scope") or ""),
+            out.append("tag %s %s (%s%s)" % (D.code(x["name"]), grp, D.code(x["scope"]) if x.get("scope") else "",
                                               ", " + D.code(tag_detail(x)) if tag_detail(x) else ""))
     for x in t.get("changed") or []:
-        out.append("tag %s changed (%s): %s" % (D.code(x["name"]), D.text(x.get("scope") or ""), "; ".join(
-            "%s %s -> %s" % (D.text(k), D.code(v.get("old")), D.code(v.get("new")))
+        out.append("tag %s changed (%s): %s" % (D.code(x["name"]), D.code(x["scope"]) if x.get("scope") else "", "; ".join(
+            "%s %s -> %s" % (D.code(k), D.code(v.get("old")), D.code(v.get("new")))
             for k, v in sorted((x.get("changes") or {}).items()))))
     dt = d.get("data_types") or {}
     out += ["data type %s added" % D.code(x) for x in dt.get("added") or []]
@@ -272,14 +272,14 @@ def data_lines(D, d):
             for m in x.get("members") or [])))
     for x in d.get("declarations") or []:
         out.append("declarations of %s %s changed (initial values, comments or pragmas included)" % (
-            D.text(x.get("kind") or ""), D.code(x.get("object"))))
+            D.code(x["kind"]) if x.get("kind") else "", D.code(x.get("object"))))
     for x in d.get("tasks") or []:
         if not x.get("old") or not x.get("new"):
             out.append("task %s %s" % (D.code(x["name"]), "added" if x.get("new") else "removed"))
             continue
         keys = sorted(set(x["old"]).union(x["new"]))
         out.append("task %s changed: %s" % (D.code(x["name"]), "; ".join(
-            "%s %s -> %s" % (D.text(k), D.code(x["old"].get(k)), D.code(x["new"].get(k)))
+            "%s %s -> %s" % (D.code(k), D.code(x["old"].get(k)), D.code(x["new"].get(k)))
             for k in keys if x["old"].get(k) != x["new"].get(k))))
     io = d.get("io_links") or {}
     out += ["I/O link added: %s to %s" % (D.code(x["plc"]), D.codes(x.get("device") or [])) for x in io.get("added") or []]
@@ -319,12 +319,12 @@ def draft(r, date=None):
     for graphical, key in ((False, "textual"), (True, "graphical")):
         for c in lg.get(key) or []:
             lang = language(c, graphical)
-            body.append("- **%s**%s: %s." % (D.text(c["routine"]), " (%s)" % D.text(lang) if lang else "",
+            body.append("- **%s**%s: %s." % (D.code(c["routine"]), " (%s)" % D.code(lang) if lang else "",
                                             "; ".join(x.rstrip(".") for x in routine_lines(D, c, graphical))))
     for label, key in (("added", "added"), ("removed", "removed")):
         for x in lg.get(key) or []:
             body.append("- **%s** %s (%s%s)%s." % (
-                D.text(x["routine"]), label, D.text(x.get("kind") or "POU / routine"),
+                D.code(x["routine"]), label, D.code(x["kind"]) if x.get("kind") else "POU / routine",
                 ", %d items" % x["items"] if isinstance(x.get("items"), int) else "",
                 ": writes " + D.codes(x["writes"]) if x.get("writes") else ""))
     data = data_lines(D, r.get("data") or {})
@@ -351,15 +351,15 @@ def draft(r, date=None):
     for i, a in enumerate(r["attention"], 1):
         why = a.get("why") or ""
         ask = "" if "?" in why else " Who looks at this, and was it intended?"
-        body.append("%d. **%s**: %s%s%s" % (i, D.text(a.get("where")), D.text(why), ask,
-                                            " (%s)" % D.text(a["ref"]) if a.get("ref") else ""))
+        body.append("%d. **%s**: %s%s%s" % (i, D.code(a.get("where")), D.text(why), ask,
+                                            " (%s)" % D.code(a["ref"]) if a.get("ref") else ""))
     if r["attention"]:
         body.append("")
     in_attention = set(a.get("ref") for a in r["attention"] if a.get("ref"))
     rest = [q for q in r.get("questions") or [] if q.get("id") not in in_attention]
     if rest:
         body += ["Other review questions from the report:", ""]
-        body += ["- **%s** (%s, %s): %s" % (D.text(q.get("id")), D.text(q.get("category")), D.text(q.get("where")),
+        body += ["- **%s** (%s, %s): %s" % (D.code(q.get("id")), D.code(q.get("category")), D.code(q.get("where")),
                                             D.text(q.get("question"))) for q in rest]
         body.append("")
 
@@ -377,9 +377,9 @@ def draft(r, date=None):
     if gaps:
         body.append("")
     body += ["_Drafted by Rungstone from the what-changed report (%d attention item(s), %d review question(s)); %s._"
-             % (s.get("attention", 0), s.get("questions", 0), D.text(r.get("label") or "")), ""]
+             % (s.get("attention", 0), s.get("questions", 0), D.code(r.get("label"))), ""]
 
-    head = ["## %s: %s -> %s (draft)" % (D.text(date), D.text(r.get("before")), D.text(r.get("after"))), "", DRAFT_NOTE, ""]
+    head = ["## %s: %s -> %s (draft)" % (D.text(date), D.code(r.get("before")), D.code(r.get("after"))), "", DRAFT_NOTE, ""]
     if D.altered:
         head += ["Text from the exports in %d place(s) held line breaks, tabs or control characters. It is shown on "
                  "one line and marked _(altered for display)_: %s marks a line break, %s a control character, and a "
@@ -466,13 +466,15 @@ def write(path, text, recheck=None):
     in the last part or in a folder above it that was swapped for a link after the checks. The folders are
     opened one by one from the nearest existing one without following links, missing ones are made inside the
     opened folder, and the opened folder must still be the checked one (RECHECK runs the checks again on it)
-    before the file is created in it."""
+    before the file is created in it. That protection needs directory descriptors (macOS, Linux); without them
+    (Windows) the file is only created exclusively."""
     t = _real_target(path)
     parent, name = os.path.dirname(t), os.path.basename(t)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     if not (os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd and nofollow and
             hasattr(os, "O_DIRECTORY")):
-        # no directory descriptors here (Windows): create, then check where the file really went
+        # no directory descriptors here (Windows): the folders are made and the file is created exclusively,
+        # without the protection against a folder swapped for a link after the checks
         os.makedirs(parent, exist_ok=True)
         try:
             fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow | getattr(os, "O_BINARY", 0), 0o644)
@@ -480,9 +482,6 @@ def write(path, text, recheck=None):
             raise SystemExit("refused: %s already exists. The draft is only written to a new file" % path)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        if os.path.realpath(t) != os.path.realpath(_real_target(path)):
-            os.remove(t)
-            raise SystemExit("refused: a folder of -o %s changed while the draft was written" % path)
         return
     missing, d = [], parent
     while not os.path.isdir(d) and os.path.dirname(d) != d:

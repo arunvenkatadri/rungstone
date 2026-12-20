@@ -156,18 +156,21 @@ attention list or the not-read list (`tests/test_changelog_draft.py` checks ever
 It says it is a draft: it describes what changed in what Rungstone read and never says the change is right.
 
 Text taken from the exports (names, comments, descriptions) is shown so that it cannot create structure in the
-draft: every name and value is shown as a code span sized to it, so nothing inside is markup. Rungstone's own
-sentences that quote export text are kept on one line (a line break shown as ⏎, a control character as �),
+draft: every name, title, scope, key and label from the exports (tag, routine and element names, attention
+titles, the before and after labels in the heading) is shown as a code span sized to it, so nothing inside is
+markup. Rungstone's own sentences that quote export text are kept on one line (a line break shown as ⏎, a control character as �),
 Markdown and HTML characters, entities and the starts of automatic links (`http://`, `www.`, e-mail addresses)
 are escaped in them, and GitHub @mentions and `:emoji:` shortcodes in them are shown as code. Every value that
 had to be altered is marked _(altered for display)_.
 
 The what-changed Markdown report is hardened, but it is not yet proof against a hostile export. Export text in it
 stays on one line, and HTML tags and comments, links, images, entities and automatic links in it are escaped,
-also after a backslash from the export; a name that would start a heading, quote, task box or list inside a list
-is escaped too, and a note at the top says how many places were altered for display. Ordinary PLC text such as
+also after a backslash from the export; a name that would start a heading, quote or list inside a list is
+escaped too, and a note at the top says how many places were altered for display. Ordinary PLC text such as
 `ARRAY[1..20]` or `a < b` is shown as before. But the escaping works on finished lines, so an export can still
-make some text bold or struck through, shift where a code span ends, or show an @mention or emoji. Read the report
+make some text bold or struck through, shift where a code span ends, or show an @mention, an emoji or a link to
+an issue or commit; and a name such as `[x] Reviewed` that starts a list item still shows on GitHub as a ticked
+task box (GitHub ignores the backslash Rungstone puts before it). Read the report
 as the description of a change, not as text the exports could not shape. The JSON report and the job summary of
 the workflow above carry no markup from the exports, and this draft shows every export value as code. Showing
 every export value as code in the Markdown report too is planned as its own change.
@@ -179,10 +182,11 @@ real path (links resolved, and the same folder whatever its letter case) lies in
 or inside a git directory (a `.git` folder in any letter case, or a bare repository); the report itself is never
 written over. With `--report`, the inputs are the folders a file-mode report names; a git-mode report does not
 say where its repository is, so only the git-directory rule applies there. Other folders, including the
-`.rungstone/` folder of any repository and folders that merely hold exports, are written to. The folders are
-opened one by one without following links, and checked again just before the file is created in them. What
-remains: someone who can move a folder on the path after that last check could still move the new draft with
-it. If an AI agent keeps your changelog, compare its entry with the draft and with the report; copy what you
+`.rungstone/` folder of any repository and folders that merely hold exports, are written to. On macOS and
+Linux the folders are opened one by one without following links, and checked again just before the file is
+created in them; what remains there is that someone who can move a folder on the path after that last check
+could still move the new draft with it. On Windows (no directory descriptors in Python) the file is only created
+exclusively: a folder on the path swapped for a link or junction after the checks is not detected. If an AI agent keeps your changelog, compare its entry with the draft and with the report; copy what you
 keep into the changelog yourself. No AI model is needed to run it.
 
 With the assistant, `/rungstone:changelog-draft git HEAD~1 HEAD` does the same.

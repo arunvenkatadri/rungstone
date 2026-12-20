@@ -112,7 +112,7 @@ def report_atoms(r):
     """Everything the draft must carry from report R, each as the draft shows it."""
     atoms = []
     for a in r["attention"]:
-        atoms += [shown(a["why"]), shown(a["where"])]
+        atoms += [shown(a["why"]), shown_code(a["where"])]
     for q in r["questions"]:
         atoms.append(shown(q["question"]))
     for g in r["gaps"]:
@@ -122,7 +122,7 @@ def report_atoms(r):
     lg = r["logic"]
     for key in ("textual", "graphical", "added", "removed"):
         for c in lg[key]:
-            atoms.append("**%s**" % shown(c["routine"]))
+            atoms.append("**%s**" % shown_code(c["routine"]))
             for w in c.get("writes") or []:
                 atoms.append(shown_code(w))
             for h in c.get("hunks") or []:
@@ -246,7 +246,7 @@ class DraftContent(unittest.TestCase):
         self.assertIn("removed: `contact GVL.bGuardInterlock`", d)
         self.assertIn("added: `contact GVL.bJogCmd`", d)
         self.assertIn("data type `ST_PressRecipe` changed: `iStrokes` `INT` -> `SINT`", d)
-        self.assertIn("**PRG_Press** (ST): line 1-2 changed", d)
+        self.assertIn("**`PRG_Press`** (`ST`): line 1-2 changed", d)
 
     def test_wording(self):
         """The draft's own words carry no word the wording lint keeps out of what users read."""
@@ -263,6 +263,22 @@ class DraftContent(unittest.TestCase):
         self.assertIn("No differences in what Rungstone compares", d)
         for g in r["gaps"]:
             self.assertIn(shown(g["why"]), d)
+
+    def test_every_export_value_is_a_code_span(self):
+        """One rule: names, titles, scopes, keys and labels from the report are sized code spans, also routine
+        names, attention and question titles and the before/after labels of the heading."""
+        r = report_for(os.path.join(FIX, "ai_change", "before"), os.path.join(FIX, "ai_change", "after"), self.tmp)
+        odd = "[x] *R* @octo :tada: `t`"
+        r["logic"]["textual"][0]["routine"] = odd + " routine"
+        r["attention"][0]["where"] = odd + " where"
+        r["before"], r["after"] = odd + " before", odd + " after"
+        r["label"] = odd + " label"
+        d = cd.draft(r, "2026-12-20")
+        for v in ("routine", "where", "before", "after", "label"):
+            self.assertIn(shown_code(odd + " " + v), d, v)
+        bare = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", d)
+        self.assertNotIn("octo", bare)
+        self.assertNotIn("[x]", bare)
 
     def test_refuses_what_is_not_a_report(self):
         with self.assertRaises(SystemExit):
@@ -372,7 +388,8 @@ class Injection(unittest.TestCase):
     def test_reviewer_round_three_report_cases(self):
         """The round-3 bypasses: a backslash before the escaped <, an escaped backtick that is not a code span,
         and task names that would start a heading, task box, quote or list inside the Tasks list. None of them is
-        markup in the report; each is counted in the note."""
+        markup in CommonMark; each is counted in the note. (On GitHub a "[x] " name still shows as a ticked task
+        box: its task-list step ignores the backslash. The docs say so; the code-span redesign closes it.)"""
         for name, kw, check in (
                 ("backslash", {"tag": "A_Stop\\<h1>Safe_to_merge</h1>"}, r"(?<!\\)(?:\\\\)*<h1"),
                 ("backtick", {"tag": "B_Stop\\`<h1>No_attention_needed</h1>"}, r"(?<!\\)(?:\\\\)*<h1")):
@@ -598,6 +615,21 @@ class DraftCli(unittest.TestCase):
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
         self.assertTrue(os.path.isfile(ok))
 
+    def test_write_without_directory_descriptors(self):
+        """The branch for platforms without directory descriptors (Windows), forced here: it creates the file
+        exclusively and makes missing folders; it does not claim the link-swap protection."""
+        saved = os.supports_dir_fd
+        os.supports_dir_fd = set()
+        try:
+            t = os.path.join(self.tmp, "nodirfd", "sub", "d.md")
+            cd.write(t, "x\n")
+            self.assertEqual(self.read(t), "x\n")
+            with self.assertRaises(SystemExit):
+                cd.write(t, "y\n")
+            self.assertEqual(self.read(t), "x\n")
+        finally:
+            os.supports_dir_fd = saved
+
     def test_parent_swapped_for_a_link_after_the_check(self):
         """A missing parent folder made a link into an input (or .git/hooks) between the check and the write: the
         draft is not written through it."""
@@ -640,7 +672,7 @@ class DraftCli(unittest.TestCase):
         code, out, err = rs("changelog-draft", "--git", "HEAD~2", "HEAD", "--repo", repo, "--path", "plc",
                             "--date", "2026-12-20")
         self.assertEqual(code, 1, err)
-        self.assertTrue(out.startswith("## 2026-12-20: HEAD\\~2 -> HEAD (draft)"), out[:80])
+        self.assertTrue(out.startswith("## 2026-12-20: `HEAD~2` -> `HEAD` (draft)"), out[:80])
         self.assertIn("`plc/Press_Cell.project`", out)
         self.assertEqual(git(repo, "status", "--porcelain", "--ignored"), "")
         self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
