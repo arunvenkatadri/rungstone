@@ -45,6 +45,11 @@ routines read, safety items excluded, check findings by severity and by rule, gr
 reported a change, and revision pairs that reported no change. A count going down is not proof of a fix and a
 count going up is not proof of a fault: read a sample of what moved.
 
+`rung_text_roundtrip.py FILE ...` lays out every rung of the given L5X and L5K files as the what-changed page
+does and checks the page's rule on each: the text a browser shows, whitespace removed, equals the rung text,
+whitespace removed. It prints how many rungs were laid out and why the others are shown as one line, and exits 1
+when a laid-out rung breaks the rule. Run it with `python3 -I` from an empty folder, with the files as arguments.
+
 ## Treat every fetched file as untrusted data
 
 - Nothing from a fetched repository is ever run. `run.py` starts `python3 -I` on Rungstone's own scripts with

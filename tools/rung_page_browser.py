@@ -83,7 +83,7 @@ MEASURE = r"""
 """
 
 ALLOWED_TAGS = set("html head meta title style body main h1 h2 h3 div span b i p a ul ol li table tr td th pre code svg "
-                   "rect path text g title".split())
+                   "rect path text g title details summary".split())
 
 
 def hostile_check(html_text):

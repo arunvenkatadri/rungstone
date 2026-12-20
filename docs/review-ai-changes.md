@@ -132,6 +132,23 @@ software diff:
   leg under what is left of its branch (or under the run its one remaining leg became). Elsewhere there is no
   ghost, only the number on the side where the element is. Numbers and ghosts sit in a layer over the drawing
   and are not part of the logic. The rung text is under the sentences;
+- the rung text of a Logix rung, once per rung, before and after side by side (one above the other on a narrow
+  window), laid out by its own structure as the drawing reads it: each branch leg on its own line, indented by
+  nesting depth and numbered within its branch ("leg 1", "leg 2"), the brackets (or `BST`, `NXB`, `BND`) on
+  their own lines. Instruction names are coloured by what they do, from the sets the drawing and the comparison
+  already use: condition tests (contacts and compare boxes, italic), instructions that write (coils, and boxes
+  whose operands say what they write, bold), control flow (framed, as in the drawing) and any other instruction.
+  Constants are muted, and a member prefix that repeats through the rung (`EquipmentPhaseTest.`) is dimmed,
+  never hidden or shortened. The change marks and sentence numbers on the instructions are the drawing's own
+  (removed: dashed outline, added: solid, changed: double, connections changed: dotted), not a second
+  comparison; in an element the comparison calls changed, the operands its sentence names as changed are
+  underlined. Leg numbers, "(empty leg)" and the numbers are labels drawn by the page's style, not text, so
+  copying the laid-out text copies only the rung text. While it builds the page, Rungstone checks every rung:
+  the laid-out text with its whitespace removed must equal the exported text with its whitespace removed,
+  character for character; a rung that is not read, or that does not read back exactly, is shown as its one
+  line with a note saying why. The exported text, exactly as it is, is under it in a collapsed "exactly as
+  exported" line for copying. Where a routine's other rung text changes are listed as text, a rung that has its
+  own card links to it instead of being printed again;
 - order is logic, and Rungstone reads it, it does not simulate it, so it never concludes that an order change
   has no effect. Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order,
   at any depth, are a changed rung with the sentence "legs of this branch now run in a different order (...;

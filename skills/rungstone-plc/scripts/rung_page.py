@@ -15,6 +15,11 @@ only). A removed element leaves a ghost at its old place in the after drawing an
 before drawing, only where the same neighbours are next to each other on both sides. While the page is built,
 cross_check() compares the sentences with the marks; where they disagree the rung says so and shows both.
 
+Under each Logix rung its text is printed once, laid out by its branches (rung_text_html): before and after side
+by side, the drawing's own marks and sentence numbers on the instructions, and the exact one-line text collapsed
+under it. Each laid-out rung is checked against the exported text while the page is built; a rung that does not
+read back exactly is shown as its one line with a note.
+
 What is drawn, and how (only where Rungstone reads the rung structure exactly):
 - Rockwell L5X ladder (RLL): from the rung text, in the editor's order: series instructions left to right,
   branches as stacked legs between two vertical lines, contacts, coils, and instruction boxes with their
@@ -823,6 +828,220 @@ def draw_net(net, fmt, hl=None, ws=None, geo=None, ghosts=None):
         return rll_svg(net, hl, ws, geo, ghosts)
     return po_ld_svg(net, hl, ws, geo, ghosts)
 
+
+
+# --------------------------------------------------------------------------
+# Rockwell rung text, laid out by its branches (on the page, under each rung's sentences)
+# --------------------------------------------------------------------------
+# The rung text is cut only where rll_scan (the tokenizer the drawing and the comparison read the rung with)
+# puts a token: each branch leg on its own line, indented by depth, the brackets (or BST, NXB, BND) on their own
+# lines. Every character of the text is printed as it stands, in order: nothing is dropped, reordered, shortened
+# or normalised. Leg numbers, "(empty leg)" and the sentence numbers are CSS-generated content, not page text,
+# so copying the laid-out text gives the rung text plus line breaks. Before a rung is laid out, the page checks
+# that its text with the layout's whitespace removed equals the rung text with whitespace removed, character by
+# character; where it does not, or the rung is not read, the rung is shown as its one line with a note.
+
+# what an instruction does, from the sets the drawing and the comparison already use: control-flow (drawn with
+# an inner rounded frame), condition tests (contacts, and boxes that only read and compare), instructions that
+# write (coils, and boxes whose operands say what they write), everything else
+RT_KIND_TEXT = (("test", "condition test (XIC, XIO, compare boxes)"), ("write", "writes (coils, MOV, timers, math...)"),
+                ("flow", "control flow (JMP, JSR, AFI, MCR...)"), ("other", "any other instruction (what it does "
+                                                                              "is not read from its name)"))
+RT_LEX = re.compile(r"""(?P<s>'[^']*'?|"[^"]*"?)|(?P<n>(?<![\w.#])(?:\d+(?:\.\d+)?[eE][+-]?\d+|\d[\w#.]*))|(?P<i>[A-Za-z_]\w*(?:[.:]\w+)*)|(?P<o>.)""",
+                    re.S)
+RT_REPEAT = 3       # a member prefix (Tag.) found this often in a rung is dimmed there, on both sides
+NO_WS = re.compile(r"\s+")
+
+
+def ins_kind(mn):
+    mn = (mn or "").upper()
+    if mn not in RLL_CONTACT and mn not in RLL_COIL and gm.control_note(mn) is not None:
+        return "flow"
+    if mn in RLL_CONTACT or mn in gm.RLL_READ_ONLY:
+        return "test"
+    if mn in RLL_COIL or mn in gm.RLL_WRITES:
+        return "write"
+    return "other"
+
+
+def rung_lines(text):
+    """The rung text as lines: [{"depth", "leg" (its number in its branch, on the leg's first line, else None),
+    "kind" ("seq" | "open" | "close"), "segs": [(kind, start, end, (id, mnemonic) or None)]}], ids i1, i2... in
+    text order as in rll_tree and graph_model.rll_graph. Raises ValueError where the drawing does."""
+    text = text or ""
+    rll_tree(text)                       # the same structure checks as the drawing (nesting, unclosed branch...)
+    toks = gm.rll_scan(text, keep_case=True)
+    lines, legs, depth, cur, n = [], [], 0, None, 0
+
+    def line(leg=None, kind="seq"):
+        lines.append({"depth": depth, "leg": leg, "kind": kind, "segs": []})
+        return lines[-1]
+    for tok, a, b in toks:
+        k = tok[0]
+        if k == "[":
+            line(kind="open")["segs"].append(("open", a, b, None))
+            depth += 1
+            legs.append(1)
+            cur = line(1)
+        elif k == ",":
+            legs[-1] += 1
+            cur = line(legs[-1])
+            cur["segs"].append(("next", a, b, None))
+        elif k == "]":
+            depth -= 1
+            legs.pop()
+            line(kind="close")["segs"].append(("close", a, b, None))
+            cur = None
+        else:
+            n += 1
+            if cur is None:
+                cur = line()
+            cur["segs"].append(("ins", a, b, ("i%d" % n, tok[1])))
+    end = toks[-1][2] if toks else 0
+    tail = text[end:]
+    if tail.strip():                     # the closing ";" (only whitespace and ";" follow the last token)
+        a = end + len(tail) - len(tail.lstrip())
+        b = end + len(tail.rstrip())
+        (lines[-1] if lines else line())["segs"].append(("tail", a, b, None))
+    if not toks and not tail.strip() and text.strip():
+        raise ValueError("no rung structure found")
+    return lines
+
+
+def rung_prefixes(*texts):
+    """Member prefixes (Tag.) that repeat through a rung: found at least RT_REPEAT times in its operands."""
+    count = {}
+    for t in texts:
+        for m in RT_LEX.finditer(t or ""):
+            x = m.group("i")
+            if x and "." in x and x.index(".") + 1 < len(x):
+                p = x[:x.index(".") + 1]
+                count[p] = count.get(p, 0) + 1
+    return set(p for p, c in count.items() if c >= RT_REPEAT)
+
+
+def operand_html(s, dim):
+    out = []
+    for m in RT_LEX.finditer(s):
+        if m.group("s") is not None or m.group("n") is not None:
+            out.append('<span class="k">%s</span>' % e(m.group(0)))
+        elif m.group("i") is not None:
+            x = m.group("i")
+            p = x[:x.index(".") + 1] if "." in x else ""
+            if p and p in dim and len(p) < len(x):
+                out.append('<span class="dim">%s</span>%s' % (e(p), e(x[len(p):])))
+            else:
+                out.append(e(x))
+        else:
+            out.append(e(m.group(0)))
+    return "".join(out)
+
+
+def ins_html(t, mn, nid, status, nums, diff, dim):
+    """One instruction exactly as written (t), its name coloured by what it does, its constants muted, a
+    repeated member prefix dimmed, and, from the drawing's own marks, its change status and sentence numbers;
+    diff: the operand indexes (and "name") the comparison's sentence names as changed."""
+    m = re.match(r"([A-Za-z_][\w.:]*)(\s*\()", t)
+    name_end = m.end(1) if m else len(t)
+    kind = ins_kind(mn)
+    name = '<span class="nm%s">%s</span>' % (" od" if "name" in diff else "", e(t[:name_end]))
+    body = ""
+    if m:
+        inner_at, inner = m.end(), t[m.end():len(t) - 1]
+        body = e(t[name_end:inner_at])
+        at = 0
+        for k, (a, b) in enumerate(gm.arg_spans(inner)):
+            body += e(inner[at:a])
+            piece = operand_html(inner[a:b], dim)
+            body += '<span class="od">%s</span>' % piece if k in diff else piece
+            at = b
+        body += e(inner[at:]) + e(t[len(t) - 1:])
+    marks = "".join('<span class="tn %s" data-n="%d"></span>' % (kd, k) for k, kd in nums)
+    return '<span class="ins k-%s%s" data-id="%s">%s%s</span>%s' % (
+        kind, (" st-" + status) if status else "", e(nid), name, body, marks)
+
+
+def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
+    """(html, None) of a rung's text laid out by its branches, or (None, why) when it is shown as one line.
+    hl: {id: status} as the drawing marks it; nums: {id: [(number, kind)]} as the drawing's badges; diffs:
+    {id: operand indexes the change names}."""
+    text = text if text is not None else ""
+    hl, nums, diffs = hl or {}, nums or {}, diffs or {}
+    try:
+        lines = rung_lines(text)
+    except ValueError as ex:
+        return None, "the rung text was not read as a rung structure (%s)" % ex
+    out, open_d = [], 0
+    for ln in lines:
+        while open_d < ln["depth"]:
+            out.append('<div class="br">')
+            open_d += 1
+        while open_d > ln["depth"]:
+            out.append("</div>")
+            open_d -= 1
+        parts = []
+        for kind, a, b, ins in ln["segs"]:
+            t = text[a:b]
+            if kind == "ins":
+                parts.append(ins_html(t, ins[1], ins[0], hl.get(ins[0]), nums.get(ins[0], ()), diffs.get(ins[0], ()),
+                                      dim))
+            elif kind == "tail":
+                parts.append('<span class="end">%s</span>' % e(t))
+            else:
+                parts.append('<span class="brk">%s</span>' % e(t))
+        cls = ["ln"]
+        if ln["kind"] != "seq":
+            cls.append("bk")
+        if ln["leg"] is not None:
+            cls.append("leg")
+            if not any(s[0] == "ins" for s in ln["segs"]):
+                cls.append("empty")
+        out.append('<div class="%s"%s>%s</div>' % (" ".join(cls), ' data-leg="%d"' % ln["leg"] if ln["leg"] else "",
+                                                   " ".join(parts)))
+    out.append("</div>" * open_d)
+    markup = '<div class="rt">%s</div>' % "".join(out)
+    # the rule: the laid-out text, its layout whitespace removed, is the rung text with its whitespace removed
+    shown = html.unescape(re.sub(r"<[^>]*>", "", markup))
+    if NO_WS.sub("", shown) != NO_WS.sub("", text):
+        return None, "laid out, the rung text did not read back exactly as exported, so it is shown as exported"
+    return markup, None
+
+
+def operand_diffs(o, n, m):
+    """{"old": {id: indexes}, "new": {id: indexes}} of each element the comparison marks changed: the operands
+    (by position, and "name" for the instruction) whose values differ between the two paired elements, the
+    same fields its "changed" sentence names."""
+    out = {"old": {}, "new": {}}
+    if not o or not n:
+        return out
+    ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
+    for x, y in (m.get("pairs") or {}).items():
+        if m["old"].get(x) != "changed" or m["new"].get(y) != "changed" or x not in ob or y not in nb:
+            continue
+        a, b, got = ob[x], nb[y], set()
+        if (a.get("type") or "").upper() != (b.get("type") or "").upper():
+            got.add("name")
+        if "operand" in a or "operand" in b:
+            if a.get("operand") != b.get("operand"):
+                got.add(0)
+        pa, pb = a.get("params") or {}, b.get("params") or {}
+        for k in set(pa) | set(pb):
+            if pa.get(k) != pb.get(k) and re.match(r"arg\d+$", k):
+                got.add(int(k[3:]) - 1)
+        out["old"][x] = out["new"][y] = got
+    return out
+
+
+def ids_line_up(net, text):
+    """True when the element ids of a rung's graph name the same instructions as the laid-out text (so a mark or
+    number goes on the instruction the drawing puts it on)."""
+    try:
+        toks = [t for t, _, _ in gm.rll_scan(text or "", keep_case=True) if t[0] == "ins"]
+    except ValueError:
+        return False
+    nodes = dict((x["id"], x) for x in (net or {}).get("nodes", []))
+    return all(("i%d" % k) in nodes and (nodes["i%d" % k].get("type") or "").upper() == t[1].upper()
+               for k, t in enumerate(toks, 1))
 
 
 # --------------------------------------------------------------------------
@@ -1699,6 +1918,37 @@ font-size:11px;font-weight:700;text-align:center;margin-right:4px;justify-self:s
 .disagree{background:#ffebe9;border:2px solid #cf222e;border-radius:6px;padding:6px 10px;margin:6px 0}
 .rows{padding:2px 6px}.trow{white-space:pre-wrap;word-break:break-all}
 ul.toc{margin:6px 0;padding-left:20px}
+.rtext{margin:10px 0 4px;border:1px solid #d0d7de;border-radius:6px;overflow:hidden}
+.rhead{padding:4px 12px;font-weight:600;background:#f6f8fa;border-bottom:1px solid #d0d7de}
+.rsides{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.rside{border-right:1px solid #d0d7de;min-width:0}.rside:last-child{border-right:0}
+.rside .lab{padding:2px 12px;font-weight:600;font-size:12px;color:#57606a;border-bottom:1px solid #d8dee4}
+@media (max-width:900px){.rsides{grid-template-columns:minmax(0,1fr)}.rside{border-right:0;border-bottom:1px solid #d0d7de}}
+.rt{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.75;padding:6px 12px;color:#1f2328}
+.rt .ln{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:3ch;text-indent:-3ch}
+.rt .ln.leg{padding-left:9ch;text-indent:-9ch}
+.rt .br{margin-left:1.2ch;padding-left:1.6ch;border-left:2px solid #d0d7de}
+.rt .ln.leg::before{content:"leg " attr(data-leg);display:inline-block;min-width:7ch;text-indent:0;color:#8c959f;font-size:11px;
+font-style:normal;font-weight:400;user-select:none}
+.rt .ln.empty::after{content:"(empty leg)";color:#8c959f;font-style:italic;user-select:none}
+.rt .brk{color:#57606a;font-weight:700}.rt .end{color:#57606a}
+.rt .ins{border-radius:3px;padding:0 1px}
+.rt .k-test .nm{color:#0550ae;font-style:italic}.rt .k-write .nm{color:#953800;font-weight:700}
+.rt .k-flow .nm{color:#0969da;background:#ddf4ff;border:1px solid #0969da;border-radius:6px;padding:0 3px}
+.rt .k-other .nm{color:#1f2328}
+.rt .k{color:#6a737d}.rt .dim{color:#a0a8b1}
+.rt .st-removed{background:#ffebe9;outline:1.5px dashed #cf222e}.rt .st-added{background:#dafbe1;outline:2px solid #1a7f37}
+.rt .st-changed{background:#fff8c5;outline:3px double #9a6700}.rt .st-rewired{background:#fbefff;outline:1.5px dotted #8250df}
+.rt .od{background:#f2cc60;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;border-radius:2px}
+.rt .tn::after{content:attr(data-n);display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;
+background:#24292f;color:#fff;font:700 10px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;text-align:center;
+margin-left:2px;vertical-align:1px;text-indent:0;user-select:none}.rt .tn.attention::after{background:#9a6700}
+.rt.plain code{white-space:pre-wrap;word-break:break-all}
+details.raw{padding:4px 12px;border-top:1px solid #d8dee4;font-size:12px}details.raw summary{color:#57606a;cursor:pointer}
+details.raw code{white-space:pre-wrap;word-break:break-all}
+.rt.rtlegend{font:13px/2 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;padding:0 0 6px}
+.rtlegend>div>span{display:inline-block;margin-right:16px}
+.rtlegend .ins,.rtlegend .k,.rtlegend .dim{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
 """
 
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; form-action 'none'; base-uri 'none'"
@@ -1709,7 +1959,9 @@ class Page(object):
         self.r = report
         self.keep = keep or {}
         self.labels = labels
-        self.stats = {"drawn": 0, "text": 0, "drawn_rungs": [], "text_rungs": [], "disagree": []}
+        self.stats = {"drawn": 0, "text": 0, "drawn_rungs": [], "text_rungs": [], "disagree": [],
+                      "rung_text_laid_out": 0, "rung_text_plain": []}
+        self.rt_used = False  # a rung text was laid out: the page gets its legend
         self.seq = 0          # cards and text hunks, numbered for their anchors
         self.toc = []         # one entry per card, for the summary at the top
         self.placed = {}      # id(attention item) -> anchor of its numbered sentence
@@ -1803,6 +2055,29 @@ class Page(object):
                          ("rewired", "same element, connections changed"))) +
             '<span><i class="sw" style="border-color:%s;background:%s;border-radius:4px"></i>control-flow instruction '
             '(acts on the rung, the scan or what runs, not on data)</span>' % (FLOW_STROKE, FLOW_FILL))
+
+    def rt_legend(self):
+        """How the laid-out rung text is marked, once per page."""
+        kinds = "".join('<span><span class="ins k-%s"><span class="nm">%s</span></span> %s</span>' % (k, n, e(t))
+                        for (k, t), n in zip(RT_KIND_TEXT, ("XIC", "OTE", "JSR", "MSG")))
+        marks = "".join('<span><span class="ins st-%s">%s</span> %s</span>' % (k, x, e(t)) for k, x, t in (
+            ("removed", "XIC(a)", "removed: dashed outline"), ("added", "XIC(a)", "added: solid outline"),
+            ("changed", 'MOV(<span class="od">5</span>,b)', "changed: double outline; the operands the sentence "
+                                                             "names as changed are underlined"),
+            ("rewired", "XIC(a)", "same instruction, connections changed: dotted outline")))
+        return ('<div class="rt rtlegend"><p><b>Rung text under each rung</b> is the exported text laid out by its '
+                'branches: each branch leg on its own line, indented by depth and numbered within its branch, the '
+                'brackets on their own lines. Every character is the export\'s, in order; leg numbers, "(empty leg)" '
+                'and the sentence numbers are labels, not part of the text, and the exact one-line text is under '
+                'each rung. Rungstone checks every laid-out rung against the exported text while it builds this '
+                'page; a rung that does not read back exactly is shown as its one line, with a note.</p>'
+                '<div>Instruction names, by what they do: %s</div>'
+                '<div><span><span class="k">5</span> constants (numbers and quoted text)</span> '
+                '<span><span class="dim">Tag.</span>Member: a member prefix that repeats through the rung, dimmed '
+                '(never removed or shortened)</span></div>'
+                '<div>Change marks, the same as the drawing\'s, with the same sentence numbers '
+                '<span class="tn change" data-n="1"></span> <span class="tn attention" data-n="2"></span>: %s</div>'
+                '</div>' % (kinds, marks))
 
     def comment_html(self, net, other):
         c = (net or {}).get("comment")
@@ -1957,11 +2232,56 @@ class Page(object):
             out += self.items_html(cid, items, notes)
             for g in d.get("gaps") or []:
                 out.append('<div class="mono">Not read from the export (not compared): %s</div>' % e(g))
-        texts = [(lbl, net.get("text")) for lbl, net in (("before", o), ("after", n)) if net and net.get("text") is not None]
-        if texts:
-            out.append('<div class="mono">%s</div>' % "".join("<div>Rung text %s: <code>%s</code></div>" % (lbl, e(t))
-                                                              for lbl, t in texts))
+        out += self.rung_text_block(o, n, m, items, where)
         out.append("</div></div>")
+        return out
+
+    def rung_text_block(self, o, n, m, items, where=""):
+        """The rung text of a card, once: before and after laid out by their branches side by side, with the
+        drawing's marks and sentence numbers on the instructions, then the exact one-line text, collapsed."""
+        texts = [(lbl, key, net) for lbl, key, net in (("before", "old", o), ("after", "new", n))
+                 if net and net.get("text") is not None]
+        if not texts:
+            return []
+        raw = '<div class="mono">%s</div>' % "".join("<div>Rung text %s: <code>%s</code></div>" % (lbl, e(net["text"]))
+                                                     for lbl, _, net in texts)
+        if any(net.get("language") != "RLL" for _, _, net in texts):
+            return [raw]
+        self.rt_used = True
+        nums = {"old": {}, "new": {}}
+        for k, it in enumerate(items, 1):
+            for side in ("old", "new"):
+                for x in it[side]:
+                    nums[side].setdefault(x, []).append((k, it["kind"]))
+        diffs = operand_diffs(o, n, m)
+        dim = rung_prefixes(*[net["text"] for _, _, net in texts])
+        cells, notes = [], []
+        for lbl, key, net in (("Before", "old", o), ("After", "new", n)):
+            cell = ['<div class="rside"><div class="lab">%s</div>' % lbl]
+            if net is None or net.get("text") is None:
+                cell.append('<div class="none">Not in this version.</div>')
+            else:
+                marked = ids_line_up(net, net["text"])
+                markup, why = rung_text_html(net["text"], m[key] if marked else None, nums[key] if marked else None,
+                                             diffs[key] if marked else None, dim)
+                if markup is None:
+                    self.stats["rung_text_plain"].append("%s, %s: %s" % (where, lbl.lower(), why))
+                    cell.append('<div class="fallback">Shown as one line: %s.</div><div class="rt plain"><code>%s'
+                                '</code></div>' % (e(why), e(net["text"])))
+                else:
+                    self.stats["rung_text_laid_out"] += 1
+                    if not marked and (m[key] or nums[key]):
+                        notes.append(lbl.lower())
+                    cell.append(markup)
+            cell.append("</div>")
+            cells += cell
+        out = ['<div class="rtext"><div class="rhead">Rung text, one branch leg per line</div>',
+               '<div class="rsides">%s</div>' % "".join(cells)]
+        if notes:
+            out.append('<div class="fallback">The change marks and numbers are not shown in the %s rung text: its '
+                       'instructions could not be lined up with the drawing\'s elements.</div>' % " and ".join(notes))
+        out.append('<details class="raw"><summary>The rung text exactly as exported, one line (for copying)</summary>'
+                   '%s</details></div>' % raw)
         return out
 
     def card_items(self, cid, m, o, n, att):
@@ -2024,9 +2344,10 @@ class Page(object):
         out.append("</ol>")
         return out
 
-    def hunks_html(self, routine, hunks):
+    def hunks_html(self, routine, hunks, cards=None):
         """A routine's text changes, each followed by the numbered attention sentences about its rows, with the
-        same number beside the rows they refer to."""
+        same number beside the rows they refer to. cards: {(side, rung number): (anchor, number)} of the rungs
+        whose text a card above already shows; their rows link there instead of repeating it."""
         from review_change import where as hunk_where
         out = []
         for h in hunks:
@@ -2036,7 +2357,7 @@ class Page(object):
                     items.append({"text": a["why"], "ref": a.get("ref"), "kind": "attention", "old": [], "new": [],
                                   "att": a})
             if not items:
-                out += hunks_table([h])
+                out += hunks_table([h], shown=cards)
                 continue
             self.seq += 1
             hid = "n%d" % self.seq
@@ -2052,7 +2373,7 @@ class Page(object):
                 for r in hit:
                     rows.setdefault(r, []).append((k, "attention"))
             out.append('<a class="anchor" id="%s"></a>' % hid)
-            out += hunks_table([h], rows)
+            out += hunks_table([h], rows, shown=cards)
             out += self.items_html(hid, items)
         return out
 
@@ -2090,6 +2411,7 @@ class Page(object):
                'are not part of the logic. Rungstone checks, while it builds this page, that every numbered sentence '
                'points at a marked element in the drawings and that every marked element has a sentence; where they '
                'do not agree, the rung says so: read its rung text, which is always shown under the drawings.</p>']
+        legend_at = len(out)
         drawings = dict((k, diffs) for k, diffs in self.keep.get("drawings") or [])
         if not self.r["logic"]["graphical"]:
             out.append("<p>No graphical logic changed in what was compared.</p>")
@@ -2107,11 +2429,14 @@ class Page(object):
                            % (e(dg.get("old")), e(dg.get("new"))))
             diffs = drawings.get(k) or []
             self.assign_cards(k, diffs)
-            covered = set()
+            covered, cards = set(), {}
             for d in diffs:
                 out += self.network_card(k, d, fm.get("old"), fm.get("new"))
                 covered.add(("old", str(d.get("old"))))
                 covered.add(("new", str(d.get("new"))))
+                for side in ("old", "new"):   # where each rung's text is shown, so a text change does not repeat it
+                    if d["_nets"][0 if side == "old" else 1] is not None:
+                        cards[(side, str(d.get(side)))] = ("n%d" % self.seq, d.get(side))
             rest = []
             for h in c.get("hunks") or []:
                 # a network's text lines are numbered <network>.<statement>
@@ -2137,9 +2462,11 @@ class Page(object):
                                'not all be read as rung structures, so the change is shown as rung text.</div>')
                     self.stats["text"] += len([h for h in rest if h.get("op") != "comment"])
                     self.stats["text_rungs"] += ["%s text hunk" % k for h in rest if h.get("op") != "comment"]
-                out += self.hunks_html(k, rest)
+                out += self.hunks_html(k, rest, cards)
             out += iface_list(c)
             out += self.routine_items(k)
+        if self.rt_used:
+            out.insert(legend_at, self.rt_legend())
         return out
 
     def read_as_graphs(self, k):
@@ -2309,9 +2636,11 @@ def text_rows_html(text, items, side, net, other=None):
     return '<div class="rows">%s</div>' % "".join(rows)
 
 
-def hunks_table(hunks, badges=None):
-    """Text changes as rows; badges: {(side, row index): [(number, kind)]} shown at the end of those rows."""
-    badges = badges or {}
+def hunks_table(hunks, badges=None, shown=None):
+    """Text changes as rows; badges: {(side, row index): [(number, kind)]} shown at the end of those rows;
+    shown: {(side, rung number): (anchor, number)} of rungs whose text a card on the page shows (each rung's
+    text is printed once: such a row links to its card)."""
+    badges, shown = badges or {}, shown or {}
     out = []
     for h in hunks:
         out.append('<table class="diff">')
@@ -2327,8 +2656,12 @@ def hunks_table(hunks, badges=None):
         for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
             for i, x in enumerate(h.get(side) or []):
                 nums = "".join('<span class="num %s">%d</span>' % (kind, k) for k, kind in badges.get((side, i), []))
+                at = shown.get((side, str(x.get("number")))) if h.get("kind") in (None, "rung") else None
+                cell = e(x.get("text")) if at is None else \
+                    '<a class="shown" href="#%s">rung %s %s: its text is shown with its drawing above</a>' % (
+                        e(at[0]), e(at[1]), "before" if side == "old" else "after")
                 out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s</td><td>%s</td>%s</tr>'
-                           % (cls, e(x.get("number")), sign, e(x.get("text")),
+                           % (cls, e(x.get("number")), sign, cell,
                               '<td class="n nums">%s</td>' % nums if nums else ""))
         out.append("</table>")
         extra = []

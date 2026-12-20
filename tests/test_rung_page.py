@@ -39,14 +39,18 @@ CLAIMS = re.compile(r"(?i)\b(?:verified|certified|validated|approved|guaranteed|
 
 # Elements and attributes the page itself uses; anything else in the output came from an input.
 ALLOWED_TAGS = {"html", "head", "meta", "title", "style", "body", "main", "h1", "h2", "h3", "p", "div", "span", "b",
-                "i", "a", "ul", "ol", "li", "table", "tr", "th", "td", "pre", "code", "svg", "rect", "path", "text", "g"}
+                "i", "a", "ul", "ol", "li", "table", "tr", "th", "td", "pre", "code", "svg", "rect", "path", "text", "g",
+                # the exact one-line rung text, collapsed under the laid-out text
+                "details", "summary"}
 ALLOWED_ATTRS = {"charset", "http-equiv", "content", "name", "lang", "class", "id", "href", "style", "xmlns", "width",
                  "height", "viewbox", "role", "x", "y", "rx", "d", "fill", "stroke", "stroke-width", "stroke-dasharray",
                  "font-family", "font-size", "font-weight", "text-anchor", "data-mnemonic",
                  # the numbered badges and ghosts in the layer over each drawing, and the sentences they belong to
                  "data-id", "data-item", "data-for", "data-old", "data-new", "opacity", "overflow",
                  # an attention question nested under the change sentence it is about names that sentence
-                 "data-of"}
+                 "data-of",
+                 # laid-out rung text: leg numbers and sentence numbers, shown by CSS so they are not rung text
+                 "data-leg", "data-n"}
 
 
 class Audit(html.parser.HTMLParser):
@@ -1563,6 +1567,280 @@ class Round7(Base):
         with open(js, encoding="utf-8") as f:
             self.assertIn("could not be built", json.load(f)["page"]["error"])
         self.assertTrue(os.path.isfile(md2))
+
+
+def old_split_args(s):
+    """graph_model.split_args as it was before operand spans were added (the reference for the refactor)."""
+    out, depth, cur, quote = [], 0, "", False
+    for ch in s:
+        if ch == "'" or ch == '"':
+            quote = not quote
+        if not quote and ch in "([":
+            depth += 1
+        elif not quote and ch in ")]":
+            depth -= 1
+        if ch == "," and depth == 0 and not quote:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip() or out:
+        out.append(cur.strip())
+    return out
+
+
+class ShownText(html.parser.HTMLParser):
+    """The text a browser shows for a piece of markup: every text node (CSS-generated labels are not in it)."""
+    def __init__(self):
+        html.parser.HTMLParser.__init__(self, convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def shown(markup):
+    p = ShownText()
+    p.feed(markup)
+    p.close()
+    return "".join(p.parts)
+
+
+def no_ws(s):
+    return re.sub(r"\s+", "", s)
+
+
+def generated_rungs():
+    """Rungs written to stress the layout: nesting to the limit, empty legs, keyword branches, odd spacing, long
+    rungs, operands holding brackets, commas, quotes and markup."""
+    out = ["XIC(a)OTE(b);", ";", "", "   ", "XIC(a) ;", "XIC(a)OTE(b);;", "\tXIC(a)\n\tOTE(b)\n;\n",
+           "[,]OTE(a);", "[XIC(a),,XIC(b),]OTE(c);", "[ , XIC(a) , ]", "[XIC(a)[,[,]]]OTE(b);",
+           "BST XIC(a) NXB XIC(b) BND OTE(c);", "bst xic(a) nxb bnd ote(c);",
+           "BST XIC(a) NXB BST XIC(b) NXB XIC(c) BND BND OTE(d);", "XIC(a) BST NXB XIO(b) BND OTE(c);",
+           "AFI NOP TND OTE(x);", "xic(a)ote(B);",
+           "CPT(x, a + 1.5e+3 * (b - -2) / c[i + 1]);", "CPT(x,\n   a +\n   b);", "MOV(16#FF,b)MOV(2#0101_1010,c);",
+           "COP(Arr[0,1],Dst[2],10)OTE(Out.0);", "MSG(Msg_1)JSR(Sub,2,In_1,Out_1)FOR(R,i,0,10,1);",
+           "STOD(Text,'a,b[c](d)')OTE(x);", 'CONCAT("x ]","[ y",z);', "MOV(Local:1:I.Data.3,Tag.Member[2].Bit);",
+           "XIC(%s)OTE(%s);" % (HOSTILE, HOSTILE.replace('"', "'")), "XIC(Größe)OTE(出力);",
+           "XIC(EquipmentPhaseTest.BCMD_Start)OTU(EquipmentPhaseTest.BCMD_Start)PCMD(EquipmentPhase,Start,Result);"]
+    for depth in (1, 2, 5, 20, gm.RLL_MAX_NESTING, gm.RLL_MAX_NESTING + 1):
+        t = "XIC(a)"
+        for k in range(depth):
+            t = "[XIC(l%d)%s ,XIO(r%d) ]" % (k, t, k)
+        out.append(t + "OTE(y);")
+    for depth in (1, 3, 20):
+        t = "XIC(a)"
+        for k in range(depth):
+            t = "BST XIC(l%d) %s NXB XIO(r%d) BND" % (k, t, k)
+        out.append(t + " OTE(y);")
+    out.append("XIC(a)" * 3000 + "OTE(y);")
+    out.append("[" + ",".join("XIC(c%d)MOV(%d,d%d)" % (k, k, k) for k in range(500)) + "]OTE(y);")
+    return out
+
+
+class RungTextLayout(unittest.TestCase):
+    """The rung text under each rung, laid out by its branches: every character of the export, in order."""
+
+    def test_scan_spans_hold_every_token(self):
+        for text in generated_rungs():
+            try:
+                scan = gm.rll_scan(text, keep_case=True)
+            except ValueError:
+                continue
+            self.assertEqual([t for t, _, _ in scan], gm.rll_tokens(text, keep_case=True))
+            rest, at = [], 0
+            for tok, a, b in scan:
+                rest.append(text[at:a])
+                at = b
+                if tok[0] == "ins" and "(" in text[a:b]:
+                    inner = text[a:b][text[a:b].index("(") + 1:-1]
+                    self.assertEqual(gm.split_args(inner), tok[2])
+            rest.append(text[at:])
+            self.assertEqual(no_ws("".join(rest)).strip(";"), "", text)
+
+    def test_split_args_is_unchanged(self):
+        import random
+        rnd = random.Random(7)
+        alphabet = "ab1 ,()[]'\"\t.#-+"
+        for _ in range(3000):
+            s = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 24)))
+            self.assertEqual(gm.split_args(s), old_split_args(s), repr(s))
+
+    def test_every_generated_rung_reads_back_exactly(self):
+        laid = 0
+        for text in generated_rungs():
+            markup, why = rp.rung_text_html(text)
+            try:
+                tree = rp.rll_tree(text)
+            except ValueError:
+                self.assertIsNone(markup, text[:80])
+                self.assertIn("not read as a rung structure", why)
+                continue
+            self.assertIsNotNone(markup, (text[:80], why))
+            laid += 1
+            self.assertEqual(no_ws(shown(markup)), no_ws(text), text[:80])
+            # one instruction span per instruction, one leg line per leg, one bracket line per bracket
+            ins, legs, branches = [0], [0], [0]
+
+            def walk(items):
+                for it in items:
+                    if it[0] == "ins":
+                        ins[0] += 1
+                    else:
+                        branches[0] += 1
+                        legs[0] += len(it[1])
+                        for leg in it[1]:
+                            walk(leg)
+            walk(tree)
+            self.assertEqual(markup.count('<span class="ins '), ins[0])
+            self.assertEqual(len(re.findall(r'<div class="ln leg', markup)), legs[0])
+            self.assertEqual(len(re.findall(r'<div class="ln bk"', markup)), 2 * branches[0])
+            self.assertEqual(markup.count('<div class="br">'), branches[0])
+        self.assertGreater(laid, 35)
+
+    def test_layout_follows_the_structure(self):
+        markup, _ = rp.rung_text_html("XIC(a)[XIO(b) ,XIC(c)[OTE(x),]]OTE(d);")
+        lines = re.findall(r'<div class="(ln[^"]*)"(?: data-leg="(\d+)")?>(.*?)</div>', markup)
+        got = [(cls, leg, re.sub(r"<[^>]+>", "", body)) for cls, leg, body in lines]
+        self.assertEqual(got, [("ln", "", "XIC(a)"), ("ln bk", "", "["), ("ln leg", "1", "XIO(b)"),
+                               ("ln leg", "2", ", XIC(c)"), ("ln bk", "", "["), ("ln leg", "1", "OTE(x)"),
+                               ("ln leg empty", "2", ","), ("ln bk", "", "]"), ("ln bk", "", "]"),
+                               ("ln", "", "OTE(d) ;")])
+        # nesting depth is the nesting of the branch blocks
+        self.assertIn('<div class="br"><div class="ln leg" data-leg="1">', markup)
+        self.assertEqual(markup.count('<div class="br">'), 2)
+        kw, _ = rp.rung_text_html("BST XIC(a) NXB XIC(b) BND OTE(c);")
+        self.assertEqual([re.sub(r"<[^>]+>", "", b) for b in re.findall(r'<div class="ln[^"]*"[^>]*>(.*?)</div>', kw)],
+                         ["BST", "XIC(a)", "NXB XIC(b)", "BND", "OTE(c) ;"])
+
+    def test_names_coloured_by_what_they_do(self):
+        markup, _ = rp.rung_text_html("XIC(a)EQU(b,1)NOP JSR(S)MOV(1,c)OTE(d)MSG(m)PCMD(p,Start,r);")
+        self.assertEqual(re.findall(r'<span class="ins k-(\w+)"[^>]*><span class="nm">(\w+)<', markup),
+                         [("test", "XIC"), ("test", "EQU"), ("flow", "NOP"), ("flow", "JSR"), ("write", "MOV"),
+                          ("write", "OTE"), ("other", "MSG"), ("other", "PCMD")])
+        self.assertIn('<span class="k">1</span>', markup)
+        self.assertIn('<span class="k">&#x27;x&#x27;</span>', rp.rung_text_html("STOD(a,'x');")[0])
+
+    def test_repeated_member_prefix_is_dimmed_never_shortened(self):
+        three = "XIC(T.a)XIC(T.b)OTE(T.c);"
+        markup, _ = rp.rung_text_html(three, dim=rp.rung_prefixes(three))
+        self.assertEqual(markup.count('<span class="dim">T.</span>'), 3)
+        self.assertEqual(no_ws(shown(markup)), no_ws(three))
+        self.assertEqual(rp.rung_prefixes("XIC(T.a)OTE(T.b);"), set())
+        self.assertEqual(rp.rung_prefixes("XIC(T.a)OTE(T.b);", "XIC(T.c);"), {"T."})
+
+    def test_fallback_when_the_text_does_not_read_back(self):
+        real = rp.rung_lines
+
+        def dropping(text):
+            lines = real(text)
+            lines[-1]["segs"] = lines[-1]["segs"][:-1]   # a layout that loses a piece
+            return lines
+        rp.rung_lines = dropping
+        try:
+            markup, why = rp.rung_text_html("XIC(a)OTE(b);")
+        finally:
+            rp.rung_lines = real
+        self.assertIsNone(markup)
+        self.assertIn("did not read back exactly", why)
+        markup, why = rp.rung_text_html("XIC(a)FOO OTE(b);")
+        self.assertIsNone(markup)
+        self.assertIn("FOO without operands", why)
+
+    def test_marks_follow_the_drawing(self):
+        o = gm.rll_graph("TON(T1,500,0)XIC(Jog)OTE(y);", 0)
+        n = gm.rll_graph("TON(T1,1000,0)OTE(y);", 0)
+        m = rp.exact_marks(o, n)
+        self.assertEqual(m["lines"], ["removed XIC(Jog)", "changed TON(T1,500,0) -> TON(T1,1000,0)"])
+        d = rp.operand_diffs(o, n, m)
+        self.assertEqual(d, {"old": {"i1": {1}}, "new": {"i1": {1}}})   # the preset, as the sentence says
+        before, _ = rp.rung_text_html(o["text"], m["old"], {"i2": [(1, "change")]}, d["old"])
+        self.assertIn('<span class="ins k-write st-changed" data-id="i1"><span class="nm">TON</span>(T1,'
+                      '<span class="od"><span class="k">500</span></span>,<span class="k">0</span>)</span>', before)
+        # an operand change the comparison reports as removed and added marks the instructions, not operands
+        o2, n2 = gm.rll_graph("MOV(5,b)OTE(y);", 0), gm.rll_graph("MOV(6,b)OTE(y);", 0)
+        self.assertEqual(rp.operand_diffs(o2, n2, rp.exact_marks(o2, n2)), {"old": {}, "new": {}})
+        self.assertIn('<span class="ins k-test st-removed" data-id="i2"><span class="nm">XIC</span>(Jog)</span>'
+                      '<span class="tn change" data-n="1"></span>', before)
+        self.assertTrue(rp.ids_line_up(o, o["text"]))
+        self.assertFalse(rp.ids_line_up(n, o["text"]))
+
+
+class RungTextOnThePage(Base):
+    two = Pages.two
+
+    def rung_text_cards(self, page):
+        body = page.split('<h2 id="full">', 1)[0]
+        return [c for c in cards_of(page) if '<div class="rtext">' in c["html"]], body
+
+    def test_each_rung_text_once(self):
+        page = self.two([("XIC(a)OTE(y);", None), ("XIC(b)OTE(z);", None)],
+                        [("XIC(a)XIO(q)OTE(y);", None), ("XIC(b) OTE(z);", None)])
+        cards, body = self.rung_text_cards(page)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["html"].count('<div class="rtext">'), 1)
+        self.assertEqual(cards[0]["html"].count('<div class="rt">'), 2)
+        # the exact one-line text once, collapsed; the routine's text change links to the card instead of
+        # printing rung 0 again; rung 1 (a spacing change, no card) is printed there
+        self.assertEqual(body.count("XIC(a)XIO(q)OTE(y);"), 1)
+        self.assertEqual(body.count("<div>Rung text after: <code>XIC(a)XIO(q)OTE(y);</code></div>"), 1)
+        self.assertRegex(body, r'<details class="raw"><summary>[^<]*</summary><div class="mono"><div>Rung text before')
+        self.assertEqual(len(re.findall(r'<a class="shown" href="#n\d+">rung 0 (before|after)', body)), 2)
+        self.assertIn("XIC(b) OTE(z);", body)
+        self.assertEqual(page.count('class="rt rtlegend"'), 1)
+
+    def test_page_marks_equal_the_drawing_marks(self):
+        seen = 0
+        for before, after in ((MIXER1, MIXER2), (None, None)):
+            if before:
+                page = self.page(before, after)
+            else:
+                page = self.two([("[XIC(a) ,XIC(b) ]TON(T1,500,0)XIC(c)OTE(y);", None)],
+                                [("[XIC(a) ,XIC(b) ,XIO(d) ]TON(T1,900,0)OTE(y)OTE(z);", None)])
+            for c in [c for c in cards_of(page) if '<div class="rtext">' in c["html"]]:
+                for side in ("Before", "After"):
+                    k = c["html"].find('<div class="lab">%s:' % side)
+                    nxt = c["html"].find('<div class="lab">', k + 10)
+                    chunk = c["html"][k:nxt]
+                    drawn = dict((i, st) for st, i in re.findall(r'<g class="el (\w+)" data-mnemonic="[^"]*" data-id="(\w+)"',
+                                                                 chunk))
+                    badges = set((i, int(n)) for n, i in re.findall(
+                        r'<g class="badge (?:change|attention)" data-item="(\d+)" data-for="(\w+)"', chunk))
+                    rt = c["html"].split('<div class="rsides">', 1)[1].split('<div class="lab">%s</div>' % side, 1)[1]
+                    rt = rt.split('<div class="rside">', 1)[0]
+                    marked = dict((i, st) for st, i in re.findall(r'<span class="ins k-\w+ st-(\w+)" data-id="(\w+)"', rt))
+                    nums = set()
+                    for i, tail in re.findall(r'<span class="ins [^"]*" data-id="(\w+)">(.*?)(?=<span class="ins |</div>)', rt):
+                        nums |= set((i, int(n)) for n in re.findall(r'<span class="tn \w+" data-n="(\d+)">', tail))
+                    self.assertEqual(marked, drawn, (side, c["html"][:200]))
+                    self.assertEqual(nums, badges, (side, c["html"][:200]))
+                    seen += len(marked) + len(nums)
+        self.assertGreater(seen, 8)
+
+    def test_unreadable_rung_is_one_line_with_a_note(self):
+        page = self.two([("XIC(a)OTE(y);", None)], [("XIC(a)FOO OTE(y);", None)])
+        cards, body = self.rung_text_cards(page)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('<div class="fallback">Shown as one line: the rung text was not read as a rung structure (FOO '
+                      'without operands', cards[0]["html"])
+        self.assertIn('<div class="rt plain"><code>XIC(a)FOO OTE(y);</code></div>', cards[0]["html"])
+        self.assertIn('<div class="lab">Before</div><div class="rt">', cards[0]["html"])
+
+    def test_no_legend_without_rung_text(self):
+        page = self.page(BEFORE, AFTER).split("</style>", 1)[1]
+        self.assertEqual(page.count("rtlegend"), page.count('class="rt rtlegend"'))
+        self.assertLessEqual(page.count('class="rt rtlegend"'), 1)
+        self.assertEqual(page.count('class="rt rtlegend"'), 1 if '<div class="rtext">' in page else 0)
+
+    def test_markdown_is_the_same_with_the_page(self):
+        for side, rungs in (("b", [("XIC(a)OTE(y);", None)]), ("a", [("[XIC(a) ,XIO(b) ]OTE(y);", None)])):
+            os.makedirs(os.path.join(self.tmp, side))
+            with open(os.path.join(self.tmp, side, "Cell.L5X"), "w", encoding="utf-8") as f:
+                f.write(rll_l5x(rungs))
+        b, a = os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a")
+        run_report(b, a, "--md", os.path.join(self.tmp, "one.md"))
+        run_report(b, a, "--md", os.path.join(self.tmp, "two.md"), "--html", os.path.join(self.tmp, "p.html"))
+        self.assertEqual(read_bytes(os.path.join(self.tmp, "one.md")), read_bytes(os.path.join(self.tmp, "two.md")))
 
 
 if __name__ == "__main__":
