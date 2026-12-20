@@ -387,6 +387,8 @@ def collect_gaps(seen, others, listing, git_others, res):
                            "in the vendor editor, or export the POU as PLCopen XML for an element-by-element "
                            "comparison" % (de.graphical_label(c.get("language")), prints)))
         for d in c.get("graph") or []:
+            if d.get("gap_listed"):
+                continue   # the reader already listed this rung as read in part
             for g in d.get("gaps") or []:
                 out.append(gap("partly_read", "both", "%s %s %s" % (c["routine"], d.get("kind") or "network",
                                                                    d["new"] if d.get("new") is not None else d.get("old")),

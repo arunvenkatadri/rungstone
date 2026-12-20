@@ -44,6 +44,10 @@ def routine_graphs(r, partial=False):
             if x.get("withheld"):
                 continue
             if gm.rll_depth(x.get("text")) > gm.RLL_MAX_NESTING:
+                if partial:   # kept as an unread rung, so its counterpart is not shown as removed or added
+                    g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
+                    g["gap_listed"] = True   # the reader already lists it under the routine's graph_gaps
+                    out.append(g)
                 continue    # listed in the routine's graph_gaps; the text diff covers the rung
             g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
             if g.get("gaps") and not partial:
@@ -336,6 +340,8 @@ def diff_routine(old_r, new_r):
         d["status"] = "added" if o is None else "removed" if n is None else "changed"
         if unread:
             d["not_read"] = True
+            if (o or {}).get("gap_listed") or (n or {}).get("gap_listed"):
+                d["gap_listed"] = True
         d["old"] = o.get("number") if o else None
         d["new"] = n.get("number") if n else None
         d["kind"] = (n or o).get("kind")

@@ -413,6 +413,15 @@ class Pages(Base):
         self.assertIn("rung 2: not compared element by element: its rung text was not read", md)
         self.assertNotRegex(md, r"(?i)rung [0-3] removed|removed rung")
 
+    def test_rung_too_deep_on_one_side_is_not_shown_removed(self):
+        deep = "[" * 66 + "XIC(d)" + "]" * 66 + "OTE(q);"
+        page = self.two([("XIC(a)OTE(y);", None), ("XIC(d)OTE(q);", None)], [("XIC(a)XIC(n)OTE(y);", None), (deep, None)])
+        self.assertNotIn("Not in this version", page)
+        self.assertNotIn('b-removed">removed', page)
+        self.assertIn("added XIC(n)", page)
+        self.assertIn("branches nested more than", page)
+        self.assertIn("1 read in part", page)                  # listed once, not twice
+
     def test_removed_empty_rung(self):
         page = self.two([("XIC(a)OTE(y);", None), (";", None)], [("XIC(a)OTE(y);", None)])
         self.assertIn("an empty rung removed", page)

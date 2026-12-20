@@ -123,7 +123,7 @@ def rll_tree(text):
         while pos[0] < len(toks) and toks[pos[0]][0] not in stop:
             t = toks[pos[0]]
             if t[0] == "[":
-                if depth >= gm.RLL_MAX_DEPTH:
+                if depth >= gm.RLL_MAX_NESTING:
                     raise ValueError("branches nested too deep")
                 pos[0] += 1
                 legs = []
