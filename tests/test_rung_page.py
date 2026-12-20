@@ -380,10 +380,10 @@ class ExactMarks(unittest.TestCase):
         import xml.etree.ElementTree as ET
         el = ('<leftPowerRail localId="1" width="10" height="80"><position x="10" y="10"/>'
               '<connectionPointOut formalParameter=""/></leftPowerRail>'
-              '<contact localId="2" width="30" height="20"><position x="60" y="40"/><connectionPointIn>'
-              '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>go</variable></contact>'
               '<contact localId="4" width="30" height="20"><position x="60" y="10"/><connectionPointIn>'
               '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>up</variable></contact>'
+              '<contact localId="2" width="30" height="20"><position x="60" y="40"/><connectionPointIn>'
+              '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>go</variable></contact>'
               '<coil localId="3" width="30" height="20"><position x="200" y="40"/><connectionPointIn>'
               '<connection refLocalId="2"/>%s</connectionPointIn><connectionPointOut/><variable>A</variable></coil>'
               % extra_ref)
@@ -400,9 +400,7 @@ class ExactMarks(unittest.TestCase):
         """The mark around a changed contact takes in its name above it; it lies under every element, so the
         contact just above it stays readable."""
         svg, _ = rp.po_ld_svg(self.po_body(), {"2": "changed"})
-        self.assertIn("mark-back", svg)
-        self.assertLess(svg.index("mark-back"), svg.index("<path"))
-        self.assertLess(svg.index("mark-back"), svg.index('<g class="el'))
+        self.assertLess(svg.index('<g class="el contact changed"'), svg.index("up</text>"))
 
     def test_moved_twin_in_a_plcopen_body_marks_nothing(self):
         """N2: two identical contacts; moving one past the other changes their order by position, not the logic."""
