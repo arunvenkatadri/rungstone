@@ -344,6 +344,38 @@ class ExactMarks(unittest.TestCase):
         self.assertEqual((old, new), ([("XIO(p)", "removed")], []))
         self.assertEqual(m["lines"], ["removed XIO(p)"])
 
+    def test_twin_kept_in_its_own_leg(self):
+        """From the independent check (a PCMD rung): of two identical boxes in legs 1 and 3, the one in leg 3 is
+        kept and leg 1's is changed; the pairing must not cross the legs."""
+        before = "NE(c,0)[EQ(c,1) BOX(p,Resume) ,EQ(c,2) BOX(p,Hold) ,EQ(c,0) BOX(p,Resume) ];"
+        after = "[XIC(s) BOX(p,Start) ,XIC(h) BOX(p,Hold) ,XIC(r) BOX(p,Resume) ];"
+        old, new, m = marks_of(before, after)
+        self.assertIn("changed BOX(p,Resume) -> BOX(p,Start)", m["lines"])
+        pairs, _ = rp.pair_elements(gm.rll_graph(before, 0), gm.rll_graph(after, 0))
+        self.assertEqual(pairs.get("i7"), "i6")   # leg 3's box before is leg 3's box after
+        self.assertEqual(pairs.get("i3"), "i2")   # leg 1's box is the one that changed
+
+    def test_plcopen_set_and_reset_swapped(self):
+        """Two coils exchanging set and reset: both are marked, each with what it became."""
+        import xml.etree.ElementTree as ET
+
+        def body(first, second):
+            el = ('<leftPowerRail localId="1" width="10" height="80"><position x="10" y="10"/>'
+                  '<connectionPointOut formalParameter=""/></leftPowerRail>'
+                  '<contact localId="2" width="30" height="20"><position x="60" y="10"/><connectionPointIn>'
+                  '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>go</variable></contact>'
+                  '<coil localId="3" width="30" height="20" storage="%s"><position x="200" y="10"/><connectionPointIn>'
+                  '<connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>A</variable></coil>'
+                  '<coil localId="4" width="30" height="20" storage="%s"><position x="200" y="60"/><connectionPointIn>'
+                  '<connection refLocalId="2"/></connectionPointIn><connectionPointOut/><variable>B</variable></coil>'
+                  % (first, second))
+            return gm.plcopen_graph(ET.fromstring('<LD xmlns="http://www.plcopen.org/xml/tc6_0200">%s</LD>' % el), "LD")
+        m = rp.exact_marks(body("set", "reset"), body("reset", "set"))
+        self.assertEqual(m["old"], {"3": "changed", "4": "changed"})
+        self.assertEqual(m["new"], {"3": "changed", "4": "changed"})
+        self.assertEqual(len(m["lines"]), 2, m["lines"])
+        self.assertTrue(all("set" in l and "reset" in l for l in m["lines"]), m["lines"])
+
     def test_moved_twin_in_a_plcopen_body_marks_nothing(self):
         """N2: two identical contacts; moving one past the other changes their order by position, not the logic."""
         import xml.etree.ElementTree as ET

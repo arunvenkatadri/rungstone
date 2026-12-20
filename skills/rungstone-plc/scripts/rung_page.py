@@ -724,7 +724,7 @@ def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
         lo = kept_links(0, o, set(p))
         ln = set((back[a], q, back[b], r) for a, q, b, r in kept_links(1, n, set(back)))
         if rll:
-            far = sum(po.get(a) != pn.get(b) for a, b in p.items() if a in group)
+            far = sum(address_gap(po.get(a), pn.get(b)) for a, b in p.items() if a in group)
         else:
             far = sum(abs(po[a][0] - pn[b][0]) + abs(po[a][1] - pn[b][1]) for a, b in p.items() if a in group)
         return (len(lo ^ ln), far, len([a for a, b in p.items() if first.get(a) != b]))
@@ -829,6 +829,14 @@ def rll_places(net):
                     walk(leg, at + (i, j))
     walk(tree, ())
     return out
+
+
+def address_gap(a, b):
+    """How many parts of two rung addresses differ (series position, branch leg, ...): a twin is paired with the
+    one in the same leg before one in another leg."""
+    if a is None or b is None:
+        return 99
+    return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
 
 
 def count(m, k):
