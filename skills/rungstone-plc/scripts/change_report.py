@@ -605,9 +605,37 @@ GAP_TITLES = [
 ]
 
 
+# Line breaks inside one value (a rung comment, a description, a name). In the Markdown report every value is
+# shown on one line, so text from an export can never start a line of its own: no heading, list item, quote or
+# fence of its own, and no section that looks like Rungstone wrote it. The JSON keeps the text as read.
+LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
+LINE_BREAK_MARK = " \u23ce "
+
+
+def one_line(o, count):
+    """A copy of O with every line break inside a string shown as the mark ⏎; COUNT[0] counts the strings
+    changed. Strings with no line break are returned as they are."""
+    if isinstance(o, str):
+        t = LINE_BREAKS_RE.sub(LINE_BREAK_MARK, o)
+        if t != o:
+            count[0] += 1
+        return t
+    if isinstance(o, dict):
+        return dict((one_line(k, count), one_line(v, count)) for k, v in o.items())
+    if isinstance(o, list):
+        return [one_line(v, count) for v in o]
+    return o
+
+
 def to_markdown(r, link_base=None):
+    count = [0]
+    r = one_line(r, count)
     s = r["summary"]
     out = ["# What changed: %s -> %s" % (r["before"], r["after"]), "", r["note"], ""]
+    if count[0]:
+        out += ["Text from the exports in %d place(s) held line breaks. This report shows each such text on one "
+                "line, with \u23ce where a break was; the JSON report and the exports have the text as written."
+                % count[0], ""]
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
             "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "

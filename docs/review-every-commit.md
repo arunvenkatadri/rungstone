@@ -25,11 +25,17 @@ Copy it to `.github/workflows/` in the repository that holds your exports and se
 folder. On each pull request it:
 
 1. checks out your repository with its full history, and a copy of Rungstone at a fixed commit;
-2. runs `what-changed --git <base> <head> --path <exports folder> --html ... -o ...`, comparing the exports at
-   the pull request's base commit with those at its head commit;
-3. puts the report's *Needs the engineer's attention* list and its *Could not read or compare* list in the
-   run's job summary, as the report wrote them;
-4. keeps the `.md` report, the `.html` page and the drawings as an artifact of the run (30 days; change
+2. stops with an error when `EXPORTS` holds no file in either commit, so a wrong folder name does not give an
+   empty report that reads as "no differences";
+3. runs `what-changed --git <base> <head> --path <exports folder> --html ... -o ...`, comparing the exports where
+   the pull request branched off (the merge base of its base and head commits, as GitHub's own diff of a pull
+   request does) with those at its head commit;
+4. puts the report's *Needs the engineer's attention* list and its *Could not read or compare* list in the
+   run's job summary, as the report wrote them. It copies them only when the report has each of those headings
+   once and as many attention items as its own count says; otherwise the summary says to read the report in
+   the artifact. From this version on the report shows every text from the exports on one line, so such text
+   cannot shape the report's sections; the check also covers a Rungstone commit pinned from before that;
+5. keeps the `.md` report, the `.html` page and the drawings as an artifact of the run (30 days; change
    `retention-days` to suit your records).
 
 What it does not do, by design:
@@ -39,10 +45,13 @@ What it does not do, by design:
   (`persist-credentials: false`; Rungstone also refuses a repository whose git config pulls in other files,
   which a kept token would add).
 - **It pins every action by its full commit sha**, and Rungstone by a full commit sha too. Update them on
-  purpose, after reading what changed, not automatically.
+  purpose, after reading what changed, not automatically. The example pins a Rungstone commit from before
+  `changelog-draft` and the one-line report fix; pin a later commit to get both.
 - **It runs on `pull_request`, not `pull_request_target`**, so a pull request from a fork runs with a
-  read-only token and no secrets. The pull request's commit ids reach the shell as environment variables, not
-  pasted into the script.
+  read-only token and no secrets. Such a pull request can also change the workflow file in its own branch;
+  that is the accepted model for `pull_request`, and the reason never to switch this example to
+  `pull_request_target`. The pull request's commit ids reach the shell as environment variables, not pasted
+  into the script.
 
 Where the data goes: the workflow runs on the runner GitHub gives your repository's own CI run. The exports are
 read there, and the report and page are written there and kept only as artifacts of that run, in your GitHub
@@ -53,21 +62,24 @@ on a machine you choose.
 Exit codes: `what-changed` returns 1 when anything changed, needs attention or could not be read, which is the
 usual result for a pull request that changes exports, so the workflow treats 0 and 1 as success. 2 (usage), 3
 (input, for example a revision that does not exist), 4 (a network call was refused) and 5 (internal error) fail
-the job; the artifact is still kept when a report was written. The job's colour therefore says whether the
+the job, and so does an `EXPORTS` path with no file in either commit; the artifact is still kept when a report
+was written. The job's colour therefore says whether the
 report was written, not anything about the change.
 
 What was tested and what was not: Rungstone's own tests (`tests/test_changelog_draft.py`) run the compare
 step's shell, as written in the example, against a git repository built from the repository's sample exports,
-and check the job summary, the files written and how each exit code from 0 to 5 is handled; they also check that the workflow
-asks for read permission only, uses no secrets and pins every action by a full sha. The workflow itself has not
+and check the job summary (including exports whose text is shaped like report sections), a wrong `EXPORTS`, the
+files written and how each exit code from 0 to 5 is handled; they also check that the workflow asks for read
+permission only, uses no secrets and pins every action by a full sha. The merge base is computed by git as on
+any clone with full history. The workflow itself has not
 been run on GitHub by these tests: checkout, the artifact upload and the job summary page on GitHub are not
 covered. Try it on a branch of your repository before relying on it.
 
 ## Every commit in a range, on your own machine
 
 [`examples/ci/review-commits.sh`](../examples/ci/review-commits.sh) runs `what-changed` and `changelog-draft`
-for each commit in a range, each commit against its first parent. From the top folder of your exports
-repository:
+for each commit in a range, each commit against its first parent. From anywhere inside your exports
+repository (it works from the repository's top folder):
 
 ```
 bash /path/to/rungstone-main/examples/ci/review-commits.sh main..feature plc
@@ -76,11 +88,14 @@ bash /path/to/rungstone-main/examples/ci/review-commits.sh v1.4..v1.5 plc ../rev
 
 The arguments are a range of commits (anything `git rev-list` takes), the exports folder, and the folder for the
 reports (default `.rungstone/reports`; add `.rungstone/` to `.gitignore`). For each commit it writes
-`<short id>.md`, `<short id>.html` and `<short id>-changelog-draft.md`, and prints one line with the commit's
-subject and the exit code. The loop at its heart is:
+`<short id>.md`, `<short id>.html` and `<short id>-changelog-draft.md` (a draft that already exists is kept),
+and prints one line with the commit's subject and the exit code. It stops with exit 2 outside a git repository,
+on a range git cannot read or that holds no commits, and when the exports folder holds no file at either end of
+the range; it exits 1 when any comparison fails. The loop at its heart is:
 
 ```
-for c in $(git rev-list --reverse "$range"); do
+revs=$(git rev-list --reverse "$range") || exit 2
+for c in $revs; do
   short=$(git rev-parse --short "$c")
   python3 "$tool" what-changed --git "$c~1" "$c" --path "$exports" --html "$out/$short.html" -o "$out/$short.md"
   ...
@@ -97,7 +112,8 @@ Rungstone never installs hooks. If you want a report after every commit without 
 copy it to `.git/hooks/post-commit` in your exports repository, make it executable, and set `RUNGSTONE` (the
 `rungstone` folder of your copy) and `EXPORTS` at its top. After each commit it writes the report, the page and
 a changelog draft for that commit under `.rungstone/reports/`. A post-commit hook runs after the commit is made,
-so it never blocks or changes a commit. Read the hook before you install it, as with any hook. Remove the file
+so it never blocks or changes a commit; when Rungstone cannot run (a wrong `EXPORTS`, a refused repository) it
+prints the reason. Read the hook before you install it, as with any hook. Remove the file
 to stop it.
 
 ## A changelog draft for each change
@@ -106,16 +122,19 @@ to stop it.
 for the engineer to edit:
 
 ```
-python3 -m rungstone changelog-draft --git HEAD~1 HEAD --path plc -o .rungstone/reports/changelog-draft.md
-python3 -m rungstone changelog-draft exports/before exports/after
-python3 -m rungstone changelog-draft --report what-changed.json      # from a saved what-changed --json
+# from the Rungstone folder (see no-ai-mode.md), with --repo pointing at your exports repository
+python3 -m rungstone changelog-draft --git HEAD~1 HEAD --repo ../plant-exports --path plc -o ../review/HEAD-draft.md
+python3 -m rungstone changelog-draft ../review/before ../review/after
+python3 -m rungstone changelog-draft --report ../review/what-changed.json      # from a saved what-changed --json
 ```
 
 The draft has:
 
 - a heading with the date (`--date YYYY-MM-DD`, default today) and the two versions compared, marked draft;
-- **What changed**: per POU or routine in plain words (lines and rungs changed, elements added and removed,
-  what now drives each changed coil or output), then tags, data types, declarations, tasks and I/O mapping;
+- **What changed**: per POU or routine in plain words (lines and rungs changed, networks and elements added and
+  removed, what each changed part writes, what now drives each changed coil or output), then tags, data types,
+  declarations, tasks and I/O mapping, outputs written and what else reads them. When some of the input was not
+  read, it starts by saying that the list covers only what Rungstone read;
 - **Questions before this entry is kept**: every item of the report's attention list as a question, then the
   report's other review questions;
 - **Could not read or compare**: everything the report lists as not read, read in part, excluded as
@@ -125,9 +144,16 @@ It is made from the what-changed report alone, with no comparison of its own, an
 attention list or the not-read list (`tests/test_changelog_draft.py` checks every item of each sample change).
 It says it is a draft: it describes what changed in what Rungstone read and never says the change is right.
 
-It writes only where `-o` says, or to the screen. It never writes into an existing changelog file (a file whose
-name starts with `changelog` is refused), never into an export folder or a repository (except its
-`.rungstone/` folder), and never appends to a file. If an AI agent keeps your changelog, compare its entry with
+Text taken from the exports (names, comments, descriptions) cannot create structure in the draft: names are
+shown as code, line breaks, tabs and control characters are shown on one line (a line break as ⏎), Markdown and
+HTML characters are escaped, and every value that had to be altered is marked _(altered for display)_. The
+what-changed Markdown report shows such text on one line too.
+
+It writes only to a new file named with `-o`, or to the screen: any existing file, and any symbolic link, is
+refused, and the file is created exclusively, so it never overwrites or appends. It never writes inside an
+export or input folder, a git repository (except its top-level `.rungstone/` folder) or a `.git` folder; with
+`--report` the same holds for the report's inputs and for any folder that holds PLC exports, and the report
+itself is never written over. If an AI agent keeps your changelog, compare its entry with
 the draft and with the report; copy what you keep into the changelog yourself. No AI model is needed to run it.
 
 With the assistant, `/rungstone:changelog-draft git HEAD~1 HEAD` does the same.

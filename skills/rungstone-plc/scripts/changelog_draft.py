@@ -13,9 +13,15 @@ from the attention list or the not-read list (tests/test_changelog_draft.py hold
 is a draft; it describes what changed and never says whether the change is right. The engineer edits it and
 decides what goes into the changelog.
 
-It writes only where -o says (or to standard output). It never writes into an existing changelog file, never
-appends to any file, and never writes over the report it reads. Safety-rated logic stays excluded: the report
-it reads never contains it.
+Text taken from the exports (names, comments, descriptions, and the report's sentences that quote them) is
+untrusted: it can never create structure in the draft. Line breaks, tabs and control characters in it are shown
+on one line (a line break as the mark ⏎), Markdown and HTML characters are escaped, names are shown as code, and
+every value that had to be altered is marked as such.
+
+It writes only to a new file named with -o (or to standard output): an existing file or a symbolic link is
+refused, the file is created exclusively, never appended to, and never written inside an input folder, a git
+repository (except its top-level .rungstone/ folder) or a .git folder, or over the report it reads.
+Safety-rated logic stays excluded: the report it reads never contains it.
 
 Usage:
   python3 changelog_draft.py --report what-changed.json [--date YYYY-MM-DD] [-o draft.md]
@@ -41,6 +47,72 @@ GAP_LABELS = {"not_read": "not read", "partly_read": "read in part", "safety_exc
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+# ---------------------------------------------------------------- text from the exports, made inert
+
+BREAK = "⏎"          # ⏎ where a line break was
+CONTROL = "�"        # where a control character was
+ALTERED = " _(altered for display)_"
+BREAKS_RE = re.compile("\r\n|[\r\n  \x85\x0b\x0c]")
+CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f​-‏‪-‮⁠-⁤﻿]")
+# Markdown and HTML characters escaped outside code spans, so none of them can open a link, image, emphasis,
+# strikethrough, table cell or HTML tag. Line breaks never reach the output and every line starts with the
+# draft's own words, so #, >, - and digits from an export never start a line (a heading, quote or list item).
+# An underscore between two letters or digits cannot open emphasis and is left as it is (FB_Conveyor).
+MARKUP_RE = re.compile(r"[\\`*\[\]<|~]|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
+TICKS_RE = re.compile(r"`+")
+
+
+class Display(object):
+    """Turns report values into inert Markdown and counts what it had to alter."""
+
+    def __init__(self):
+        self.altered = 0
+
+    def flat(self, v):
+        s = "" if v is None else str(v)
+        out = BREAKS_RE.sub(" %s " % BREAK, s)
+        out = out.replace("\t", " ")
+        out = CONTROLS_RE.sub(CONTROL, out)
+        changed = out != s
+        if changed:
+            self.altered += 1
+        return out, changed
+
+    def code(self, v):
+        """A value from the export as a code span: nothing inside it is markup."""
+        s, changed = self.flat(v)
+        if not s:
+            return "(empty)" + (ALTERED if changed else "")
+        n = max([len(m) for m in TICKS_RE.findall(s)] or [0]) + 1
+        pad = " " if s[0] in "` " or s[-1] in "` " else ""
+        return "%s%s%s%s%s%s" % ("`" * n, pad, s, pad, "`" * n, ALTERED if changed else "")
+
+    def text(self, v):
+        """A sentence that may quote export values: kept on one line, markup escaped outside its code spans."""
+        s, changed = self.flat(v)
+        out, i = [], 0
+        while i < len(s):
+            m = TICKS_RE.match(s, i)
+            if m:
+                n = len(m.group(0))
+                close = re.compile(r"(?<!`)`{%d}(?!`)" % n).search(s, m.end())
+                if close:
+                    out.append(s[i:close.end()])   # a code span: its content is shown literally
+                    i = close.end()
+                    continue
+                out.append("\\`" * n)
+                i = m.end()
+                continue
+            j = s.find("`", i)
+            j = len(s) if j < 0 else j
+            out.append(MARKUP_RE.sub(lambda m: "\\" + m.group(0), s[i:j]))
+            i = j
+        return "".join(out) + (ALTERED if changed else "")
+
+    def codes(self, values):
+        return ", ".join(self.code(v) for v in values)
+
+
 # ---------------------------------------------------------------- plain words per routine
 
 def span(lines):
@@ -50,78 +122,96 @@ def span(lines):
     return " %s" % nums[0] if len(nums) == 1 else " %s-%s" % (nums[0], nums[-1])
 
 
-def hunk_sentence(h):
-    lines = h.get("new") or h.get("old") or []
-    where = "%s%s" % (h.get("kind") or "part", span(lines))
+def writes_words(D, h):
+    out = []
+    if h.get("writes"):
+        out.append("writes %s" % D.codes(h["writes"]))
+    for key, verb in (("writes_added", "now also writes"), ("writes_removed", "no longer writes")):
+        if h.get(key):
+            out.append("%s %s" % (verb, D.codes(h[key])))
+    return out
+
+
+def hunk_where(D, h):
+    lines = (h.get("old") if h.get("op") == "removed" else None) or h.get("new") or h.get("old") or []
+    return D.text("%s%s" % (h.get("kind") or "part", span(lines)))
+
+
+def hunk_sentence(D, h):
+    where = hunk_where(D, h)
     if h.get("op") == "comment":
         old = (h.get("old") or [{}])[0].get("comment") or ""
         new = (h.get("new") or [{}])[0].get("comment") or ""
-        return "%s comment changed: \"%s\" -> \"%s\"" % (where, old, new)
-    op = {"changed": "changed", "added": "added", "removed": "removed"}.get(h.get("op"), h.get("op") or "changed")
-    if h.get("op") == "removed":
-        where = "%s%s" % (h.get("kind") or "part", span(h.get("old")))
-    s = "%s %s" % (where, op)
-    if h.get("writes"):
-        s += " (writes %s)" % ", ".join("`%s`" % w for w in h["writes"])
-    for key, verb in (("writes_added", "now also writes"), ("writes_removed", "no longer writes")):
-        if h.get(key):
-            s += "; %s %s" % (verb, ", ".join("`%s`" % w for w in h[key]))
-    return s
+        return "%s comment changed: %s -> %s" % (where, D.code(old), D.code(new))
+    op = {"changed": "changed", "added": "added", "removed": "removed"}.get(h.get("op"), D.text(h.get("op") or "changed"))
+    w = writes_words(D, h)
+    return "%s %s%s" % (where, op, " (%s)" % "; ".join(w) if w else "")
 
 
-def graph_sentences(d):
-    where = "%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
+def graph_sentences(D, d):
+    where = D.text("%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old")))
     status = d.get("status")
-    head = "%s: %s" % (where, gd.summary_line(d)) if status in ("changed", "moved") else \
-        "%s %s (%s)" % (where, status, gd.summary_line(d))
-    out = [head]
-    if status != "changed":
+    if status in ("changed", "moved"):
+        out = ["%s: %s" % (where, D.text(gd.summary_line(d)))]
+    else:
+        out = ["%s %s (%s)" % (where, D.text(status), D.text(gd.summary_line(d)))]
+    if status == "moved":
         return out
     els = d.get("elements") or {}
     for grp in ("added", "removed"):
         names = [e["element"] for e in els.get(grp) or []]
         if names:
-            out.append("%s: %s" % (grp, ", ".join("`%s`" % n for n in names)))
+            out.append("%s: %s" % ("elements " + grp if status != "changed" else grp, D.codes(names)))
     for e in els.get("changed") or []:
-        out.append("changed `%s`: %s" % (e["element"], gd.describe_change(e)))
+        out.append("changed %s: %s" % (D.code(e["element"]), D.text(gd.describe_change(e))))
+    for t in d.get("twins") or []:
+        out.append("%s has %d identical copies side by side, which cannot be told apart" % (
+            D.code(t.get("element")), t.get("count") or 0))
     for x in d.get("drives") or []:
-        out.append("what drives %s.%s changed: `%s` before, `%s` now" % (
-            x["element"], x["pin"], x.get("old") or "not connected", x.get("new") or "not connected"))
+        out.append("what drives %s changed: %s before, %s now" % (
+            D.code("%s.%s" % (x["element"], x["pin"])), D.code(x.get("old") or "not connected"),
+            D.code(x.get("new") or "not connected")))
     for x in d.get("legs") or []:
-        out.append(gd.legs_sentence(x))
+        out.append(D.text(gd.legs_sentence(x)))
     if d.get("run_order"):
-        out.append(gd.run_order_sentence(d["run_order"]))
+        out.append(D.text(gd.run_order_sentence(d["run_order"])))
+    if d.get("moved") and not d.get("layout_only"):
+        out.append("moved only: %s" % D.codes(d["moved"]))
     for f in d.get("unexplained") or []:
-        out.append("the comparison's safety net found: %s" % f)
+        out.append("the comparison's safety net found: %s" % D.text(f))
     for g in d.get("gaps") or []:
-        out.append("not read from the export, so not compared: %s" % g)
+        out.append("not read from the export, so not compared: %s" % D.text(g))
     return out
 
 
-def routine_lines(c, graphical):
+def routine_lines(D, c, graphical):
     out = []
     for g in c.get("graph_gaps") or []:
-        out.append("not read, so not compared: %s" % g)
+        out.append("not read, so not compared: %s" % D.text(g))
     meta = c.get("meta") or {}
     if "content_digest" in meta:
         out.append("its graphical content changed but is not read (see *Could not read or compare*)")
     for k, v in sorted(meta.items()):
         if k != "content_digest":
-            out.append("%s changed: %s -> %s" % (k, v.get("old"), v.get("new")))
+            out.append("%s changed: %s -> %s" % (D.text(k), D.code(v.get("old")), D.code(v.get("new"))))
     for i in c.get("interface") or []:
         if not i.get("old"):
-            out.append("declaration `%s` added: %s" % (i["name"], i.get("new")))
+            out.append("declaration %s added: %s" % (D.code(i["name"]), D.code(i.get("new"))))
         elif not i.get("new"):
-            out.append("declaration `%s` removed (was: %s)" % (i["name"], i.get("old")))
+            out.append("declaration %s removed (was: %s)" % (D.code(i["name"]), D.code(i.get("old"))))
         else:
-            out.append("declaration `%s` changed: %s -> %s" % (i["name"], i["old"], i["new"]))
+            out.append("declaration %s changed: %s -> %s" % (D.code(i["name"]), D.code(i["old"]), D.code(i["new"])))
     graphs = c.get("graph") or []
     for d in graphs:
-        out += graph_sentences(d)
+        out += graph_sentences(D, d)
     for h in c.get("hunks") or []:
         if graphical and graphs and h.get("kind") == "network" and h.get("op") != "comment":
-            continue   # the same network as text, already said element by element
-        out.append(hunk_sentence(h))
+            # the network as text was said element by element above; what it writes is still said here
+            w = writes_words(D, h)
+            if w:
+                out.append("%s as text: %s" % (hunk_where(D, h), "; ".join(w)))
+            continue
+        out.append(hunk_sentence(D, h))
     return out or ["changed"]
 
 
@@ -140,40 +230,42 @@ def tag_detail(x):
     return " ".join(str(p) for p in parts if p)
 
 
-def data_lines(d):
+def data_lines(D, d):
     out = []
     t = d.get("tags") or {}
     for grp in ("added", "removed"):
         for x in t.get(grp) or []:
-            out.append("tag `%s` %s (%s%s)" % (x["name"], grp, x.get("scope") or "",
-                                                ", " + tag_detail(x) if tag_detail(x) else ""))
+            out.append("tag %s %s (%s%s)" % (D.code(x["name"]), grp, D.text(x.get("scope") or ""),
+                                              ", " + D.code(tag_detail(x)) if tag_detail(x) else ""))
     for x in t.get("changed") or []:
-        out.append("tag `%s` changed (%s): %s" % (x["name"], x.get("scope") or "", "; ".join(
-            "%s %s -> %s" % (k, v.get("old"), v.get("new")) for k, v in sorted((x.get("changes") or {}).items()))))
+        out.append("tag %s changed (%s): %s" % (D.code(x["name"]), D.text(x.get("scope") or ""), "; ".join(
+            "%s %s -> %s" % (D.text(k), D.code(v.get("old")), D.code(v.get("new")))
+            for k, v in sorted((x.get("changes") or {}).items()))))
     dt = d.get("data_types") or {}
-    out += ["data type `%s` added" % x for x in dt.get("added") or []]
-    out += ["data type `%s` removed" % x for x in dt.get("removed") or []]
+    out += ["data type %s added" % D.code(x) for x in dt.get("added") or []]
+    out += ["data type %s removed" % D.code(x) for x in dt.get("removed") or []]
     for x in dt.get("changed") or []:
-        out.append("data type `%s` changed: %s" % (x["name"], "; ".join(
-            "%s %s -> %s" % (m["name"], m.get("old") or "(none)", m.get("new") or "(removed)")
+        out.append("data type %s changed: %s" % (D.code(x["name"]), "; ".join(
+            "%s %s -> %s" % (D.code(m["name"]), D.code(m.get("old") or "(none)"), D.code(m.get("new") or "(removed)"))
             for m in x.get("members") or [])))
     for x in d.get("declarations") or []:
-        out.append("declarations of %s `%s` changed (initial values, comments or pragmas included)" % (
-            x.get("kind") or "", x.get("object")))
+        out.append("declarations of %s %s changed (initial values, comments or pragmas included)" % (
+            D.text(x.get("kind") or ""), D.code(x.get("object"))))
     for x in d.get("tasks") or []:
         if not x.get("old") or not x.get("new"):
-            out.append("task `%s` %s" % (x["name"], "added" if x.get("new") else "removed"))
+            out.append("task %s %s" % (D.code(x["name"]), "added" if x.get("new") else "removed"))
             continue
         keys = sorted(set(x["old"]).union(x["new"]))
-        out.append("task `%s` changed: %s" % (x["name"], "; ".join(
-            "%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k)) for k in keys if x["old"].get(k) != x["new"].get(k))))
+        out.append("task %s changed: %s" % (D.code(x["name"]), "; ".join(
+            "%s %s -> %s" % (D.text(k), D.code(x["old"].get(k)), D.code(x["new"].get(k)))
+            for k in keys if x["old"].get(k) != x["new"].get(k))))
     io = d.get("io_links") or {}
-    out += ["I/O link added: `%s` to %s" % (x["plc"], "; ".join(x.get("device") or [])) for x in io.get("added") or []]
-    out += ["I/O link removed: `%s` from %s" % (x["plc"], "; ".join(x.get("device") or []))
+    out += ["I/O link added: %s to %s" % (D.code(x["plc"]), D.codes(x.get("device") or [])) for x in io.get("added") or []]
+    out += ["I/O link removed: %s from %s" % (D.code(x["plc"]), D.codes(x.get("device") or []))
             for x in io.get("removed") or []]
-    out += ["I/O link moved: `%s` from %s to %s" % (x["plc"], "; ".join(x.get("old") or []), "; ".join(x.get("new") or []))
+    out += ["I/O link moved: %s from %s to %s" % (D.code(x["plc"]), D.codes(x.get("old") or []), D.codes(x.get("new") or []))
             for x in io.get("changed") or []]
-    out += ["library / OEM code `%s` %s" % (x["name"], x.get("change")) for x in d.get("third_party") or []]
+    out += ["library / OEM code %s %s" % (D.code(x["name"]), D.text(x.get("change"))) for x in d.get("third_party") or []]
     return out
 
 
@@ -189,100 +281,169 @@ def check_report(r):
 def draft(r, date=None):
     """The changelog draft for report R (a change_report.py result), as Markdown."""
     check_report(r)
+    D = Display()
     date = date or datetime.date.today().isoformat()
     s = r["summary"]
     lg = r["logic"]
-    out = ["## %s: %s -> %s (draft)" % (date, r.get("before"), r.get("after")), "", DRAFT_NOTE, ""]
-
-    out += ["### What changed", ""]
+    gaps = r["gaps"]
+    partial = any(g.get("kind") in ("not_read", "partly_read", "safety_excluded") for g in gaps)
+    body = ["### What changed", ""]
+    if partial:
+        body += ["As far as Rungstone read: some files or parts were not read or not compared (see *Could not read "
+                 "or compare*), and what they hold is not in this list.", ""]
     if not s.get("changed"):
-        out += ["No differences in what Rungstone compares. That covers only what it read: see *Could not read or "
-                "compare* below.", ""]
+        body += ["No differences in what Rungstone compares. That covers only what it read: see *Could not read or "
+                 "compare* below.", ""]
     for graphical, key in ((False, "textual"), (True, "graphical")):
         for c in lg.get(key) or []:
             lang = language(c, graphical)
-            out.append("- **%s**%s: %s." % (c["routine"], " (%s)" % lang if lang else "",
-                                           "; ".join(x.rstrip(".") for x in routine_lines(c, graphical))))
+            body.append("- **%s**%s: %s." % (D.text(c["routine"]), " (%s)" % D.text(lang) if lang else "",
+                                            "; ".join(x.rstrip(".") for x in routine_lines(D, c, graphical))))
     for label, key in (("added", "added"), ("removed", "removed")):
         for x in lg.get(key) or []:
-            out.append("- **%s** %s (%s%s)%s." % (
-                x["routine"], label, x.get("kind") or "POU / routine",
-                ", %d items" % x["items"] if x.get("items") is not None else "",
-                ": writes " + ", ".join("`%s`" % w for w in x["writes"]) if x.get("writes") else ""))
-    data = data_lines(r.get("data") or {})
+            body.append("- **%s** %s (%s%s)%s." % (
+                D.text(x["routine"]), label, D.text(x.get("kind") or "POU / routine"),
+                ", %d items" % x["items"] if isinstance(x.get("items"), int) else "",
+                ": writes " + D.codes(x["writes"]) if x.get("writes") else ""))
+    data = data_lines(D, r.get("data") or {})
     if data:
-        out.append("- **Tags and data**: %s." % "; ".join(data))
+        body.append("- **Tags and data**: %s." % "; ".join(data))
     rr = r.get("reach") or {}
     if rr.get("outputs_written"):
-        out.append("- Outputs the changed logic writes: %s." % "; ".join(
-            "`%s` (%s)" % (o["tag"], o.get("kind")) for o in rr["outputs_written"]))
+        body.append("- Outputs the changed logic writes: %s." % "; ".join(
+            "%s (%s)" % (D.code(o["tag"]), D.text(o.get("kind"))) for o in rr["outputs_written"]))
+    for a in rr.get("affects") or []:
+        body.append("- %s, written by the changed logic in %s, %s." % (
+            D.code(a["tag"]), D.codes(a.get("changed_in") or []),
+            "is also read by %s" % D.codes(a["read_by"]) if a.get("read_by") else "is read by nothing else Rungstone read"))
     for x in rr.get("removed_still_used") or []:
-        out.append("- `%s` was removed, but the after version still names it: %s." % (
-            x["name"], "; ".join(x.get("still_used_by") or [])))
-    out.append("")
+        body.append("- %s was removed, but the after version still names it: %s." % (
+            D.code(x["name"]), D.codes(x.get("still_used_by") or [])))
+    body.append("")
 
-    out += ["### Questions before this entry is kept", "",
-            "Every item the report lists under *Needs the engineer's attention*. The list comes from names and "
-            "rules and can miss a change. Answer each one in your own words, or say who will.", ""]
+    body += ["### Questions before this entry is kept", "",
+             "Every item the report lists under *Needs the engineer's attention*. The list comes from names and "
+             "rules and can miss a change. Answer each one in your own words, or say who will.", ""]
     if not r["attention"]:
-        out += ["The rules found nothing to flag. That says nothing about whether the change does what it should.", ""]
+        body += ["The rules found nothing to flag. That says nothing about whether the change does what it should.", ""]
     for i, a in enumerate(r["attention"], 1):
         why = a.get("why") or ""
         ask = "" if "?" in why else " Who looks at this, and was it intended?"
-        out.append("%d. **%s**: %s%s%s" % (i, a.get("where"), why, ask, " (%s)" % a["ref"] if a.get("ref") else ""))
+        body.append("%d. **%s**: %s%s%s" % (i, D.text(a.get("where")), D.text(why), ask,
+                                            " (%s)" % D.text(a["ref"]) if a.get("ref") else ""))
     if r["attention"]:
-        out.append("")
+        body.append("")
     in_attention = set(a.get("ref") for a in r["attention"] if a.get("ref"))
     rest = [q for q in r.get("questions") or [] if q.get("id") not in in_attention]
     if rest:
-        out += ["Other review questions from the report:", ""]
-        out += ["- **%s** (%s, %s): %s" % (q.get("id"), q.get("category"), q.get("where"), q.get("question"))
-                for q in rest]
-        out.append("")
+        body += ["Other review questions from the report:", ""]
+        body += ["- **%s** (%s, %s): %s" % (D.text(q.get("id")), D.text(q.get("category")), D.text(q.get("where")),
+                                            D.text(q.get("question"))) for q in rest]
+        body.append("")
 
-    out += ["### Could not read or compare", "",
-            "What this comparison did not cover. A changed file listed here is part of the change that no tool "
-            "compared: review it in its own tool.", ""]
-    gaps = r["gaps"]
+    body += ["### Could not read or compare", "",
+             "What this comparison did not cover. A changed file listed here is part of the change that no tool "
+             "compared: review it in its own tool.", ""]
     if not gaps:
-        out += ["None listed.", ""]
-    for kind in ("not_read", "partly_read", "safety_excluded", "never_compared"):
+        body += ["None listed.", ""]
+    order = list(GAP_LABELS) + sorted(set(g.get("kind") for g in gaps if g.get("kind") not in GAP_LABELS), key=str)
+    for kind in order:
+        label = GAP_LABELS.get(kind) or D.text(kind)
         for g in [x for x in gaps if x.get("kind") == kind]:
-            out.append("- %s%s" % ("`%s` (%s, %s): " % (g["what"], GAP_LABELS[kind], g.get("side"))
-                                   if g.get("what") else "(%s) " % GAP_LABELS[kind], g.get("why")))
-    others = [x for x in gaps if x.get("kind") not in GAP_LABELS]
-    for g in others:
-        out.append("- %s%s" % ("`%s` (%s): " % (g["what"], g.get("kind")) if g.get("what") else "", g.get("why")))
+            body.append("- %s%s" % ("%s (%s, %s): " % (D.code(g["what"]), label, D.text(g.get("side")))
+                                    if g.get("what") else "(%s) " % label, D.text(g.get("why"))))
     if gaps:
-        out.append("")
-    out += ["_Drafted by Rungstone from the what-changed report (%d attention item(s), %d review question(s)); %s._"
-            % (s.get("attention", 0), s.get("questions", 0), r.get("label") or ""), ""]
-    return "\n".join(out)
+        body.append("")
+    body += ["_Drafted by Rungstone from the what-changed report (%d attention item(s), %d review question(s)); %s._"
+             % (s.get("attention", 0), s.get("questions", 0), D.text(r.get("label") or "")), ""]
+
+    head = ["## %s: %s -> %s (draft)" % (D.text(date), D.text(r.get("before")), D.text(r.get("after"))), "", DRAFT_NOTE, ""]
+    if D.altered:
+        head += ["Text from the exports in %d place(s) held line breaks, tabs or control characters. It is shown on "
+                 "one line and marked _(altered for display)_: %s marks a line break, %s a control character, and a "
+                 "tab is shown as a space. Read the exports themselves for the exact text." % (D.altered, BREAK, CONTROL),
+                 ""]
+    return "\n".join(head + body)
 
 
 # ---------------------------------------------------------------- writing
 
-def looks_like_changelog(path):
-    return os.path.basename(path).lower().startswith(("changelog", "change_log", "change-log"))
+def _inside(path, folder):
+    p, f = os.path.normcase(path), os.path.normcase(folder)
+    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
 
 
-def check_output(path, report_path=None):
-    """Refuse a target that is the report, or an existing changelog file: the draft only ever goes to a file the
-    engineer names, and Rungstone never writes into their changelog."""
+def git_top(folder):
+    """The top folder of the git work tree FOLDER is in (a .git folder or file found walking up), or None."""
+    d = folder
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def looks_like_export_folder(folder):
+    try:
+        import diff_exports as de
+        return any(de.wanted(n) for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n)))
+    except (OSError, ImportError):
+        return False
+
+
+def check_output(path, report_path=None, report=None):
+    """Refuse any target that already exists (a file, a folder or a symbolic link, whatever it points at), that is
+    the report, that lies in a .git folder, or, for a draft made from a saved report (--report), that lies in one
+    of that report's input folders, in a folder that holds PLC exports, or (for a git report, which does not name
+    its repository) in a git work tree other than under its top-level .rungstone/ folder. The draft only ever goes to a new file the engineer names."""
+    if os.path.lexists(path):
+        raise SystemExit("refused: %s already exists%s. The draft is only written to a new file: name one that does "
+                         "not exist yet" % (path, " (a symbolic link)" if os.path.islink(path) else ""))
     t = os.path.realpath(os.path.abspath(path))
+    parts = t.replace("\\", "/").split("/")
+    if ".git" in parts[:-1]:
+        raise SystemExit("refused: -o %s is inside a .git folder" % path)
     if report_path and t == os.path.realpath(os.path.abspath(report_path)):
         raise SystemExit("refused: -o %s is the report this draft is read from; write the draft somewhere else" % path)
-    if os.path.exists(t) and looks_like_changelog(t):
-        raise SystemExit("refused: %s already exists and its name reads like a changelog. Rungstone never writes "
-                         "into a changelog: write the draft to a new file and copy what you keep" % path)
-    if os.path.isdir(t):
-        raise SystemExit("refused: -o %s is a folder; give a file name" % path)
+    if report_path is None:
+        return
+    folder = os.path.dirname(t)
+    base = os.path.dirname(os.path.abspath(report_path))
+    inputs = []
+    if (report or {}).get("mode") != "git":
+        for k in ("before", "after"):
+            v = (report or {}).get(k)
+            if v:
+                inputs += [os.path.abspath(v), os.path.join(base, v)]
+    for p in inputs:
+        r = os.path.realpath(p)
+        if t == r or (os.path.isdir(r) and _inside(t, r) and
+                      os.path.relpath(t, r).replace("\\", "/").split("/")[0] != ".rungstone"):
+            raise SystemExit("refused: -o %s is inside the input %s of the report; write the draft outside it (or "
+                             "under its top-level .rungstone/ folder)" % (path, p))
+    # a git report does not name its repository: refuse any git work tree, as the other mode refuses that one
+    existing = folder
+    while not os.path.isdir(existing) and os.path.dirname(existing) != existing:
+        existing = os.path.dirname(existing)
+    top = git_top(os.path.realpath(existing)) if (report or {}).get("mode") == "git" else None
+    if top and os.path.relpath(t, top).replace("\\", "/").split("/")[0] != ".rungstone":
+        raise SystemExit("refused: -o %s is inside the git repository %s; write the draft outside it (or under its "
+                         "top-level .rungstone/ folder)" % (path, top))
+    if os.path.isdir(folder) and looks_like_export_folder(folder) and os.path.basename(folder) != ".rungstone":
+        raise SystemExit("refused: -o %s is in a folder that holds PLC exports; write the draft somewhere else" % path)
 
 
 def write(path, text):
-    d = os.path.dirname(os.path.abspath(path))
-    os.makedirs(d, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:   # a whole new draft each time, never appended
+    """Create PATH exclusively (never over an existing file, never through a symbolic link) and write TEXT."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError:
+        raise SystemExit("refused: %s already exists. The draft is only written to a new file" % path)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
 
 
@@ -291,17 +452,18 @@ def main(argv=None):
     ap.add_argument("--report", required=True, help="the JSON what-changed report (change_report.py -o, or "
                                                     "`rungstone what-changed --json`)")
     ap.add_argument("--date", help="date of the entry, YYYY-MM-DD (default: today)")
-    ap.add_argument("-o", "--out", help="write the draft here (default: standard output)")
+    ap.add_argument("-o", "--out", help="write the draft to this new file (default: standard output)")
     a = ap.parse_args(argv)
     if a.date and not DATE_RE.match(a.date):
         ap.error("--date must be YYYY-MM-DD")
-    if a.out:
-        check_output(a.out, a.report)
     try:
         with open(a.report, encoding="utf-8") as f:
             report = json.load(f)
     except (OSError, ValueError) as e:
         raise SystemExit("cannot read the report %s: %s" % (a.report, e))
+    check_report(report)
+    if a.out:
+        check_output(a.out, a.report, report)
     text = draft(report, a.date)
     if a.out:
         write(a.out, text)

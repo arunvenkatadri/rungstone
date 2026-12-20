@@ -401,7 +401,8 @@ def cmd_what_changed(a):
 
 def cmd_changelog_draft(a):
     """The same comparison what-changed runs (or a saved what-changed --json report), drafted as a changelog
-    entry by changelog_draft.py. No second comparison: the draft is made from that one report."""
+    entry by changelog_draft.py. No second comparison: the draft is made from that one report. -o is only ever a
+    new file, never inside an input, a repository (except its .rungstone/ folder) or a .git folder."""
     cd = _module("changelog_draft")
     if a.date and not cd.DATE_RE.match(a.date):
         a._error("--date must be YYYY-MM-DD")
@@ -413,24 +414,29 @@ def cmd_changelog_draft(a):
         argv = diff_inputs(a, a._error)
     date = a.date or datetime.date.today().isoformat()
     try:
-        if a.output:
-            cd.check_output(a.output, a.report)
-            if not a.report:
-                _module("change_report").outside_inputs(a.output, [a.repo] if a.git else [a.old, a.new], "-o")
         if a.report:
             try:
                 with open(a.report, encoding="utf-8") as f:
                     res = json.load(f)
             except ValueError as e:
                 raise CliError(INPUT, "%s is not a JSON report: %s" % (a.report, e))
+            cd.check_report(res)
+            if a.output:
+                cd.check_output(a.output, a.report, res)
         else:
+            if a.output:
+                cd.check_output(a.output)
+                _module("change_report").outside_inputs(a.output, [a.repo] if a.git else [a.old, a.new], "-o")
             with Scratch() as s:
                 call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json")])
                 res = s.read("report.json", True)
         md = cd.draft(res, date)
     except SystemExit as e:
         raise CliError(INPUT, str(e.code))
-    emit(a, md, {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]})
+    try:
+        emit(a, md, {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]})
+    except FileExistsError:
+        raise CliError(INPUT, "refused: %s already exists. The draft is only written to a new file" % a.output)
     return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
 
 
@@ -962,8 +968,10 @@ def build_parser():
                  "runs (same inputs), or from a saved `what-changed --json` report with --report: what changed per "
                  "POU / routine and in tags and data in plain words, every attention item as a question, and "
                  "everything that was not read or not compared. It is a draft: the engineer edits it and copies what "
-                 "they keep into the changelog. It writes only to -o (or standard output), never into an existing "
-                 "changelog file or an input folder, and never appends. Exit 1 when anything changed, needs "
+                 "they keep into the changelog. It writes only to a new file named with -o (or standard output): "
+                 "never over an existing file or through a symbolic link, never into an input folder, a repository "
+                 "(except its .rungstone/ folder) or a .git folder, and never appends. Text from the exports is "
+                 "shown on one line with its Markdown and HTML characters escaped. Exit 1 when anything changed, needs "
                  "attention or could not be read or compared.")
     _diff_inputs(p)
     p.add_argument("--report", metavar="FILE", help="draft from this saved `rungstone what-changed --json` report "
@@ -972,7 +980,7 @@ def build_parser():
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
     _exit_zero(p, "something changed, needs attention or could not be read")
-    _out_flags(p)
+    _draft_out_flags(p)
 
     p = add("deps", "dependency map: readers, writers and conflicts for every tag across PLC and HMI files",
             cmd_deps, aliases=("dependencies",),

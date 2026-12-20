@@ -3,10 +3,11 @@
 # Copy this file to .github/workflows/ in the repository that holds your PLC exports, and set EXPORTS below to
 # the folder the exports are in. docs/review-every-commit.md in the Rungstone repository explains each step.
 #
-# What it does: on a pull request it compares the exports at the pull request's base commit with those at its
-# head commit, writes the report (.md) and the visual page (.html, with changed ladder rungs drawn before and
-# after), keeps both as artifacts of the run, and puts the report's attention list and its list of what could
-# not be read or compared in the run's job summary.
+# What it does: on a pull request it compares the exports where the pull request branched off (the merge base
+# of its base and head commits, as GitHub's own diff does) with those at its head commit, writes the report (.md)
+# and the visual page (.html, with changed ladder rungs drawn before and after), keeps both as artifacts of the
+# run, and puts the report's attention list and its list of what could not be read or compared in the run's
+# job summary.
 #
 # What it does not do: it posts no comments, needs no secrets, asks only for read permission, and writes
 # nothing into the repository. The exports and the reports are read and written on the runner of your own CI
@@ -14,7 +15,11 @@
 #
 # Exit codes of `rungstone what-changed`: 0 nothing to flag, 1 something changed, needs attention or could not
 # be read (the usual result for a pull request that changes exports; the job succeeds), 2 usage error,
-# 3 input error, 4 network call refused, 5 internal error. Anything other than 0 or 1 fails the job.
+# 3 input error, 4 network call refused, 5 internal error. Anything other than 0 or 1 fails the job, and so does
+# an EXPORTS path that holds no file in either commit (otherwise the report would say there is nothing to compare).
+#
+# It runs on pull_request, not pull_request_target: a pull request from a fork runs with a read-only token and
+# no secrets, and can change this file in its own branch. Keep it that way.
 #
 # The report describes the change and asks questions. It does not say whether the change is right: the
 # engineer who owns the change decides. A green job means the report was written, nothing more.
@@ -57,27 +62,52 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -u
+          set -u +e
           out="$RUNNER_TEMP/rungstone-review"
           mkdir -p "$out"
-          set +e
+          summary() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; }
+          cd "$GITHUB_WORKSPACE/exports" || exit 1
+          # compare from where the pull request branched off, as GitHub's own diff of a pull request does
+          if ! base=$(git merge-base "$BASE" "$HEAD"); then
+            summary "## Rungstone what-changed: not run" "" "No common ancestor of ${BASE:0:12} and ${HEAD:0:12}."
+            echo "::error::no common ancestor of $BASE and $HEAD"
+            exit 1
+          fi
+          # a wrong EXPORTS would compare nothing and report no differences: stop instead
+          found=""
+          for rev in "$base" "$HEAD"; do
+            found="$found$(git ls-tree -r --name-only "$rev" -- "$EXPORTS" | head -n 1)"
+          done
+          if [ -z "$found" ]; then
+            summary "## Rungstone what-changed: not run" "" \
+              "EXPORTS is \`$EXPORTS\`, and no file is under that path at ${base:0:12} or ${HEAD:0:12}. Set EXPORTS in the workflow to the folder that holds the exports."
+            echo "::error::EXPORTS=$EXPORTS matches no file at $base or $HEAD"
+            exit 1
+          fi
           python3 "$GITHUB_WORKSPACE/rungstone/rungstone" what-changed \
-            --git "$BASE" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
+            --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
             --html "$out/what-changed.html" -o "$out/what-changed.md"
           code=$?
-          set -e
-          {
-            echo "## Rungstone what-changed: $EXPORTS, ${BASE:0:12} -> ${HEAD:0:12}"
-            echo
-            echo "Exit code $code. The full report and the visual page are in this run's artifacts."
-            echo
-            if [ -f "$out/what-changed.md" ]; then
-              # the attention list and the list of what could not be read or compared, as the report wrote them
-              awk '/^## /{keep = ($0 ~ /^## (Needs the engineer|Could not read or compare)/)} keep' "$out/what-changed.md"
+          md="$out/what-changed.md"
+          summary "## Rungstone what-changed: $EXPORTS, ${base:0:12} -> ${HEAD:0:12}" ""
+          if [ -f "$md" ]; then
+            summary "Exit code $code. The full report and the visual page are in this run's artifacts." ""
+            # the attention list and the list of what could not be read or compared, as the report wrote them;
+            # copied only when the report has each heading once and the attention list has as many items as the
+            # report's own count, so text in an export shaped like a section cannot add or hide anything here
+            sections=$(awk '/^## /{keep = ($0 ~ /^## (Needs the engineer|Could not read or compare)/)} keep' "$md")
+            headings=$(grep -c -e "^## Needs the engineer's attention\$" -e "^## Could not read or compare\$" "$md")
+            want=$(sed -n "s/^- Needs the engineer's attention: \*\*\([0-9]*\)\*\*\$/\1/p" "$md" | head -n 1)
+            got=$(awk '/^## /{a = ($0 == "## Needs the engineer'"'"'s attention")} a && /^[0-9]+\. \*\*/' "$md" | wc -l | tr -d ' ')
+            if [ "$headings" = 2 ] && [ -n "$want" ] && [ "$want" = "$got" ]; then
+              summary "$sections"
             else
-              echo "No report was written."
+              summary "The report's attention list could not be copied here reliably: read what-changed.md in the artifact."
+              echo "::warning::the report's sections could not be copied into the job summary reliably"
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          else
+            summary "Exit code $code. No report was written: see this step's log."
+          fi
           case "$code" in
             0|1) exit 0 ;;
             *) echo "rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)"; exit 1 ;;
