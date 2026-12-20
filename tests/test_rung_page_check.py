@@ -428,13 +428,15 @@ class WordsAndDrawing(Scratch):
                 self.assertEqual(K.compare_rll(c[side], before if side == "before" else after)["kind"], "same")
 
     def test_page_says_when_words_and_drawing_disagree(self):
-        """A contact named by its connections is said to be removed and added when a leg beside it gains a
-        contact; the drawing shows it unchanged, and the page says the two disagree."""
+        """A contact named by its connections used to be said to be removed and added when a leg beside it gains
+        a contact, and the page said the words and the drawing disagree. Fixed at the source in the author's
+        round 3 (graph_diff keeps such a twin as the same element): the words now agree with the drawing, so
+        there is nothing to disagree about."""
         page, c = self.card("[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),XIC(C) MOV(2,S)]];",
                             "[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),[XIC(C),XIC(N)] MOV(2,S)]];")
         r = K.check_words(c)
-        self.assertTrue([x for x in r["problems"] if " says " in x], r["problems"])
-        self.assertTrue(r["disagree"], r["problems"])
+        self.assertEqual([x for x in r["problems"] if " says " in x], [], r["problems"])
+        self.assertFalse(r["disagree"], r["problems"])
 
     @unittest.expectedFailure
     def test_badges_leave_ghost_labels_readable(self):
@@ -457,7 +459,6 @@ class WordsAndDrawing(Scratch):
         page, c = self.card("XIC(A) OTE(D);", "XIC(A) My_Aoi(inst,D);")
         self.assertEqual([x for x in K.check_words(c)["problems"] if "; sentence:" in x], [])
 
-    @unittest.expectedFailure
     def test_moved_block_not_described_as_removed_contacts(self):
         """Finding: moving XRP to after the first coil is told as "P [...] was removed" and "P [...] was added"
         (contacts named by their connections), though both P contacts are drawn unchanged; the page does not say
@@ -472,7 +473,6 @@ class WordsAndDrawing(Scratch):
         page, c = self.card("XIC(ARR[0]) OTE(OUT.0);", "OTE(OUT.0);")
         self.assertFalse(K.check_words(c)["disagree"])
 
-    @unittest.expectedFailure
     def test_series_twins_marked_exactly(self):
         """Regression in this round: XIC(A) XIC(A) -> XIC(A) XIO(A) now marks the untouched first contact
         "rewired" on both sides ("which of them changed cannot be told apart"); series position tells them apart,
@@ -484,7 +484,6 @@ class WordsAndDrawing(Scratch):
 
 
 class KeywordBranches(Scratch):
-    @unittest.expectedFailure
     def test_bst_nxb_bnd_drawn_as_a_branch(self):
         """Finding: rung text in the keyword branch form "BST XIC(Auto) NXB XIC(Manual) BND TON(T,1000,0)" (one
         public L5X has it) is drawn as boxes BST, NXB, BND in series with both contacts, which reads Auto AND

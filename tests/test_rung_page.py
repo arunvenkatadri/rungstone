@@ -346,6 +346,14 @@ class ExactMarks(unittest.TestCase):
         self.assertEqual((old, new), ([("XIO(p)", "removed")], []))
         self.assertEqual(m["lines"], ["removed XIO(p)"])
 
+    def test_series_twins_marked_exactly(self):
+        """Twins in series are told apart by their place: only the one that changed is marked."""
+        for n in (2, 5):
+            before = "XIC(A)" * n + "OTE(Y);"
+            after = "XIC(A)XIO(A)" + "XIC(A)" * (n - 2) + "OTE(Y);"
+            old, new, m = marks_of(before, after)
+            self.assertEqual((old, new), ([("XIC(A)", "changed")], [("XIO(A)", "changed")]), n)
+
     def test_twin_kept_in_its_own_leg(self):
         """From the independent check (a PCMD rung): of two identical boxes in legs 1 and 3, the one in leg 3 is
         kept and leg 1's is changed; the pairing must not cross the legs."""
@@ -452,6 +460,48 @@ class ExactMarks(unittest.TestCase):
         wires = lambda net, ws: sorted("%s>%s" % (net["wires"][i]["from"][0], net["wires"][i]["to"][0]) for i in ws)  # noqa: E731
         self.assertEqual(wires(o, m["old_wires"]), ["11>12", "12>13"])
         self.assertEqual(wires(n, m["new_wires"]), ["11>12", "12>13"])
+
+
+class RungTextStructure(unittest.TestCase):
+    """Nothing in rung text the reader does not know can hide the rung's structure."""
+
+    def test_keyword_branch_is_a_branch(self):
+        text = "BST XIC(Auto) NXB XIC(Manual) BND TON(CycleTimer,1000,0);"
+        self.assertEqual(rp.rll_tree(text), rp.rll_tree("[XIC(Auto) ,XIC(Manual) ]TON(CycleTimer,1000,0);"))
+        g = gm.rll_graph(text, 0)
+        self.assertNotIn("BST", [n.get("type") for n in g["nodes"]])
+        self.assertFalse(rp.exact_marks(gm.rll_graph("[XIC(Auto) ,XIC(Manual) ]TON(CycleTimer,1000,0);", 0), g)["old"])
+
+    def test_unknown_bare_word_stops_the_rung(self):
+        for text in ("XIC(a) FOO OTE(b);", "XIC(a) BRANCH XIC(c) OTE(b);"):
+            with self.assertRaises(ValueError):
+                gm.rll_tokens(text)
+            ok, why = rp.drawable(gm.rll_graph(text, 0), "rockwell-l5x")
+            self.assertFalse(ok)
+        self.assertEqual(gm.rll_tokens("NOP;"), [("ins", "NOP", [])])
+
+
+class GraphDiffTwins(unittest.TestCase):
+    """The report's own words: a twin whose neighbour changed is the same element, not removed and added."""
+
+    def diff(self, a, b):
+        import graph_diff as gd
+        d = gd.diff_network(gm.rll_graph(a, 0), gm.rll_graph(b, 0))
+        return dict((k, [e["element"] for e in v]) for k, v in d["elements"].items()), d
+
+    def test_moved_block_leaves_the_twins_as_they_are(self):
+        els, d = self.diff("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
+        self.assertEqual(els, {"added": [], "removed": [], "changed": []})
+        self.assertTrue(d["wires"]["added"] and d["wires"]["removed"])
+
+    def test_neighbour_added_beside_a_twin(self):
+        els, d = self.diff("[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),XIC(C) MOV(2,S)]];",
+                           "[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),[XIC(C),XIC(N)] MOV(2,S)]];")
+        self.assertEqual(els, {"added": ["contact N"], "removed": [], "changed": []})
+
+    def test_changed_twin_is_changed(self):
+        els, d = self.diff("XIC(A)XIC(A)OTE(Y);", "XIC(A)XIO(A)OTE(Y);")
+        self.assertEqual((els["added"], els["removed"], len(els["changed"])), ([], [], 1))
 
 
 class Pages(Base):

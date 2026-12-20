@@ -202,12 +202,55 @@ def wire_text(t):
     return "%s.%s -> %s.%s" % t
 
 
+def base_of(k):
+    """An element key without what tells twins apart (their connections, their number)."""
+    return re.sub(r" #\d+$", "", k).split(" [", 1)[0]
+
+
+def same_elements(a, b):
+    """Twins (elements with the same kind and operand) are told apart by their connections, so a twin whose
+    neighbour changed gets a new key and would read as removed and added although it is the same element, with
+    the same instruction and operands. Such a pair is given one key: the new side takes the old key, so the
+    element is compared as itself (unchanged, or changed in its own fields) and only its connections that
+    changed are reported, as connections. Pairs are made within one base key: same view first, in document
+    order, then the rest in order. Returns {new key: old key} for the renamed ones."""
+    gone = [k for k in a["views"] if k not in b["views"]]
+    new = [k for k in b["views"] if k not in a["views"]]
+    if not gone or not new:
+        return {}
+    order_a = dict((k, i) for i, k in enumerate(a["key"].values()))
+    order_b = dict((k, i) for i, k in enumerate(b["key"].values()))
+    gone.sort(key=lambda k: order_a.get(k, 0))
+    new.sort(key=lambda k: order_b.get(k, 0))
+    pairs = {}
+    for same_view in (True, False):
+        for ko in gone:
+            if ko in pairs.values():
+                continue
+            for kn in new:
+                if kn in pairs or base_of(kn) != base_of(ko):
+                    continue
+                if same_view and a["views"][ko] != b["views"][kn]:
+                    continue
+                pairs[kn] = ko
+                break
+    if not pairs:
+        return {}
+    for i, k in list(b["key"].items()):
+        b["key"][i] = pairs.get(k, k)
+    b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
+    b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
+    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
+    return pairs
+
+
 def diff_network(old, new, old_nets=None, new_nets=None):
     """Element and wire changes between two versions of one network, plus highlight maps for drawing.
     "drives": for each element present in both versions whose inputs now come from a different expression
     (a rewired pin, a contact added in parallel, a condition dropped), the old and new expression per pin."""
     a = normalize(old) if old else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     b = normalize(new) if new else {"key": {}, "views": {}, "pos": {}, "wires": {}}
+    renamed = same_elements(a, b)
     rank_orders(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
@@ -236,6 +279,7 @@ def diff_network(old, new, old_nets=None, new_nets=None):
     res["drives"] = []
     if old and new and (res["wires"]["added"] or res["wires"]["removed"] or any(res["elements"].values())):
         sa, sb = sink_inputs(old_nets, old), sink_inputs(new_nets, new)
+        sb = dict((renamed.get(k, k), v) for k, v in sb.items())
         for k in sorted(set(sa) & set(sb)):
             if sa[k] != sb[k]:
                 for pin in sorted(set(sa[k]).union(sb[k])):

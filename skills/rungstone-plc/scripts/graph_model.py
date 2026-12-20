@@ -231,6 +231,13 @@ def split_args(s):
     return out
 
 
+# Rung text words without operands. BST, NXB and BND are the keyword form of a branch (start, next leg, end), as
+# RSLogix 5/500 and some tools write it; they are read as the branch they are, everywhere rung text is read. Any
+# other bare word that is not a known instruction without operands stops the rung from being read.
+RLL_KEYWORD_BRANCH = {"BST": "[", "NXB": ",", "BND": "]"}
+RLL_BARE = ("NOP", "AFI", "TND", "MCR", "UID", "UIE", "EOT", "SBR", "RET")
+
+
 def rll_tokens(text, keep_case=False):
     """[("ins", mnemonic, args) | ("[",) | (",",) | ("]",)] or raises ValueError. Mnemonics are upper-cased
     for comparison unless keep_case (a drawing names them as the export spells them)."""
@@ -247,8 +254,16 @@ def rll_tokens(text, keep_case=False):
             m = re.match(r"([A-Za-z_][\w.:]*)\s*\(", s[i:])
             if not m:
                 m2 = re.match(r"([A-Za-z_]\w*)(?=\s*[\[\],;]|\s*$|\s+[A-Za-z_])", s[i:])
-                if m2:  # instruction without operands (NOP, AFI, TND...)
-                    toks.append(("ins", up(m2.group(1)), []))
+                if m2:
+                    word = m2.group(1).upper()
+                    if word in RLL_KEYWORD_BRANCH:   # BST a NXB b BND: the keyword form of [a ,b ]
+                        toks.append((RLL_KEYWORD_BRANCH[word],))
+                    elif word in RLL_BARE:           # an instruction without operands (NOP, AFI, TND...)
+                        toks.append(("ins", up(m2.group(1)), []))
+                    else:
+                        # a bare word Rungstone does not know could be rung structure in some dialect; reading it
+                        # as a box could hide that structure, so the rung is not read
+                        raise ValueError("%s without operands is not an instruction Rungstone reads" % m2.group(1))
                     i += m2.end()
                     continue
                 raise ValueError("unexpected text at %r" % s[i:i + 20])

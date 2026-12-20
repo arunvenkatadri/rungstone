@@ -936,17 +936,18 @@ def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
     if ambiguous is None:
         return
     # a group whose best pairing is not the only best one: which of its members changed cannot be told apart
-    # (identical coils in parallel legs, say). In a rung, a twin's place in rung order is not an identity.
+    # (identical coils in parallel legs, say). Ties count the connections and the place (in a rung, the branch
+    # address: series position, leg, position in the leg), so twins in series are told apart by where they are.
     for A, B in groups.values():
         if not A or not B or len(A) + len(B) < 3:
             continue
         rest = dict((a, b) for a, b in pairs.items() if a not in A)
         group.clear()
         group.update(A)
-        want = cost(pairs)[:1 if rll else 2]
+        want = cost(pairs)[:2]
         ties = 0
         for t in tries(A, B, rest):
-            if cost(t)[:1 if rll else 2] == want and t != pairs:
+            if cost(t)[:2] == want and t != pairs:
                 ties += 1
                 break
         if ties:
