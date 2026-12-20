@@ -1219,6 +1219,16 @@ def exact_marks(o, n, aliases=None):
         detail = "; ".join("%s %s -> %s" % (what, name(a, p), name(b, q)) for what, (a, p, b, q) in mine)
         say("reconnected %s%s" % (element_label(ob[x]), (" (connection %s)" % detail) if detail else
                                   " (it sits in another place among the same elements)"), [x], [pairs[x]])
+    # an added or removed Logix element with an identical twin beside it: any of them may be the one
+    if (o.get("language"), n.get("language")) == ("RLL", "RLL"):
+        for x in added:
+            cands = gm.twin_candidates(n, x["id"])
+            if cands:
+                ambiguous.append((set(back[c] for c in cands if c in back), set([x["id"]] + cands)))
+        for x in removed:
+            cands = gm.twin_candidates(o, x["id"])
+            if cands:
+                ambiguous.append((set([x["id"]] + cands), set(pairs[c] for c in cands if c in pairs)))
     # identical elements that can be paired more than one way: when one of them is marked, each is, so the
     # change is never shown on the wrong twin only
     for A, B in ambiguous:

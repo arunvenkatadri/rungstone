@@ -803,6 +803,33 @@ class MovedRungs(ControlFlow):
         self.assertEqual([d["status"] for d in ds], ["changed", "changed"])
 
 
+class TwinCandidates(unittest.TestCase):
+    """B1: an element added or removed beside an identical twin (two legs of one branch, or next to each other in
+    series): which one it was cannot be told apart, so each candidate is marked, in the page and in the report's
+    drawing; an extra mark, never a missing one."""
+
+    def test_every_candidate_is_marked(self):
+        import graph_diff as gd
+        for a, b, ids in (("XIC(S)[CTU(C1,10,0),CTU(C1,5,0)];", "XIC(S)[CTU(C1,10,0),CTU(C1,10,0),CTU(C1,5,0)];",
+                           {"i2", "i3"}),
+                          ("[XIC(A),XIO(A)]OTE(B);", "[XIC(A),XIC(A),XIO(A)]OTE(B);", {"i1", "i2"}),
+                          ("XIC(A) OTE(Y);", "XIC(A) XIC(A) OTE(Y);", {"i1", "i2"}),
+                          ("XIC(S)[MOV(1,X),MOV(2,Y)];", "XIC(S)[MOV(1,X),MOV(1,X),MOV(2,Y)];", {"i2", "i3"})):
+            o, n = gm.rll_graph(a, 0), gm.rll_graph(b, 0)
+            m = rp.exact_marks(o, n)
+            self.assertEqual(set(k for k, v in m["new"].items() if v), ids, a)
+            self.assertTrue(any("cannot be told apart, so each is marked" in l for l in m["lines"]), a)
+            d = gd.diff_network(o, n)
+            self.assertEqual(set(d["_draw"]["new_hl"]) & ids, ids, a)
+            d.update(old=0, new=0, status="changed", kind="rung", language="RLL")
+            self.assertIn("cannot be told apart, so each is marked in the drawing", "\n".join(gd.markdown("", [d])))
+
+    def test_a_twin_told_apart_by_its_neighbours_is_not_marked(self):
+        o, n = gm.rll_graph("[XIO(a)XIO(p) ,XIO(p) ,XIC(q) ]OTE(y);", 0), gm.rll_graph("[XIO(a) ,XIO(p) ,XIC(q) ]OTE(y);", 0)
+        m = rp.exact_marks(o, n)
+        self.assertEqual(m["lines"], ["removed XIO(p)"])
+
+
 class Aliases(unittest.TestCase):
     def test_an_alias_and_its_base_are_one_tag(self):
         import graph_diff as gd

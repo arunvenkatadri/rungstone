@@ -439,6 +439,24 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
                 hl.setdefault(w["from"][0], "changed")
             elif w["from"][0] not in norm["key"] and to in went:
                 hl.setdefault(w["from"][0], gone)
+    # an added or removed element with an identical twin beside it: which one it was cannot be told apart, so every
+    # candidate is marked (an extra mark rather than a missing one)
+    res["twins"] = []
+    for side, net, hl, norm, other_hl, other_id, grp in (("new", new, new_hl, b, old_hl, ida, "added"),
+                                                          ("old", old, old_hl, a, new_hl, idb, "removed")):
+        if not rll_net(net):
+            continue
+        ids = dict((v, k) for k, v in norm["key"].items())
+        for e in res["elements"][grp]:
+            cands = gm.twin_candidates(net, ids[e["element"]])
+            if cands:
+                res["twins"].append({"element": e["element"], "side": side, "count": len(cands) + 1})
+                for c in cands:
+                    hl.setdefault(c, "changed")
+                    if norm["key"].get(c) in other_id:
+                        other_hl.setdefault(other_id[norm["key"][c]], "changed")
+    if not res["twins"]:
+        del res["twins"]
     for leg_old, leg_new in (x["_ids"] for x in res["legs"]):   # the writing legs that run in another order
         for leg in leg_old:
             for i in leg:
@@ -768,6 +786,11 @@ def markdown(routine, diffs):
                 flow = control_of(d, e["element"])
                 out.append("  - %s %s%s" % (grp, e["element"], " (control-flow instruction: %s)" % flow[1] if flow
                                             else ""))
+        for t in d.get("twins") or []:
+            out.append("  - %s has %d identical copies side by side on the %s side: which of them was %s cannot be "
+                       "told apart, so each is marked in the drawing" % (
+                           t["element"], t["count"], "after" if t["side"] == "new" else "before",
+                           "added" if t["side"] == "new" else "removed"))
         for e in d["elements"]["changed"]:
             out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
         for w in d["wires"]["added"]:

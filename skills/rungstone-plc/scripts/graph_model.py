@@ -587,6 +587,24 @@ def control_in_context(node, net, nets, other_nets=None):
     return None
 
 
+def twin_candidates(net, i):
+    """Other elements of a Logix rung that cannot be told apart from element i: the same instruction with the same
+    operands, and wired to it directly (XIC(A) XIC(A)) or fed by the same elements and feeding the same ones (two
+    legs of one branch). When one of them was added or removed, any of them may be the one."""
+    nodes = dict((x["id"], x) for x in net.get("nodes", []))
+    if i not in nodes:
+        return []
+    ident = lambda x: (x.get("kind"), instruction_text(x).upper())  # noqa: E731
+    pred, succ = {}, {}
+    for w in net.get("wires", []):
+        succ.setdefault(w["from"][0], set()).add(w["to"][0])
+        pred.setdefault(w["to"][0], set()).add(w["from"][0])
+    me = ident(nodes[i])
+    return [x["id"] for x in net.get("nodes", []) if x["id"] != i and ident(x) == me and (
+        x["id"] in succ.get(i, ()) or i in succ.get(x["id"], ()) or
+        (pred.get(x["id"]) == pred.get(i) and succ.get(x["id"]) == succ.get(i)))]
+
+
 def instruction_text(n):
     """A Logix instruction as rung text: XIC(A), MOV(1,X)."""
     mn = n.get("spelled") or n.get("type") or n.get("kind")
