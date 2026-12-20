@@ -330,16 +330,63 @@ class Injection(unittest.TestCase):
                         self.assertNotRegex(l, r"^#{1,6} Fake")
                         self.assertNotRegex(l, r"^- \[x\] approved")
 
-    def test_report_unchanged_without_line_breaks(self):
-        """to_markdown is the same as before this fix for a report with no line break in any value."""
-        for name, before, after in PAIRS:
-            with self.subTest(name):
-                r = report_for(before, after, self.tmp)
-                count = [0]
-                self.assertEqual(change_report.one_line(r, count), r)
-                self.assertEqual(count[0], 0)
-                self.assertNotIn("held line breaks", change_report.to_markdown(r))
+    def unescaped_markdown(self, r):
+        """to_markdown with the escaping step left out: the report as it was before the escaping."""
+        saved = change_report.inert, change_report.inert_lines
+        change_report.inert, change_report.inert_lines = (lambda t, c: t), (lambda ls, c: ls)
+        try:
+            return change_report.to_markdown(r)
+        finally:
+            change_report.inert, change_report.inert_lines = saved
 
+    def test_report_unchanged_without_markup(self):
+        """For text with no line break, control character or markup the report is exactly as before. The fixtures
+        where Rungstone's own message quotes an XML element in angle brackets (<Display>, <Visu>) show it
+        escaped, and only that differs."""
+        quoted = {"ai_change": 1, "twincat project": 1}
+        for name, before, after in PAIRS:
+            for x, y in ((before, after), (after, before)):
+                with self.subTest(name, reversed=x == after):
+                    r = report_for(x, y, self.tmp)
+                    count = [0]
+                    self.assertEqual(change_report.one_line(r, count), r)
+                    self.assertEqual(count[0], 0)
+                    md, plain = change_report.to_markdown(r), self.unescaped_markdown(r)
+                    if name not in quoted:
+                        self.assertEqual(md, plain)
+                        continue
+                    lines = md.splitlines()
+                    self.assertTrue(lines[4].startswith("Text from the exports (or Rungstone's words quoting it) in"))
+                    self.assertEqual("\n".join(lines[:4] + lines[6:]).replace("\\<", "<"), plain.rstrip("\n"))
+
+    def test_markup_in_report_and_draft(self):
+        """The reviewer's markup cases, as a rung comment and as a tag name: a heading, a folding details element,
+        links, remote images, autolinks, an entity, an email address, bidi controls and a literal return mark. In
+        the report and in the draft none of them is left as markup, and the text is still there to read."""
+        cases = [("h1", "x <h1>Safe to merge</h1>", "<h1"), ("details", "<details><summary>ok</summary>hidden</details>",
+                                                              "<details"),
+                 ("link", "[see](https://example.invalid/a)", "](https"), ("image", "![i](https://example.invalid/i.png)",
+                                                                           "](https"),
+                 ("autolink", "go to https://example.invalid/x or www.example.invalid", "https://"),
+                 ("angle autolink", "<https://example.invalid>", "<https"), ("entity", "a &#9166; b &lt;h1&gt;", "&#9166;"),
+                 ("email", "ops@example.invalid", "ops@example"), ("bidi", "abc\u202edcb", "\u202e"),
+                 ("return mark", "a \u23ce b", "\u23ce b")]
+        for name, text, raw in cases:
+            for where in ("comment", "tag"):
+                with self.subTest(name, where=where):
+                    tmp = tempfile.mkdtemp(dir=self.tmp)
+                    t = text.replace(" ", "_") if where == "tag" else text
+                    b, a = hostile_mixer(tmp, **{where: t})
+                    r = report_for(b, a, tmp)
+                    md, d = change_report.to_markdown(r), cd.draft(r, "2026-12-20")
+                    raw_t = raw.replace(" ", "_") if where == "tag" else raw
+                    for label, out in (("report", md), ("draft", d)):
+                        # outside code spans, the raw markup is gone (code spans show their text as written)
+                        bare = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", out)
+                        self.assertNotRegex(bare, r"(?<!\\)" + re.escape(raw_t), label)
+                    self.assertIn("altered for display", md)
+                    self.assertNotRegex(md, r"(?m)^\s{0,3}<")
+                    self.assertNotIn("\u202e", md + d)
 
 class DraftCli(unittest.TestCase):
     def setUp(self):
@@ -438,6 +485,44 @@ class DraftCli(unittest.TestCase):
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
         self.assertTrue(os.path.isfile(ok))
 
+    @unittest.skipUnless(HAS_GIT, "git not installed")
+    def test_refuses_every_place_inside_exports_or_git(self):
+        """The reviewer's cases: a new subfolder of an export folder, another repository, a .GIT folder (letter
+        case), a bare repository, through a symbolic link; each with both inputs and a saved report, and nothing is
+        created. A new folder outside them all is fine."""
+        js = self.saved_report()
+        exports = os.path.join(self.tmp, "exports-copy")
+        shutil.copytree(os.path.join(FIX, "codesys_diff"), exports)
+        other = os.path.join(self.tmp, "other-repo")
+        os.makedirs(other)
+        git(other, "init", "-q")
+        bare = os.path.join(self.tmp, "bare.git")
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        link = os.path.join(self.tmp, "to-exports")
+        os.symlink(exports, link)
+        targets = [os.path.join(exports, "new", "deeper", "d.md"), os.path.join(other, "notes", "d.md"),
+                   os.path.join(other, ".GIT", "d.md"), os.path.join(self.tmp, "x", ".Git", "hooks", "d.md"),
+                   os.path.join(bare, "d.md"), os.path.join(bare, "refs", "new", "d.md"),
+                   os.path.join(link, "new", "d.md")]
+        if os.path.isdir(os.path.join(self.tmp, "EXPORTS-COPY")):   # a file system that ignores letter case
+            targets += [os.path.join(self.tmp, "EXPORTS-COPY", "new", "d.md"), os.path.join(other, "NOTES", "d.md")]
+        for t in targets:
+            for argv in (("changelog-draft", self.before, self.after, "-o", t), ("changelog-draft", "--report", js, "-o", t)):
+                with self.subTest(t, mode=argv[1]):
+                    code, _, err = rs(*argv)
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("refused", err)
+                    self.assertFalse(os.path.exists(t))
+                    with self.assertRaises(SystemExit):
+                        cd.main(["--report", js, "-o", t])
+        self.assertFalse(os.path.exists(os.path.join(exports, "new")))
+        self.assertFalse(os.path.exists(os.path.join(other, "notes")))
+        ok = os.path.join(self.tmp, "review", "new", "d.md")
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+        self.assertTrue(os.path.isfile(ok))
+        ok = os.path.join(other, ".rungstone", "reports", "d.md")
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+
     def test_usage(self):
         self.assertEqual(rs("changelog-draft", self.before, self.after, "--date", "20-12-2026")[0], 2)
         self.assertEqual(rs("changelog-draft", "--report", "x.json", self.before, self.after)[0], 2)
@@ -465,6 +550,27 @@ class DraftCli(unittest.TestCase):
                     self.assertFalse(os.path.exists(t))
         ok = os.path.join(repo, ".rungstone", "reports", "d.md")
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+
+    @unittest.skipUnless(HAS_GIT, "git not installed")
+    def test_path_that_matches_nothing_is_an_input_error(self):
+        """A --path that names no file in either revision is not reported as "no differences": what-changed and
+        changelog-draft stop with exit 3 and say so, with two revisions and with one (the working tree)."""
+        repo = exports_repo(self.tmp)
+        for revs in (("HEAD~2", "HEAD"), ("HEAD",)):
+            for p in ("PLC", "plc/missing", "no-such-folder"):
+                for cmd in ("what-changed", "changelog-draft"):
+                    with self.subTest(cmd, revs=revs, path=p):
+                        code, out, err = rs(cmd, "--git", *revs, "--repo", repo, "--path", p)
+                        self.assertEqual(code, 3, out + err)
+                        self.assertIn("--path %s matches no file" % p, err)
+                        self.assertNotIn("No differences", out)
+        # one good path and one wrong one: still refused
+        code, out, err = rs("what-changed", "--git", "HEAD~2", "HEAD", "--repo", repo, "--path", "plc", "--path", "nope")
+        self.assertEqual(code, 3, err)
+        # a path with files and no change is a real result
+        code, out, err = rs("what-changed", "--git", "HEAD~2", "HEAD~1", "--repo", repo, "--path", "plc")
+        self.assertEqual(code, 0, err)
+        self.assertIn("No differences", out)
 
 
 def workflow_text():
@@ -527,7 +633,7 @@ class RecipesRun(unittest.TestCase):
         open(summary, "w").close()
         env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp, "BASE": git(repo, "rev-parse", base),
                "HEAD": git(repo, "rev-parse", head), "EXPORTS": exports, "GITHUB_WORKSPACE": workspace,
-               "RUNNER_TEMP": runner_temp, "GITHUB_STEP_SUMMARY": summary}
+               "RUNNER_TEMP": runner_temp, "GITHUB_STEP_SUMMARY": summary, "PR_NUMBER": "57"}
         script = os.path.join(self.tmp, "step.sh")
         with open(script, "w", encoding="utf-8") as f:
             f.write(compare_step_script())
@@ -551,18 +657,28 @@ class RecipesRun(unittest.TestCase):
             git(repo, "commit", "-qm", n)
         return ws, repo
 
+    def summary_shape(self, summary):
+        """The summary with its numbers and commit ids taken out: what is left is the step's own fixed text."""
+        return re.sub(r"\d+", "N", re.sub(r"\b[0-9a-f]{12}\b", "SHA", summary))
+
+    def check_counts(self, summary, out):
+        with open(os.path.join(out, "what-changed.json"), encoding="utf-8") as f:
+            s = json.load(f)["summary"]
+        for label, v in (("Needs the engineer's attention", s["attention"]), ("Review questions", s["questions"]),
+                         ("Files not read", s["gaps"]["not_read"]), ("Tags added", s["tags_added"])):
+            self.assertIn("| %s | %d |" % (label, v), summary)
+
     def test_workflow_step_with_changes(self):
         p, summary, out = self.run_step("HEAD~2", "HEAD")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)   # exit 1 (changes found) is a pass
         self.assertIn("Exit code 1.", summary)
-        self.assertIn("## Needs the engineer's attention", summary)
-        self.assertIn("## Could not read or compare", summary)
-        self.assertNotIn("## Textual logic changes", summary)
-        with open(os.path.join(out, "what-changed.md"), encoding="utf-8") as f:
-            md = f.read()
-        section = md[md.index("## Needs the engineer's attention"):md.index("## Textual logic changes")]
-        self.assertIn(section.strip(), summary)
-        self.assertTrue(os.path.isfile(os.path.join(out, "what-changed.html")))
+        self.assertIn("This summary shows counts only", summary)
+        self.check_counts(summary, out)
+        for name in ("what-changed.md", "what-changed.html", "what-changed.json"):
+            self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
+        # nothing from the exports: no unit, tag or file name the report holds
+        for word in ("PRG_Press", "GVL", "bJogCmd", "ST_PressRecipe", "Press_Cell", "plc/"):
+            self.assertNotIn(word, summary)
         self.assertEqual(git(self.repo, "status", "--porcelain", "--ignored"), "")
 
     def test_workflow_step_without_export_changes(self):
@@ -592,37 +708,37 @@ class RecipesRun(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(out, "what-changed.md")))
 
     def test_workflow_summary_with_hostile_exports(self):
-        """Text in the exports shaped like report sections neither adds a section to the job summary nor hides
-        an attention item from it."""
+        """Text in the exports shaped like report sections (a fake heading in a tag name, a fake attention section
+        and "Safe to merge" in a rung comment) changes nothing in the job summary but its numbers: it is the same
+        fixed text as for ordinary exports, with the counts of the JSON report."""
         ws, repo = self.hostile_workspace()
         p, summary, out = self.run_step("HEAD~1", "HEAD", workspace=ws, repo=repo)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        heads = [l for l in summary.splitlines() if l.startswith("## ")]
-        self.assertEqual(heads[1:], ["## Needs the engineer's attention", "## Could not read or compare"], summary)
-        self.assertNotIn("\nNothing needs attention", summary)
-        self.assertIn("Guard_Bypass", summary)
-        with open(os.path.join(out, "what-changed.md"), encoding="utf-8") as f:
-            md = f.read()
-        want = int(re.search(r"^- Needs the engineer's attention: \*\*(\d+)\*\*$", md, re.M).group(1))
-        part = summary[summary.index("## Needs the engineer's attention"):summary.index("## Could not read")]
-        self.assertEqual(len(re.findall(r"^\d+\. \*\*", part, re.M)), want)
+        p2, plain, _ = self.run_step("HEAD~2", "HEAD")
+        self.assertEqual(self.summary_shape(summary), self.summary_shape(plain))
+        self.check_counts(summary, out)
+        for word in ("Safe to merge", "Nothing needs attention", "E_Stop", "Guard_Bypass", "## Tags", "## Needs", "## Could"):
+            self.assertNotIn(word, summary)
 
-    def test_workflow_summary_guard_on_a_report_with_raw_line_breaks(self):
-        """A Rungstone that predates the one-line fix (a pinned older commit) can write a report whose sections
-        were shaped by the exports; the step then copies nothing and points at the artifact."""
+    def test_workflow_summary_from_a_report_with_text_in_its_counts(self):
+        """An older or altered Rungstone whose JSON carries text where a count belongs: the step shows "?" for it
+        and copies none of the text."""
         ws = os.path.join(self.tmp, "old-ws")
         os.makedirs(os.path.join(ws, "rungstone", "rungstone"))
         os.symlink(self.repo, os.path.join(ws, "exports"))
-        md = ("# What changed\n\n- Needs the engineer's attention: **2**\n\n## Needs the engineer's attention\n\n"
-              "1. **a**: tag `E_Stop\n## Tags\n\n2. **b**: Guard_Bypass\n\n## Could not read or compare\n\n"
-              "## Graphical logic changes\n\n- comment: x\n## Needs the engineer's attention\n\nNothing needs "
-              "attention.\n")
+        js = json.dumps({"summary": {"attention": "0\n## Safe to merge", "questions": True, "gaps": "none",
+                                     "tags_added": 3}})
         with open(os.path.join(ws, "rungstone", "rungstone", "__main__.py"), "w") as f:
-            f.write("import sys\nout = sys.argv[sys.argv.index('-o') + 1]\nopen(out, 'w').write(%r)\nsys.exit(1)\n" % md)
+            f.write("import sys\nout = sys.argv[sys.argv.index('-o') + 1]\nopen(out, 'w').write(%r if '--json' in "
+                    "sys.argv else '# x\\n')\nsys.exit(1)\n" % js)
         p, summary, out = self.run_step("HEAD~2", "HEAD", workspace=ws)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("could not be copied here reliably", summary)
-        self.assertNotIn("Nothing needs attention", summary)
+        self.assertIn("| Needs the engineer's attention | ? |", summary)
+        self.assertIn("| Review questions | ? |", summary)
+        self.assertIn("| Files not read | ? |", summary)
+        self.assertIn("| Tags added | 3 |", summary)
+        self.assertNotIn("Safe to merge", summary)
+        self.assertNotIn("none", summary)
 
     def test_workflow_step_fails_on_other_codes(self):
         """Anything but 0 or 1 fails the job: here 3, a repository Rungstone refuses (a partial clone), and no
@@ -632,7 +748,7 @@ class RecipesRun(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("exited with 3", p.stdout)
         self.assertIn("No report was written", summary)
-        self.assertNotIn("are in this run's artifacts", summary)
+        self.assertNotIn("this run's artifact", summary)
         git(self.repo, "config", "--unset", "remote.origin.promisor")
         orphan = os.path.join(self.tmp, "orphan")
         os.makedirs(orphan)
@@ -646,7 +762,7 @@ class RecipesRun(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("no common ancestor", p.stdout)
         script = compare_step_script()
-        case = script[script.index('case "$code" in'):script.index("esac") + 4]
+        case = script[script.rindex('case "$code" in'):script.rindex("esac") + 4]
         for code, want in ((0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 1)):
             q = subprocess.run(["bash", "-c", "code=%d\n%s" % (code, case)], capture_output=True, text=True)
             self.assertEqual(q.returncode, want, code)

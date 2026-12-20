@@ -107,6 +107,26 @@ ALLOWED_LINES = {
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
         "editor), not the shell builtin; nothing is run; docs/ is not in the directory edition",
+    ('skills/rungstone-plc/scripts/change_report.py',
+     '# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,'):
+        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
+        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
+        "are not in the directory edition",
+    ('skills/rungstone-plc/scripts/change_report.py',
+     'r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"'):
+        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
+        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
+        "are not in the directory edition",
+    ('skills/rungstone-plc/scripts/changelog_draft.py',
+     'AUTOLINK_RE = re.compile(r"(?i)(?<![0-9a-z])((?:https?|ftp)(?=://)|(?:mailto|xmpp)(?=:)|www(?=\\.))")'):
+        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
+        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
+        "are not in the directory edition",
+    ('skills/rungstone-plc/scripts/changelog_draft.py',
+     '# automatic links GitHub makes without any markup: http://, https://, ftp://, www., mailto:, xmpp: (an e-mail'):
+        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
+        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
+        "are not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

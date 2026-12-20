@@ -6,8 +6,9 @@
 # What it does: on a pull request it compares the exports where the pull request branched off (the merge base
 # of its base and head commits, as GitHub's own diff does) with those at its head commit, writes the report (.md)
 # and the visual page (.html, with changed ladder rungs drawn before and after), keeps both as artifacts of the
-# run, and puts the report's attention list and its list of what could not be read or compared in the run's
-# job summary.
+# run, and writes counts from the report into the run's job summary (fixed text and numbers only: no text from the
+# exports, so an export cannot change what the summary says). It runs the comparison twice, once for the JSON
+# report and the page and once for the Markdown report.
 #
 # What it does not do: it posts no comments, needs no secrets, asks only for read permission, and writes
 # nothing into the repository. The exports and the reports are read and written on the runner of your own CI
@@ -61,6 +62,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -u +e
           out="$RUNNER_TEMP/rungstone-review"
@@ -69,45 +71,69 @@ jobs:
           cd "$GITHUB_WORKSPACE/exports" || exit 1
           # compare from where the pull request branched off, as GitHub's own diff of a pull request does
           if ! base=$(git merge-base "$BASE" "$HEAD"); then
-            summary "## Rungstone what-changed: not run" "" "No common ancestor of ${BASE:0:12} and ${HEAD:0:12}."
+            summary "## Rungstone what-changed: not run" "" "The base and head commits have no common ancestor."
             echo "::error::no common ancestor of $BASE and $HEAD"
             exit 1
           fi
-          # a wrong EXPORTS would compare nothing and report no differences: stop instead
+          # a wrong EXPORTS would compare nothing: stop instead
           found=""
           for rev in "$base" "$HEAD"; do
             found="$found$(git ls-tree -r --name-only "$rev" -- "$EXPORTS" | head -n 1)"
           done
           if [ -z "$found" ]; then
             summary "## Rungstone what-changed: not run" "" \
-              "EXPORTS is \`$EXPORTS\`, and no file is under that path at ${base:0:12} or ${HEAD:0:12}. Set EXPORTS in the workflow to the folder that holds the exports."
+              "No file is under the EXPORTS path at either commit. Set EXPORTS in the workflow to the folder that holds the exports."
             echo "::error::EXPORTS=$EXPORTS matches no file at $base or $HEAD"
             exit 1
           fi
-          python3 "$GITHUB_WORKSPACE/rungstone/rungstone" what-changed \
-            --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
-            --html "$out/what-changed.html" -o "$out/what-changed.md"
+          rungstone="$GITHUB_WORKSPACE/rungstone/rungstone"
+          # the JSON report (for the summary's counts) and the visual page, then the Markdown report
+          python3 "$rungstone" what-changed --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
+            --json -o "$out/what-changed.json" --html "$out/what-changed.html"
           code=$?
-          md="$out/what-changed.md"
-          summary "## Rungstone what-changed: $EXPORTS, ${base:0:12} -> ${HEAD:0:12}" ""
-          if [ -f "$md" ]; then
-            summary "Exit code $code. The full report and the visual page are in this run's artifacts." ""
-            # the attention list and the list of what could not be read or compared, as the report wrote them;
-            # copied only when the report has each heading once and the attention list has as many items as the
-            # report's own count, so text in an export shaped like a section cannot add or hide anything here
-            sections=$(awk '/^## /{keep = ($0 ~ /^## (Needs the engineer|Could not read or compare)/)} keep' "$md")
-            headings=$(grep -c -e "^## Needs the engineer's attention\$" -e "^## Could not read or compare\$" "$md")
-            want=$(sed -n "s/^- Needs the engineer's attention: \*\*\([0-9]*\)\*\*\$/\1/p" "$md" | head -n 1)
-            got=$(awk '/^## /{a = ($0 == "## Needs the engineer'"'"'s attention")} a && /^[0-9]+\. \*\*/' "$md" | wc -l | tr -d ' ')
-            if [ "$headings" = 2 ] && [ -n "$want" ] && [ "$want" = "$got" ]; then
-              summary "$sections"
-            else
-              summary "The report's attention list could not be copied here reliably: read what-changed.md in the artifact."
-              echo "::warning::the report's sections could not be copied into the job summary reliably"
-            fi
-          else
-            summary "Exit code $code. No report was written: see this step's log."
-          fi
+          python3 "$rungstone" what-changed --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
+            -o "$out/what-changed.md"
+          code_md=$?
+          case "$code_md" in 0|1) ;; *) code=$code_md ;; esac
+          # The summary is fixed text and numbers read from the JSON report. It holds no text from the exports
+          # (no names, comments or messages), so nothing in an export can change what it says.
+          python3 -I - "$out/what-changed.json" "$code" "$base" "$HEAD" "$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, re, sys
+          path, code, base, head, pr = sys.argv[1:6]
+          sha = lambda v: v[:12] if re.fullmatch(r"[0-9a-f]{7,64}", v) else "(not shown)"
+          print("## Rungstone what-changed, pull request %s: %s -> %s" % (
+              pr if re.fullmatch(r"[0-9]{1,9}", pr) else "(not shown)", sha(base), sha(head)))
+          print()
+          try:
+              with open(path, encoding="utf-8") as f:
+                  r = json.load(f)
+              s = r["summary"]
+          except (OSError, ValueError, KeyError, TypeError):
+              print("Exit code %d. No report was written: see this step's log." % int(code))
+              sys.exit(0)
+          def n(*keys):
+              v = s
+              for k in keys:
+                  v = v.get(k) if isinstance(v, dict) else None
+              return v if isinstance(v, int) and not isinstance(v, bool) else "?"
+          print("Exit code %d. This summary shows counts only. The attention list, the review questions and "
+                "everything that could not be read or compared are in what-changed.md and what-changed.html in "
+                "this run's artifact. The report describes the change; it does not say whether the change is right." % int(code))
+          print()
+          print("| In the report | Count |")
+          print("|---|---|")
+          for label, keys in (("Needs the engineer's attention", ("attention",)), ("Review questions", ("questions",)),
+                              ("Files not read", ("gaps", "not_read")), ("Files or parts read in part", ("gaps", "partly_read")),
+                              ("Safety-related items excluded", ("gaps", "safety_excluded")),
+                              ("Kinds of content never compared by Rungstone", ("gaps", "never_compared")),
+                              ("Textual POUs / routines changed", ("textual_routines_changed",)),
+                              ("Graphical POUs / routines changed", ("graphical_routines_changed",)),
+                              ("POUs / routines added", ("routines_added",)), ("POUs / routines removed", ("routines_removed",)),
+                              ("Tags added", ("tags_added",)), ("Tags removed", ("tags_removed",)), ("Tags changed", ("tags_changed",)),
+                              ("Data type changes", ("data_types_changed",)), ("Declarations changed", ("declarations_changed",)),
+                              ("Task changes", ("tasks_changed",)), ("I/O mapping changes", ("io_links_changed",))):
+              print("| %s | %s |" % (label, n(*keys)))
+          PY
           case "$code" in
             0|1) exit 0 ;;
             *) echo "rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)"; exit 1 ;;

@@ -33,6 +33,7 @@ Usage:
   python3 change_report.py BEFORE AFTER [--svg-dir DIR] [--md report.md] [-o report.json]
   python3 change_report.py --git REV_BEFORE [REV_AFTER] [--repo DIR] [--path P ...] [--svg-dir DIR] [--md ...] [-o ...]
       (BEFORE and AFTER are files or project folders; REV_AFTER defaults to the working tree)
+      (--path is relative to the repository top; one that matches no file in either side is an input error)
 """
 
 import argparse
@@ -605,26 +606,82 @@ GAP_TITLES = [
 ]
 
 
-# Line breaks inside one value (a rung comment, a description, a name). In the Markdown report every value is
-# shown on one line, so text from an export can never start a line of its own: no heading, list item, quote or
-# fence of its own, and no section that looks like Rungstone wrote it. The JSON keeps the text as read.
+# Text from the exports in the Markdown report. Every value is shown on one line, so text from an export can never
+# start a line of its own: no heading, list item, quote or fence of its own, and no section that looks like
+# Rungstone wrote it. Control and direction characters are shown as U+FFFD, and a literal break mark as U+23CE,
+# so neither can imitate anything. Outside code spans and code blocks, the characters Markdown or HTML read as
+# markup (<, [, ], &) and the starts of automatic links (http:, www., a@b) are escaped, so a value can add no
+# HTML, link, image or entity: it shows as written. The JSON keeps the text as read.
 LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
 LINE_BREAK_MARK = " \u23ce "
+CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# only what can make markup is escaped, so ordinary PLC text (ARRAY[1..20], a < b, [Get]) is shown as before:
+# an HTML tag, comment or angle-bracket link (< then a letter, /, ! or ?), an inline link or image (]( ), an
+# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,
+# mailto: and xmpp:
+MARKUP_RE = re.compile(r"<(?=[A-Za-z/!?])|\](?=\()|&(?=#?[0-9A-Za-z]+;)|(?<=[0-9A-Za-z._+-])@(?=[0-9A-Za-z-]+\.[0-9A-Za-z])"
+                       r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"
+                       r"|(?i:(?<![0-9a-z])www(?=\.))")
+TICKS_RE = re.compile(r"`+")
 
 
 def one_line(o, count):
-    """A copy of O with every line break inside a string shown as the mark ⏎; COUNT[0] counts the strings
-    changed. Strings with no line break are returned as they are."""
+    """A copy of O with every line break inside a string value shown as the mark ⏎, every control or direction
+    character as U+FFFD and a literal ⏎ as U+23CE; COUNT[0] counts the strings changed. Strings with none of
+    these are returned as they are; dict keys (Rungstone's own field names) are kept."""
     if isinstance(o, str):
-        t = LINE_BREAKS_RE.sub(LINE_BREAK_MARK, o)
+        t = o.replace("\u23ce", "U+23CE") if "\u23ce" in o else o
+        t = CONTROLS_RE.sub("\ufffd", LINE_BREAKS_RE.sub(LINE_BREAK_MARK, t))
         if t != o:
             count[0] += 1
         return t
     if isinstance(o, dict):
-        return dict((one_line(k, count), one_line(v, count)) for k, v in o.items())
+        return dict((k, one_line(v, count)) for k, v in o.items())
     if isinstance(o, list):
         return [one_line(v, count) for v in o]
     return o
+
+
+def _escape(m):
+    t = m.group(0)
+    if t in "<]&@":
+        return "\\" + t
+    return t + "\\"         # www\. and http\:// : no automatic link
+
+
+def inert(text, count):
+    """TEXT (one line) with markup escaped outside its code spans; COUNT[0] counts the escapes."""
+    out, i = [], 0
+    while i < len(text):
+        m = TICKS_RE.match(text, i)
+        if m:
+            close = re.compile(r"(?<!`)`{%d}(?!`)" % len(m.group(0))).search(text, m.end())
+            end = close.end() if close else m.end()
+            out.append(text[i:end])     # a code span shows its content as written; an unmatched run is literal
+            i = end
+            continue
+        j = text.find("`", i)
+        j = len(text) if j < 0 else j
+        part, n = MARKUP_RE.subn(_escape, text[i:j])
+        count[0] += n
+        out.append(part)
+        i = j
+    return "".join(out)
+
+
+def inert_lines(lines, count):
+    """The report's lines with markup from the exports escaped, except inside code blocks (shown as written)
+    and the drawing lines, whose alt text is escaped where it is written."""
+    out, fence = [], False
+    for line in lines:
+        if line.startswith("```"):
+            fence = not fence
+            out.append(line)
+        elif fence or line.startswith("!["):
+            out.append(line)
+        else:
+            out.append(inert(line, count))
+    return out
 
 
 def to_markdown(r, link_base=None):
@@ -632,10 +689,6 @@ def to_markdown(r, link_base=None):
     r = one_line(r, count)
     s = r["summary"]
     out = ["# What changed: %s -> %s" % (r["before"], r["after"]), "", r["note"], ""]
-    if count[0]:
-        out += ["Text from the exports in %d place(s) held line breaks. This report shows each such text on one "
-                "line, with \u23ce where a break was; the JSON report and the exports have the text as written."
-                % count[0], ""]
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
             "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
@@ -695,7 +748,8 @@ def to_markdown(r, link_base=None):
                 if d.get("svg"):
                     w = "%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
                     out += ["Before and after, %s (Rungstone's redrawing, not the vendor editor view):" % w, "",
-                            "![%s %s, before and after](%s)" % (c["routine"], w, rel(d["svg"], link_base)), ""]
+                            "![%s, before and after](%s)" % (inert("%s %s" % (c["routine"], w), count),
+                                                             rel(d["svg"], link_base)), ""]
             if not r["drawings_written"]:
                 out += ["(No drawings: run with --svg-dir DIR for a side-by-side redrawing of each changed network.)", ""]
         if "content_digest" in (c.get("meta") or {}):
@@ -736,6 +790,13 @@ def to_markdown(r, link_base=None):
             % LABEL,
             "- Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.",
             "- Safety-rated logic is excluded from every Rungstone workflow."]
+    out = inert_lines(out, count)
+    if count[0]:
+        out[4:4] = ["Text from the exports (or Rungstone's words quoting it) in %d place(s) held line breaks, "
+                    "control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (\u23ce where "
+                    "a break was, \ufffd for a control character) with that markup escaped, so it shows as "
+                    "written and adds nothing to the report: altered for display. The JSON report and the exports "
+                    "have the text as read." % count[0], ""]
     return "\n".join(out) + "\n"
 
 
@@ -1009,6 +1070,18 @@ def run_git(a):
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
         sb = de.resolve_rev(top, rev_b)
         sa = de.resolve_rev(top, rev_a) if rev_a else None
+        # a --path that names nothing in either revision would read as "no differences" for files never looked at
+        for p in a.path:
+            listed = de._names(de.git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sb, "--", p))
+            if not listed and sa:
+                listed = de._names(de.git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sa, "--", p))
+            if not listed and not sa:
+                listed = [n for args in (("--cached",), ("--others", "--exclude-standard"))
+                          for n in de._names(de.git(top, "ls-files", "-z", *(args + ("--", p))))]
+            if not listed:
+                raise SystemExit("--path %s matches no file in %s or %s, so nothing under it was compared. Paths are "
+                                 "relative to the top of the repository (%s); check the spelling and letter case"
+                                 % (p, rev_b, rev_a or "the working tree", top))
         # every other changed file, build-output and state folders included, is listed as not compared
         git_others = de.git_changes(top, sb, sa, a.path, wanted=lambda n: bool(n) and not de.wanted(n))
         hashes = dict((f, sha256(f)) for f in of + nf)

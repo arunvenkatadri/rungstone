@@ -425,7 +425,7 @@ def cmd_changelog_draft(a):
                 cd.check_output(a.output, a.report, res)
         else:
             if a.output:
-                cd.check_output(a.output)
+                cd.check_output(a.output, inputs=[a.repo] if a.git else [a.old, a.new])
                 _module("change_report").outside_inputs(a.output, [a.repo] if a.git else [a.old, a.new], "-o")
             with Scratch() as s:
                 call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json")])

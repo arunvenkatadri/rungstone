@@ -15,12 +15,14 @@ decides what goes into the changelog.
 
 Text taken from the exports (names, comments, descriptions, and the report's sentences that quote them) is
 untrusted: it can never create structure in the draft. Line breaks, tabs and control characters in it are shown
-on one line (a line break as the mark ⏎), Markdown and HTML characters are escaped, names are shown as code, and
-every value that had to be altered is marked as such.
+on one line (a line break as the mark ⏎, a literal ⏎ as U+23CE), Markdown and HTML characters, entities and the
+starts of automatic links (http://, www., e-mail addresses) are escaped, names are shown as code, and every
+value that had to be altered is marked as such.
 
 It writes only to a new file named with -o (or to standard output): an existing file or a symbolic link is
-refused, the file is created exclusively, never appended to, and never written inside an input folder, a git
-repository (except its top-level .rungstone/ folder) or a .git folder, or over the report it reads.
+refused, the file is created exclusively, never appended to, and never written inside an input or export folder
+tree, a git work tree (except its top-level .rungstone/ folder), a .git folder or a bare repository, or over the
+report it reads.
 Safety-rated logic stays excluded: the report it reads never contains it.
 
 Usage:
@@ -33,6 +35,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import graph_diff as gd  # noqa: E402
@@ -58,7 +61,10 @@ CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f​-‏‪-‮⁠
 # strikethrough, table cell or HTML tag. Line breaks never reach the output and every line starts with the
 # draft's own words, so #, >, - and digits from an export never start a line (a heading, quote or list item).
 # An underscore between two letters or digits cannot open emphasis and is left as it is (FB_Conveyor).
-MARKUP_RE = re.compile(r"[\\`*\[\]<|~]|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
+MARKUP_RE = re.compile(r"[\\`*\[\]<|~&@]|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
+# automatic links GitHub makes without any markup: http://, https://, ftp://, www., mailto:, xmpp: (an e-mail
+# address needs its @, escaped above); a backslash after the scheme or www stops them
+AUTOLINK_RE = re.compile(r"(?i)(?<![0-9a-z])((?:https?|ftp)(?=://)|(?:mailto|xmpp)(?=:)|www(?=\.))")
 TICKS_RE = re.compile(r"`+")
 
 
@@ -70,7 +76,7 @@ class Display(object):
 
     def flat(self, v):
         s = "" if v is None else str(v)
-        out = BREAKS_RE.sub(" %s " % BREAK, s)
+        out = BREAKS_RE.sub(" %s " % BREAK, s.replace(BREAK, "U+23CE"))
         out = out.replace("\t", " ")
         out = CONTROLS_RE.sub(CONTROL, out)
         changed = out != s
@@ -105,7 +111,7 @@ class Display(object):
                 continue
             j = s.find("`", i)
             j = len(s) if j < 0 else j
-            out.append(MARKUP_RE.sub(lambda m: "\\" + m.group(0), s[i:j]))
+            out.append(AUTOLINK_RE.sub(r"\1\\", MARKUP_RE.sub(lambda m: "\\" + m.group(0), s[i:j])))
             i = j
         return "".join(out) + (ALTERED if changed else "")
 
@@ -373,16 +379,13 @@ def _inside(path, folder):
     return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
 
 
-def git_top(folder):
-    """The top folder of the git work tree FOLDER is in (a .git folder or file found walking up), or None."""
-    d = folder
-    while True:
-        if os.path.exists(os.path.join(d, ".git")):
-            return d
-        up = os.path.dirname(d)
-        if up == d:
-            return None
-        d = up
+def _first_part(path, folder):
+    return os.path.relpath(path, folder).replace("\\", "/").split("/")[0]
+
+
+def _is_bare_repository(folder):
+    return os.path.isfile(os.path.join(folder, "HEAD")) and os.path.isdir(os.path.join(folder, "objects")) and \
+        os.path.isdir(os.path.join(folder, "refs"))
 
 
 def looks_like_export_folder(folder):
@@ -393,46 +396,56 @@ def looks_like_export_folder(folder):
         return False
 
 
-def check_output(path, report_path=None, report=None):
-    """Refuse any target that already exists (a file, a folder or a symbolic link, whatever it points at), that is
-    the report, that lies in a .git folder, or, for a draft made from a saved report (--report), that lies in one
-    of that report's input folders, in a folder that holds PLC exports, or (for a git report, which does not name
-    its repository) in a git work tree other than under its top-level .rungstone/ folder. The draft only ever goes to a new file the engineer names."""
+def check_output(path, report_path=None, report=None, inputs=()):
+    """Refuse any -o target that already exists (a file, a folder or a symbolic link, whatever it points at), that is
+    the report, or whose real path lies inside: a .git folder (in any letter case) or a bare repository; a git work
+    tree, an input, or a folder tree that holds PLC exports, except in the top-level .rungstone/ folder of that
+    work tree, input or folder. INPUTS are the inputs of this run; a saved report's own inputs (file mode) are
+    added. The draft only ever goes to a new file the engineer names, outside what Rungstone reads."""
     if os.path.lexists(path):
         raise SystemExit("refused: %s already exists%s. The draft is only written to a new file: name one that does "
                          "not exist yet" % (path, " (a symbolic link)" if os.path.islink(path) else ""))
     t = os.path.realpath(os.path.abspath(path))
-    parts = t.replace("\\", "/").split("/")
-    if ".git" in parts[:-1]:
-        raise SystemExit("refused: -o %s is inside a .git folder" % path)
     if report_path and t == os.path.realpath(os.path.abspath(report_path)):
         raise SystemExit("refused: -o %s is the report this draft is read from; write the draft somewhere else" % path)
-    if report_path is None:
-        return
-    folder = os.path.dirname(t)
-    base = os.path.dirname(os.path.abspath(report_path))
-    inputs = []
-    if (report or {}).get("mode") != "git":
+    if any(part.lower() == ".git" for part in t.replace("\\", "/").split("/")[:-1]):
+        raise SystemExit("refused: -o %s is inside a .git folder" % path)
+    roots = [os.path.realpath(os.path.abspath(p)) for p in inputs if p]
+    if report_path and (report or {}).get("mode") != "git":
+        base = os.path.dirname(os.path.abspath(report_path))
         for k in ("before", "after"):
             v = (report or {}).get(k)
             if v:
-                inputs += [os.path.abspath(v), os.path.join(base, v)]
-    for p in inputs:
-        r = os.path.realpath(p)
-        if t == r or (os.path.isdir(r) and _inside(t, r) and
-                      os.path.relpath(t, r).replace("\\", "/").split("/")[0] != ".rungstone"):
-            raise SystemExit("refused: -o %s is inside the input %s of the report; write the draft outside it (or "
-                             "under its top-level .rungstone/ folder)" % (path, p))
-    # a git report does not name its repository: refuse any git work tree, as the other mode refuses that one
-    existing = folder
-    while not os.path.isdir(existing) and os.path.dirname(existing) != existing:
-        existing = os.path.dirname(existing)
-    top = git_top(os.path.realpath(existing)) if (report or {}).get("mode") == "git" else None
-    if top and os.path.relpath(t, top).replace("\\", "/").split("/")[0] != ".rungstone":
-        raise SystemExit("refused: -o %s is inside the git repository %s; write the draft outside it (or under its "
-                         "top-level .rungstone/ folder)" % (path, top))
-    if os.path.isdir(folder) and looks_like_export_folder(folder) and os.path.basename(folder) != ".rungstone":
-        raise SystemExit("refused: -o %s is in a folder that holds PLC exports; write the draft somewhere else" % path)
+                roots += [os.path.realpath(os.path.abspath(v)), os.path.realpath(os.path.join(base, v))]
+    for r in roots:
+        if t == r or (os.path.isdir(r) and _inside(t, r) and _first_part(t, r) != ".rungstone"):
+            raise SystemExit("refused: -o %s is inside the input %s; write the draft outside it (or under its "
+                             "top-level .rungstone/ folder)" % (path, r))
+    # shared folders (the file system root, the home folder and the folders above it, the temporary folder) are not
+    # taken for export folders: a stray file there with an export's extension (.db, .xml) says nothing
+    home = os.path.realpath(os.path.expanduser("~"))
+    shared = set([home, os.path.realpath(tempfile.gettempdir())])
+    up = home
+    while os.path.dirname(up) != up:
+        up = os.path.dirname(up)
+        shared.add(up)
+    d = os.path.dirname(t)
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    while True:
+        if _is_bare_repository(d):
+            raise SystemExit("refused: -o %s is inside the git repository %s" % (path, d))
+        if os.path.lexists(os.path.join(d, ".git")) and _first_part(t, d) != ".rungstone":
+            raise SystemExit("refused: -o %s is inside the git work tree %s; write the draft outside it (or under "
+                             "its top-level .rungstone/ folder)" % (path, d))
+        if d not in shared and os.path.dirname(d) != d and os.path.basename(d) != ".rungstone" and \
+                looks_like_export_folder(d) and _first_part(t, d) != ".rungstone":
+            raise SystemExit("refused: -o %s is inside %s, a folder that holds PLC exports; write the draft "
+                             "outside it (or under its top-level .rungstone/ folder)" % (path, d))
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
 
 
 def write(path, text):
