@@ -1,0 +1,362 @@
+"""The what-changed page read back by an independent reader (tools/rung_page_check.py).
+
+The reader takes only the emitted HTML and SVG and rebuilds the logic from the drawing's coordinates: which
+elements are in series, which in parallel, what each glyph is, and which elements carry a change mark. It shares
+no code with rung_page.py, graph_model.py or graph_diff.py, and parses the rung text and the PLCopen XML with its
+own parsers.
+
+Tests marked expectedFailure are findings of the independent review of the page (each names the problem and
+how to reproduce it). They fail today on purpose; when the page is fixed they report an unexpected success, and
+the marker comes off.
+
+python3 -m unittest discover -s tests -p 'test_rung_page_check.py'
+"""
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+import rung_page_check as K  # noqa: E402
+import rung_page_browser as B  # noqa: E402
+
+FIX = os.path.join(ROOT, "fixtures")
+SAFETY_INS = re.compile(r"\b(DCS\w*|DCM|DCA\w*|DIN|EMD|ESTOP|ENPEN|FPMS|FSBM|LC|RIN|ROUT|SMAT|THRS\w*|TSAM|TSSM|CROUT)\(")
+RLL_FIXTURES = [os.path.join(FIX, p) for p in (
+    "plc/motion/rockwell/Lift_Bad.L5X", "plc/motion/rockwell/Lift_Good.L5X", "plc/timers_hmi/Fill_Station.L5X",
+    "plc/graphical/rockwell/Mixer_v1.L5X", "plc/graphical/rockwell/Mixer_v2.L5X", "plc/estop/Conveyor_Cell.L5X",
+    "ops/pid/TIC_101_PIDE.L5X", "ops/pump_station/Pump_Station.L5X")]
+LD_FIXTURES = [os.path.join(FIX, p) for p in (
+    "plc/graphical/plcopen/Batch_v1.xml", "plc/graphical/plcopen/Batch_v2.xml",
+    "plc/ai_change/before/Press_Cell_PLCopen.xml")]
+PRESS_AFTER = os.path.join(FIX, "plc/ai_change/after/Press_Cell_PLCopen.xml")
+
+
+def what_changed(before, after, page, *extra):
+    p = subprocess.run([sys.executable, "-m", "rungstone", "what-changed", before, after, "--html", page] + list(extra),
+                       cwd=ROOT, capture_output=True, text=True)
+    return p
+
+
+def safety_excluded(page):
+    """Names the page lists under Safety-related (excluded on purpose)."""
+    return set(K.unescape(x) for x in re.findall(
+        r'<tr><td>Safety-related \(excluded on purpose\)</td><td>[^<]*</td><td class="mono">([^<]*)</td>', page))
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rs-check-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def path(self, *p):
+        return os.path.join(self.tmp, *p)
+
+    def page_for(self, before_rungs, after_rungs):
+        """The page for two one-routine L5X files built from (rung text, comment) lists."""
+        a, b, page = self.path("a.L5X"), self.path("b.L5X"), self.path("p.html")
+        open(a, "w", encoding="utf-8").write(K.l5x_doc(before_rungs))
+        open(b, "w", encoding="utf-8").write(K.l5x_doc(after_rungs))
+        p = what_changed(a, b, page)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertNotIn("internal error", p.stderr)
+        return p, open(page, encoding="utf-8").read()
+
+    def draw_all(self, src, strip, ext):
+        """Every ladder network of src drawn: src compared with a copy of itself with the networks taken out."""
+        text = open(src, encoding="utf-8-sig").read()
+        before = self.path("before" + ext)
+        os.makedirs(self.path("after"), exist_ok=True)
+        after = self.path("after", os.path.basename(src))
+        open(before, "w", encoding="utf-8").write(re.sub(strip[0], strip[1], text, flags=re.S))
+        shutil.copy(src, after)
+        page = self.path("p.html")
+        p = what_changed(before, after, page, "--exit-zero")
+        self.assertEqual(p.returncode, 0, p.stderr[-500:])
+        return open(page, encoding="utf-8").read(), after
+
+
+class ReaderSelfTest(unittest.TestCase):
+    """The reader itself: rung text parsing and canonical trees, and a drawing it must refuse."""
+
+    def test_text_parser(self):
+        t = K.canon(K.rung_text_tree("XIC(a) [XIO(b) ,XIC(c[1,2]) [,XIC(d)] ] MOV(x.y,z) OTE(q);"))
+        self.assertEqual(K.show(t), "XIC(a) [XIO(b),XIC(c[1,2]) [-,XIC(d)]] MOV(x.y,z) OTE(q)")
+        self.assertEqual(K.canon(K.rung_text_tree("[XIC(a)] OTE(b);")), K.canon(K.rung_text_tree("XIC(a) OTE(b);")))
+        with self.assertRaises(ValueError):
+            K.rung_text_tree("XIC(a [OTE(b);")
+
+    def test_edits_round_trip(self):
+        tree = K.rung_text_tree("XIC(a) [XIO(b),XIC(c)] OTE(d);")
+        self.assertEqual(K.serialize(K.tuple_tree(K._copy(tree))), "XIC(a) [XIO(b),XIC(c)] OTE(d);")
+        rng = random.Random(1)
+        for kind in K.EDIT_KINDS:
+            new, exp = K.make_edit(tree, kind, rng)
+            if new is not None:
+                K.rung_text_tree(K.serialize(K.tuple_tree(new)))
+
+
+class PictureReadsBackAsText(Scratch):
+    """Every rung of the repository's L5X fixtures and every LD body of its PLCopen fixtures, drawn, then read
+    back from the SVG alone: the series/parallel structure, instructions and operands equal the rung text, and the
+    wires join the pins the XML joins."""
+
+    def test_l5x_rungs(self):
+        n = 0
+        for src in RLL_FIXTURES:
+            with self.subTest(src=os.path.relpath(src, ROOT)):
+                page, after = self.draw_all(src, (r"<Rung\b[^>]*?(/>|>.*?</Rung>)", ""), ".L5X")
+                res = K.check_page_rll(page, [after])
+                excluded = safety_excluded(page)
+                want = [k for k in K.l5x_rungs(src) if not any(k[0] == x or k[0].startswith(x + "/") for x in excluded)]
+                self.assertEqual(len(res), len(want), "every rung outside the safety-excluded routines is drawn")
+                self.assertEqual([r for r in res if r["routine"] in excluded], [])
+                for r in res:
+                    n += 1
+                    self.assertTrue(r["from_source"], r)
+                    self.assertTrue(r["quoted_matches"], "the rung text quoted on the page is not the rung's text")
+                    self.assertTrue(r["ok"], "%s rung %s: %s %s" % (r["routine"], r["rung"], r["kind"], r.get("detail")))
+        self.assertGreater(n, 30)
+
+    def test_plcopen_ld_bodies(self):
+        for src in LD_FIXTURES:
+            with self.subTest(src=os.path.relpath(src, ROOT)):
+                page, after = self.draw_all(src, (r"<LD>.*?</LD>", "<LD></LD>"), ".xml")
+                res = [r for r in K.check_page_ld(page, [after]) if r["side"] == "after"]
+                self.assertTrue(res, "the LD body is drawn")
+                for r in res:
+                    self.assertTrue(r["ok"], r["diffs"])
+                    self.assertEqual([g for g in r["geometry"] if "overlap" in g or "touches no pin" in g], [])
+
+    def test_fixture_pairs_both_sides(self):
+        """Real before/after pairs in the fixtures: both sides of every drawn card read back as their source."""
+        pairs = [(os.path.join(FIX, "plc/graphical/rockwell/Mixer_v1.L5X"), os.path.join(FIX, "plc/graphical/rockwell/Mixer_v2.L5X")),
+                 (os.path.join(FIX, "plc/graphical/plcopen/Batch_v1.xml"), os.path.join(FIX, "plc/graphical/plcopen/Batch_v2.xml"))]
+        for a, b in pairs:
+            with self.subTest(pair=os.path.basename(b)):
+                page = self.path("p.html")
+                what_changed(a, b, page, "--exit-zero")
+                page = open(page, encoding="utf-8").read()
+                if b.endswith(".L5X"):
+                    res = K.check_page_rll(page, [b], [a])
+                    self.assertTrue(res)
+                    for r in res:
+                        self.assertTrue(r["ok"] and r["from_source"] and r["quoted_matches"], r)
+                    for c in K.page_cards(page):
+                        if c["format"] and "l5x" in c["format"] and not c["fallback"]:
+                            j = K.judge_real_card(c, c["texts"].get("before"), c["texts"].get("after"))
+                            self.assertEqual(j["under"], [], "an element the text diff changes is not marked")
+                else:
+                    res = K.check_page_ld(page, [b], [a])
+                    self.assertTrue(res)
+                    for r in res:
+                        self.assertTrue(r["ok"], r["diffs"])
+
+    @unittest.expectedFailure
+    def test_left_rail_touches_rung_wire(self):
+        """Finding: every L5X rung's wire starts 2 px right of the left rail (rail x 14..18, wire from x 20)."""
+        page, after = self.draw_all(RLL_FIXTURES[2], (r"<Rung\b[^>]*?(/>|>.*?</Rung>)", ""), ".L5X")
+        res = K.check_page_rll(page, [after])
+        self.assertEqual([g for r in res for g in r["geometry"]], [])
+
+
+class MarksForKnownEdits(Scratch):
+    """One known edit per real fixture rung; the marks are judged from the HTML only."""
+
+    def rungs(self):
+        out = []
+        for src in RLL_FIXTURES:
+            for key, (text, comment) in sorted(K.l5x_rungs(src).items(), key=str):
+                try:
+                    out.append((K.rung_text_tree(text), comment))
+                except ValueError:
+                    pass
+        return out
+
+    def run_kind(self, kind, n=6, seed=3):
+        """n pages, each with the same real rungs and exactly one of them edited."""
+        rng = random.Random(seed)
+        rungs = [(t, c) for t, c in self.rungs() if not SAFETY_INS.search(K.serialize(K.tuple_tree(K._copy(t))))]
+        base = [(K.serialize(K.tuple_tree(K._copy(t))), c) for t, c in rungs]
+        out = []
+        for i, (tree, comment) in enumerate(rungs):
+            new, exp = K.make_edit(tree, kind, rng)
+            if new is None:
+                continue
+            after = list(base)
+            after[i] = (K.serialize(K.tuple_tree(new)), (comment or "") + " edited" if kind == "comment" else comment)
+            p, page = self.page_for(base, after)
+            out.append(K.judge_marks(page, "P/R", str(i), exp))
+            if len(out) == n:
+                break
+        self.assertTrue(out)
+        return None, None, out
+
+    def test_exact_marks(self):
+        for kind in ("remove", "add", "operand", "type"):
+            with self.subTest(kind=kind):
+                p, page, js = self.run_kind(kind)
+                for j in js:
+                    self.assertTrue(j["visible"], "a real change is shown as unchanged")
+                    self.assertTrue(j["exact"], j)
+                    self.assertEqual(j["problems"], [])
+
+    def test_edited_element_always_marked(self):
+        for kind in ("add_branch", "remove_leg", "move"):
+            with self.subTest(kind=kind):
+                p, page, js = self.run_kind(kind)
+                for j in js:
+                    self.assertTrue(j["visible"])
+                    self.assertEqual(j["missing"], [], j)
+                    self.assertEqual(j["wrong"], [], j)
+                    # anything else marked is a "connection changed" mark, never added/removed/changed
+                    self.assertEqual([x for x in j["extra"] if x[2] != "rewired"], [], j)
+
+    def test_no_element_marks_but_visible(self):
+        for kind in ("comment", "reorder_legs"):
+            with self.subTest(kind=kind):
+                p, page, js = self.run_kind(kind)
+                for j in js:
+                    self.assertTrue(j["visible"], "the change appears nowhere on the page")
+                    self.assertEqual(j["got"], {"before": {}, "after": {}})
+
+    def test_no_change(self):
+        rungs = [(K.serialize(K.tuple_tree(K._copy(t))), c) for t, c in self.rungs()]
+        rungs = [r for r in rungs if not SAFETY_INS.search(r[0])]
+        p, page = self.page_for(rungs, rungs)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(K.page_cards(page), [])
+        self.assertNotIn('class="el ', page)
+
+    def test_twins_below_nine_exact(self):
+        rng = random.Random(11)
+        for n in (2, 4, 8):
+            legs = ["XIC(A) OTE(C%d)" % i for i in range(n)]
+            perm = list(range(n))
+            rng.shuffle(perm)
+            e = rng.randrange(n)
+            new = [legs[i] if i != e else "XIO(A) OTE(C%d)" % i for i in perm]
+            p, page = self.page_for([("[" + ",".join(legs) + "];", "")], [("[" + ",".join(new) + "];", "")])
+            j = K.judge_marks(page, "P/R", "0", {"before": {2 * e: {"changed", "removed"}},
+                                                  "after": {2 * perm.index(e): {"changed", "added"}}})
+            self.assertTrue(j["exact"], (n, j))
+
+    @unittest.expectedFailure
+    def test_twins_nine_and_more(self):
+        """Known limit: with 9 or more identical contacts in branch legs that are reordered, more elements are
+        marked than were edited (never fewer)."""
+        rng = random.Random(5)
+        n = 13
+        legs = ["XIC(A) OTE(C%d)" % i for i in range(n)]
+        perm = list(range(n))
+        rng.shuffle(perm)
+        new = [legs[i] if i != 4 else "XIO(A) OTE(C4)" for i in perm]
+        p, page = self.page_for([("[" + ",".join(legs) + "];", "")], [("[" + ",".join(new) + "];", "")])
+        j = K.judge_marks(page, "P/R", "0", {"before": {8: {"changed", "removed"}},
+                                              "after": {2 * perm.index(4): {"changed", "added"}}})
+        self.assertEqual(j["missing"], [])
+        self.assertTrue(j["exact"], j)
+
+    @unittest.expectedFailure
+    def test_two_edited_neighbours_not_drawn_as_removed_and_added(self):
+        """Finding: two neighbouring rungs, one branch leg removed from each, are drawn as "Rung 0 removed" (all
+        six elements marked removed) and "Rung 1 added" (four elements marked added); the real edits appear only
+        in the text table."""
+        p, page = self.page_for(
+            [("[XIC(Start_PB),XIC(Agitator)] XIO(Stop_PB) [XIC(Lid_Closed),XIC(Jog)] OTE(Agitator);", ""),
+             ("[XIC(Start_PB),XIC(Agitator)] XIO(Stop_PB) XIC(Lid_Closed) OTE(Agitator);", "")],
+            [("[XIC(Start_PB),XIC(Agitator)] XIO(Stop_PB) [XIC(Lid_Closed)] OTE(Agitator);", ""),
+             ("[XIC(Agitator)] XIO(Stop_PB) XIC(Lid_Closed) OTE(Agitator);", "")])
+        self.assertEqual([(c["number"], c["status"]) for c in K.page_cards(page)], [("0", "changed"), ("1", "changed")])
+
+    @unittest.expectedFailure
+    def test_rungs_edited_in_place_stay_paired(self):
+        """Finding: two rungs each edited in place are drawn as one rung added, one removed and a cross-paired
+        "Rung 1 (was 0)" card marking XIO(C) removed, which was never removed."""
+        p, page = self.page_for([("XIC(A) [,XIO(C)] OTE(D);", ""), ("XIC(A) OTE(D);", "")],
+                                [("XIC(A) [,XIO(C)];", ""), ("XIC(RS_Added_Tag) XIC(A) OTE(D);", "")])
+        heads = [(c["number"], c["was"], c["status"]) for c in K.page_cards(page)]
+        self.assertEqual(heads, [("0", None, "changed"), ("1", None, "changed")])
+
+
+class ShapesAndGaps(Scratch):
+    def test_one_leg_and_empty_legs(self):
+        rungs = [("[XIC(a)] OTE(b);", ""), ("[XIC(a) XIO(b)] [XIC(c),] OTE(d);", ""), ("XIC(a) [,XIO(c)] [,] OTE(d);", ""),
+                 ("[[XIC(a),XIC(b)],XIC(c)] OTE(d);", "")]
+        p, page = self.page_for([], rungs)
+        res = K.check_page_rll(page, [self.path("b.L5X")])
+        self.assertEqual(len(res), len(rungs))
+        for r in res:
+            self.assertTrue(r["ok"] and r["quoted_matches"], r)
+
+    def test_nesting_limit(self):
+        """At and below the reader's nesting limit the rung is drawn and reads back as its text; past it the rung
+        is not drawn, is listed as read in part, and its text change still shows."""
+        def nest(d, last="XIC"):
+            s = "%s(x%d)" % (last, d)
+            for i in range(d - 1, -1, -1):
+                s = "[XIC(x%d),%s]" % (i, s)
+            return s + " OTE(y);"
+        for d in (63, 64):
+            p, page = self.page_for([], [(nest(d), "")])
+            res = K.check_page_rll(page, [self.path("b.L5X")])
+            self.assertEqual([(r["ok"], r["kind"]) for r in res], [(True, "same")], d)
+        for d in (65, 100):
+            p, page = self.page_for([(nest(d), "")], [(nest(d, "XIO"), "")])
+            self.assertNotIn("<svg", page)
+            self.assertIn("Read in part", page)
+            self.assertEqual(K.page_hunks(page).get("P/R"), {("del", "0", False), ("add", "0", False)})
+
+    def test_unread_rung_is_text_not_drawing(self):
+        """A rung Rungstone could not read is shown as text with a note, never as a drawing."""
+        p, page = self.page_for([("XIC(a) OTE(b);", "")], [("XIC(a) [XIO(b) OTE(c);", "")])
+        cards = K.page_cards(page)
+        self.assertTrue(cards)
+        for c in cards:
+            self.assertIsNone(c["after"])
+            self.assertTrue(c["fallback"])
+
+
+class Hostile(Scratch):
+    def test_names_stay_text(self):
+        rungs = [("XIC(a</text><script>alert(1)</script>) OTE(b);", "<script>alert(3)</script><img src=x onerror=alert(4)>"),
+                 ("XIC(q\"><svg onload=alert(2)>) OTE(r);", ""),
+                 ("MOV(]]>x,</svg><foreignObject><iframe src=http://example.invalid/></iframe></foreignObject>) "
+                  "OTE(javascript:alert(5));", "</div><a href=\"http://example.invalid/\">link</a>")]
+        p, page = self.page_for([], rungs)
+        self.assertEqual(B.hostile_check(page), [])
+        self.assertNotIn("<script", page.lower().replace("&lt;script", ""))
+
+    @unittest.expectedFailure
+    def test_wide_characters_fit_their_box(self):
+        """Finding: box widths assume 6.8 px per character, so CJK operands (about 11 px each) run out of the
+        MOV box (also measured in Chrome by tools/rung_page_browser.py)."""
+        p, page = self.page_for([], [("MOV(温度設定値_摂氏_最大値_上限_警報レベル,タンク温度_現在値) OTE(ポンプ出力);", "")])
+        res = K.check_page_rll(page, [self.path("b.L5X")])
+        self.assertEqual([g for r in res for g in r["geometry"] if "sticks out" in g], [])
+
+
+class PlcopenShortRail(Scratch):
+    @unittest.expectedFailure
+    def test_rail_reaches_every_wire(self):
+        """Finding: in the repository's own AI-change fixture the added jog bypass contact GVL.bJogCmd sits below
+        the end of the left rail as the export sizes it (rail y 20..100, contact y 120). The page draws its wire
+        starting in empty space, so the picture shows the bypass not connected to the rail."""
+        page, after = self.draw_all(PRESS_AFTER, (r"<LD>.*?</LD>", "<LD></LD>"), ".xml")
+        res = [r for r in K.check_page_ld(page, [after]) if r["side"] == "after"]
+        self.assertTrue(res)
+        for r in res:
+            self.assertTrue(r["ok"], r["diffs"])
+            self.assertEqual([g for g in r["geometry"] if "touches no pin" in g], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
