@@ -93,9 +93,12 @@ untouched name. An exception never removes text: it cancels only the hits that l
 its word (the e-stop letters inside `LineStop`, `muting` inside `Commuting`), and it applies only
 when nothing that looks like safety appears anywhere else in the name: safe, guard, protect,
 emerg, e-stop, not, schutz, sicher, secur, urgen, arret, parad, interlock, curtain, muting,
-torque, pull cord and a few more. So `SafeMachineStop`, `GuardLineStop`,
-`ProtectiveMachineStop`, `SCHUTZTUERNOTAUSGANG` and `Sicherheitskopie_Schutz` stay excluded,
-even though Safe or Guard alone is not a term.
+torque, pull cord; the protective devices light, door, gate, fence, scanner, laser, edge,
+bumper, cord, rope, enabling, relay (Licht, Tür, Zaun, Matte, Leiste, Seil, Zustimm, Relais);
+a stop category (Cat0, Category1, Kat0, Stop0); and, as whole words only, ES, NH, NA, Mat and
+Tor. So `SafeMachineStop`, `GuardLineStop`, `GateLineStop`, `ScannerMachineStop`,
+`Category0_MachineStop`, `LineStop_ES`, `SCHUTZTUERNOTAUSGANG` and `Sicherheitskopie_Schutz`
+stay excluded, even though Safe, Guard or Gate alone is not a term.
 
 | Entry | Words | Reason |
 |---|---|---|

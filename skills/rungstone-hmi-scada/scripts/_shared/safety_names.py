@@ -302,8 +302,17 @@ STOP_WORDS = ("line", "cycle", "machine", "sequence", "phase", "pause", "stage",
 SAFETY_LOOKING = ("safe", "safty", "saftey", "sfty", "guard", "protect", "emerg", "emg", "estp", "e-stop",
                   "e_stop", "e stop", "estop", "not", "schutz", "sicher", "secur", "sicur", "segur", "urgen",
                   "arret", "parad", "kill", "panic", "interlock", "curtain", "muting", "ossd", "zweihand", "twohand",
-                  "two_hand", "zuhaltung", "verriegel", "lichtgitter", "pnoz", "torque", "pullcord", "pull_cord")
-_SAFETY_LOOKING_RX = tuple(re.compile(re.escape(s), re.I) for s in SAFETY_LOOKING)
+                  "two_hand", "zuhaltung", "verriegel", "lichtgitter", "pnoz", "torque", "pullcord", "pull_cord",
+                  # protective devices and stop categories next to a stop word (GateLineStop, ScannerMachineStop,
+                  # Category0_MachineStop), English and German
+                  "light", "door", "gate", "fence", "scanner", "laser", "edge", "bumper", "cord", "rope", "enabling",
+                  "relay", "licht", "tuer", "tür", "zaun", "matte", "leiste", "seil", "zustimm", "relais")
+# the same, for words too short or common to find inside others: only as a whole word of the name (LineStop_ES)
+SAFETY_LOOKING_WORDS = ("es", "nh", "na", "mat", "tor")
+_SAFETY_LOOKING_RX = tuple(re.compile(re.escape(s), re.I) for s in SAFETY_LOOKING) + (
+    re.compile(r"(?i)(?:cat(?:egory)?|kat(?:egorie)?)[-_ ]?[01](?![0-9])|stopp?[-_ ]?0(?![0-9])"),
+    re.compile(r"(?:^|(?<=[^A-Za-z])|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))(?i:%s)"
+               r"(?=$|[^A-Za-z]|(?<=[a-z])[A-Z]|(?<=[A-Z])[A-Z][a-z])" % "|".join(SAFETY_LOOKING_WORDS)))
 
 
 def _left_edge(n, i):

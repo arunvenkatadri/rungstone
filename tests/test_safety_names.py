@@ -62,7 +62,11 @@ SAFETY = (
     "Tür_Verriegelung", "Schutztuer_1", "SchutzTür", "SchutzTueren", "Schutzgitter", "Schutzzaun", "Schutzhaube",
     "Schutzeinrichtung", "Lichtgitter_Ein", "Lichtgitterueberwachung", "LichtVorhang", "Zuhaltung_Tor1",
     "SafeMachineStop", "Safe_Machine_Stop", "SafeLineStop", "SafeCycleStop", "SafeTimeStop", "Safe_Time_Stop",
-    "ProtectiveMachineStop", "Protective_Machine_Stop", "GuardLineStop", "Stillstandsueberwachung", "Stillstandsüberwachung", "SiTuer", "SiRelais", "SiSPS",
+    "ProtectiveMachineStop", "Protective_Machine_Stop", "GuardLineStop", "LightLineStop", "DoorMachineStop",
+    "FenceTimeStop", "MatPipeStop", "EnablingCycleStop", "GateLineStop", "CordLineStop", "RopeLineStop",
+    "ScannerMachineStop", "LaserMachineStop", "BumperLineStop", "EdgeLineStop", "RelayMachineStop",
+    "LineStop_ES", "LineStop_NH", "LineStop_NA", "Category0_MachineStop", "Stop0_MachineStop", "Kat0_MachineStop",
+    "CatStop0_LineStop", "TorLineStop", "SchutzzaunLineStop", "Lichtgitter_MachineStop", "ZustimmCycleStop", "Stillstandsueberwachung", "Stillstandsüberwachung", "SiTuer", "SiRelais", "SiSPS",
     "Sicherheit_Ueberwachung", "SicherheitsTuer", "FB_Sicherheitsabschaltung",
     "SichererStopp", "Sicherer_Stopp_1", "Sicherer_Betriebshalt", "SichererBetriebshalt",
     "SicherBegrenzteGeschwindigkeit", "Sicher_begrenzte_Geschwindigkeit", "SicherAbgeschaltetesMoment",
@@ -111,7 +115,8 @@ ORDINARY = (
     "Schalter_Matte", "Schaltung", "Haltezeit", "Betriebshalt", "Bremsansteuerung", "Seilwinde", "Matte",
     "NotStopped", "Not_Stopped", "bNotStopped", "NotStoppable", "NotHalted", "bNotHalted", "Cannot_Halt",
     "CannotHalt", "TorqueOffset", "Torque_Offset", "bpause_command", "bpaused_status", "BPAUSE", "urgency",
-    "UrgencyLevel", "LineStops", "SafetyFactors",
+    "UrgencyLevel", "LineStops", "SafetyFactors", "Line_Stop_1", "LineStop1", "Machine_Stop_Motor",
+    "Line_Stop_Automatic", "Line_Stop_Estimate",
 )
 
 
@@ -199,7 +204,12 @@ class SafetyNameVocabulary(unittest.TestCase):
 LOOKING = ("estop", "estp", "emerg", "emg", "safe", "safty", "saftey", "sfty", "guard", "protect", "not",
            "schutz", "sicher", "secur", "sicur", "segur", "urgen", "arret", "parad", "kill", "panic", "interlock",
            "curtain", "muting", "ossd", "zweihand", "twohand", "zuhaltung", "verriegel", "lichtgitter", "pnoz",
-           "torque", "pullcord")
+           "torque", "pullcord", "light", "door", "gate", "fence", "scanner", "laser", "edge", "bumper", "cord",
+           "rope", "enabling", "relay", "licht", "tuer", "zaun", "matte", "leiste", "seil", "zustimm", "relais",
+           "cat0", "cat1", "category0", "category1", "kat0", "kat1", "stop0", "stopp0")
+# short ones, only as a whole word of the name (split here at separators and case changes)
+LOOKING_WORDS = ("es", "nh", "na", "mat", "tor")
+WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 # The ordinary words a name may be let through for, written out here, not taken from safety_names.py
 ORDINARY_WORD_RE = re.compile(
     r"(?i)(?:line|cycle|machine|sequence|phase|pause|stage|time|pipe)[-_ ]*stop|commuting|transmuting|"
@@ -238,6 +248,7 @@ def safety_looking(name, main_rx):
     for stem in LOOKING + main_ref.GERMAN_SAFETY_TERMS:
         for a, b in every(re.compile(re.escape(stem)), s):
             spans.append((where[a], where[b - 1] + 1))
+    spans.extend(m.span() for m in WORD_RE.finditer(name) if m.group(0).lower() in LOOKING_WORDS)
     return spans
 
 
@@ -300,7 +311,12 @@ SAFETY_ABBREVIATIONS = (("sto",), ("ss", "1"), ("sls",), ("sbc",), ("ossd",), ("
 CONTEXT = ("safe", "safety", "guard", "protective", "protect", "e_stop", "estop", "emergency", "emerg", "emerge",
            "emg", "not", "not_aus", "notaus", "not_halt", "nothalt", "schutz", "sicher", "sicherheit",
            "muting", "light_curtain", "zweihand", "zuhaltung", "verriegelung", "urgence", "securite", "sicurezza",
-           "seguridad", "pull_cord", "torque_off", "interlock", "kill", "panic", "arret", "parada", "pnoz")
+           "seguridad", "pull_cord", "torque_off", "interlock", "kill", "panic", "arret", "parada", "pnoz",
+           "light", "door", "gate", "fence", "scanner", "laser", "edge", "bumper", "cord", "rope", "enabling",
+           "relay", "cat0", "category_0", "kat_1", "stop0", "stop_0", "licht", "tuer", "zaun", "matte", "leiste",
+           "seil", "zustimm", "relais")
+# short ones, glued only where a separator or a case change shows the word (LineStop_ES, LineStopEs)
+CONTEXT_WORDS = ("es", "nh", "na", "mat", "tor")
 # every exception word, in the casings the exceptions accept
 EXCEPTION_FORMS = ("LineStop", "Line_Stop", "LINE_STOP", "line_stop", "CycleStop", "MACHINE_STOP", "MachineStop",
                    "TimeStop", "Time_Stop", "PipeStop", "PauseStop", "SequenceStop", "PhaseStop", "StageStop",
@@ -361,9 +377,13 @@ class NoSafetyStemLetThrough(unittest.TestCase):
 
     def test_safety_looking_word_before_and_after_every_exception_word(self):
         missed, count = [], 0
-        for w, x, sep in itertools.product(CONTEXT, EXCEPTION_FORMS, ("", "_", "-", " ")):
+        for w, x, sep in itertools.product(CONTEXT + CONTEXT_WORDS, EXCEPTION_FORMS, ("", "_", "-", " ")):
             for c in context_casings(w):
-                for n in (c + sep + x, x + sep + c, c + sep + x + sep + c):
+                for parts in ((c, x), (x, c), (c, x, c)):
+                    n = sep.join(parts)
+                    if w in CONTEXT_WORDS and not sep and not all(
+                            a[-1].islower() and b[0].isupper() for a, b in zip(parts, parts[1:])):
+                        continue   # LineStopes, LINE_STOPES: without a separator or a case change it is not a word
                     count += 1
                     if not head_excludes(n, f_prefix=False):
                         missed.append(n)
