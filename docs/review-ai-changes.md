@@ -117,8 +117,22 @@ HTML file to open in any browser. It shows the change the way a code-review site
 - each changed ladder rung drawn twice, before and after, side by side (one above the other when the rung is
   wide): contacts, coils, instruction boxes with their operands, branches, and the rung comment. Removed
   elements are marked red on the before side, added ones green on the after side, changed ones amber, and an
-  element that stayed but is connected differently (moved into or out of a branch) purple. The list of changes
-  and the rung text are under each drawing. Added and removed rungs are drawn on their one side only;
+  element that stayed but is connected differently (moved into or out of a branch) purple. Added and removed
+  rungs are drawn on their one side only;
+- under each pair of drawings, numbered sentences: what changed, element by element, then the attention
+  questions about that rung. The same number sits on the element each sentence is about, in the before
+  drawing, the after drawing or both. A removed element leaves a faint dashed ghost marked "was here" in the
+  after drawing, and an added one a dashed empty slot marked "added here" in the before drawing, where its
+  neighbours are the same on both sides; elsewhere (a whole branch leg, say) there is no ghost, only the number
+  on the side where the element is. Numbers and ghosts sit in a layer over the drawing and are not part of the
+  logic. The rung text is under the sentences;
+- a check made while the page is built: every numbered sentence must point at a marked element in the drawings,
+  and every marked element must have a sentence. Where they do not agree, the rung says "the report and the
+  drawing disagree here; read the rung text", both are still shown, the top of the page counts those rungs, and
+  the command's exit code is the usual one for a change found;
+- networks shown as text and text changes carry the same numbers beside the rows they refer to;
+- at the top, a list of every changed rung and network linking down to it, and each attention item links to
+  its numbered sentence beside its rung;
 - what needs the engineer's attention and everything that could not be read or compared, before the changes
   and in full;
 - changed Structured Text (and other textual logic) as a line diff;
@@ -131,6 +145,7 @@ What is drawn, and how faithfully:
 | Rockwell L5X ladder rungs | yes | From the rung text, in the editor's order: series left to right, branches as stacked legs. Spacing is Rungstone's own. Operand names in boxes (Timer, Preset, Accum...) for common instructions; other instructions show their operands in order |
 | PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact |
 | FBD, SFC, CFC, Siemens LAD/FBD/GRAPH, other ladder text, TwinCAT native graphics | no | Shown as the text description (and the change list) with a note saying it is not drawn |
+| PLCopen bodies whose stored positions put two elements on top of each other | no | Shown as text, with a note naming the two elements: a drawing at those positions would hide one under the other |
 | Any network with a part Rungstone did not read | no | Shown as text, with what was not read |
 
 The page is one self-contained file: no scripts, no fonts, images or anything else loaded from the network, and a

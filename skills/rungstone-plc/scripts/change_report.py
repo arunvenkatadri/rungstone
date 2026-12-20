@@ -1046,7 +1046,8 @@ def main(argv=None):
             f.write(to_markdown(report, link_base))
     if a.html:
         page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
-        report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"]}
+        report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
+                          "words_and_drawing_disagree": stats["disagree"]}
         os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
         with open(a.html, "w", encoding="utf-8") as f:
             f.write(page)

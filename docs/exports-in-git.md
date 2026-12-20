@@ -43,6 +43,17 @@ stops and says so. A repository that is a partial clone, or whose config pulls i
 To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`,
 for example from `git log --format=%h main..feature`.
 
+## Reading the page
+
+The top of the page lists every changed rung and network with a link down to it, then what needs the
+engineer's attention and everything that could not be read or compared. Under each pair of drawings the
+sentences about that rung are numbered, and each number also sits on the element it is about in the drawings.
+A removed element leaves a dashed ghost ("was here") in the after drawing and an added one a dashed slot
+("added here") in the before drawing where its neighbours are the same on both sides. Rungs and networks that
+are not drawn are shown as text, with the numbers beside the rows. If the numbered sentences and the marks in a
+drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings.
+[review-ai-changes.md](review-ai-changes.md) describes what is drawn and how.
+
 ## How the files are read
 
 The two revisions are read with git's plumbing commands only (`ls-tree`, `cat-file`, `diff --name-status`

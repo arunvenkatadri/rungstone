@@ -712,6 +712,31 @@ class WordsAndDrawing(Base):
             self.assertNotIn("ghost", svg)
             self.assertNotIn("badge", svg)
 
+    def test_plcopen_ghost_only_where_the_old_place_is_free(self):
+        import xml.etree.ElementTree as ET
+
+        def body(*contacts):
+            el = ('<leftPowerRail localId="1" width="10" height="80"><position x="10" y="10"/>'
+                  '<connectionPointOut formalParameter=""/></leftPowerRail>'
+                  '<coil localId="3" width="30" height="20"><position x="200" y="10"/><connectionPointIn>'
+                  '%s</connectionPointIn><connectionPointOut/><variable>A</variable></coil>'
+                  % "".join('<connection refLocalId="%d"/>' % i for i, _, _ in contacts))
+            for i, y, name in contacts:
+                el += ('<contact localId="%d" width="30" height="20"><position x="60" y="%d"/><connectionPointIn>'
+                       '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>%s</variable>'
+                       '</contact>' % (i, y, name))
+            return gm.plcopen_graph(ET.fromstring('<LD xmlns="http://www.plcopen.org/xml/tc6_0200">%s</LD>' % el), "LD")
+        before = body((4, 10, "up"), (2, 50, "go"))
+        for after, ghosts in ((body((4, 10, "up")), 1), (body((4, 10, "up"), (9, 50, "other")), 0)):
+            m = rp.exact_marks(before, after)
+            nodes = dict((x["id"], x) for x in before["nodes"])
+            geo = rp.Geo()
+            rp.po_ld_svg(after, m["new"], m["new_wires"], geo, [("removed", nodes["2"])])
+            self.assertEqual(len(geo.ghosts), ghosts)
+            layer = rp.layer_svg("po", geo, {}, {"2": [(1, "change")]})
+            self.assertEqual(layer.count('class="ghost removed"'), ghosts)
+            self.assertEqual(layer.count('data-item="1"'), ghosts)   # the ghost carries its element's number
+
     def test_cross_check(self):
         m = {"old": {"i2": "removed"}, "new": {}}
         ok = [{"kind": "change", "old": ["i2"], "new": []}]

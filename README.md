@@ -315,7 +315,8 @@ report for a person to review before anything goes near a machine:
 With `--html page.html` it also writes one self-contained page (no scripts, nothing loaded from the network) that
 draws each changed ladder rung before and after, side by side, the way a code-review site shows a diff: Rockwell
 L5X rungs and PLCopen/OpenPLC ladder are drawn, other networks are shown as text with a note, and everything that
-could not be read or compared is on the page too. For exports kept in git, `--git <rev1> <rev2> --path <folder>`
+could not be read or compared is on the page too. Each sentence about a rung is numbered under its drawings, and
+the same number sits on the element it is about. For exports kept in git, `--git <rev1> <rev2> --path <folder>`
 reviews any two commits; see [docs/exports-in-git.md](docs/exports-in-git.md).
 
 It reads the exports only and never writes to a PLC. It describes the change and never says it is right: the

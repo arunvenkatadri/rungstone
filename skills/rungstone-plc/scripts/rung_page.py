@@ -8,6 +8,13 @@ rungs, changed graphical networks that are not drawn (as text, with a note sayin
 and other textual logic as a line diff, and the full Markdown report for everything else (tags, data types,
 tasks, I/O, what else the change reaches, review questions, inputs).
 
+Words and drawing together: under each pair of drawings, the sentences about that rung (what changed, element by
+element, then the attention questions about it) are numbered, and each number sits on the element it is about, in
+a second SVG laid over each drawing (class "layer": numbered badges and ghosts; the drawing itself holds the logic
+only). A removed element leaves a ghost at its old place in the after drawing and an added one a ghost gap in the
+before drawing, only where the same neighbours are next to each other on both sides. While the page is built,
+cross_check() compares the sentences with the marks; where they disagree the rung says so and shows both.
+
 What is drawn, and how (only where Rungstone reads the rung structure exactly):
 - Rockwell L5X ladder (RLL): from the rung text, in the editor's order: series instructions left to right,
   branches as stacked legs between two vertical lines, contacts, coils, and instruction boxes with their
@@ -1174,21 +1181,37 @@ def exact_marks(o, n):
 # Words and drawing together: numbered sentences, their badges on the elements, ghosts, and the cross-check
 # --------------------------------------------------------------------------
 
-NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:\[\]]*")
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:#\[\]]*")
 
 
 def names_of(text):
-    return set(x.lower().rstrip(".") for x in NAME.findall(str(text or "")))
+    """The names in a text, lower case; an IEC literal (T#2s) whole, and a block named by its type (EQU#1.out)
+    also by the type."""
+    out = set()
+    for x in NAME.findall(str(text or "")):
+        x = x.lower().rstrip(".")
+        out.add(x)
+        if "#" in x:
+            out.add(x.split("#", 1)[0])
+    return out
 
 
 def sentence_names(text):
-    """The names a sentence of the report is about: what it quotes (`...`), and the block it names."""
+    """The names a sentence of the report is about: what it quotes (`...`), an element it names by kind ("block
+    TON0", "contact P101"), and instruction names listed in parentheses ("(TOF, TON -> TOF)")."""
     got = set()
-    for q in re.findall(r"`([^`]*)`", text or ""):
+    text = text or ""
+    for q in re.findall(r"`([^`]*)`", text):
         got |= names_of(q)
-    for b in re.findall(r"\bblock (\w+)", text or ""):
+    for b in re.findall(r"\b(?:block|contact|coil|variable|connector|jump|label)s? ([A-Za-z_][\w.]*)", text):
+        got.add(b.lower().rstrip("."))
+    for q in re.findall(r"\(([^()]*)\)", text):
+        got |= set(x.lower() for x in re.findall(r"\b[A-Z][A-Z0-9_]+\b", q) if not re.match(r"Q\d+$", x))
+        got |= set(x for x in names_of(q) if "#" in x)
+    # an element named by its connections, as the graph comparison names it: "St1 [->coil St5.in, ...]"
+    for b in re.findall(r"(?:^|\s)([A-Za-z_][\w.]*) \[(?:->|<-)", text):
         got.add(b.lower())
-    return got
+    return got - set(("and", "or", "not", "xor"))   # the words of a quoted condition, not names
 
 
 def element_names(x):
@@ -1360,7 +1383,7 @@ pre{white-space:pre-wrap;word-break:break-all;margin:0}
 .fallback{background:#ddf4ff;border:1px solid #54aeff;border-radius:6px;padding:6px 10px;margin:8px 12px}
 .writes{margin:2px 0 8px}
 .full{background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:12px}
-.stage{position:relative;display:inline-block}.layer{position:absolute;left:0;top:0;pointer-events:none}
+.draw{position:relative}.layer{position:absolute;left:6px;top:6px;pointer-events:none}
 ol.items{list-style:none;padding:0;margin:6px 0 8px}
 ol.items li{display:grid;grid-template-columns:24px 1fr;gap:8px;align-items:start;padding:5px 0;border-top:1px solid #d8dee4}
 .num{display:inline-block;min-width:18px;height:18px;line-height:18px;border-radius:9px;background:#24292f;color:#fff;
@@ -1527,7 +1550,7 @@ class Page(object):
                     notes.append(" ".join(ns))
                     other_key = "new" if key == "old" else "old"
                     layer = layer_svg("rll" if net.get("language") == "RLL" else "po", geo, badges[key], badges[other_key])
-                    cell.append('<div class="draw"><div class="stage">%s%s</div></div>' % (svg, layer))
+                    cell.append('<div class="draw">%s%s</div>' % (svg, layer))
                 cell.append("</div>")
                 cells += cell
             # wide drawings go one above the other, like a unified diff, so neither needs scrolling sideways
