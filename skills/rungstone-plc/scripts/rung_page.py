@@ -849,10 +849,35 @@ def element_label(n):
 
 
 def element_key(n):
-    """Everything that makes an element what it is: all its fields but its id and drawing place."""
-    k = dict((a, v) for a, v in n.items() if a not in LAYOUT and a != "pins")
-    k["pins"] = [dict((a, v) for a, v in p.items() if a != "rel") for p in n.get("pins", [])]
+    """Everything that makes an element what it is: all its fields but its id and drawing place, its pins as the
+    export stores them (a pin the reader made from a wire is that wire's), and a comment's anchor apart (an
+    element id: compared through the pairing, anchor_changes)."""
+    k = dict((a, v) for a, v in n.items() if a not in LAYOUT and a not in ("pins", "attached_to"))
+    k["pins"] = gm.stored_pins(n)
     return json.dumps(k, sort_keys=True, default=str)
+
+
+def anchor_changes(o, n, pairs):
+    """Paired comments now attached to another element: [(old id, new id)]. Anchors are element ids, so they are
+    compared through the pairing (the old anchor's partner against the new anchor)."""
+    ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
+    out = []
+    for a, b in sorted(pairs.items(), key=lambda kv: tkey(kv[0])):
+        x, y = ob.get(a), nb.get(b)
+        if x is None or y is None or not (x.get("attached_to") or y.get("attached_to")):
+            continue
+        was, now = x.get("attached_to"), y.get("attached_to")
+        if (pairs.get(was) if was is not None else None) != now or (was is None) != (now is None):
+            out.append((a, b))
+    return out
+
+
+def anchor_label(net, anchor):
+    """The element a comment is attached to, named as on the page."""
+    if anchor is None:
+        return "(none)"
+    x = next((m for m in net["nodes"] if m["id"] == anchor), None)
+    return element_label(x) if x is not None else "an element not in the network (id %s)" % anchor
 
 
 def element_identity(n):
@@ -1210,8 +1235,9 @@ def exact_marks(o, n, aliases=None):
     res["pairs"] = pairs
     back = dict((v, k) for k, v in pairs.items())
     ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
-    removed = [x for x in in_order(o) if x["id"] not in pairs and x["kind"] not in RAILS]
-    added = [x for x in in_order(n) if x["id"] not in back and x["kind"] not in RAILS]
+    # a power rail added or removed is said too, as exactly that (in a changed network the rail is part of it)
+    removed = [x for x in in_order(o) if x["id"] not in pairs]
+    added = [x for x in in_order(n) if x["id"] not in back]
     for x in removed:
         res["old"][x["id"]] = "removed"
         say("removed %s" % element_label(x), [x["id"]])
@@ -1224,18 +1250,25 @@ def exact_marks(o, n, aliases=None):
             res["old"][x["id"]] = res["new"][y["id"]] = "changed"
             la, lb = element_label(x), element_label(y)
             fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x).union(y))
-                      if a not in LAYOUT and a != "pins" and x.get(a) != y.get(a)]
+                      if a not in LAYOUT and a not in ("pins", "attached_to") and x.get(a) != y.get(a)]
+            if gm.stored_pins(x) != gm.stored_pins(y):
+                fields.append(("pins", gm.pins_text(x), gm.pins_text(y)))
             if la != lb:
                 say("changed %s -> %s" % (la, lb), [x["id"]], [y["id"]])
             else:
                 say("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) for a, u, v in fields)
                                         or "its pins"), [x["id"]], [y["id"]])
+    anchored = anchor_changes(o, n, pairs)
+    for a, b in anchored:   # a comment attached to another element: said as exactly that
+        res["old"][a] = res["new"][b] = "changed"
+        say("changed %s: attached to %s -> %s" % (element_label(ob[a]), anchor_label(o, ob[a].get("attached_to")),
+                                                   anchor_label(n, nb[b].get("attached_to"))), [a], [b])
     # connections, compared through the matching
     gone, new = link_diff(o, n, pairs, set())
     moved = explain(o, n, pairs, gone, new) if gone or new else set()
     if moved is None:   # no small explanation: every element at either end of a changed connection is marked
         moved = set(x for a, p, b, q in gone | new for x in (a, b) if ob[x]["kind"] not in RAILS)
-    name = lambda i, p: "%s.%s" % (element_label(ob[i]), p)  # noqa: E731
+    name = lambda i, p: "%s.%s" % (element_label(ob[i]), gm.pin_label(p))  # noqa: E731
     # a connection added beside a path that is still there bypasses the elements on that path (an empty branch
     # leg around a contact); one removed un-bypasses them. Those elements are marked, whatever else explains it.
     bypass = {}
@@ -1348,7 +1381,7 @@ def exact_marks(o, n, aliases=None):
     # the safety net, on the page's own matching: facts read from the two texts or bodies by change_invariants
     said = {"elements": {"added": added, "removed": removed,
                          "changed": [{"changes": dict((f, 1) for f in ("order",) if ob[x].get(f) != nb[pairs[x]].get(f))}
-                                     for x in changed]},
+                                     for x in changed] + [{"changes": {"attached to": 1}} for _ in anchored]},
             "wires": {"changed": sorted(gone | new, key=tkey)}, "legs": nlegs, "run_order": ro,
             "moved": sorted(moved, key=tkey) + sorted(bypass, key=tkey)}
     # the element each added, removed or changed sentence is about, once per sentence: every instruction one side

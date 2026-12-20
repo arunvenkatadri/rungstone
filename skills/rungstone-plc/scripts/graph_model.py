@@ -95,6 +95,52 @@ def tkey(v):
     return (4, str(v))
 
 
+NO_PIN_NAME = "(pin with no name)"
+
+
+def pin_label(pin):
+    """A pin's name as printed: a pin the export gives no name (a PLCopen variable without formalParameter) is said
+    to have none, never printed as "None"."""
+    return NO_PIN_NAME if pin in (None, "") else str(pin)
+
+
+def stored_pins(n):
+    """An element's pins as the export stores them with the element: a pin the reader made from a wire or an
+    attached element is left out (its wire says it), and a direction read from a wire is "?". Drawing places
+    ("rel") are left out too."""
+    out = []
+    for p in n.get("pins", []):
+        q = dict((k, v) for k, v in p.items() if k not in ("rel", "derived"))
+        if p.get("derived") == "pin":
+            if not set(q) - set(("name", "dir")):
+                continue
+            q["dir"] = "?"   # kept for what else it says (negated, left open), not for its direction
+        elif p.get("derived") == "dir":
+            q["dir"] = "?"
+        out.append(q)
+    return out
+
+
+PIN_GROUPS = (("in", "inputs"), ("inout", "in/outs"), ("out", "outputs"))
+
+
+def pins_text(n):
+    """An element's stored pins in a few words, in the export's order within each group: "inputs IN1, IN2;
+    outputs OUT", "pins In, Out" where the export stores no direction. A pin's negation and edge are told
+    elsewhere; one left open on purpose says so. None for an element with no stored pins."""
+    pins = stored_pins(n)
+    if not pins:
+        return None
+    name = lambda p: pin_label(p.get("name")) + (" (left open)" if p.get("open") else "")  # noqa: E731
+    known = dict(PIN_GROUPS)
+    parts = ["%s %s" % (label, ", ".join(name(p) for p in pins if p.get("dir") == d)) for d, label in PIN_GROUPS
+             if any(p.get("dir") == d for p in pins)]
+    rest = [p for p in pins if p.get("dir") not in known]
+    if rest:
+        parts.append("pins %s" % ", ".join(name(p) for p in rest))
+    return "; ".join(parts)
+
+
 def to_int(v, default=None):
     f = num(v)
     return int(f) if f is not None and f == int(f) else default
@@ -131,15 +177,29 @@ class Net(object):
         self.by_id[n["id"]] = n
         return n
 
-    def pin(self, node, name, direction, **attrs):
+    def pin(self, node, name, direction, derived=False, **attrs):
+        """A pin of an element. derived: the export does not store this pin with the element; the reader made it
+        (or its direction) from a wire or an attached element. The pin is then marked "derived": "pin" (made by the
+        reader) or "dir" (stored, its direction read from a wire), so that what the element is (stored_pins) is not
+        mixed up with how it is wired (its wires)."""
         pins = node.setdefault("pins", [])
         for p in pins:
             if p["name"] == name:
                 if p.get("dir") in (None, "?") and direction not in (None, "?"):
                     p["dir"] = direction
+                    if derived and not p.get("derived"):
+                        p["derived"] = "dir"
+                if not derived and p.get("derived"):
+                    # the export states the pin: only its direction may still be the reader's
+                    if p["derived"] == "pin" and direction in (None, "?") and p.get("dir") not in (None, "?"):
+                        p["derived"] = "dir"
+                    elif p["derived"] == "pin" or direction == p.get("dir"):
+                        del p["derived"]
                 p.update(dict((k, v) for k, v in attrs.items() if v))
                 return p
         p = {"name": name, "dir": direction}
+        if derived:
+            p["derived"] = "pin"
         p.update(dict((k, v) for k, v in attrs.items() if v))
         pins.append(p)
         return p
@@ -881,9 +941,9 @@ def l5x_fbd_graphs(content):
                 net.gap("a wire into block %s names no input pin; it is left out" % a.get("ToID"))
                 continue
             if src is not None and spin:
-                net.pin(src, spin, "out")
+                net.pin(src, spin, "out", derived=True)   # an L5X block stores no pin direction
             if dst is not None and dpin:
-                net.pin(dst, dpin, "in")
+                net.pin(dst, dpin, "in", derived=True)
             net.wire(a.get("FromID"), spin, a.get("ToID"), dpin, feedback=fb)
         for el in attach:
             c = net.by_id.get(el.attrib.get("FromID"))
@@ -971,7 +1031,7 @@ def l5x_sfc_graph(content):
                               body=body, step=a.get("Operand"), duration=pre.get("Preset"),
                               boolean=act.attrib.get("IsBoolean") == "true")
                 net.pin(an, "in", "in")
-                net.pin(s, "action", "out")
+                net.pin(s, "action", "out", derived=True)   # the step's actions are elements of their own
                 net.wire(nid, "action", aid, "in")
         elif n == "Transition":
             cond_el = kid(el, "Condition")
@@ -1179,7 +1239,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
             # an input left unconnected on purpose in the editor: not a read failure
             for t in targets:
                 if t[0] == "NameCon" and t[1] in net.by_id:
-                    net.pin(net.by_id[t[1]], t[2], "in", open=True)
+                    net.pin(net.by_id[t[1]], t[2], "in", derived=True, open=True)
             continue
         if src[0] == "Powerrail":
             if rail is None:
@@ -1195,7 +1255,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
             if src[1] not in net.by_id:
                 net.gap("a wire starts at element %s, which is not in the network; it is left out" % src[1])
                 continue
-            net.pin(net.by_id[src[1]], src[2], "out")
+            net.pin(net.by_id[src[1]], src[2], "out", derived=True)
             s = (src[1], src[2])
         else:
             net.gap("a wire starts with <%s>, which is not read" % src[0])
@@ -1205,7 +1265,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
                 if t[1] not in net.by_id:
                     net.gap("a wire ends at element %s, which is not in the network; it is left out" % t[1])
                     continue
-                net.pin(net.by_id[t[1]], t[2], "in")
+                net.pin(net.by_id[t[1]], t[2], "in", derived=True)
                 net.wire(s[0], s[1], t[1], t[2])
             elif t[0] == "IdentCon":
                 if t[1] not in access:
@@ -1214,7 +1274,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
                 net.wire(s[0], s[1], var(t[1], "out_var"), "in")
             elif t[0] == "OpenCon":
                 if s[0] in net.by_id:
-                    net.pin(net.by_id[s[0]], s[1], "out", open=True)
+                    net.pin(net.by_id[s[0]], s[1], "out", derived=True, open=True)
             else:
                 net.gap("a wire ends at <%s>, which is not read" % t[0])
     for uid, pins in negated_pins.items():
@@ -1269,7 +1329,7 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
                 an = chart.node("%s.A%d" % (sid, k + 1), "action", qualifier=q, body=body or None, step=s["name"],
                                 event=act.attrib.get("Event") or None)
                 chart.pin(an, "in", "in")
-                chart.pin(s, "action", "out")
+                chart.pin(s, "action", "out", derived=True)
                 chart.wire(sid, "action", an["id"], "in")
             for part in ("Interlocks", "Supervisions"):
                 fns = [(f, None) for h in kids(st, part) for f in kids(h, "FlgNet")] + \
@@ -1337,11 +1397,11 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
                         continue
                     if node is not None and leg is not None:
                         pin = "leg%d" % (to_int(leg) + 1)
-                        chart.pin(node, pin, "out" if side == "from" else "in")
+                        chart.pin(node, pin, "out" if side == "from" else "in", derived=True)
                     else:
                         pin = "out" if side == "from" else "in"
                         if node is not None:
-                            chart.pin(node, pin, "out" if side == "from" else "in")
+                            chart.pin(node, pin, "out" if side == "from" else "in", derived=True)
                     ends.append((nid, pin))
                 else:
                     ends.append((nid, "out" if side == "from" else "in"))
@@ -1633,7 +1693,7 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
                         continue
                 else:
                     spin = "out"
-            net.pin(src, spin, "out")
+            net.pin(src, spin, "out", derived=True)
             net.wire(ref, spin, lid, pin, points=po_points(c))
     net.d["order"] = order_status(net.d["nodes"])
     if net.d["order"] is None:
@@ -1824,7 +1884,7 @@ class Describer(object):
                 args = [self.inp(net, n, p["name"], stack) or "?" for p in n.get("pins", []) if p["dir"] in ("in", "?")]
                 e = "%s(%s)" % (n.get("type") or "?", ", ".join(args))
             else:
-                e = "%s.%s" % (self.name(net, n), pin)
+                e = "%s.%s" % (self.name(net, n), pin_label(pin))
             return ("NOT " + paren(e)) if neg_out else e
         return "<%s %s>" % (k, nid)
 
@@ -2043,7 +2103,7 @@ def gate_of(n):
 
 def ref_short(n, pin, name=None):
     if n["kind"] == "block":
-        return "%s.%s" % (name or block_name(n), pin)
+        return "%s.%s" % (name or block_name(n), pin_label(pin))
     return n.get("operand") or n.get("expr") or n.get("name") or n["id"]
 
 

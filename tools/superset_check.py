@@ -11,7 +11,7 @@ main shows removed or added in that routine and names every name main's item giv
   python3 tools/superset_check.py MAIN_SCRIPTS OUT [--head HEAD_SCRIPTS] [--pairs PAIRS.json] [--jobs N]
 
 MAIN_SCRIPTS is a folder holding main's skills/rungstone-plc/scripts (for example from
-`git worktree add /tmp/main <rev>`). PAIRS.json is a list of {"set", "name", "fmt", "a", "b"}: two files or
+`git worktree add /tmp/main <rev>`). Paths may be relative to the current folder. PAIRS.json is a list of {"set", "name", "fmt", "a", "b"}: two files or
 folders per pair; without it, the before/after pairs under fixtures/plc are used. Results already in OUT are reused.
 Writes OUT/superset.json, OUT/classified.json, OUT/unexplained.json and OUT/errored.json, prints counts by set
 and format, and exits 1 when anything is unexplained or a run failed on either side.
@@ -19,8 +19,9 @@ and format, and exits 1 when anything is unexplained or a run failed on either s
 Classes:
   E1  the same files not compared (the annotation worded differently)
   E2  an element removed and added in main, kept in the head (the same net count in that network)
-  E3  the same network reported, and every name main's item gives is named there by the head (for an attention
-      item, the head also has an attention item at that place)
+  E3  the same network reported, and every name main's item gives is named there by head items of the same kind:
+      attention items by attention items, element lines by element lines, review questions by questions of the
+      same category, at the same place
   E4  the same connection, its element keys aside (the same net count of this wire added minus removed)
   E5  main asked about instruction names (mnemonics) as if they were tags
   E6  the same operand change, worded by the operand's name
@@ -287,6 +288,14 @@ def e5(raw, w, mn, htext):
                for h in htext[w] if "no longer appear" in h)
 
 
+def same_kind(k, t, w):
+    """Where an item stands and what it is, for E3: an attention item, an element line (or a network's summary
+    line) and a review question of one category are only matched with head items of the same kind at that place."""
+    if k == "questions":
+        return (k, w, t.split(" | ", 1)[0])
+    return ("elements" if k == "summary" else k, w)
+
+
 def classify(main, head):
     hcount = collections.Counter((k, t) for k, t, w, raw in head)
     mcount = collections.Counter((k, t) for k, t, w, raw in main)
@@ -297,10 +306,12 @@ def classify(main, head):
     if not lacking:
         return []
     hnames = collections.defaultdict(set)    # names the head says per (routine, number) and per routine
+    hsame = collections.defaultdict(set)     # names the head says per place in items of one kind (and category)
     hwhere = set()
     for k, t, w, raw in head:
         hnames[w] |= names(raw)
         hnames[(w[0], None)] |= names(raw)
+        hsame[same_kind(k, t, w)] |= names(raw)
         hwhere.add(w)
     hfiles = set()
     for k, t, w, raw in head:
@@ -366,9 +377,8 @@ def classify(main, head):
             cls = "E2 removed and added in main, kept in head (same net count)"
         elif b and k == "attention" and net_m[("questions", w, b)] == net_h[("questions", w, b)] and w in hwhere:
             cls = "E2 removed and added in main, kept in head (same net count)"
-        elif w in hwhere and names(raw) and names(raw) <= hnames[w] and (
-                k != "attention" or any(h[0] == "attention" and h[2] == w for h in head)):
-            cls = "E3 same network reported, every name main gives is named there"
+        elif w in hwhere and names(raw) and names(raw) <= hsame[same_kind(k, t, w)]:
+            cls = "E3 same network reported, every name main gives is named there by a head item of the same kind"
         elif raw.startswith(("This rung was added", "This rung was removed")) and w in hwhere:
             cls = "E8 removed and added in main, one changed rung in head"
         elif w[0] in CTX_["rt_main"] and w[0] in CTX_["rt_head"] and item_names(raw) and all(
@@ -474,14 +484,21 @@ def main():
     ap.add_argument("--pairs")
     ap.add_argument("--jobs", type=int, default=6)
     args = ap.parse_args()
+    # change_report runs from an empty folder: every path is made absolute here (relative to the current folder)
+    args.main_scripts, args.out, args.head = (os.path.abspath(x) for x in (args.main_scripts, args.out, args.head))
     pairs = json.load(open(args.pairs)) if args.pairs else fixture_pairs()
+    for p in pairs:
+        p["a"], p["b"] = os.path.abspath(p["a"]), os.path.abspath(p["b"])
+    for who, scripts in (("main", args.main_scripts), ("head", args.head)):
+        if not os.path.isfile(os.path.join(scripts, "change_report.py")):
+            ap.error("%s scripts folder %s holds no change_report.py" % (who, scripts))
     for who in ("main", "head"):
         os.makedirs(os.path.join(args.out, who), exist_ok=True)
     empty = tempfile.mkdtemp()
 
     def one(p):
         for who, scripts in (("main", args.main_scripts), ("head", args.head)):
-            run(os.path.abspath(scripts), p["a"], p["b"], os.path.join(args.out, who, p["name"] + ".json"), empty)
+            run(scripts, p["a"], p["b"], os.path.join(args.out, who, p["name"] + ".json"), empty)
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
         list(ex.map(one, pairs))

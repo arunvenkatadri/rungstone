@@ -88,7 +88,10 @@ def base_key(n):
 
 def normalize(net):
     by_id = dict((n["id"], n) for n in net.get("nodes", []))
-    literal = set(n["id"] for n in net.get("nodes", []) if n["kind"] == "in_var" and n.get("literal"))
+    # a constant is told as the parameter of what it feeds; one that feeds nothing stays an element of its own
+    feeds = set(w["from"][0] for w in net.get("wires", []))
+    literal = set(n["id"] for n in net.get("nodes", []) if n["kind"] == "in_var" and n.get("literal") and
+                  n["id"] in feeds)
     params = {}
     wires = []
     for i, w in enumerate(net.get("wires", [])):
@@ -109,8 +112,8 @@ def normalize(net):
     for i, w in wires:
         a, b = w["from"][0], w["to"][0]
         if a in base and b in base:
-            ctx.setdefault(a, []).append("->%s.%s" % (base[b], w["to"][1]))
-            ctx.setdefault(b, []).append("<-%s.%s" % (base[a], w["from"][1]))
+            ctx.setdefault(a, []).append("->%s.%s" % (base[b], gm.pin_label(w["to"][1])))
+            ctx.setdefault(b, []).append("<-%s.%s" % (base[a], gm.pin_label(w["from"][1])))
     key = {}
     for n in nodes:
         k = base[n["id"]]
@@ -146,6 +149,13 @@ def normalize(net):
                             for a in n.get("actions", [])]
         if n["kind"] == "comment":
             v["text"] = " ".join((n.get("text") or "").split())
+            if n.get("attached_to"):   # its anchor: the element it is attached to, by what that element is
+                t = by_id.get(n["attached_to"])
+                v["attached to"] = key.get(n["attached_to"]) or (base_key(t) if t is not None else
+                                                                 "an element not in the network")
+        pins = gm.pins_text(n)
+        if pins and n["kind"] not in ("comment",):
+            v["pins"] = pins   # as the export stores them with the element (a pin made from a wire is the wire's)
         views[key[n["id"]]] = v
         if n.get("pos"):
             pos[key[n["id"]]] = n["pos"]
@@ -200,7 +210,7 @@ def sink_inputs(nets, net):
 
 
 def wire_text(t):
-    return "%s.%s -> %s.%s" % t
+    return "%s.%s -> %s.%s" % (t[0], gm.pin_label(t[1]), t[2], gm.pin_label(t[3]))
 
 
 def base_of(k):

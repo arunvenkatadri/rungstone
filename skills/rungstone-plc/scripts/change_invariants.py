@@ -12,8 +12,9 @@ For a pair of Logix rungs (the rung text):
   (c) the instructions both sides hold run in another order (text order is execution order in Logix) -> a
       sentence says that something moved or now runs in another order.
 For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field but ids,
-positions and sizes, block pins' negation and edges included), connections (between elements, by what they are)
-and the export's stored execution order. A network with a part that was not read: the export's own XML of it
+positions and sizes, block pins' negation and edges included; a pin or pin direction the reader made from a wire
+is a fact of that wire, see pins_of), connections (between elements, by what they are; a comment's anchor too) and
+the export's stored execution order. A network with a part that was not read: the export's own XML of it
 (graph_model keeps its digest) is compared, and a difference is said ("could not read all of it").
 
 Not compared here: a rung whose text is not in the bracketed form read here (only (a)), textual languages (the
@@ -219,11 +220,37 @@ def plain(v):
     return v
 
 
-def element_of(x):
+def pins_of(x):
+    """An element's pins as the export stores them with the element. The reader marks a pin it made from a wire or
+    an attached element ("derived": "pin") and a direction it read from a wire ("derived": "dir"): those are facts
+    about the wiring, which the connections hold, so the pin (or its direction) is left out here. A made pin that
+    says more (negated, left open) is kept, its direction unknown."""
+    out = []
+    for p in x.get("pins") or []:
+        q = dict((k, v) for k, v in p.items() if k != "derived")
+        if p.get("derived") == "pin":
+            if not set(q) - set(("name", "dir", "rel")):
+                continue
+            q["dir"] = "?"
+        elif p.get("derived") == "dir":
+            q["dir"] = "?"
+        out.append(q)
+    return out
+
+
+def element_of(x, nodes=None):
     """A network element as a hashable description: every field but its id, position, size and order (also inside
-    nested fields, such as a pin's place on its block; the pins' names, negation and edges are kept), text with its
-    meaningless whitespace taken out (squeeze)."""
-    return plain(x)
+    nested fields, such as a pin's place on its block; the pins' names, negation and edges are kept, see pins_of),
+    text with its meaningless whitespace taken out (squeeze). A comment's anchor is the kind and name of the
+    element it is attached to (nodes: the network's elements by id), not that element's id."""
+    f = dict(x)
+    if "pins" in f:
+        f["pins"] = pins_of(x)
+    if "attached_to" in f:
+        t = (nodes or {}).get(f["attached_to"])
+        f["attached_to"] = ("element", element_name(plain(dict((k, v) for k, v in t.items() if k != "attached_to")))
+                            if t is not None else ("not in the network", f["attached_to"]))
+    return plain(f)
 
 
 def element_name(el):
@@ -237,17 +264,21 @@ def element_name(el):
 def body_facts(net):
     """(elements Counter, connections Counter, order sequence) of a network read as a graph."""
     nodes = dict((x["id"], x) for x in net.get("nodes", []))
-    els = Counter(element_of(x) for x in nodes.values())
+    desc = dict((i, element_of(x, nodes)) for i, x in nodes.items())
+    els = Counter(desc.values())
     con = Counter()
     for w in net.get("wires", []):
         f, t = w.get("from") or (None, None), w.get("to") or (None, None)
         if f[0] in nodes and t[0] in nodes:
-            con[(element_of(nodes[f[0]]), f[1], element_of(nodes[t[0]]), t[1])] += 1
+            con[(desc[f[0]], f[1], desc[t[0]], t[1])] += 1
+    for i, x in nodes.items():   # a comment's anchor, also as a connection between the two whole elements
+        if x.get("attached_to") in nodes:
+            con[(desc[i], "attached to", desc[x["attached_to"]], None)] += 1
     ordered = sorted((x for x in nodes.values() if isinstance(x.get("order"), (int, float))),
                      key=lambda x: x["order"])
     if len(set(x["order"] for x in ordered)) < 2:
         ordered = []    # no order stored: none written, or the same id everywhere (Beremiz writes 0)
-    return els, con, [element_of(x) for x in ordered]
+    return els, con, [desc[x["id"]] for x in ordered]
 
 
 # --------------------------------------------------------------------------
@@ -303,7 +334,7 @@ def check_pair(o, n, d, old_said=None, new_said=None):
     nodes_b = dict((x["id"], x) for x in n.get("nodes", []))
     for side, surplus, nodes, said in (("before", ea - eb, nodes_a, old_said), ("after", eb - ea, nodes_b,
                                                                                  new_said)):
-        for el in check_marks(surplus, nodes, said, element_of):
+        for el in check_marks(surplus, nodes, said, lambda x, nodes=nodes: element_of(x, nodes)):
             fails.append("%s was %s and no sentence names it" % (
                 element_name(el), "removed or changed" if side == "before" else "added or changed"))
     sa, sb = common_sequence(qa, qb)

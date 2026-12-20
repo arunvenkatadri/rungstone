@@ -873,7 +873,6 @@ class RealDataNoise(Scratch):
            '<Wire FromID="0" ToID="2" ToParam="In1"/>%s<Wire FromID="2" FromParam="Out" ToID="3"/>'
            '</Sheet></FBDContent></Routine>')
 
-    @unittest.expectedFailure
     def test_wiring_an_unwired_fbd_input_is_not_a_vague_card(self):
         """Finding at 65cc4ce: wiring a free FBD block input (In2) is told exactly ("wire added: input B.out ->
         block BAND_01.In2"), yet the card also says "this sheet changed and Rungstone could not say exactly what"

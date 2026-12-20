@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -469,6 +470,7 @@ def review_graph(rv, r, c, outputs):
                    % (x["element"], x["pin"], short(x["old"]), short(x["new"]), extra), ev)
 
 
+NO_PIN_NAME = "(pin with no name)"   # as graph_model.pin_label prints it
 DRIVE_ID_RE = re.compile(r'"[^"]+"(?:\.[A-Za-z_]\w*)*|#?[A-Za-z_]\w*(?:#\d+)?(?:\.[A-Za-z_]\w*)*(?:\[[^\]]*\])?')
 DRIVE_WORDS = {"AND", "OR", "XOR", "NOT", "TRUE", "FALSE", "R_EDGE", "F_EDGE"}
 
@@ -477,7 +479,11 @@ def drive_idents(e):
     """Signals an input expression reads (names as written in graph text, e.g. LT#1.OUT, "Tank_Low", #Start)."""
     e = re.sub(r"<[^>]*>|\(previous scan\)", " ", e or "")
     e = TIME_RE.sub(" ", e)
-    return set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
+    # a block's pin the export gives no name (graph_model.NO_PIN_NAME): the block's pin, kept whole
+    unnamed = re.compile(r"(%s)\.%s" % (DRIVE_ID_RE.pattern, re.escape(NO_PIN_NAME)))
+    got = set(m.group(0) for m in unnamed.finditer(e))
+    e = unnamed.sub(" ", e)
+    return got | set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
 
 
 def short(e, n=160):
@@ -523,18 +529,20 @@ def review_logic(rv, res, outputs):
         moved = set()
         if any(d.get("moved_rung") for d in c.get("graph") or []):
             norm = lambda x: " ".join((x.get("text") or "").split())  # noqa: E731
-            gone = set(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
-            came = set(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
+            gone = Counter(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
+            came = Counter(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
             for h in c["hunks"]:
-                for side, other in (("old", came), ("new", gone)):
+                for side, other, mine in (("old", came, gone), ("new", gone, came)):
                     for x in h.get(side) or []:
-                        if norm(x) in other:
+                        # a rung's text found on the other side; a network's (a sheet's statement as text: the
+                        # sheets after a moved one are renumbered) only when every copy of it removed is added back
+                        if norm(x) in other and (h.get("kind") != "network" or other[norm(x)] == mine[norm(x)]):
                             moved.add((side, str(x.get("number"))))
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
-            if moved and h.get("kind") != "network" and h["op"] in ("removed", "added") and all(
+            if moved and h["op"] in ("removed", "added") and all(
                     (side, str(x.get("number"))) in moved for side in ("old", "new") for x in h.get(side) or []):
                 continue
             w = where(r, h)

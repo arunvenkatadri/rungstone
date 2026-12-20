@@ -93,6 +93,10 @@ ALLOWED_LINES = {
      'out["project_settings_changed"] = sorted(k for k in set(a["settings"]) | set(b["settings"])'):
         "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
         "is run; the .py scripts are not in the directory edition",
+    ("skills/rungstone-plc/scripts/review_change.py",
+     'return got | set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)'):
+        "Python set union of the names an expression reads (a block's unnamed pin kept whole, then the other "
+        "names); not a shell pipe or the set builtin; nothing is run",
     ("skills/rungstone-plc/scripts/diff_exports.py", 'for k in sorted(set(a) | set(b), key=str.lower):'):
         "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
         "is run; the .py scripts are not in the directory edition",
