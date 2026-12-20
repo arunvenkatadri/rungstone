@@ -369,5 +369,131 @@ class PlcopenShortRail(Scratch):
             self.assertEqual([g for g in r["geometry"] if "touches no pin" in g], [])
 
 
+
+GHOST_LABEL = re.compile(r"covers the label '(was here|added here)'$")
+
+
+class WordsAndDrawing(Scratch):
+    """The numbered sentences under each rung against the drawing, read from the page markup only: each badge has
+    a sentence and each sentence a badge, the badge sits on the element the sentence names, ghosts are faint,
+    labelled and placed between their old neighbours, and a known edit is described with the right verb."""
+
+    EDITS = [("remove", "XIC(A) XIO(B) OTE(D);", "XIC(A) OTE(D);", {"before": {"1": ["removed"]}, "after": {}}),
+             ("add", "XIC(A) OTE(D);", "XIC(A) XIC(N) OTE(D);", {"before": {}, "after": {"1": ["added"]}}),
+             ("operand", "XIC(A) XIO(B) OTE(D);", "XIC(A) XIO(Q) OTE(D);",
+              {"before": {"1": ["changed", "removed"]}, "after": {"1": ["changed", "added"]}}),
+             ("type", "XIC(A) XIC(B) OTE(D);", "XIC(A) XIO(B) OTE(D);",
+              {"before": {"1": ["changed"]}, "after": {"1": ["changed"]}}),
+             ("add_branch", "XIC(A) XIO(B) OTE(D);", "[XIC(A),XIC(N)] XIO(B) OTE(D);", {"before": {}, "after": {"1": ["added"]}}),
+             ("remove_leg", "[XIC(A),XIC(N)] XIO(B) OTE(D);", "XIC(A) XIO(B) OTE(D);", {"before": {"1": ["removed"]}, "after": {}}),
+             ("move", "XIC(A) XIO(B) XIC(C) OTE(D);", "XIC(A) XIC(C) XIO(B) OTE(D);",
+              {"before": {"1": ["any"]}, "after": {"2": ["any"]}}),
+             ("box", "XIC(A) MOV(Src,Dst);", "XIC(A) MOV(Src2,Dst);",
+              {"before": {"1": ["changed", "removed"]}, "after": {"1": ["changed", "added"]}}),
+             ("timer", "XIC(A) TON(T1,1000,0);", "XIC(A) TON(T1,2000,0);", {"before": {"1": ["changed"]}, "after": {"1": ["changed"]}})]
+
+    def card(self, before, after):
+        p, page = self.page_for([(before, "")], [(after, "")])
+        cards = K.page_cards(page)
+        self.assertEqual(len(cards), 1, [c["title"] for c in cards])
+        return page, cards[0]
+
+    def test_known_edits_said_and_badged(self):
+        for kind, before, after, exp in self.EDITS:
+            with self.subTest(kind):
+                page, c = self.card(before, after)
+                j = K.judge_words(page, "P/R", "0", exp, before, after)
+                self.assertEqual((j["missing"], j["wrong"]), ([], []), j["says"])
+                r = K.check_words(c)
+                self.assertGreater(r["badges"], 0)
+                # known findings are tested on their own below
+                rest = [x for x in r["problems"] if not GHOST_LABEL.search(x) and "covers the label" not in x]
+                self.assertEqual(rest, [])
+                self.assertFalse(r["disagree"])
+
+    def test_ghosts_faint_labelled_and_in_place(self):
+        for kind, before, after, side in (("remove", "XIC(A) XIO(B) OTE(D);", "XIC(A) OTE(D);", "after"),
+                                          ("add", "XIC(A) OTE(D);", "XIC(A) XIC(N) OTE(D);", "before")):
+            with self.subTest(kind):
+                page, c = self.card(before, after)
+                r = K.check_words(c)
+                self.assertEqual(r["ghosts"], 1)
+                self.assertEqual((r["ghost_placed"], r["ghost_place_checked"]), (1, 1))
+                lay = K.read_layer(K.side_layers(c["html"])[side.capitalize()])
+                g = lay["ghosts"][0]
+                self.assertLessEqual(g["opacity"], K.GHOST_MAX_OPACITY)
+                self.assertIn("was here" if kind == "remove" else "added here", g["texts"])
+                self.assertTrue(g["dashed"])
+                # the ghost is in the layer, not the drawing: the drawing still reads back as the rung text
+                self.assertEqual(K.compare_rll(c[side], before if side == "before" else after)["kind"], "same")
+
+    def test_page_says_when_words_and_drawing_disagree(self):
+        """A contact named by its connections is said to be removed and added when a leg beside it gains a
+        contact; the drawing shows it unchanged, and the page says the two disagree."""
+        page, c = self.card("[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),XIC(C) MOV(2,S)]];",
+                            "[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),[XIC(C),XIC(N)] MOV(2,S)]];")
+        r = K.check_words(c)
+        self.assertTrue([x for x in r["problems"] if " says " in x], r["problems"])
+        self.assertTrue(r["disagree"], r["problems"])
+
+    @unittest.expectedFailure
+    def test_badges_leave_ghost_labels_readable(self):
+        """Finding: the first badge of a removed contact or an added element is drawn over its ghost's "was here" /
+        "added here" label (the label reads "was he", "added h")."""
+        for before, after in (("XIC(A) XIO(B) OTE(D);", "XIC(A) OTE(D);"), ("XIC(A) OTE(D);", "XIC(A) XIC(N) OTE(D);")):
+            page, c = self.card(before, after)
+            self.assertEqual([x for x in K.check_words(c)["problems"] if GHOST_LABEL.search(x)], [])
+
+    @unittest.expectedFailure
+    def test_badges_leave_box_names_readable(self):
+        """Finding: a third or fourth badge on a narrow box covers its name (XRP, TON)."""
+        page, c = self.card("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
+        self.assertEqual([x for x in K.check_words(c)["problems"] if "covers the label" in x], [])
+
+    @unittest.expectedFailure
+    def test_sentences_spell_names_as_exported(self):
+        """Finding: the drawing spells an add-on instruction as exported (My_Aoi) but the sentence upper-cases it
+        ("added MY_AOI(inst,D)"); 317 corpus rungs."""
+        page, c = self.card("XIC(A) OTE(D);", "XIC(A) My_Aoi(inst,D);")
+        self.assertEqual([x for x in K.check_words(c)["problems"] if "; sentence:" in x], [])
+
+    @unittest.expectedFailure
+    def test_moved_block_not_described_as_removed_contacts(self):
+        """Finding: moving XRP to after the first coil is told as "P [...] was removed" and "P [...] was added"
+        (contacts named by their connections), though both P contacts are drawn unchanged; the page does not say
+        the words and the drawing disagree."""
+        page, c = self.card("XRP(q) [XIC(P) OTL(q),XIO(P) OTU(q)];", "[XIC(P) OTL(q) XRP(q),XIO(P) OTU(q)];")
+        self.assertEqual([x for x in K.check_words(c)["problems"] if " says " in x], [])
+
+    @unittest.expectedFailure
+    def test_base_tag_sentence_is_not_a_disagreement(self):
+        """Finding (false alarm): "ARR no longer appears in the logic that writes OUT.0" names the array of the
+        removed contact XIC(ARR[0]); the page says the words and the drawing disagree, though both are right."""
+        page, c = self.card("XIC(ARR[0]) OTE(OUT.0);", "OTE(OUT.0);")
+        self.assertFalse(K.check_words(c)["disagree"])
+
+    @unittest.expectedFailure
+    def test_series_twins_marked_exactly(self):
+        """Regression in this round: XIC(A) XIC(A) -> XIC(A) XIO(A) now marks the untouched first contact
+        "rewired" on both sides ("which of them changed cannot be told apart"); series position tells them apart,
+        and the previous round marked exactly the changed one."""
+        p, page = self.page_for([("XIC(A) XIC(A) OTE(Y);", "")], [("XIC(A) XIO(A) OTE(Y);", "")])
+        j = K.judge_marks(page, "P/R", "0", {"before": {1: {"changed", "removed"}}, "after": {1: {"changed", "added"}}})
+        self.assertEqual(j["missing"], [])
+        self.assertTrue(j["exact"], j)
+
+
+class KeywordBranches(Scratch):
+    @unittest.expectedFailure
+    def test_bst_nxb_bnd_drawn_as_a_branch(self):
+        """Finding: rung text in the keyword branch form "BST XIC(Auto) NXB XIC(Manual) BND TON(T,1000,0)" (one
+        public L5X has it) is drawn as boxes BST, NXB, BND in series with both contacts, which reads Auto AND
+        Manual; the logic is Auto OR Manual. A rung the page cannot read as written should be shown as text."""
+        text = "BST XIC(Auto) NXB XIC(Manual) BND TON(CycleTimer,1000,0);"
+        p, page = self.page_for([], [(text, "")])
+        for c in K.page_cards(page):
+            if c["after"]:
+                self.assertEqual(K.compare_rll(c["after"], text)["kind"], "same")
+
 if __name__ == "__main__":
     unittest.main()

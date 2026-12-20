@@ -208,8 +208,20 @@ def page_cards(page):
 # --------------------------------------------------------------------------
 
 def rung_text_tree(text):
-    """The rung text as ("S", [items]) with items ("E", MNEMONIC, [args]) or ("P", [legs]); raises ValueError."""
+    """The rung text as ("S", [items]) with items ("E", MNEMONIC, [args]) or ("P", [legs]); raises ValueError.
+    The keyword branch form BST ... NXB ... BND (no parentheses) is read as [ ... , ... ]."""
     s = text or ""
+    if re.search(r"\b(BST|NXB|BND)\b(?!\s*\()", s):
+        out, depth, i = [], 0, 0
+        for m in re.finditer(r"\b(BST|NXB|BND)\b(?!\s*\()|\(|\)", s):
+            if m.group(0) == "(":
+                depth += 1
+            elif m.group(0) == ")":
+                depth -= 1
+            elif depth == 0:
+                out.append(s[i:m.start()] + {"BST": "[", "NXB": ",", "BND": "]"}[m.group(1)])
+                i = m.end()
+        s = "".join(out) + s[i:]
     i = [0]
     n = len(s)
 
@@ -1598,6 +1610,392 @@ def judge_real_card(card, before_text, after_text):
             elif not mk:
                 res["under"].append((side, pos, seqs[side][pos] if pos < len(seqs[side]) else None))
     return res
+
+
+# --------------------------------------------------------------------------
+# Words and drawing: numbered sentences, badges on elements, ghosts
+# --------------------------------------------------------------------------
+# Read from the page markup only: the sentences (<li class="item">), the layer SVG over each drawing (badges and
+# ghosts), and the drawing itself through the glyph readers above. Which element a badge sits on is found from
+# coordinates (the nearest element glyph), and only then compared with the badge's data-for; what the element is
+# comes from its glyph, never from data-mnemonic.
+
+_ITEM = re.compile(r'<li class="item (\w+)"[^>]*?data-item="(\d+)"[^>]*?data-old="([^"]*)" data-new="([^"]*)">'
+                   r'<span class="num[^"]*">(\d+)</span><span class="say">(.*?)</span></li>', re.S)
+_SENT = re.compile(r"^(removed|added|reconnected|changed) (\S.*)$", re.S)
+GHOST_MAX_OPACITY = 0.6
+
+
+def card_items(html):
+    """The numbered sentences of a card: [{num, kind, old, new, text, codes}]."""
+    out = []
+    for m in _ITEM.finditer(html):
+        say = m.group(6)
+        out.append({"num": int(m.group(2)), "shown": int(m.group(5)), "kind": m.group(1),
+                    "old": [x for x in m.group(3).split() if x], "new": [x for x in m.group(4).split() if x],
+                    "text": unescape(_TAG.sub("", say)).strip(),
+                    "codes": [unescape(c) for c in re.findall(r"<code>(.*?)</code>", say, re.S)]})
+    return out
+
+
+def side_layers(html):
+    """{"Before": layer svg or None, "After": ...}: the second SVG of each side's drawing panel."""
+    out = {}
+    for side in ("Before", "After"):
+        k = html.find('<div class="lab">%s:' % side)
+        if k < 0:
+            out[side] = None
+            continue
+        nxt = html.find('<div class="lab">', k + 10)
+        chunk = html[k:nxt if nxt > 0 else len(html)]
+        svgs = _SVG.findall(chunk)
+        out[side] = next((x for x in svgs if 'class="layer"' in x.split(">", 1)[0]), None)
+    return out
+
+
+def _rect_box(r):
+    x, y, w, h = (float(r.get(k)) for k in ("x", "y", "width", "height"))
+    return (x, y, x + w, y + h)
+
+
+def read_layer(svg):
+    """Badges and ghosts of one layer SVG, plus anything else it holds (which it should not)."""
+    root = svg_root(svg)
+    badges, ghosts, other = [], [], []
+    for ch in root:
+        tag = strip_ns(ch.tag)
+        cls = (ch.get("class") or "").split()
+        if tag == "g" and "badge" in cls:
+            r = ch.find(SVG_NS + "rect")
+            t = ch.find(SVG_NS + "text")
+            badges.append({"item": int(ch.get("data-item")), "for": ch.get("data-for"), "ghost": "ghost-badge" in cls,
+                           "kind": [c for c in cls if c in ("change", "attention")], "box": _rect_box(r),
+                           "label": (t.text or "") if t is not None else None})
+        elif tag == "g" and "ghost" in cls:
+            texts = [(t.text or "", text_box(t)) for t in ch.iter(SVG_NS + "text")]
+            rects = list(ch.iter(SVG_NS + "rect"))
+            boxes = [_rect_box(r) for r in rects] + [tb for _, tb in texts]
+            el = ch.find(SVG_NS + "g")
+            ghosts.append({"which": [c for c in cls if c in ("removed", "added")], "for": ch.get("data-for"),
+                           "text_boxes": texts,
+                           "opacity": float(ch.get("opacity") or 1), "texts": [t for t, _ in texts],
+                           "dashed": any(r.get("stroke-dasharray") for r in rects),
+                           "element": read_element(el) if el is not None and el.get("class") == "ghost-el" else None,
+                           "bbox": (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                    max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else None})
+        else:
+            other.append(tag)
+    return {"badges": badges, "ghosts": ghosts, "other": other}
+
+
+def _dist(box, q):
+    dx = max(box[0] - q[0], 0, q[0] - box[2])
+    dy = max(box[1] - q[1], 0, q[1] - box[3])
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def sentence_elements(text):
+    """The elements a change sentence names, as [(side, mnemonic, args)], or None when it names none this way."""
+    m = _SENT.match(text)
+    if not m:
+        return None
+    verb, rest = m.group(1), m.group(2)
+    rest = re.sub(r"\s*\((?:connection|connections) .*$", "", rest, flags=re.S)
+
+    def one(t):
+        t = t.strip()
+        try:
+            tr = rung_text_tree(t + ";")
+        except ValueError:
+            return None
+        if len(tr[1]) == 1 and tr[1][0][0] == "E":
+            return tr[1][0][1], [norm_arg(a) for a in tr[1][0][2]]
+        return None
+    if verb == "changed":
+        parts = rest.split(" -> ")
+        if len(parts) != 2:
+            return None
+        a, b = one(parts[0]), one(parts[1])
+        return [("before",) + a, ("after",) + b] if a and b else None
+    e = one(rest)
+    if e is None:
+        return None
+    return [({"removed": "before", "added": "after"}.get(verb, "both"),) + e]
+
+
+def element_names(el):
+    """What a person reads off an element glyph: (mnemonic, [operands])."""
+    return el.get("mnemonic") or el.get("kind"), [norm_arg(o) for o in el.get("operands") or []]
+
+
+def element_is(el, mn, args):
+    gm, gops = element_names(el)
+    if gm != mn:
+        return False
+    if el.get("kind") == "box":
+        named = [o for o in gops if not re.match(r"^\(\d+\)$", o)]
+        return all(o in args for o in named) and len(gops) <= len(args)
+    return gops == args[:1]
+
+
+def check_words(card):
+    """Words and drawing of one drawn RLL card. Returns {"problems": [...], "items": n, "badges": n, ...}."""
+    html = card["html"].split('<a class="anchor"')[0]      # what follows the next anchor is not this card's
+    items = card_items(html)
+    by_num = dict((it["num"], it) for it in items)
+    layers = side_layers(html)
+    out = {"problems": [], "items": len(items), "badges": 0, "ghosts": 0, "named_ok": 0, "named_checked": 0,
+           "disagree": 'class="disagree"' in html, "ghost_placed": 0, "ghost_place_checked": 0}
+    P = out["problems"]
+    if len(set(by_num)) != len(items):
+        P.append("two sentences share a number")
+    for it in items:
+        if it["num"] != it["shown"]:
+            P.append("sentence %d shows the number %d" % (it["num"], it["shown"]))
+    if sorted(by_num) != list(range(1, len(items) + 1)):
+        P.append("sentence numbers are not 1..%d: %s" % (len(items), sorted(by_num)))
+    badged = set()
+    read = {}
+    for side in ("Before", "After"):
+        svg = card[side.lower()]
+        if not svg:
+            continue
+        r = read_rll_svg(svg)
+        read[side] = r
+        lay = layers.get(side)
+        if lay is None:
+            P.append("%s drawing has no layer" % side)
+            continue
+        L = read_layer(lay)
+        if L["other"]:
+            P.append("%s layer holds %s besides badges and ghosts" % (side, L["other"]))
+        els = r["elements"]
+        root = svg_root(svg)
+        ids = [g.get("data-id") for g in root if strip_ns(g.tag) == "g"]
+        texts = [(t, tb) for e in els for t, tb in e.get("texts") or []]
+        for g in L["ghosts"]:
+            texts += [(t, tb) for t, tb in g["text_boxes"]]
+        out["ghosts"] += len(L["ghosts"])
+        for b in L["badges"]:
+            out["badges"] += 1
+            badged.add(b["item"])
+            it = by_num.get(b["item"])
+            if it is None:
+                P.append("%s badge %d has no sentence" % (side, b["item"]))
+                continue
+            if b["label"] != str(b["item"]):
+                P.append("%s badge for sentence %d reads %r" % (side, b["item"], b["label"]))
+            kinds = b["kind"]
+            if kinds != [it["kind"]]:
+                P.append("%s badge %d is %s, its sentence is %s" % (side, b["item"], kinds, it["kind"]))
+            c = ((b["box"][0] + b["box"][2]) / 2, (b["box"][1] + b["box"][3]) / 2)
+            for t, tb in texts:
+                if overlap(b["box"], tb, slack=0.5):
+                    P.append("%s badge %d covers the label %r" % (side, b["item"], t))
+            if b["ghost"]:
+                gh = [g for g in L["ghosts"] if g["for"] == b["for"]]
+                if not gh:
+                    P.append("%s ghost badge %d names %s, which has no ghost here" % (side, b["item"], b["for"]))
+                elif gh[0]["bbox"]:
+                    group = [x for x in L["badges"] if x["for"] == b["for"] and x["ghost"]]
+                    d = min(_dist(gh[0]["bbox"], ((x["box"][0] + x["box"][2]) / 2, (x["box"][1] + x["box"][3]) / 2))
+                            for x in group)
+                    if d > 14:
+                        P.append("%s ghost badge %d is %.0f px from its ghost" % (side, b["item"], d))
+                continue
+            # badges for one element are laid side by side; the group sits on the element nearest any of them
+            group = [x for x in L["badges"] if x["for"] == b["for"] and not x["ghost"]]
+            near = sorted((_dist(e.get("mark_box") or e.get("glyph_box"), ((x["box"][0] + x["box"][2]) / 2,
+                                                                         (x["box"][1] + x["box"][3]) / 2)), i)
+                          for x in group for i, e in enumerate(els) if e.get("glyph_box"))
+            if not near or near[0][0] > 14:
+                P.append("%s badge %d sits on no element (nearest %.0f px)" % (side, b["item"], near[0][0] if near else -1))
+                continue
+            e = els[near[0][1]]
+            eid = ids[near[0][1]] if near[0][1] < len(ids) else None
+            for j, o in enumerate(els):
+                if j != near[0][1] and o.get("glyph_box") and overlap(b["box"], o["glyph_box"], slack=-0.5):
+                    out.setdefault("spill", []).append("%s badge %d (for %s) runs onto %s" % (
+                        side, b["item"], element_names(e), element_names(o)))
+            if eid != b["for"]:
+                P.append("%s badge %d sits on %s %s but names %s" % (side, b["item"], eid, element_names(e), b["for"]))
+            want_ids = it["old"] if side == "Before" else it["new"]
+            if b["for"] not in want_ids:
+                P.append("%s badge %d is on %s, which its sentence does not list (%s)" % (side, b["item"], b["for"], want_ids))
+            if e.get("mark") is None and not e.get("highlight"):
+                P.append("%s badge %d (%s) is on an unmarked element %s" % (side, b["item"], it["kind"], element_names(e)))
+            # the badge sits on the element the sentence names
+            named = sentence_elements(it["text"]) if it["kind"] == "change" else None
+            if named:
+                want = [(mn, args) for sd, mn, args in named if sd in (side.lower(), "both")]
+                if want:
+                    out["named_checked"] += 1
+                    if any(element_is(e, mn, args) for mn, args in want):
+                        out["named_ok"] += 1
+                    else:
+                        P.append("%s badge %d is on %s; sentence: %s" % (side, b["item"], element_names(e), it["text"]))
+            elif it["kind"] == "attention":
+                out["named_checked"] += 1
+                t = it["text"]
+
+                def mentioned(x):
+                    mn, ops = element_names(x)
+                    if any(re.search(r"\b(?:contact|coil|Timer|Counter) %s\b" % re.escape(o), t) for o in ops):
+                        return True
+                    if any(o in [norm_arg(c) for c in it["codes"]] for o in ops):
+                        return True
+                    if any(len(o) > 1 and re.search(r"(?<![\w.])%s(?![\w])" % re.escape(o), t, re.I) for o in ops):
+                        return True
+                    return bool(mn) and bool(re.search(r"\b(?:block |coil |contact )?%s(?:#\d+|\b)" % re.escape(mn), t, re.I))
+                if mentioned(e):
+                    out["named_ok"] += 1
+                else:
+                    others = [element_names(o) for o in els if o is not e and mentioned(o)]
+                    P.append("%s badge %d is on %s, which its sentence does not mention%s: %s" % (
+                        side, b["item"], element_names(e), " (it mentions %s)" % others[:2] if others else "", t[:120]))
+        for g in L["ghosts"]:
+            which = g["which"][0] if g["which"] else None
+            if g["opacity"] > GHOST_MAX_OPACITY:
+                P.append("%s ghost for %s is drawn at opacity %.2f" % (side, g["for"], g["opacity"]))
+            label = "was here" if which == "removed" else "added here"
+            if label not in g["texts"]:
+                P.append("%s ghost for %s is not labelled %r (%s)" % (side, g["for"], label, g["texts"]))
+            if not g["dashed"]:
+                P.append("%s ghost for %s has no dashed outline" % (side, g["for"]))
+            if (which == "removed") != (side == "After"):
+                P.append("%s side holds a %s ghost" % (side, which))
+            if g["bbox"]:
+                for e in els:
+                    if e.get("glyph_box") and overlap(g["bbox"], e["glyph_box"], slack=-1.0):
+                        P.append("%s ghost for %s overlaps live element %s" % (side, g["for"], element_names(e)))
+        # where a ghost sits: between the two elements that were its neighbours on the other side
+        other = "Before" if side == "After" else "After"
+        if L["ghosts"] and card[other.lower()]:
+            oroot = svg_root(card[other.lower()])
+            oread = read_rll_svg(card[other.lower()])
+            oids = [g.get("data-id") for g in oroot if strip_ns(g.tag) == "g"]
+            for g in L["ghosts"]:
+                if g["for"] not in oids or not g["bbox"]:
+                    P.append("%s ghost names %s, which is not an element of the %s drawing" % (side, g["for"], other))
+                    continue
+                oe = oread["elements"][oids.index(g["for"])]
+                if not oe.get("pins"):
+                    continue
+                y = oe["pins"][0][1]
+                row = sorted((e for e in oread["elements"] if e.get("pins") and abs(e["pins"][0][1] - y) < TOL),
+                             key=lambda e: e["pins"][0][0])
+                k = row.index(oe)
+                nb = [row[k - 1] if k > 0 else None, row[k + 1] if k + 1 < len(row) else None]
+                here = []
+                for n in nb:
+                    if n is None:
+                        here.append(None)
+                        continue
+                    same = [e for e in els if e.get("pins") and element_names(e) == element_names(n)]
+                    here.append(same[0] if len(same) == 1 else "?")
+                if "?" in here:
+                    continue
+                out["ghost_place_checked"] += 1
+                lo = here[0]["pins"][1][0] if here[0] else -1e9
+                hi = here[1]["pins"][0][0] if here[1] else 1e9
+                rows_y = set(round(h["pins"][0][1], 1) for h in here if h)
+                cx = (g["bbox"][0] + g["bbox"][2]) / 2
+                if lo - TOL <= cx <= hi + TOL and (not rows_y or len(rows_y) == 1):
+                    out["ghost_placed"] += 1
+                else:
+                    P.append("%s ghost for %s at x %.0f is not between its old neighbours (%.0f..%.0f)" % (
+                        side, g["for"], cx, lo, hi))
+    for it in items:
+        m = re.match(r"^(\S+)(?: \[[^\]]*\])? was (removed|added)", it["text"])
+        if m and len(read) == 2:
+            name = norm_arg(m.group(1))
+            hold = {}
+            for side, r in read.items():
+                hold[side] = [e for e in r["elements"] if name in element_names(e)[1]]
+            if hold["Before"] and hold["After"] and all(e.get("mark") is None for v in hold.values() for e in v) \
+                    and len(hold["Before"]) == len(hold["After"]):
+                P.append("sentence %d says %s was %s, but the drawings show %d unmarked %s on both sides" % (
+                    it["num"], m.group(1), m.group(2), len(hold["Before"]), name))
+    for it in items:
+        if it["num"] not in badged:
+            P.append("sentence %d (%s) has no badge: %s" % (it["num"], it["kind"], it["text"][:80]))
+    return out
+
+
+def check_text_card_numbers(card):
+    """A card shown as text: every number beside a row has a sentence, and every sentence a numbered row."""
+    html = card["html"].split('<a class="anchor"')[0]
+    items = dict((it["num"], it) for it in card_items(html))
+    rows = [int(x) for row in re.findall(r'<div class="trow">(.*?)<span class="mono">', html, re.S)
+            for x in re.findall(r'<span class="num[^"]*">(\d+)</span>', row)]
+    rows += [int(x) for cell in re.findall(r'<td class="n nums">(.*?)</td>', html, re.S)
+             for x in re.findall(r'(\d+)', _TAG.sub(" ", cell))]
+    P = []
+    for n in rows:
+        if n not in items:
+            P.append("text row numbered %d has no sentence" % n)
+    for n in items:
+        if n not in rows:
+            P.append("sentence %d has no numbered text row" % n)
+    return {"problems": P, "items": len(items), "rows": len(rows)}
+
+
+def check_page_words(page):
+    """check_words for every drawn RLL card, check_text_card_numbers for every card without drawings."""
+    res = []
+    for c in page_cards(page):
+        if c["before"] or c["after"]:
+            if c["language"] and c["language"] != "RLL":
+                continue
+            r = check_words(c)
+        else:
+            r = check_text_card_numbers(c)
+            r["text_card"] = True
+        r.update(routine=c["routine"], number=c["number"], title=c["title"])
+        res.append(r)
+    return res
+
+
+def judge_words(page, routine, number, exp, before_text, after_text):
+    """For one known edit: does a numbered change sentence name each edited element with the right verb?
+    exp is judge_marks' expectation ({side: {flat position: kinds}}). Returns {"missing": [...], "wrong": [...],
+    "says": [sentences]}."""
+    cards = [c for c in page_cards(page) if c["routine"] == routine and number in (c["number"], c["was"])]
+    said = []
+    for c in cards:
+        for it in card_items(c["html"]):
+            if it["kind"] == "change":
+                said.append((it["text"], sentence_elements(it["text"]) or []))
+    flat = {}
+    for side, text in (("before", before_text), ("after", after_text)):
+        try:
+            flat[side] = [(e[1], [norm_arg(a) for a in e[2]]) for e in _flat(rung_text_tree(text))]
+        except ValueError:
+            flat[side] = []
+    verbs = {"removed": {"before"}, "added": {"after"}, "changed": {"before", "after"}, "any": {"before", "after"}}
+    missing, wrong = [], []
+    for side in ("before", "after"):
+        for k, kinds in exp[side].items():
+            k = int(k)
+            if k >= len(flat[side]):
+                continue
+            mn, args = flat[side][k]
+            hits = [(t, sd) for t, named in said for sd, m2, a2 in named if (m2.upper(), a2) == (mn.upper(), args)
+                    and (sd == side or sd == "both")]
+            byname = [t for t, _ in said if (("%s(" % mn.upper()) in t.upper() and all(a in t for a in args[:1]))
+                      or (not args and re.search(r"\bblock %s\b" % re.escape(mn), t, re.I))]
+            if not hits and not byname:
+                missing.append((side, k, "%s(%s)" % (mn, ",".join(args))))
+                continue
+            for t, sd in hits:
+                verb = t.split(" ", 1)[0]
+                if verb == "removed" and side == "after" or verb == "added" and side == "before":
+                    wrong.append((side, k, t))
+                if "any" not in kinds and verb == "removed" and not ({"removed", "changed"} & set(kinds)):
+                    wrong.append((side, k, t))
+                if "any" not in kinds and verb == "added" and not ({"added", "changed"} & set(kinds)):
+                    wrong.append((side, k, t))
+    return {"missing": missing, "wrong": wrong, "says": [t for t, _ in said], "cards": len(cards)}
 
 
 def main(argv=None):
