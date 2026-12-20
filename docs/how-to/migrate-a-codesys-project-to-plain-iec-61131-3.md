@@ -56,7 +56,7 @@ This is a draft for an engineer to review. Harness results are simulated, not ha
 ````
 
 The full report is `PORTABILITY.md` in the output folder. Exit code 1 would mean a harness comparison differs
-or the OpenPLC check found errors in the output.
+or the OpenPLC check found errors in the output, or some of the input was not read.
 
 ## In Claude Code or Codex
 

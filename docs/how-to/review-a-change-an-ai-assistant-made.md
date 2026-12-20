@@ -16,7 +16,8 @@ in which the door condition and a guard interlock were removed, among other edit
 python3 -m rungstone what-changed fixtures/plc/ai_change/before fixtures/plc/ai_change/after
 ```
 
-Output (exit code 1: something changed or needs attention; trimmed after the first part of *Could not
+Output (exit code 1: something changed, needs attention or could not be read; 0 would mean no differences in
+what Rungstone reads, and tag data values are not compared; trimmed after the first part of *Could not
 read or compare*, and the closing section kept):
 
 ````text
@@ -93,6 +94,9 @@ what changed between ai_change/before and ai_change/after".
 ## What Rungstone does not read or do here
 
 - The attention list comes from names and rules, so it can miss a change; read every change in the report.
+- Tag values held outside declarations (L5X tag data such as ladder timer presets, DB start values in a
+  SimaticML export) are not compared, so a change held only there is not in the report. See the README's
+  [Limits](../../README.md#limits).
 - Binary project archives (here `Press_Cell.project`), native TwinCAT graphical bodies and files in formats it
   does not read are listed with whether their bytes changed, and not compared.
 - It is not a simulation, a test, a sign-off or a safety review: safety-rated logic is excluded and goes to the

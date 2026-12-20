@@ -65,8 +65,9 @@ no slash commands: ask in plain words, for example "Use Rungstone to check the S
 
 - It sees only the files given: values written by the HMI, SCADA, comms or other controllers are invisible.
 - No findings does not mean there are no bugs. In the review on public projects, most findings of one rule
-  (`overwritten_assignment`) were false or came from misread formats before those were fixed, and the other
-  rules' findings have not been sampled (apart from 4diac files); treat each finding as a question. See the
+  (`overwritten_assignment`) were false or came from misread formats before those were fixed; its current
+  findings have been sampled only in part (the L5K ones not at all), and the other rules' findings have not
+  been sampled (apart from 4diac files). Treat each finding as a question. See the
   README's [Limits](../../README.md#limits).
 - Bodies Rungstone's Structured Text reader cannot read, Instruction List and textual SFC are listed as not
   read, never checked as something else; `check` does not run on STL. Safety logic is excluded (here, the

@@ -16,7 +16,8 @@ a `Jog` branch was removed from rung 0 of `Mixer/Interlocks`.
 python3 -m rungstone what-changed fixtures/plc/graphical/rockwell/Mixer_v1.L5X fixtures/plc/graphical/rockwell/Mixer_v2.L5X --html .rungstone/examples/Mixer.html -o .rungstone/examples/Mixer.md
 ```
 
-Output (exit code 1: something changed or needs attention):
+Output (exit code 1: something changed, needs attention or could not be read; 0 would mean no differences in
+what Rungstone reads, and tag data values are not compared):
 
 ````text
 wrote .rungstone/examples/Mixer.md
@@ -24,8 +25,9 @@ wrote .rungstone/examples/Mixer.md
 
 Open `.rungstone/examples/Mixer.html` in a browser. The page holds no scripts and loads nothing from the
 network. Side-by-side SVG drawings of each changed network are written to `.rungstone/examples/Mixer-drawings/`. The Markdown
-report in `Mixer.md` is the same with or without `--html`. Inside a git repository, `.rungstone/` is the one
-folder in it a report may be written to; add it to `.gitignore`.
+report in `Mixer.md` is the same with or without `--html`. `what-changed` refuses to write a report inside an
+input folder, or inside the repository with `--git`, except under that folder's top-level `.rungstone/`; add
+`.rungstone/` to `.gitignore`.
 
 ## In Claude Code or Codex
 
@@ -44,6 +46,8 @@ Mixer_v2.L5X, with the rung page".
 - The page is **experimental**. Rockwell `.L5X` rungs and PLCopen/OpenPLC ladder are drawn; other networks
   are shown as text with a note.
 - Drawings are Rungstone's redrawings, not the editor's view; the export holds no positions.
+- Tag data values are not compared: a ladder timer preset (shown as `?` in rung text) can change and no rung
+  is drawn as changed. See the README's [Limits](../../README.md#limits).
 - Safety-rated logic is excluded (here `Mixer/Guarding`, listed on the page as not compared). See
   [The visual page](../review-ai-changes.md#the-visual-page---html) and
   [exports-in-git.md](../exports-in-git.md#reading-the-page).

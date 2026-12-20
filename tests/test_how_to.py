@@ -3,8 +3,13 @@ them from rotting:
 
 - every `python3 -m rungstone ...` line in a ```sh block is run exactly as written, from the repository root,
   and must exit with the code the page states ("Output (exit code N ...)");
-- every line of the output pasted under it must appear in what the command prints now (stdout and stderr
-  together; this repository's absolute path is written `<repo>`), except trim markers ("[... trimmed ... ]");
+- the output pasted under it must be what the command prints now (stdout, then stderr; this repository's
+  absolute path is written `<repo>`), line by line and in order, where each trim marker "[... N lines
+  trimmed ...]" stands for exactly N lines; trailing spaces are ignored, indentation is not;
+- a line starting with `python3 -m rungstone` in any fence other than ```sh fails the test, so a command
+  cannot silently stop being run;
+- files a command is told to write (`-o`, `--html`, `--out`) must exist after it ran, and so must every
+  `.rungstone/examples/...` path the page's text names once the page's commands have run;
 - every `/rungstone:NAME` plugin command a page names exists in commands/;
 - each page has its question as the title and the sections the index promises, every relative link resolves
   (files and Markdown heading anchors), the index lists every page, and the README links the index.
@@ -23,11 +28,11 @@ import subprocess
 import sys
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOWTO = os.path.join(ROOT, "docs", "how-to")
 EXAMPLES = os.path.join(ROOT, ".rungstone", "examples")
 FENCE = re.compile(r"^(`{3,}|~{3,})(\S*)\s*$")
-TRIM = re.compile(r"^\[\.\.\. .*trimmed.* \.\.\.\]$")
+TRIM = re.compile(r"^\[\.\.\. (\d+) lines? trimmed \.\.\.\]$")
 EXIT = re.compile(r"\bexit code (\d)\b")
 PLUGIN = re.compile(r"/rungstone:([a-z-]+)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -76,6 +81,36 @@ def runs(path):
     return out
 
 
+def mismatch(pasted, actual):
+    """None when the pasted block is the actual output with each trim marker standing for exactly its N lines;
+    otherwise a description of the first difference."""
+    i = 0
+    for n, line in enumerate(pasted, 1):
+        m = TRIM.match(line.strip())
+        if m:
+            i += int(m.group(1))
+            if i > len(actual):
+                return "pasted line %d: the trim marker skips past the end of the output (%d lines)" % (n, len(actual))
+            continue
+        if i >= len(actual):
+            return "pasted line %d: %r is past the end of the output" % (n, line)
+        if line.rstrip() != actual[i].rstrip():
+            return "pasted line %d: %r, but output line %d is %r" % (n, line, i + 1, actual[i])
+        i += 1
+    if i != len(actual):
+        return "the pasted block ends at output line %d of %d with no trim marker for the rest" % (i, len(actual))
+    return None
+
+
+WRITES = ("-o", "--output", "--html", "--out")
+NAMED = re.compile(r"`(\.rungstone/examples/[^`\s]+)`")
+
+
+def git_setup_done():
+    p = subprocess.run(["git", "-C", ROOT, "config", "--get", "diff.rungstone.textconv"], capture_output=True)
+    return p.returncode == 0
+
+
 def slug(heading):
     s = heading.strip().lower()
     s = re.sub(r"[^\w\- ]", "", s)
@@ -117,15 +152,41 @@ class HowToPages(unittest.TestCase):
                     for i, a in enumerate(argv):
                         if a == "--git" and not all(has_commit(r.split("~")[0]) for r in argv[i + 1:i + 3]):
                             self.skipTest("this clone does not hold the commits the page reads")
+                    if argv[3:4] == ["git-setup"] and git_setup_done():
+                        self.skipTest("this clone already has the git-setup textconv filter (the page shows a clone without it)")
                     p = subprocess.run([sys.executable] + argv[1:], cwd=ROOT, capture_output=True, text=True,
                                        timeout=300)
-                    got = (p.stdout + "\n" + p.stderr).replace(ROOT, "<repo>")
+                    got = (p.stdout + p.stderr).replace(ROOT, "<repo>")
                     self.assertEqual(p.returncode, code, got[-2000:])
-                    lines = {l.strip() for l in got.splitlines()}
-                    missing = [l for l in pasted if l.strip() and not TRIM.match(l.strip()) and l.strip() not in lines]
-                    self.assertEqual(missing, [], "pasted output no longer printed by: " + cmd)
+                    self.assertIsNone(mismatch(pasted, got.splitlines()), "pasted output differs for: " + cmd)
+                    for i, a in enumerate(argv[:-1]):
+                        if a in WRITES:
+                            self.assertTrue(os.path.exists(os.path.join(ROOT, argv[i + 1])),
+                                            "%s promised by: %s" % (argv[i + 1], cmd))
                     count += 1
-        self.assertGreaterEqual(count, 10)
+            with open(path, encoding="utf-8") as f:
+                for named in sorted(set(NAMED.findall(f.read()))):
+                    self.assertTrue(os.path.exists(os.path.join(ROOT, named)),
+                                    "%s names %s, which its commands did not write" % (os.path.basename(path), named))
+        self.assertGreaterEqual(count, 18)
+
+    def test_no_command_outside_sh_fences(self):
+        for path in pages() + [os.path.join(HOWTO, "README.md")]:
+            with open(path, encoding="utf-8") as f:
+                for info, body, _ in blocks(f.read()):
+                    if info != "sh":
+                        cmds = [l for l in body if l.strip().startswith("python3 -m rungstone")]
+                        self.assertEqual(cmds, [], "%s: a command in a ```%s fence is not run" %
+                                         (os.path.basename(path), info))
+
+    def test_matcher_catches_order_and_counts(self):
+        out = ["a", "b", "c", "d"]
+        self.assertIsNone(mismatch(["a", "[... 2 lines trimmed ...]", "d"], out))
+        self.assertIsNone(mismatch(["[... 1 line trimmed ...]", "b", "[... 2 lines trimmed ...]"], out))
+        self.assertIsNotNone(mismatch(["a", "[... 1 line trimmed ...]", "d"], out))
+        self.assertIsNotNone(mismatch(["b", "a", "[... 2 lines trimmed ...]"], out))
+        self.assertIsNotNone(mismatch(["a", "b", "c"], out))
+        self.assertIsNotNone(mismatch(["  a", "b", "c", "d"], out))
 
     def test_plugin_commands_exist(self):
         for path in pages():
@@ -173,6 +234,7 @@ class HowToPages(unittest.TestCase):
 
     def test_trim_markers_are_recognised(self):
         self.assertTrue(TRIM.match("[... 40 lines trimmed ...]"))
+        self.assertTrue(TRIM.match("[... 1 line trimmed ...]"))
         self.assertFalse(TRIM.match("[XIC(Start_PB) ,XIC(Agitator) ]"))
 
 

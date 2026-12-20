@@ -16,7 +16,8 @@ two declaration comments).
 python3 -m rungstone diff --git 14eca2f~1 14eca2f --path fixtures/plc
 ```
 
-Output (exit code 1: there are changes; the "Not compared" list is trimmed):
+Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads, and values
+held outside declarations, such as L5X tag data, are not compared; the "Not compared" list is trimmed):
 
 ````text
 # Changes: 14eca2f~1 -> 14eca2f
@@ -57,7 +58,7 @@ Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, membe
 python3 -m rungstone review --git 14eca2f~1 14eca2f --path fixtures/plc
 ```
 
-Output (exit code 0: no questions; trimmed):
+Output (exit code 0: no questions came up from the rules; trimmed):
 
 ````text
 # Review questions: 14eca2f~1 -> 14eca2f
@@ -97,6 +98,9 @@ words, for example "Use Rungstone to review the PLC changes between 14eca2f~1 an
 - A repository that is a partial clone, whose config includes other files or sets `core.worktree`, or that
   borrows objects from elsewhere is refused. Git runs with every network transport refused and no command the
   repository configures. See [no-ai-mode.md](../no-ai-mode.md#what-no-network-connections-covers).
+- No differences means none in what Rungstone reads: tag values held outside declarations (L5X tag data,
+  including ladder timer presets, and DB start values in a SimaticML export) are not compared, so a change
+  there gives exit code 0. See the README's [Limits](../../README.md#limits).
 - No questions does not mean the change is right: the rules are textual and see only the files given. Safety
   logic is excluded. See [git-diff-review.md](../git-diff-review.md) and
   [exports-in-git.md](../exports-in-git.md).

@@ -5,7 +5,8 @@
 Export the project from the vendor software to a file, and give that file to Rungstone in Claude Code, Codex
 or another supported assistant: Rungstone reads exported files only and never connects to or writes to a PLC
 or plant network. The AI model itself runs on your provider's servers, so whatever the assistant reads is sent
-there; where that is not allowed, the command line below runs the same scripts with no AI model.
+there (Rungstone has no mode that runs the model on your machine); where that is not allowed, the command
+line below runs the same scripts with no AI model.
 
 ## Command line (no AI model)
 
@@ -68,7 +69,7 @@ Fill_Station.L5X".
 - It never reads live values from a controller and never writes to one. It produces files for the vendor
   software; an engineer reviews them, approves every flagged change, and loads them.
 - What the assistant reads (file content, script output, reports) goes to the model provider; see
-  [Where your data goes](../../README.md#where-your-data-goes). The command line sends nothing: see
+  [Where your data goes](../../README.md#where-your-data-goes). The command line makes no network connections of its own: see
   [What "no network connections" covers](../no-ai-mode.md#what-no-network-connections-covers), including what it
   does not cover (files on network shares).
 - Binary projects (`.ACD`, `.RSS`, `.ap*`, `.project`) cannot be read; export them first. Safety-rated logic is

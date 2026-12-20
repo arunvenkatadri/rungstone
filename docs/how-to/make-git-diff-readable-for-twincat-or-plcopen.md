@@ -2,8 +2,8 @@
 
 ## Answer
 
-`git-setup` adds a git "textconv" filter to one repository, so plain `git diff`, `git log -p` and git GUIs
-show TwinCAT files (and the PLCopen exports you name) as readable text without GUIDs and line-id tables. It
+`git-setup` adds a git "textconv" filter to one repository, so plain `git diff`, `git log -p` and git tools
+that use git's own diff show TwinCAT files (and the PLCopen exports you name) as readable text without GUIDs and line-id tables. It
 first prints what it would change and makes the change only when you run it again with `--write`.
 
 ## Command line (no AI model)

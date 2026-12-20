@@ -5,7 +5,8 @@
 Give Rungstone the older and the newer `.L5X` export of the same controller or program, and it lists what
 changed: rungs as text diffs, FBD sheets and SFC charts element by element and wire by wire, tags, data types,
 tasks and add-on instruction definitions. It also lists which other logic reads the tags the changed logic
-writes.
+writes; it does not compare tag data values, so a change held only there (a ladder timer preset, for example)
+is not reported.
 
 ## Command line (no AI model)
 
@@ -16,7 +17,7 @@ fixtures written for Rungstone.
 python3 -m rungstone diff fixtures/plc/graphical/rockwell/Mixer_v1.L5X fixtures/plc/graphical/rockwell/Mixer_v2.L5X
 ```
 
-Output (exit code 1: there are changes; 0 means no changes):
+Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads, see below):
 
 ````text
 # Changes: Mixer_v1.L5X -> Mixer_v2.L5X
@@ -89,6 +90,14 @@ Graph changes (element by element, wire by wire):
 [... 10 lines trimmed ...]
 ````
 
+Exit code 0 means no differences in what Rungstone reads, not that the files are the same. Tag data values
+are not read or compared: a ladder timer or counter preset (`TON(Fill_Timer,?,?)` in rung text) and every other
+value held in L5X tag data can change and the diff still exits 0 and reports nothing. See the README's
+[Limits](../../README.md#limits).
+
+The `PRE 5000 -> 3000` change above is an FBD block input wired from a constant on the sheet, so it is part of
+the logic Rungstone reads. A ladder timer's preset is held in tag data and is not compared.
+
 `--json` prints the full result as JSON, `-o FILE` writes it to a file, and `--svg-dir DIR` writes side-by-side
 drawings of the changed graphical networks (redrawings by Rungstone, not the editor's view).
 
@@ -110,7 +119,8 @@ Mixer_v1.L5X and Mixer_v2.L5X".
   what is running in the PLC.
 - Safety-rated logic is excluded: it is never shown or compared, and the report says only whether it changed
   (by a fingerprint), so the safety team can review it in the vendor's tools.
-- Tag data values (including timer presets held in tag data) are not read or compared.
+- Tag data values are not read or compared, including ladder timer and counter presets and the start values
+  of tags: an edit there gives no difference and exit code 0.
 - `.ACD` project files are binary and cannot be read; export them as `.L5X` first.
 - A diff says what changed, not whether the change is right. The full list is in the README's
   [Limits](../../README.md#limits).
