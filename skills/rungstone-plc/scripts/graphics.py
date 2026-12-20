@@ -124,6 +124,8 @@ def main(argv=None):
     ap.add_argument("--routine", action="append", default=[], help="only this routine / POU (id or name; repeatable)")
     ap.add_argument("--allow-suspected", action="append", default=[])
     a = ap.parse_args(argv)
+    if os.path.exists(a.out) and not os.path.isdir(a.out):
+        ap.error("-o %s is a file, not a folder: give a folder for the drawings" % a.out)
     ctx = pp.Ctx(a.allow_suspected)
     projects = [pp.parse_file(f, ctx) for f in de.expand(a.files)]
     items = collect(projects, set(a.routine) or None)
