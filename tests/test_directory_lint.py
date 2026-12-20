@@ -99,6 +99,26 @@ ALLOWED_LINES = {
     ("skills/rungstone-plc/scripts/rung_page.py", "for k in set(pa) | set(pb):"):
         "Python set union of two elements' operand keys (set(...) | set(...)), not the shell builtin 'set' in a "
         "pipe; nothing is run; the .py scripts are not in the directory edition",
+    ("docs/how-to/review-plc-changes-in-git.md",
+     '| changed | Conv_Stop | controller | description: Conveyor stop PB (NC) -> Conveyor stop PB, normally closed |'):
+        "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
+        "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
+        "docs/ is not in the directory edition",
+    ("docs/how-to/review-plc-changes-in-git.md",
+     '| changed | Stop_PB | controller | description: Stop pushbutton, wired NC -> Stop pushbutton, wired normally closed |'):
+        "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
+        "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
+        "docs/ is not in the directory edition",
+    ("docs/how-to/review-plc-changes-in-git.md",
+     '- 8:       Stop_PB : Bool;       // was I:1/15 stop pushbutton (NC: TRUE = not pressed)'):
+        "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
+        "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
+        "docs/ is not in the directory edition",
+    ("docs/how-to/review-plc-changes-in-git.md",
+     '- 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, NC *)'):
+        "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
+        "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
+        "docs/ is not in the directory edition",
     ("docs/review-ai-changes.md",
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
