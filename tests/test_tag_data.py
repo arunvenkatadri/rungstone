@@ -241,6 +241,46 @@ class FallsBackToFingerprint(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("Levels", by_name(sec["not_detailed"]))
 
+    def test_data_with_no_format(self):
+        rc, sec = self.run_case([('<Data Format="L5K"><![CDATA[1]]></Data>\n<Data Format="Decorated"><DataValue DataType="DINT" Radix="Decimal" Value="1"/></Data>',
+                                  '<Data><![CDATA[1]]></Data>')], src=V1)
+        self.assertEqual(rc, 1)
+        d, a = edited(V1, [('<Data Format="L5K"><![CDATA[1]]></Data>', '<Data><![CDATA[1]]></Data>')])
+        d2, b = edited(V1, [('<Data Format="L5K"><![CDATA[1]]></Data>', '<Data><![CDATA[7]]></Data>')])
+        try:
+            rc, res = cli_json("diff", a, b)
+            self.assertEqual(rc, 1)
+            self.assertIn("Mode", [e["name"] for e in res["tag_data"]["not_detailed"]])
+        finally:
+            shutil.rmtree(d)
+            shutil.rmtree(d2)
+
+    def test_same_form_twice(self):
+        twice = ('<Data Format="L5K"><![CDATA[1]]></Data>',
+                 '<Data Format="L5K"><![CDATA[1]]></Data>\n<Data Format="L5K"><![CDATA[1]]></Data>')
+        d, a = edited(V1, [twice])
+        d2, b = edited(V1, [(twice[0], '<Data Format="L5K"><![CDATA[5]]></Data>\n<Data Format="L5K"><![CDATA[1]]></Data>')])
+        try:
+            rc, res = cli_json("diff", a, b)
+            self.assertEqual(rc, 1)
+            self.assertIn("Mode", [e["name"] for e in res["tag_data"]["not_detailed"]])
+        finally:
+            shutil.rmtree(d)
+            shutil.rmtree(d2)
+
+    def test_module_tag_outside_a_connection(self):
+        pairs = [('<Connections><Connection Name="InputData" RPI="20000" Type="Input">', ''),
+                 ('</InputTag>\n</Connection></Connections>', '</InputTag>')]
+        d, a = edited(V1, pairs)
+        d2, b = edited(a, [('<Data Format="L5K"><![CDATA[[0,0]]]></Data>', '<Data Format="L5K"><![CDATA[[9,0]]]></Data>')])
+        try:
+            rc, res = cli_json("diff", a, b)
+            self.assertEqual(rc, 1)
+            self.assertEqual([e["name"] for e in res["tag_data"]["running_only"]], ["AI_Card:I (connection none)"])
+        finally:
+            shutil.rmtree(d)
+            shutil.rmtree(d2)
+
     def test_array_element(self):
         rc, sec = self.run_case([('<![CDATA[[10,20,30,40]]]>', '<![CDATA[[10,20,35,40]]]>'),
                                  ('<Element Index="[2]" Value="30"/>', '<Element Index="[2]" Value="35"/>')])

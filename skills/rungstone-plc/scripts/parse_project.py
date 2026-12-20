@@ -653,17 +653,19 @@ def l5x_module_data(project, m, summaries):
                               el.attrib.get("DataType"), safety=safety)
         if rec:
             project["_tag_data"].append(rec)
-    for c in conns:
-        suffix = "" if len(conns) == 1 else " (connection %s)" % (c.attrib.get("Name") or "?")
-        for direction, letter in (("InputTag", "I"), ("OutputTag", "O")):
-            for el in kids(c, direction):
-                rec = tag_data.record(el, summaries, "%s:%s%s" % (name, letter, suffix), "controller",
-                                      "module %s tag" % ("input" if letter == "I" else "output"),
-                                      el.attrib.get("DataType"), safety=safety,
-                                      running="the module's %s image: it changes while the controller runs" % (
-                                          "input" if letter == "I" else "output"))
-                if rec:
-                    project["_tag_data"].append(rec)
+    held = [(c, el) for c in conns for el in descendants(c, "InputTag") + descendants(c, "OutputTag")]
+    inside = set(id(el) for _, el in held)
+    # an input or output tag outside any <Connection> is kept too, under the module's name
+    held += [(None, el) for el in descendants(m, "InputTag") + descendants(m, "OutputTag") if id(el) not in inside]
+    for c, el in held:
+        suffix = "" if c is not None and len(conns) == 1 else " (connection %s)" % (
+            (c.attrib.get("Name") or "?") if c is not None else "none")
+        letter, io = ("I", "input") if lname(el) == "InputTag" else ("O", "output")
+        rec = tag_data.record(el, summaries, "%s:%s%s" % (name, letter, suffix), "controller", "module %s tag" % io,
+                              el.attrib.get("DataType"), safety=safety,
+                              running="the module's %s image: it changes while the controller runs" % io)
+        if rec:
+            project["_tag_data"].append(rec)
 
 
 def parse_l5x(path_, root, ctx, summaries=None):

@@ -200,7 +200,7 @@ def summarize(data):
 def on_drop(summaries):
     """A safe_xml.parse_file on_drop callback that keeps the summary of each tag data element it drops."""
     def keep(el):
-        if lname(el) in DATA_ELEMENTS and el.attrib.get("Format"):
+        if lname(el) in DATA_ELEMENTS:
             summaries[el] = summarize(el)
     return keep
 
@@ -208,7 +208,7 @@ def on_drop(summaries):
 def record(holder, summaries, name, scope, where, data_type=None, safety=None, running=None, tag_type=None):
     """The tag data record of one tag (or AOI default, or module tag), from the data elements directly under holder;
     None when it holds none. summaries: elements already summarised while streaming (their content is gone)."""
-    forms = [c for c in holder if lname(c) in DATA_ELEMENTS and c.attrib.get("Format")]
+    forms = [c for c in holder if lname(c) in DATA_ELEMENTS]
     if not forms and where != "tag":
         return None   # a tag with no data is kept (with no forms), so data that appears or goes is seen
     rec = {"name": name, "scope": scope, "where": where, "data_type": data_type, "formats": {}}
@@ -216,7 +216,13 @@ def record(holder, summaries, name, scope, where, data_type=None, safety=None, r
         rec["tag_type"] = tag_type
     for d in forms:
         s = (summaries or {}).get(d) or summarize(d)
-        rec["formats"][s["format"]] = s["fp"]
+        fmt, n = s["format"], 1
+        while fmt in rec["formats"]:   # the same form twice: each is compared, none hides the other
+            n += 1
+            fmt = "%s #%d" % (s["format"], n)
+        rec["formats"][fmt] = s["fp"]
+        if n > 1:
+            continue
         if safety:
             continue   # safety-rated data: the fingerprint only, values are never kept
         if "values" in s and "values" not in rec and "unread" not in rec:
