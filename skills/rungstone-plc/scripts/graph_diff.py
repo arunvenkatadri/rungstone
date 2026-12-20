@@ -208,7 +208,7 @@ def base_of(k):
 
 
 
-def control_of(d, key):
+def control_of(d, key, args=None):
     """(instruction, what it does in plain words) when the element key of a Logix rung's diff names a control-flow
     instruction (AFI, JMP, JSR, MCR, ...), else None."""
     if (d.get("language") or "").upper() != "RLL":
@@ -217,7 +217,7 @@ def control_of(d, key):
     if not base.startswith("block "):
         return None
     mn = base.split(" ", 1)[1].split("(")[0].strip().upper()
-    note = gm.control_note(mn)
+    note = gm.control_note(mn, args)
     return (mn, note) if note else None
 
 def rename(b, pairs):
@@ -360,7 +360,8 @@ def diff_network(old, new, old_nets=None, new_nets=None):
                 "old": [[gm.instruction_text(nodes_a[i]) for i in leg] for leg in c["old_legs"]],
                 "new": [[gm.instruction_text(nodes_b[i]) for i in leg] for leg in c["new_legs"]],
                 "elements": [a["key"][i] for leg in c["old"] for i in leg if i in a["key"]],
-                "shared": c["shared"], "opaque": c["opaque"], "_ids": (c["old"], c["new"])})
+                "shared": c["shared"], "opaque": c["opaque"], "_ids": (c["old"], c["new"]),
+                **({"exclusive": c["exclusive"]} if c.get("exclusive") else {})})
     counts = {"elements": 0, "steps": 0, "transitions": 0, "actions": 0, "parameters": 0, "wires": 0}
     for grp in ("added", "removed", "changed"):
         for e in res["elements"][grp]:
@@ -564,6 +565,11 @@ def legs_orders(x):
 
 def legs_sentence(x):
     """A branch whose writing legs run in another order, in words (the same sentence on the page)."""
+    if x.get("exclusive"):
+        g = ", ".join(x["exclusive"])
+        return ("legs of this branch are listed in another order: %s before, %s now. The legs that moved start with "
+                "XIC and XIO of %s, and nothing in the branch writes %s, so at most one of them runs in a scan and "
+                "the order changes no result" % (legs_orders(x) + (g, "it" if len(x["exclusive"]) == 1 else "them")))
     return ("legs of this branch now run in a different order (Logix runs them top to bottom): %s before, %s now"
             % legs_orders(x))
 

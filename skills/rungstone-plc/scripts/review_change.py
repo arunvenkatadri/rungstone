@@ -166,14 +166,16 @@ FLOW_QUESTION = {
              "(auto, manual, fault, restart)?",
     "removed": "What did it stop, skip or start, and is it intended that this now runs differently in every mode "
                "(auto, manual, fault, restart)?",
+    "changed": "What did it stop, skip or start before, what does it now, and is that intended in every mode "
+               "(auto, manual, fault, restart)?",
     "moved": "Which instructions are now before or after it, and does what it stops, skips or starts still match "
              "what the rung should do in every mode?",
 }
 
 
-def control_of(d, key):
+def control_of(d, key, args=None):
     import graph_diff as gd
-    return gd.control_of(d, key)
+    return gd.control_of(d, key, args)
 
 def rll_operand(d, e, f):
     """(instruction, operand name as the editor labels it) for an operand of a Logix rung's box instruction, which
@@ -202,8 +204,25 @@ def review_graph(rv, r, c, outputs):
         if d["status"] in ("added", "removed"):
             rv.ask("output" if d["status"] == "added" else "removed", w, "This %s was %s. What did it drive, and is that "
                    "now done elsewhere or no longer needed?" % (d.get("kind") or "network", d["status"]), ev)
+            for e in d["elements"].get(d["status"]) or []:
+                note = control_of(d, e["element"])
+                if note:
+                    rv.ask("flow", w, "This %s, with `%s`, was %s. It is a control-flow instruction, not a function "
+                           "block: %s. %s" % (d.get("kind") or "network", note[0], d["status"], note[1],
+                                              FLOW_QUESTION[d["status"]]), ev)
             continue
         flow_done = set()
+        for e in d["elements"]["changed"]:
+            ops = dict((f, v) for f, v in e["changes"].items() if f.startswith("parameter arg"))
+            note = control_of(d, e["element"], [ops["parameter arg1"]["new"]] if "parameter arg1" in ops else None)
+            if note and ops:
+                flow_done.add(e["element"])
+                said = "; ".join("%s %s -> %s" % ((rll_operand(d, e, f) or (None, f))[1],
+                                                   "(none)" if v["old"] is None else v["old"],
+                                                   "(none)" if v["new"] is None else v["new"])
+                                 for f, v in sorted(ops.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
+                rv.ask("flow", w, "`%s` changed (%s). It is a control-flow instruction, not a function block: %s. %s"
+                       % (note[0], said, note[1], FLOW_QUESTION["changed"]), ev)
         for grp, verb in (("added", "added"), ("removed", "removed")):
             for e in d["elements"][grp]:
                 note = control_of(d, e["element"])
@@ -211,12 +230,20 @@ def review_graph(rv, r, c, outputs):
                     flow_done.add(e["element"])
                     rv.ask("flow", w, "`%s` was %s. It is a control-flow instruction, not a function block: %s. %s" % (
                         note[0], verb, note[1], FLOW_QUESTION[verb]), ev)
-        # moved: it lost a connection and gained another (something added after it alone is not a move)
+        # moved: it lost a connection to an element still there and gained one to an element that was already
+        # there. A neighbour added, removed or replaced (its tag renamed) next to it is not a move of its own.
+        gone = set(e["element"] for e in d["elements"]["removed"])
+        new_ = set(e["element"] for e in d["elements"]["added"])
         ends = {}
-        for side in ("added", "removed"):
+        for side, other_ok in (("removed", lambda k: k not in gone), ("added", lambda k: k not in new_)):
             for x in d.get("wires", {}).get(side, []):
-                for end in re.findall(r"(?:^| -> )(.+?)\.(?:in|out)\b", x):
-                    ends.setdefault(end, set()).add(side)
+                m = re.match(r"(.+?)\.\w+ -> (.+?)\.\w+$", x)
+                if not m:
+                    continue
+                a, b = m.group(1), m.group(2)
+                for end, other in ((a, b), (b, a)):
+                    if other_ok(other):
+                        ends.setdefault(end, set()).add(side)
         for end in sorted(ends):
             if len(ends[end]) == 2:
                 note = control_of(d, end)
@@ -281,12 +308,14 @@ def review_graph(rv, r, c, outputs):
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
         for x in d.get("legs") or []:
             import graph_diff as gd
+            if x.get("exclusive"):
+                continue    # never both in one scan: the order changes no result (said in the change list)
             before, after = gd.legs_orders(x)
             if x["shared"]:
+                one = len(x["shared"]) == 1
                 why = ("%s %s written by one leg and written or read by another, so which leg runs last now decides "
-                       "what %s ends up as in the scan" % (
-                           ", ".join("`%s`" % t for t in x["shared"]), "is" if len(x["shared"]) == 1 else "are",
-                           "it" if len(x["shared"]) == 1 else "they"))
+                       "what %s up as in the scan" % (", ".join("`%s`" % t for t in x["shared"]), "is" if one else "are",
+                                                      "it ends" if one else "they end"))
             else:
                 why = ("one leg holds an instruction whose effect its operands do not tell (a subroutine call or an "
                        "add-on instruction, say), so it may read or write what another leg writes")
@@ -295,6 +324,8 @@ def review_graph(rv, r, c, outputs):
                    "fault, restart)?" % (before, after, why), ev)
         for e in d["elements"]["changed"]:
             name = e["element"]
+            if name in flow_done:
+                continue
             for f, v in e["changes"].items():
                 if f == "negated":
                     rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (

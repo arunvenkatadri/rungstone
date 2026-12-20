@@ -1253,7 +1253,8 @@ def exact_marks(o, n):
                     for i in leg:
                         res[side].setdefault(i, "changed")
             say(gd.legs_sentence({"old": [[element_label(ob[i]) for i in leg] for leg in x["old_legs"]],
-                                  "new": [[element_label(nb[i]) for i in leg] for leg in x["new_legs"]]}),
+                                  "new": [[element_label(nb[i]) for i in leg] for leg in x["new_legs"]],
+                                  "exclusive": x.get("exclusive")}),
                 [i for leg in x["old"] for i in leg], [i for leg in x["new"] for i in leg])
     c = {"added": len(added), "removed": len(removed), "changed": len(changed),
          "reconnected": len([v for v in res["new"].values() if v == "rewired"]), "leg orders": nlegs}

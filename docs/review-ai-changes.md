@@ -77,7 +77,7 @@ appears once as a file and once for its graphical body.
 
 | Section | What it shows |
 |---|---|
-| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), branch legs that now run in another order where that can change a result, control-flow instructions (AFI, JMP, JSR, MCR...) added, removed or moved, ladder bodies without a stored execution order whose elements moved into another order, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), branch legs that now run in another order where that can change a result, control-flow instructions (AFI, JMP, JSR, MCR...) added, removed, moved or given another operand, ladder bodies without a stored execution order whose elements moved into another order, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
 | Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
 | Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
 | Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |
@@ -134,12 +134,16 @@ HTML file to open in any browser. It shows the change the way a code-review site
   subroutine or an add-on instruction (whose effect its operands do not tell). Such a rung is a changed rung
   with its own sentence ("legs of this branch now run in a different order: ... before, ... now"), the writing
   instructions of the moved legs are marked amber, and an attention question asks whether the new result is
-  intended. Legs that touch nothing in common (or only read) may be listed in any order and are not reported.
-  The Markdown report says the same;
+  intended. Tags are compared as the data they name: `Motor.Run` and `Motor.Stop` are apart, `T1` and `T1.DN`,
+  `X` and `X.0`, or `Arr` and `Arr[I]` overlap. Legs that start with `XIC(C)` and `XIO(C)`, where nothing in the
+  branch writes `C`, never both run in one scan: listed in another order they are said to change no result, with
+  no question. Legs that touch nothing in common (or only read) may be listed in any order and are not reported.
+  The Markdown report says the same (where two legs hold the same instructions, it tells the swap by position,
+  as rewired inputs);
 - control-flow instructions (AFI, NOP, JMP and LBL, TND, MCR, JSR, SBR, RET, FOR, BRK, EVENT, SFP, SFR, EOT,
   UID, UIE) act on the rung, the scan or what runs, not on data. They are drawn light blue with an inner
-  rounded frame, the drawing's tooltip says what each does, and adding, removing or moving one is an attention
-  question that says, in plain words, what it does to the rung or the scan (`AFI` makes the rung condition false
+  rounded frame, the drawing's tooltip says what each does, and adding, removing or moving one (or a whole rung
+  that holds one), or changing its operand (`JSR(Fill,0)` -> `JSR(Drain,0)`), is an attention question that says, in plain words, what it does to the rung or the scan (`AFI` makes the rung condition false
   from that point; `JMP` skips rungs; `TND` ends the scan of the routine; `MCR` switches off a zone). What drives
   an output reads `FALSE` after an `AFI`, and passes through the others. Control-flow instructions Rungstone
   does not describe (JXR, NXT) say to check their effect in the vendor documentation;

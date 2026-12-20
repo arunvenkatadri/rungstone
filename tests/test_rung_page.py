@@ -584,6 +584,28 @@ class LegOrder(unittest.TestCase):
         legs, empty = self.legs("[JSR(Sub,0),OTE(Y)];", "[OTE(Y),JSR(Sub,0)];")
         self.assertEqual([(x["shared"], x["opaque"]) for x in legs], [([], True)])
 
+    def test_members_and_elements_are_told_apart(self):
+        # different members or elements of one structure or array do not depend on each other's order; a member
+        # and its structure, a bit and its word, an element with a computed index and its array do
+        for a, b, want in (("XIO(E) [MOV(0,PID.SO),MOV(0,PID.OUT)];", "XIO(E) [MOV(0,PID.OUT),MOV(0,PID.SO)];", []),
+                           ("[OTL(M[1]),OTU(M[0])];", "[OTU(M[0]),OTL(M[1])];", []),
+                           ("[MOV(1,X),OTE(X.0)];", "[OTE(X.0),MOV(1,X)];", [["X"]]),
+                           ("[MOV(1,S[I].A),MOV(2,S[3].A)];", "[MOV(2,S[3].A),MOV(1,S[I].A)];", [["S"]]),
+                           ("[CPT(Y,X*2),MOV(1,X)];", "[MOV(1,X),CPT(Y,X*2)];", [["X"]])):
+            legs, _ = self.legs(a, b)
+            self.assertEqual([x["shared"] for x in legs], want, a)
+
+    def test_legs_that_never_run_in_one_scan(self):
+        # XIC(C) and XIO(C) in front, C written by nothing in the branch: the order changes no result, said as such
+        legs, _ = self.legs("[XIC(C) MOV(1,X),XIO(C) MOV(2,X)];", "[XIO(C) MOV(2,X),XIC(C) MOV(1,X)];")
+        self.assertEqual([x.get("exclusive") for x in legs], [["C"]])
+        # but not when a leg writes C, or when both legs start with the same contact
+        for a, b in (("[XIO(S) OTL(S) OTE(T),XIO(T) XIC(S) OTU(S)];", "[XIO(T) XIC(S) OTU(S),XIO(S) OTL(S) OTE(T)];"),
+                     ("[XIC(C) MOV(1,X),XIC(C) MOV(2,X)];", "[XIC(C) MOV(2,X),XIC(C) MOV(1,X)];")):
+            legs, _ = self.legs(a, b)
+            self.assertTrue(legs, a)
+            self.assertEqual([x.get("exclusive") for x in legs], [None], a)
+
     def test_legs_that_touch_nothing_in_common_or_only_read(self):
         for a, b in (("[XIC(A) OTE(X),XIC(B) OTE(Y)];", "[XIC(B) OTE(Y),XIC(A) OTE(X)];"),
                      ("[XIC(A),XIC(B)] OTE(Y);", "[XIC(B),XIC(A)] OTE(Y);"),
@@ -675,6 +697,19 @@ class ControlFlow(unittest.TestCase):
         md, _ = self.report(["XIC(A) JSR(Sub,0);", "NOP();"], ["JSR(Sub,0) XIC(A);", "NOP() XIC(B);"])
         self.assertIn("`JSR` moved in the rung", md)
         self.assertNotIn("`NOP` moved", md)   # something added after it is not a move
+
+    def test_a_neighbour_replaced_or_removed_is_not_a_move(self):
+        md, _ = self.report(["XIC(Old_Name) TND();", "XIC(Gate) JSR(Sub,0);"], ["XIC(New_Name) TND();", "JSR(Sub,0);"])
+        self.assertNotIn("moved in the rung", md)
+
+    def test_operand_changed_and_rung_added(self):
+        md, _ = self.report(["XIC(A) JSR(Fill,0);"], ["XIC(A) JSR(Drain,0);", "XIC(B) JMP(Skip);"])
+        self.assertIn("`JSR` changed (Routine Name Fill -> Drain). It is a control-flow instruction, not a function "
+                      "block: JSR runs routine Drain when its rung condition is true.", md)
+        self.assertIn("This rung, with `JMP`, was added. It is a control-flow instruction", md)
+        attention = md.split("## Needs the engineer's attention", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`JSR` changed", attention)
+        self.assertIn("`JMP`, was added", attention)
 
 
 class IdenticalNeighbours(unittest.TestCase):
@@ -773,13 +808,17 @@ class Pages(Base):
 
     def test_change_list_has_one_source(self):
         """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reported changed contacts and
-        "input ... now comes from" lines; the card lists only what the element matching found. Both legs write b
-        and Logix runs legs top to bottom, so the swap is a change of order: said once, on the two MOVs only."""
+        "input ... now comes from" lines; the card lists only what the element matching found. Both legs write b,
+        but one starts with XIC(E) and the other with XIO(E), so at most one runs in a scan: the swap is said once,
+        as legs listed in another order that change no result, on the two MOVs only, and asked about nowhere."""
         page = self.two([("[XIC(E)MOV(a,b) ,XIO(E)MOV(a,b) ];", None)], [("[XIO(E)MOV(a,b) ,XIC(E)MOV(a,b) ];", None)])
         card = page.split('id="ladder"', 1)[1].split("<h3>", 1)[1].split('id="routines"')[0]
         self.assertNotIn("now comes from", card)
         self.assertNotIn("no element or connection changed", card)
-        self.assertEqual(card.count("legs of this branch now run in a different order"), 1)
+        self.assertNotIn("same elements", card)
+        self.assertEqual(card.count("legs of this branch are listed in another order"), 1)
+        self.assertIn("at most one of them runs in a scan and the order changes no result", card)
+        self.assertNotIn("now run in a different order", page)
         self.assertEqual(sorted(re.findall(r'<g class="el changed" data-mnemonic="(\w+)"', card)), ["MOV"] * 4)
         self.assertNotIn('class="el removed', card)
         self.assertNotIn('class="el added', card)

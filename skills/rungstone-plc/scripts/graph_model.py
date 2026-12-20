@@ -385,6 +385,29 @@ def tag_base(name):
     return re.split(r"[.\[]", str(name or "").strip(), 1)[0].upper()
 
 
+def tag_path(name):
+    """A tag reference as the part of the data it names: Motor.Run, Arr[3], T1.DN. An index that is not a
+    literal number names the whole array (Step[I].SP -> Step)."""
+    t = re.sub(r"\s+", "", str(name or ""))
+    m = re.search(r"\[(?![\d,]+\])", t)
+    return t[:m.start()] if m else t
+
+
+def overlaps(a, b):
+    """Two tag paths name overlapping data: equal, or one holds the other (T1 and T1.DN, X and X.0, Arr and
+    Arr[3]); Motor.Run and Motor.Stop do not."""
+    a, b = a.upper(), b.upper()
+    if a == b:
+        return True
+    s, t = (a, b) if len(a) < len(b) else (b, a)
+    return bool(s) and t.startswith(s) and t[len(s)] in ".["
+
+
+def common_paths(xs, ys):
+    """The paths of xs and ys that overlap one of the other's (the shorter of each overlapping pair)."""
+    return set(min((x, y), key=len) for x in xs for y in ys if overlaps(x, y))
+
+
 # the operands a Logix box writes, by position (0-based)
 RLL_WRITES = {"MOV": (1,), "ADD": (2,), "SUB": (2,), "MUL": (2,), "DIV": (2,), "MOD": (2,), "SQR": (1,), "NEG": (1,),
               "ABS": (1,), "CPT": (0,), "COP": (1,), "CPS": (1,), "FLL": (1,), "CLR": (0,), "TON": (0,), "TOF": (0,),
@@ -397,23 +420,29 @@ RLL_READ_ONLY = ("EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MEQ", "CMP", 
 
 
 def touched(n):
-    """(tags written, tags read, opaque) for one Logix instruction, by base tag name. opaque: what it does is not
-    told by its operands (JSR, an add-on instruction, MSG...), so it may read or write anything."""
+    """(tags written, tags read, opaque) for one Logix instruction, as tag paths (tag_path). opaque: what it does
+    is not told by its operands (JSR, an add-on instruction, MSG...), so it may read or write anything."""
     if n.get("kind") == "contact":
-        return set(), {tag_base(n.get("operand"))}, False
+        return set(), {tag_path(n.get("operand"))}, False
     if n.get("kind") == "coil":
-        return {tag_base(n.get("operand"))}, set(), False
+        return {tag_path(n.get("operand"))}, set(), False
     if n.get("kind") != "block":
         return set(), set(), False
     args = [v for k, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
-    is_tag = lambda a: re.match(r"\s*[A-Za-z_]", str(a)) is not None
-    names = set(tag_base(a) for a in args if is_tag(a))
+    is_tag = lambda a: re.match(r"\s*[A-Za-z_][\w.\[\]:, ]*$", str(a)) is not None
+    # an expression operand (CPT's, CMP's) reads every name in it
+    names = set(tag_path(a) for a in args if is_tag(a))
+    for a in args:
+        if not is_tag(a):
+            names |= set(tag_path(x) for x in re.findall(r"[A-Za-z_][\w.]*(?:\[[^\]]*\])?(?:\.[\w]+)*", str(a))
+                         if not re.match(r"(?i)(AND|OR|XOR|NOT|MOD|SQR|SQRT|ABS|SIN|COS|TAN|LN|LOG|DEG|RAD|TRN|"
+                                         r"FRD|TOD)$", x))
     mn = (n.get("type") or "").upper()
     if mn in RLL_READ_ONLY:
         return set(), names, False
     if mn not in RLL_WRITES:
         return names, names, True
-    w = set(tag_base(args[i]) for i in RLL_WRITES[mn] if i < len(args) and is_tag(args[i]))
+    w = set(tag_path(args[i]) for i in RLL_WRITES[mn] if i < len(args) and is_tag(args[i]))
     return w, names - w, False
 
 
@@ -472,6 +501,23 @@ def instruction_text(n):
     return "%s(%s)" % (mn, ",".join(str(a) for a in args))
 
 
+def leading_contacts(leg, nodes, branches):
+    """[(tag path, negated)] of the contacts a leg starts with, in series before anything else in it: they gate
+    every instruction of the leg (a contact inside a nested branch gates only that branch)."""
+    inner = set()
+    for b in branches:
+        ids = set(i for l in b for i in l)
+        if ids < set(leg):
+            inner |= ids
+    out = []
+    for i in leg:
+        n = nodes[i]
+        if i in inner or n.get("kind") != "contact" or (n.get("type") or "").upper() not in ("XIC", "XIO"):
+            break
+        out.append((tag_path(n.get("operand")), bool(n.get("negated"))))
+    return out
+
+
 def leg_order_changes(old, new, pairs):
     """Branches of a Logix rung whose legs now run in an order that can change a result. Logix runs a branch's
     legs top to bottom, so two legs depend on their order when one writes a tag the other writes or reads, or one
@@ -481,7 +527,9 @@ def leg_order_changes(old, new, pairs):
     instructions. Returns [{"old": [[ids]], "new": [[ids]], "old_legs": [[ids]], "new_legs": [[ids]],
     "shared": [tags], "opaque": bool}]: the instructions that write in the legs whose order changed (old and new
     side), the whole branch's legs in their old and new order, the tags those legs share, and whether one of them
-    holds an instruction whose effect its operands do not tell."""
+    holds an instruction whose effect its operands do not tell. exclusive: the gate tags when the only legs that
+    moved and depend on each other never both run in one scan (one starts with XIC(C), the other with XIO(C), and
+    nothing in the branch writes C): listed in another order, with no result changed."""
     out = []
     ob = dict((x["id"], x) for x in old.get("nodes", []))
     for legs in old.get("branches") or []:
@@ -489,8 +537,9 @@ def leg_order_changes(old, new, pairs):
         for nlegs in new.get("branches") or []:
             match = []
             for leg in legs:
-                got = set(pairs[i] for i in leg if i in pairs)
-                score = [len(got & set(nl)) for nl in nlegs]
+                # weighted by what writes: twin contacts (XIC(C) in two legs) pair by place, so they say little
+                got = dict((pairs[i], 2 if effect(ob[i]) else 1) for i in leg if i in pairs)
+                score = [sum(v for k, v in got.items() if k in set(nl)) for nl in nlegs]
                 j = max(range(len(nlegs)), key=lambda k: score[k])
                 match.append(j if score[j] else None)
             total = sum(1 for leg in legs for i in leg if i in pairs and any(pairs[i] in nl for nl in nlegs))
@@ -505,26 +554,44 @@ def leg_order_changes(old, new, pairs):
             for i in leg:
                 a, b, c = touched(ob[i])
                 w, r, opaque = w | a, r | b, opaque or c
+            w.discard("")
+            r.discard("")
             info.append((w, r, opaque))
+        written = set().union(*[x[0] for x in info])
+        any_opaque = any(x[2] for x in info)
+        gates = [leading_contacts(leg, ob, old.get("branches") or []) for leg in legs]
         moved, shared, opaque = set(), set(), False
+        excl_moved, excl_shared, excl_gates = set(), set(), set()
         for x in range(len(legs)):
             for y in range(x + 1, len(legs)):
                 if match[x] is None or match[y] is None or match[x] <= match[y]:
                     continue        # same order (or merged, split, gone: those show as element and wire changes)
                 (wx, rx, ox), (wy, ry, oy) = info[x], info[y]
-                common = (wx & (wy | ry)) | (wy & rx)
-                common.discard("")
-                if common or ((ox or oy) and (wx or wy)):
-                    moved |= {x, y}
-                    shared |= common
-                    opaque = opaque or ox or oy
+                common = common_paths(wx, wy | ry) | common_paths(wy, rx)
+                if not (common or ((ox or oy) and (wx or wy))):
+                    continue
+                # never both in one scan: one leg starts with XIC(C), the other with XIO(C), and nothing in the
+                # branch writes C (XIC(Up) MOV(1,X) and XIO(Up) MOV(2,X) in either order leave the same X)
+                gate = [t for t, nx in gates[x] for u, ny in gates[y] if t.upper() == u.upper() and nx != ny and
+                        not any(overlaps(t, v) for v in written)] if not any_opaque else []
+                if gate:
+                    excl_moved |= {x, y}
+                    excl_shared |= common
+                    excl_gates.add(gate[0])
+                    continue
+                moved |= {x, y}
+                shared |= common
+                opaque = opaque or ox or oy
+        exclusive = []
+        if not moved and excl_moved:
+            moved, shared, exclusive = excl_moved, excl_shared, sorted(excl_gates)
         if not moved:
             continue
         order = sorted((k for k in range(len(legs)) if match[k] is not None), key=lambda k: match[k])
         out.append({"old": [[i for i in legs[k] if effect(ob[i])] for k in sorted(moved)],
                     "new": [[pairs[i] for i in legs[k] if effect(ob[i]) and i in pairs] for k in sorted(moved)],
                     "old_legs": legs, "new_legs": [nlegs[match[k]] for k in order],
-                    "shared": sorted(shared), "opaque": opaque})
+                    "shared": sorted(shared), "opaque": opaque, "exclusive": exclusive})
     return out
 
 
