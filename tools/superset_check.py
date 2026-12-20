@@ -38,6 +38,8 @@ Classes:
   E15 a rung text not read on a side: the head says so and shows the text change
   E16 branch legs reordered and an edit: the head gives the new order and names every instruction that differs
   E17 main says a block's operand changed, but the rung text (the same in both reports) holds that block unchanged
+  E18 main's safety net found something no sentence named (a vague card); the head has no net finding at that
+      place, reports that network, and names there every element the net named, by its kind and name together
   S   a network's summary line worded differently
 """
 
@@ -288,6 +290,53 @@ def e5(raw, w, mn, htext):
                for h in htext[w] if "no longer appear" in h)
 
 
+NET_KINDS = ["in var", "out var", "inout var", "macro step", "jump step", "action block", "left rail", "right rail",
+             "block", "contact", "coil", "comment", "element", "step", "stop", "transition", "action", "branch",
+             "connector", "continuation", "label", "jump", "return"]
+NET_ELEMENT = re.compile(r"^(?:.*the safety net found: )?(%s)(?: (.*))? was (?:removed|added) or changed and no sentence "
+                         r"names it$" % "|".join(re.escape(k) for k in NET_KINDS))
+
+
+NET_KIND_WORDS = {"in var": "input", "out var": "output", "inout var": "in/out"}
+
+
+def net_elements(raw):
+    """(kind, name) of each element the safety net named in an item: its reasons are joined by "; ", in brackets
+    in a vague card's sentence."""
+    m = re.search(r"\((.*)\)", raw)
+    body = m.group(1) if m and "could not say exactly what" in raw else raw.strip(" -")
+    out = []
+    for part in body.split("; "):
+        x = NET_ELEMENT.match(part.strip())
+        if x:
+            out.append((x.group(1), x.group(2) or ""))
+    return out
+
+
+NET_ANY = re.compile(r"the network's [\w, ]+ changed and no change was reported|could not say exactly what|safety net "
+                     r"found")
+
+
+def net_finding_covered(raw, w, head):
+    """Main's item is the safety net's (a vague card, its question, or a "the safety net found" line). The head has
+    no net finding at that place, reports that network with at least one element line, and every element the net
+    named ("block TOFR_01 was removed or changed and no sentence names it") is named by a head element line there:
+    the comparison now says what the net saw. The element is matched by its kind and name together."""
+    if not NET_ANY.search(raw):
+        return False
+    here = [h[3] for h in head if h[2] == w]
+    lines = [h[3] for h in head if h[2] == w and h[0] == "elements"]
+    if not lines or any(NET_ANY.search(h) for h in here):
+        return False
+    for kind, name in net_elements(raw):
+        # the element by its kind and name together, as the report writes it ("block TOFR_01", also in
+        # "block TOFR_01.ACC"; the net's "in var 100" is the report's "input 100"), never by its name alone
+        label = ("%s %s" % (NET_KIND_WORDS.get(kind, kind), name)).strip()
+        if not any(re.search(re.escape(label) + r"(?![\w])", l) for l in lines):
+            return False
+    return True
+
+
 def same_kind(k, t, w):
     """Where an item stands and what it is, for E3: an attention item, an element line (or a network's summary
     line) and a review question of one category are only matched with head items of the same kind at that place."""
@@ -420,6 +469,9 @@ def classify(main, head):
                 n in CTX_["rt_main"][w[0]][3] for n in w[1].split("-")) and CTX_["unread_head"].get(w[0]):
             cls = ("E11 main listed rungs whose text did not change as removed or added (one rung on a side could "
                    "not be read); both show the same rung text change, and the head states the unread rung")
+        elif net_finding_covered(raw, w, head):
+            cls = ("E18 main's safety net found something no sentence named; at that place the head's element lines "
+                   "name every element the net named (and report the network), with no net finding of its own")
         else:
             cls = "UNEXPLAINED"
         out.append((cls, k, w, raw))

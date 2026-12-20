@@ -287,6 +287,27 @@ class SupersetCheck(unittest.TestCase):
         self.assertEqual(sc.classify([el], [hq])[0][0], "UNEXPLAINED")
         self.assertTrue(sc.classify([el], head)[0][0].startswith("E3"))
 
+    def test_e18_a_vague_card_the_head_now_explains(self):
+        """Main's safety-net item is explained only when the head names that element by kind and name together at
+        that place, and has no net finding there."""
+        sc = self.sc
+        sc.CTX_.clear()
+        sc.CTX_.update(mnemonics=set(), control=set(), rt_main={}, rt_head={}, unread_head={})
+        w = ("P/F", "1")
+        net = "  - the safety net found: comment Test was added or changed and no sentence names it"
+        main = [("elements", sc.norm(net), w, net)]
+        told = ("elements", "x", w, "  - changed comment Test: attached to (none) -> block A")
+        other = ("elements", "y", w, "  - added continuation Test")   # the same name on another kind of element
+        self.assertTrue(sc.classify(main, [told])[0][0].startswith("E18"))
+        self.assertEqual(sc.classify(main, [other])[0][0], "UNEXPLAINED")
+        still = ("elements", "z", w, "  - the safety net found: block B was added or changed and no sentence names it")
+        self.assertFalse(sc.net_finding_covered(net, w, [told, still]))   # the head's own net finding there
+        card = ("attention", "c", w, "This sheet changed and Rungstone could not say exactly what (in var 100 was added "
+                "or changed and no sentence names it; block TOFR_01 was added or changed and no sentence names it).")
+        lines = [("elements", "a", w, "  - added input 100"), ("elements", "b", w, "  - wire added: block TOFR_01.ACC -> x")]
+        self.assertTrue(sc.classify([card], lines)[0][0].startswith("E18"))
+        self.assertEqual(sc.classify([card], lines[:1])[0][0], "UNEXPLAINED")
+
     def test_relative_paths(self):
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="rs-superset-"))
         self.addCleanup(shutil.rmtree, tmp, True)
