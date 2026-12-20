@@ -458,6 +458,16 @@ class WordsAndDrawing(Scratch):
         self.assertIn("has no sentence about it", c["html"])
         self.assertRegex(re.sub(r"<[^>]+>", " ", text), r"\b1\s+drawn rungs where the report and the drawing disagree")
 
+    def test_moved_twin_not_told_as_inverted(self):
+        """XIO(A) moves from in front of coil X to in front of coil Y, beside two XIC(A). The page says the
+        XIO(A) was reconnected; pairing it with an XIC(A) instead would tell two contacts as inverted (XIC <-> XIO),
+        which neither was. Catches a same_elements that pairs twins of another view first."""
+        page, c = self.card("XIC(A) XIO(A) OTE(X) XIC(A) OTE(Y);", "XIC(A) OTE(X) XIC(A) XIO(A) OTE(Y);")
+        says = [it["text"] for it in K.card_items(c["html"].split('<a class="anchor"')[0])]
+        self.assertTrue(says, page[-2000:])
+        self.assertEqual([s for s in says if s.startswith("changed")], [], says)
+        self.assertFalse("normally open" in K.unescape(re.sub(r"<[^>]+>", "", page)), "a contact told as inverted")
+
     @unittest.expectedFailure
     def test_swapped_legs_that_write_are_a_changed_rung(self):
         """Finding: Logix runs parallel legs top to bottom, so swapping legs that write the same tag changes the
