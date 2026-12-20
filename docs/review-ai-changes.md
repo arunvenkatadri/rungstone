@@ -138,16 +138,25 @@ software diff:
   their own lines. Instruction names are coloured by what they do, from the sets the drawing and the comparison
   already use: condition tests (contacts and compare boxes, italic), instructions that write (coils, and boxes
   whose operands say what they write, bold), control flow (framed, as in the drawing) and any other instruction.
-  Constants are muted, and a member prefix that repeats through the rung (`EquipmentPhaseTest.`) is dimmed,
-  never hidden or shortened. The change marks and sentence numbers on the instructions are the drawing's own
+  For the colour only, the page also counts as writes some instructions the Logix instruction reference
+  documents as writing an operand that the comparison's list does not hold (SQRT, GSV, SSV, MSG, PID, FAL,
+  FFL, BSL, SQO, CTUD, string conversions...). ONS, OSR and OSF test the rung and also write their storage bit:
+  they are shown as writes, so the write is not hidden. Constants are muted, and a member prefix that repeats
+  through the rung (`EquipmentPhaseTest.`) is dimmed, never hidden or shortened; every colour on the rung text,
+  dimmed prefix included, has a contrast of at least 4.5:1 against what it sits on. The change marks and sentence numbers on the instructions are the drawing's own
   (removed: dashed outline, added: solid, changed: double, connections changed: dotted), not a second
   comparison; in an element the comparison calls changed, the operands its sentence names as changed are
   underlined. Leg numbers, "(empty leg)" and the numbers are labels drawn by the page's style, not text, so
   copying the laid-out text copies only the rung text. While it builds the page, Rungstone checks every rung:
   the laid-out text with its whitespace removed must equal the exported text with its whitespace removed,
-  character for character; a rung that is not read, or that does not read back exactly, is shown as its one
-  line with a note saying why. The exported text, exactly as it is, is under it in a collapsed "exactly as
-  exported" line for copying. Where a routine's other rung text changes are listed as text, a rung that has its
+  character for character. Only the ASCII space, tab, carriage return and line feed count as layout whitespace:
+  a rung holding any other character between its instructions (a no-break space, a line separator) would show
+  it as a plain space, so it is shown as its one line instead, with the character named. A rung that is not
+  read, that does not read back exactly, whose branches nest more than 12 deep (too deep to indent readably),
+  or whose layout fails for any other reason is shown as its one line with a note saying why; that never stops
+  the page. A rung whose text is empty says so. The exported text is under it in a collapsed line for copying.
+  Known limit: that line, like the rung text line on main, does not keep the whitespace around the rung text
+  (most L5X files wrap it in line breaks); everything between its first and last character is as exported. Where a routine's other rung text changes are listed as text, a rung that has its
   own card links to it instead of being printed again;
 - order is logic, and Rungstone reads it, it does not simulate it, so it never concludes that an order change
   has no effect. Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order,

@@ -1676,6 +1676,10 @@ class RungTextLayout(unittest.TestCase):
                 self.assertIsNone(markup, text[:80])
                 self.assertIn("not read as a rung structure", why)
                 continue
+            if gm.rll_depth(text) > rp.RT_MAX_DEPTH:   # read, but too deep to indent readably: one line
+                self.assertIsNone(markup, text[:80])
+                self.assertIn("nested more than %d deep" % rp.RT_MAX_DEPTH, why)
+                continue
             self.assertIsNotNone(markup, (text[:80], why))
             laid += 1
             self.assertEqual(no_ws(shown(markup)), no_ws(text), text[:80])
@@ -1714,10 +1718,15 @@ class RungTextLayout(unittest.TestCase):
                          ["BST", "XIC(a)", "NXB XIC(b)", "BND", "OTE(c) ;"])
 
     def test_names_coloured_by_what_they_do(self):
-        markup, _ = rp.rung_text_html("XIC(a)EQU(b,1)NOP JSR(S)MOV(1,c)OTE(d)MSG(m)PCMD(p,Start,r);")
+        markup, _ = rp.rung_text_html("XIC(a)EQU(b,1)NOP JSR(S)MOV(1,c)OTE(d)MSG(m)PCMD(p,Start,r)FSC(c,0,x);")
         self.assertEqual(re.findall(r'<span class="ins k-(\w+)"[^>]*><span class="nm">(\w+)<', markup),
                          [("test", "XIC"), ("test", "EQU"), ("flow", "NOP"), ("flow", "JSR"), ("write", "MOV"),
-                          ("write", "OTE"), ("other", "MSG"), ("other", "PCMD")])
+                          ("write", "OTE"), ("write", "MSG"), ("other", "PCMD"), ("other", "FSC")])
+        # SQRT is SQR's other spelling; ONS, OSR and OSF test the rung and write their storage bit: shown as
+        # writes, so the write is not hidden (the legend says so)
+        for mn in ("SQR", "SQRT", "ONS", "OSR", "OSF", "GSV", "CTUD"):
+            self.assertEqual(rp.ins_kind(mn), "write", mn)
+        self.assertIn("ONS, OSR and OSF", dict(rp.RT_KIND_TEXT)["write"])
         self.assertIn('<span class="k">1</span>', markup)
         self.assertIn('<span class="k">&#x27;x&#x27;</span>', rp.rung_text_html("STOD(a,'x');")[0])
 
@@ -1728,6 +1737,52 @@ class RungTextLayout(unittest.TestCase):
         self.assertEqual(no_ws(shown(markup)), no_ws(three))
         self.assertEqual(rp.rung_prefixes("XIC(T.a)OTE(T.b);"), set())
         self.assertEqual(rp.rung_prefixes("XIC(T.a)OTE(T.b);", "XIC(T.c);"), {"T."})
+
+    def test_only_layout_whitespace_is_replaced(self):
+        """A character between instructions that the layout would show as a plain space (a no-break space, a line
+        separator) makes the rung fall back to its one line; inside an operand it is kept as it is."""
+        for ch in (" ", " ", " ", "　", "\x0b", "\x0c", "\x85"):
+            for text in ("XIC(a)%sOTE(b);" % ch, "%sXIC(a)OTE(b);" % ch, "XIC(a)OTE(b);%s" % ch,
+                         "[XIC(a)%s,XIC(b)]OTE(c);" % ch):
+                markup, why = rp.rung_text_html(text)
+                self.assertIsNone(markup, repr(text))
+                self.assertIn("U+%04X between instructions" % ord(ch), why)
+        markup, why = rp.rung_text_html("XIC(a b) \t\r\n OTE(c) ;")
+        self.assertIsNone(why)
+        self.assertIn("a b", markup)
+        # the build-time rule counts only ASCII space, tab, CR and LF as layout whitespace
+        self.assertEqual(rp.NO_WS.sub("", "a \t\r\n b"), "a b")
+
+    def test_deep_nesting_is_one_line(self):
+        def nest(k):
+            t = "XIC(a)"
+            for i in range(k):
+                t = "[%s ,XIO(r%d) ]" % (t, i)
+            return t + "OTE(y);"
+        self.assertIsNotNone(rp.rung_text_html(nest(rp.RT_MAX_DEPTH))[0])
+        markup, why = rp.rung_text_html(nest(rp.RT_MAX_DEPTH + 1))
+        self.assertIsNone(markup)
+        self.assertIn("too deep to indent readably", why)
+        self.assertNotIn("not read", why)
+
+    def test_dimmed_prefix_is_readable(self):
+        def lum(h):
+            c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        def ratio(a, b):
+            x, y = sorted((lum(a), lum(b)))
+            return (y + 0.05) / (x + 0.05)
+        for cls in (r"\.rt \.dim", r"\.rt \.k", r"\.rt \.ln\.leg::before", r"\.rt \.ln\.empty::after"):
+            colour = re.search(cls + r"\{[^}]*?color:(#[0-9a-f]{6})", rp.CSS).group(1)
+            # page and panel backgrounds, and the tints an instruction or operand can sit on
+            for bg in ("#ffffff", "#f6f8fa", "#fff8c5", "#ffebe9", "#dafbe1", "#fbefff",
+                       re.search(r"\.rt \.od\{background:(#[0-9a-f]{6})", rp.CSS).group(1)):
+                if cls.endswith("::after") or cls.endswith("::before"):
+                    if bg not in ("#ffffff", "#f6f8fa"):
+                        continue
+                self.assertGreaterEqual(ratio(colour, bg), 4.5, (cls, colour, bg))
 
     def test_fallback_when_the_text_does_not_read_back(self):
         real = rp.rung_lines
@@ -1816,6 +1871,44 @@ class RungTextOnThePage(Base):
                     self.assertEqual(nums, badges, (side, c["html"][:200]))
                     seen += len(marked) + len(nums)
         self.assertGreater(seen, 8)
+
+    def test_a_layout_bug_costs_one_rung_not_the_page(self):
+        """Any exception in the layout (not only ValueError) leaves that rung as its one line with a note; the
+        page and the report are still built."""
+        real = rp.rung_text_html
+
+        def broken(text, *a, **kw):
+            if "XIO(q)" in (text or ""):
+                raise RuntimeError("forced for the test")
+            return real(text, *a, **kw)
+        rp.rung_text_html = broken
+        try:
+            page = self.two([("XIC(a)OTE(y);", None)], [("XIC(a)XIO(q)OTE(y);", None)])
+        finally:
+            rp.rung_text_html = real
+        cards, _ = self.rung_text_cards(page)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('<div class="fallback">Shown as one line: the page could not lay this rung out (RuntimeError: '
+                      'forced for the test)', cards[0]["html"])
+        self.assertIn('<div class="rt plain"><code>XIC(a)XIO(q)OTE(y);</code></div>', cards[0]["html"])
+        self.assertIn('<div class="lab">Before</div><div class="rt">', cards[0]["html"])   # the other side laid out
+        for name in ("operand_diffs", "ids_line_up"):
+            shutil.rmtree(os.path.join(self.tmp, "b"))
+            shutil.rmtree(os.path.join(self.tmp, "a"))
+            keep = getattr(rp, name)
+            setattr(rp, name, lambda *a, **kw: 1 / 0)
+            try:
+                page = self.two([("XIC(a)OTE(y);", None)], [("XIC(a)XIO(q)OTE(y);", None)])
+            finally:
+                setattr(rp, name, keep)
+            self.assertIn("the page could not lay this rung out (ZeroDivisionError", page, name)
+
+    def test_a_rung_with_no_text_says_so(self):
+        page = self.two([("XIC(a)OTE(y);", None)], [("", None)])
+        cards, _ = self.rung_text_cards(page)
+        self.assertEqual(len(cards), 1)
+        self.assertIn('<div class="none">This rung has no text in this export.</div>', cards[0]["html"])
+        self.assertNotIn("Not in this version", cards[0]["html"].split('<div class="rtext">', 1)[1])
 
     def test_unreadable_rung_is_one_line_with_a_note(self):
         page = self.two([("XIC(a)OTE(y);", None)], [("XIC(a)FOO OTE(y);", None)])

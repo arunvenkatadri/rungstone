@@ -844,13 +844,30 @@ def draw_net(net, fmt, hl=None, ws=None, geo=None, ghosts=None):
 # what an instruction does, from the sets the drawing and the comparison already use: control-flow (drawn with
 # an inner rounded frame), condition tests (contacts, and boxes that only read and compare), instructions that
 # write (coils, and boxes whose operands say what they write), everything else
-RT_KIND_TEXT = (("test", "condition test (XIC, XIO, compare boxes)"), ("write", "writes (coils, MOV, timers, math...)"),
+RT_KIND_TEXT = (("test", "condition test (XIC, XIO, compare boxes)"),
+                ("write", "writes (coils, MOV, timers, math...; ONS, OSR and OSF, which test the rung and also write "
+                          "their storage bit, are shown as writes so the write is not hidden)"),
                 ("flow", "control flow (JMP, JSR, AFI, MCR...)"), ("other", "any other instruction (what it does "
                                                                               "is not read from its name)"))
 RT_LEX = re.compile(r"""(?P<s>'[^']*'?|"[^"]*"?)|(?P<n>(?<![\w.#])(?:\d+(?:\.\d+)?[eE][+-]?\d+|\d[\w#.]*))|(?P<i>[A-Za-z_]\w*(?:[.:]\w+)*)|(?P<o>.)""",
                     re.S)
 RT_REPEAT = 3       # a member prefix (Tag.) found this often in a rung is dimmed there, on both sides
-NO_WS = re.compile(r"\s+")
+RT_MAX_DEPTH = 12   # branches nested deeper are shown as the one line: the indent would leave no room for the text
+# Layout whitespace: only these characters may stand between two tokens and be shown as the layout's own space or
+# line break. Any other character there (a no-break space, U+2028...) makes the rung fall back to its one line.
+LAYOUT_WS = " \t\r\n"
+NO_WS = re.compile(r"[ \t\r\n]+")
+# Page-only: instructions the Logix instruction reference documents as writing an operand (a destination, an
+# array, a control or a status structure) that graph_model.RLL_WRITES does not list. Used for the colour of the
+# name only; the comparison and the Markdown report do not use it. SQRT is SQR's other spelling.
+RT_WRITES_ALSO = ("SQRT", "GSV", "SSV", "MSG", "PID", "PIDE", "FAL", "FFL", "FFU", "LFL", "LFU", "BSL", "BSR", "SQO",
+                  "SQL", "CTUD", "TONR", "TOFR", "RTOR", "SIZE", "SRT", "AVE", "STD", "DTOS", "STOD", "RTOS", "STOR",
+                  "CONCAT", "MID", "DELETE", "INSERT", "UPPER", "LOWER", "ACS", "ASN", "ATN", "DEG", "RAD", "MVMT",
+                  "BTDT", "DFF", "JKFF")
+
+
+class NotLaidOut(ValueError):
+    """A rung that was read but is shown as its one line (its message says why, as a sentence part)."""
 
 
 def ins_kind(mn):
@@ -859,7 +876,7 @@ def ins_kind(mn):
         return "flow"
     if mn in RLL_CONTACT or mn in gm.RLL_READ_ONLY:
         return "test"
-    if mn in RLL_COIL or mn in gm.RLL_WRITES:
+    if mn in RLL_COIL or mn in gm.RLL_WRITES or mn in RT_WRITES_ALSO:
         return "write"
     return "other"
 
@@ -870,7 +887,17 @@ def rung_lines(text):
     text order as in rll_tree and graph_model.rll_graph. Raises ValueError where the drawing does."""
     text = text or ""
     rll_tree(text)                       # the same structure checks as the drawing (nesting, unclosed branch...)
+    if gm.rll_depth(text) > RT_MAX_DEPTH:
+        raise NotLaidOut("its branches are nested more than %d deep, too deep to indent readably" % RT_MAX_DEPTH)
     toks = gm.rll_scan(text, keep_case=True)
+    # what lies between tokens is replaced by the layout's own space or line break: it must be layout whitespace
+    # (after the last token, also the closing ";"), or the rung is shown as its one line
+    gaps = [text[x[2]:y[1]] for x, y in zip([(None, 0, 0)] + toks, toks)]
+    odd = set(c for g in gaps for c in g if c not in LAYOUT_WS)
+    odd |= set(c for c in text[toks[-1][2] if toks else 0:] if c not in LAYOUT_WS + ";")
+    if odd:
+        raise NotLaidOut("the text holds %s between instructions, which the layout would show as a plain space"
+                         % ", ".join("U+%04X" % ord(c) for c in sorted(odd)))
     lines, legs, depth, cur, n = [], [], 0, None, 0
 
     def line(leg=None, kind="seq"):
@@ -969,6 +996,8 @@ def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
     hl, nums, diffs = hl or {}, nums or {}, diffs or {}
     try:
         lines = rung_lines(text)
+    except NotLaidOut as ex:
+        return None, str(ex)
     except ValueError as ex:
         return None, "the rung text was not read as a rung structure (%s)" % ex
     out, open_d = [], 0
@@ -1005,6 +1034,10 @@ def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
     if NO_WS.sub("", shown) != NO_WS.sub("", text):
         return None, "laid out, the rung text did not read back exactly as exported, so it is shown as exported"
     return markup, None
+
+
+def layout_bug(ex):
+    return "the page could not lay this rung out (%s: %s), so it is shown as exported" % (type(ex).__name__, ex)
 
 
 def operand_diffs(o, n, m):
@@ -1927,19 +1960,19 @@ ul.toc{margin:6px 0;padding-left:20px}
 .rt{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.75;padding:6px 12px;color:#1f2328}
 .rt .ln{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:3ch;text-indent:-3ch}
 .rt .ln.leg{padding-left:9ch;text-indent:-9ch}
-.rt .br{margin-left:1.2ch;padding-left:1.6ch;border-left:2px solid #d0d7de}
-.rt .ln.leg::before{content:"leg " attr(data-leg);display:inline-block;min-width:7ch;text-indent:0;color:#8c959f;font-size:11px;
+.rt .br{margin-left:.8ch;padding-left:1.2ch;border-left:2px solid #d0d7de}
+.rt .ln.leg::before{content:"leg " attr(data-leg);display:inline-block;min-width:7ch;text-indent:0;color:#656d76;font-size:11px;
 font-style:normal;font-weight:400;user-select:none}
-.rt .ln.empty::after{content:"(empty leg)";color:#8c959f;font-style:italic;user-select:none}
+.rt .ln.empty::after{content:"(empty leg)";color:#656d76;font-style:italic;user-select:none}
 .rt .brk{color:#57606a;font-weight:700}.rt .end{color:#57606a}
 .rt .ins{border-radius:3px;padding:0 1px}
 .rt .k-test .nm{color:#0550ae;font-style:italic}.rt .k-write .nm{color:#953800;font-weight:700}
 .rt .k-flow .nm{color:#0969da;background:#ddf4ff;border:1px solid #0969da;border-radius:6px;padding:0 3px}
 .rt .k-other .nm{color:#1f2328}
-.rt .k{color:#6a737d}.rt .dim{color:#a0a8b1}
+.rt .k{color:#1b6a7a}.rt .dim{color:#5f6670}
 .rt .st-removed{background:#ffebe9;outline:1.5px dashed #cf222e}.rt .st-added{background:#dafbe1;outline:2px solid #1a7f37}
 .rt .st-changed{background:#fff8c5;outline:3px double #9a6700}.rt .st-rewired{background:#fbefff;outline:1.5px dotted #8250df}
-.rt .od{background:#f2cc60;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;border-radius:2px}
+.rt .od{background:#fce9a8;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:2px;border-radius:2px}
 .rt .tn::after{content:attr(data-n);display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;
 background:#24292f;color:#fff;font:700 10px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;text-align:center;
 margin-left:2px;vertical-align:1px;text-indent:0;user-select:none}.rt .tn.attention::after{background:#9a6700}
@@ -2059,7 +2092,7 @@ class Page(object):
     def rt_legend(self):
         """How the laid-out rung text is marked, once per page."""
         kinds = "".join('<span><span class="ins k-%s"><span class="nm">%s</span></span> %s</span>' % (k, n, e(t))
-                        for (k, t), n in zip(RT_KIND_TEXT, ("XIC", "OTE", "JSR", "MSG")))
+                        for (k, t), n in zip(RT_KIND_TEXT, ("XIC", "OTE", "JSR", "FSC")))
         marks = "".join('<span><span class="ins st-%s">%s</span> %s</span>' % (k, x, e(t)) for k, x, t in (
             ("removed", "XIC(a)", "removed: dashed outline"), ("added", "XIC(a)", "added: solid outline"),
             ("changed", 'MOV(<span class="od">5</span>,b)', "changed: double outline; the operands the sentence "
@@ -2253,17 +2286,29 @@ class Page(object):
             for side in ("old", "new"):
                 for x in it[side]:
                     nums[side].setdefault(x, []).append((k, it["kind"]))
-        diffs = operand_diffs(o, n, m)
-        dim = rung_prefixes(*[net["text"] for _, _, net in texts])
+        # a failure in the layout costs only that rung's layout, never the page: the rung is shown as its one line
+        broke = None
+        try:
+            diffs = operand_diffs(o, n, m)
+            dim = rung_prefixes(*[net["text"] for _, _, net in texts])
+        except Exception as ex:  # a bug in the layout, not in the export
+            broke = layout_bug(ex)
         cells, notes = [], []
         for lbl, key, net in (("Before", "old", o), ("After", "new", n)):
             cell = ['<div class="rside"><div class="lab">%s</div>' % lbl]
-            if net is None or net.get("text") is None:
+            if net is None:
                 cell.append('<div class="none">Not in this version.</div>')
+            elif not (net.get("text") or "").strip():
+                cell.append('<div class="none">This rung has no text in this export.</div>')
             else:
-                marked = ids_line_up(net, net["text"])
-                markup, why = rung_text_html(net["text"], m[key] if marked else None, nums[key] if marked else None,
-                                             diffs[key] if marked else None, dim)
+                markup, why, marked = None, broke, False
+                if broke is None:
+                    try:
+                        marked = ids_line_up(net, net["text"])
+                        markup, why = rung_text_html(net["text"], m[key] if marked else None,
+                                                     nums[key] if marked else None, diffs[key] if marked else None, dim)
+                    except Exception as ex:  # a bug in the layout, not in the export
+                        markup, why = None, layout_bug(ex)
                 if markup is None:
                     self.stats["rung_text_plain"].append("%s, %s: %s" % (where, lbl.lower(), why))
                     cell.append('<div class="fallback">Shown as one line: %s.</div><div class="rt plain"><code>%s'
@@ -2280,7 +2325,7 @@ class Page(object):
         if notes:
             out.append('<div class="fallback">The change marks and numbers are not shown in the %s rung text: its '
                        'instructions could not be lined up with the drawing\'s elements.</div>' % " and ".join(notes))
-        out.append('<details class="raw"><summary>The rung text exactly as exported, one line (for copying)</summary>'
+        out.append('<details class="raw"><summary>The rung text as exported, one line, for copying (the whitespace around it is not kept)</summary>'
                    '%s</details></div>' % raw)
         return out
 

@@ -3,8 +3,8 @@ rung_text_roundtrip.py - lay out every Rockwell rung of the given files as the v
 
 For each L5X or L5K file given, every rung of every routine (add-on instruction logic included) is laid out with
 rung_page.rung_text_html, the function the page uses. The rule: the text a browser shows (every text node of the
-markup, read here with html.parser, not with the page's own code) with whitespace removed must equal the rung
-text with whitespace removed, character for character. A rung the page shows as one line is counted with its
+markup, read here with html.parser, not with the page's own code) with layout whitespace (ASCII space, tab, CR,
+LF only) removed must equal the rung text with the same removed, character for character. A rung the page shows as one line is counted with its
 reason. Exits 1 when a laid-out rung breaks the rule.
 
   python3 -I tools/corpus/rung_text_roundtrip.py FILE [FILE ...] [--json OUT]
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(ROOT, "skills", "rungstone-plc", "scripts"))
 import parse_project  # noqa: E402
 import rung_page  # noqa: E402
 
-WS = re.compile(r"\s+")
+WS = re.compile(r"[ \t\r\n]+")   # layout whitespace, as the page counts it: ASCII space, tab, CR, LF
 
 
 class Text(html.parser.HTMLParser):
