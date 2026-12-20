@@ -1287,7 +1287,7 @@ def check_page_ld(page, sources, before_sources=None):
         for f in files or []:
             try:
                 got.update(plcopen_ld_bodies(f))
-            except (ET.ParseError, OSError):
+            except (ET.ParseError, OSError, ValueError):  # unreadable source: its bodies count as not parsed
                 pass
         return got
     srcs = {"after": load(sources), "before": load(before_sources) if before_sources is not None else {}}

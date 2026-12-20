@@ -325,6 +325,23 @@ class ShapesAndGaps(Scratch):
             self.assertTrue(c["fallback"])
 
 
+    def test_network_with_unread_part_is_not_drawn(self):
+        """A PLCopen network with a wire Rungstone left out (it names an element not in the body) is listed as read
+        in part and not drawn: a drawing without that wire would show the logic wrongly."""
+        src = os.path.join(FIX, "plc/graphical/plcopen/Batch_v1.xml")
+        text = open(src, encoding="utf-8").read()
+        m = re.search(r'refLocalId="\d+"', text)
+        os.makedirs(self.path("after"))
+        after, page = self.path("after", "Batch_v1.xml"), self.path("p.html")
+        open(after, "w", encoding="utf-8").write(text[:m.start()] + 'refLocalId="9999"' + text[m.end():])
+        p = what_changed(src, after, page)
+        self.assertNotIn("Traceback", p.stderr)
+        html = open(page, encoding="utf-8").read()
+        self.assertIn("9999", html.split("Read in part", 1)[-1])
+        for c in K.page_cards(html):
+            self.assertIsNone(c["after"], c)
+
+
 class Hostile(Scratch):
     def test_names_stay_text(self):
         rungs = [("XIC(a</text><script>alert(1)</script>) OTE(b);", "<script>alert(3)</script><img src=x onerror=alert(4)>"),
