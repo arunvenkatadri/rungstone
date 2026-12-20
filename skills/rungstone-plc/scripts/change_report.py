@@ -53,6 +53,8 @@ import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
 import rung_page  # noqa: E402
 
+PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
+
 TOOL = "rungstone/change_report"
 LABEL = "traced by reading, not simulated or hardware-tested"
 NOTE = ("This report describes what changed between the two exports. It does not say whether the change is "
@@ -1056,25 +1058,37 @@ def main(argv=None):
         os.makedirs(os.path.dirname(os.path.abspath(a.md)), exist_ok=True)
         with open(a.md, "w", encoding="utf-8") as f:
             f.write(to_markdown(report, link_base))
+    page_error = None
     if a.html:
-        page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
-        report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
-                          "words_and_drawing_disagree": stats["disagree"]}
-        os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
-        with open(a.html, "w", encoding="utf-8") as f:
-            f.write(page)
+        # the page must never take the text report down: if building it raises, the Markdown and JSON are still
+        # written in full, the reason is printed, and the exit code is the internal-error one
+        try:
+            page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
+        except Exception as e:  # a bug in the page builder
+            page_error = "the page could not be built (%s: %s); no page was written; the text report is complete" % (
+                type(e).__name__, e)
+            report["page"] = {"html": None, "error": page_error}
+            sys.stderr.write("change_report: %s\n" % page_error)
+        else:
+            report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
+                              "words_and_drawing_disagree": stats["disagree"]}
+            os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
+            with open(a.html, "w", encoding="utf-8") as f:
+                f.write(page)
     text = json.dumps(report, indent=1, ensure_ascii=False)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
-    written = [p for p in (a.md, a.out, a.svg_dir, a.html) if p]
+    written = [p for p in (a.md, a.out, a.svg_dir, None if page_error else a.html) if p]
     for p in written:
         mark_state_dir(p, inputs)
     if written:
-        print(json.dumps({"written": a.out, "md": a.md, "html": a.html, "summary": report["summary"]}))
+        print(json.dumps({"written": a.out, "md": a.md, "html": None if page_error else a.html,
+                          "summary": report["summary"]}))
     else:
         print(text)
+    return PAGE_FAILED if page_error else None
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

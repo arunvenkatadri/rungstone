@@ -74,6 +74,9 @@ BR = 12             # branch line inset
 VGAP = 10           # between two branch legs
 
 
+tkey = gm.tkey    # a total order over ids and wires that may hold None
+
+
 def e(s):
     """Escaped text for HTML and SVG content and attribute values (& < > " ' all escaped)."""
     return html.escape(str(s if s is not None else ""), quote=True)
@@ -865,7 +868,7 @@ def in_order(net):
     nodes = list(net.get("nodes", []))
     if net.get("language") == "RLL":
         return nodes   # rung text order
-    return sorted(nodes, key=lambda n: (tuple((n.get("pos") or [0, 0])[::-1]), n["id"]))
+    return sorted(nodes, key=lambda n: tkey((tuple((n.get("pos") or [0, 0])[::-1]), n["id"])))
 
 
 def pair_elements(o, n, ambiguous=None):
@@ -1167,7 +1170,8 @@ def explain(o, n, pairs, gone, new, limit=12):
     looking through them, the two sides connect the same way. Every equally small explanation is kept, so
     nothing that may have moved goes unmarked. None when no such set is found."""
     cand = sorted(set(x for a, p, b, q in gone | new for x in (a, b)
-                      if x in pairs and next((m["kind"] for m in o["nodes"] if m["id"] == x), "") not in RAILS))
+                      if x in pairs and next((m["kind"] for m in o["nodes"] if m["id"] == x), "") not in RAILS),
+                  key=tkey)
     if not cand or len(cand) > limit:
         return None
     for k in (1, 2):
@@ -1255,8 +1259,8 @@ def exact_marks(o, n, aliases=None):
         for side, nid in (("old", x), ("new", pairs[x])):
             if res[side].get(nid) is None:
                 res[side][nid] = "rewired"
-        mine = [("removed", l) for l in sorted(gone) if x in (l[0], l[2])] + \
-               [("added", l) for l in sorted(new) if x in (l[0], l[2])]
+        mine = [("removed", l) for l in sorted(gone, key=tkey) if x in (l[0], l[2])] + \
+               [("added", l) for l in sorted(new, key=tkey) if x in (l[0], l[2])]
         detail = "; ".join("%s %s -> %s" % (what, name(a, p), name(b, q)) for what, (a, p, b, q) in mine)
         say("reconnected %s%s" % (element_label(ob[x]), (" (connection %s)" % detail) if detail else
                                   " (it sits in another place among the same elements)"), [x], [pairs[x]])
@@ -1286,9 +1290,9 @@ def exact_marks(o, n, aliases=None):
                 res[side][x] = res[side].get(x) or "rewired"
         if not A or not B:   # a twin with no kept counterpart is plainly added or removed already
             continue
-        x = min(A)
+        x = min(A, key=tkey)
         say("%s appears %d time(s) before and %d after; which of them changed cannot be told apart, so each is "
-            "marked" % (element_label(ob[x]), len(A), len(B)), sorted(A), sorted(B))
+            "marked" % (element_label(ob[x]), len(A), len(B)), sorted(A, key=tkey), sorted(B, key=tkey))
     for x in in_order(o):
         y = nb.get(pairs.get(x["id"]))
         if y is not None and (x.get("pos"), x.get("size")) != (y.get("pos"), y.get("size")) and x["kind"] != "comment":
@@ -1345,8 +1349,8 @@ def exact_marks(o, n, aliases=None):
     said = {"elements": {"added": added, "removed": removed,
                          "changed": [{"changes": dict((f, 1) for f in ("order",) if ob[x].get(f) != nb[pairs[x]].get(f))}
                                      for x in changed]},
-            "wires": {"changed": sorted(gone | new)}, "legs": nlegs, "run_order": ro,
-            "moved": sorted(moved) + sorted(bypass)}
+            "wires": {"changed": sorted(gone | new, key=tkey)}, "legs": nlegs, "run_order": ro,
+            "moved": sorted(moved, key=tkey) + sorted(bypass, key=tkey)}
     # the element each added, removed or changed sentence is about, once per sentence: every instruction one side
     # holds more often needs a sentence of its own
     own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed "))]
@@ -1457,7 +1461,7 @@ def cross_check(items, m, drawn):
             problems.append("sentence %d points at no marked element in either drawing" % k)
     for side, word in (("old", "before"), ("new", "after")):
         said = set(x for it in items for x in it[side])
-        for x, st in sorted(m[side].items()):
+        for x, st in sorted(m[side].items(), key=tkey):
             if x not in drawn[side]:
                 problems.append("an element marked %s is not in the %s drawing" % (STATUS_TEXT[st], word))
             elif x not in said:
@@ -1883,8 +1887,10 @@ class Page(object):
                     ghosts = rll_ghosts(o, n, m["pairs"], m)
                 else:
                     ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
-                    ghosts = {"new": [("removed", ob[x]) for x, st in sorted(m["old"].items()) if st == "removed"],
-                              "old": [("added", nb[x]) for x, st in sorted(m["new"].items()) if st == "added"]}
+                    ghosts = {"new": [("removed", ob[x]) for x, st in sorted(m["old"].items(), key=tkey)
+                                      if st == "removed"],
+                              "old": [("added", nb[x]) for x, st in sorted(m["new"].items(), key=tkey)
+                                      if st == "added"]}
             cells, lnotes, widest, drawn = [], [], 0, {"old": set(), "new": set()}
             for side, key, net, fmt, hl, ws, other in (("Before", "old", o, fmt_old, m["old"], m["old_wires"], n),
                                                        ("After", "new", n, fmt_new, m["new"], m["new_wires"], o)):

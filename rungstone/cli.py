@@ -391,6 +391,10 @@ def cmd_what_changed(a):
                                       "--md", s.path("report.md"), "--link-base", link_base])
         res, md = s.read("report.json", True), s.read("report.md")
     emit(a, md, res)
+    page_error = (res.get("page") or {}).get("error")
+    if page_error:   # the text report is out in full; the page is not
+        sys.stderr.write("rungstone what-changed: internal error: %s\n" % page_error)
+        return INTERNAL
     return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
 
 

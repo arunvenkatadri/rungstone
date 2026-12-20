@@ -823,7 +823,7 @@ def review_declared(rv, res):
             rv.ask("type", "type %s" % d["name"], "Values of enum `%s` were added or removed. Does every CASE on it handle the "
                    "new values, and does nothing still use a removed one?" % d["name"])
     for c in res["routines"]["changed"]:
-        members = [i["name"] for i in c["interface"] if i["name"].split(" ")[0] in ("METHOD", "PROPERTY")]
+        members = [i["name"] for i in c["interface"] if (i["name"] or "").split(" ")[0] in ("METHOD", "PROPERTY")]
         if members:
             rv.ask("parameter", c["routine"], "The methods or properties of interface `%s` changed (%s). Every function "
                    "block that implements it, and every caller, must change the same way: were they all updated?"

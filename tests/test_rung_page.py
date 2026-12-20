@@ -1466,5 +1466,104 @@ class GitPages(Base):
         self.assertEqual(git(repo, "status", "--porcelain").strip(), b"")
 
 
+
+PO_FBD = ('<?xml version="1.0" encoding="utf-8"?>\n<project xmlns="http://www.plcopen.org/xml/tc6_0200">'
+          '<fileHeader companyName="" productName="t" productVersion="1" creationDateTime="2026-12-20T00:00:00"/>'
+          '<contentHeader name="t"><coordinateInfo><fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld>'
+          '<sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader><types><dataTypes/><pous>'
+          '<pou name="F" pouType="program"><interface><localVars>'
+          '<variable name="A"><type><BOOL/></type></variable><variable name="B"><type><BOOL/></type></variable>'
+          '<variable name="Q"><type><BOOL/></type></variable></localVars></interface><body><FBD>'
+          '<inVariable localId="1" height="20" width="30"><position x="10" y="10"/>'
+          '<connectionPointOut><relPosition x="30" y="10"/></connectionPointOut><expression>A</expression></inVariable>'
+          '<inVariable localId="2" height="20" width="30"><position x="10" y="50"/>'
+          '<connectionPointOut><relPosition x="30" y="10"/></connectionPointOut><expression>B</expression></inVariable>'
+          '<block localId="3" typeName="AND" height="60" width="50"><position x="100" y="10"/>'
+          '<inputVariables><variable %s><connectionPointIn><relPosition x="0" y="10"/>'
+          '<connection refLocalId="1"/></connectionPointIn></variable>'
+          '<variable formalParameter="IN2"><connectionPointIn><relPosition x="0" y="50"/>'
+          '<connection refLocalId="%s"/></connectionPointIn></variable></inputVariables><inOutVariables/>'
+          '<outputVariables><variable %s><connectionPointOut><relPosition x="50" y="10"/>'
+          '</connectionPointOut></variable></outputVariables></block>'
+          '<outVariable localId="4" height="20" width="30"><position x="200" y="10"/><connectionPointIn>'
+          '<relPosition x="0" y="10"/><connection refLocalId="3" %s/></connectionPointIn><expression>Q</expression>'
+          '</outVariable></FBD></body></pou></pous></types><instances><configurations/></instances></project>\n')
+
+
+class Round7(Base):
+    """Round 7 of the review: a PLCopen pin without formalParameter (X1), and a page that cannot take the text
+    report down."""
+
+    def files(self):
+        a, b = os.path.join(self.tmp, "a", "x.xml"), os.path.join(self.tmp, "b", "x.xml")
+        for path, text in ((a, PO_FBD % ('formalParameter="IN1"', "2", 'formalParameter="OUT"',
+                                         'formalParameter="OUT"')),
+                           (b, PO_FBD % ("", "1", "", ""))):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return a, b
+
+    def what_changed(self, *extra):
+        a, b = self.files()
+        md, page = os.path.join(self.tmp, "o", "r.md"), os.path.join(self.tmp, "o", "p.html")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = cli.main(["what-changed", a, b, "-o", md, "--html", page] + list(extra))
+        return rc, md, page, err.getvalue()
+
+    def test_a_pin_without_formal_parameter(self):
+        """X1 (since 13599cd): wires holding a pin name of None were sorted with named ones; the report (as on
+        main) and the page raised TypeError."""
+        rc, md, page, err = self.what_changed()
+        self.assertEqual(rc, 1, err)
+        self.assertNotIn("internal error", err)
+        with open(md, encoding="utf-8") as f:
+            self.assertIn("wire removed: input A.out -> block AND.IN1", f.read())
+        self.assertTrue(os.path.isfile(page))
+
+    def test_an_interface_variable_without_a_name(self):
+        """Also on main: a PLCopen interface variable with no name stopped review_change and dependency_map."""
+        a, b = self.files()
+        with open(b, encoding="utf-8") as f:
+            text = f.read()
+        with open(b, "w", encoding="utf-8") as f:
+            f.write(text.replace('<variable name="B">', '<variable name="">'))
+        md = os.path.join(self.tmp, "n", "r.md")
+        run_report(a, b, "--md", md, "--html", os.path.join(self.tmp, "n", "p.html"))
+        with open(md, encoding="utf-8") as f:
+            self.assertIn("(unnamed 1)", f.read())
+
+    def test_the_page_cannot_take_the_text_report_down(self):
+        real = rp.page
+
+        def broken(*args, **kw):
+            raise RuntimeError("forced for the test")
+        rp.page = broken
+        try:
+            rc, md, page, err = self.what_changed()
+        finally:
+            rp.page = real
+        self.assertEqual(rc, 5)
+        self.assertIn("the page could not be built (RuntimeError: forced for the test)", err)
+        self.assertFalse(os.path.exists(page))
+        with open(md, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("## Review questions", text)
+        self.assertIn("wire removed: input A.out -> block AND.IN1", text)
+        a, b = self.files()    # the script itself: JSON and Markdown written in full, exit 5
+        js, md2 = os.path.join(self.tmp, "s", "r.json"), os.path.join(self.tmp, "s", "r.md")
+        rp.page = broken
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rv = cr.main([a, b, "-o", js, "--md", md2, "--html", os.path.join(self.tmp, "s", "p.html")])
+        finally:
+            rp.page = real
+        self.assertEqual(rv, 5)
+        with open(js, encoding="utf-8") as f:
+            self.assertIn("could not be built", json.load(f)["page"]["error"])
+        self.assertTrue(os.path.isfile(md2))
+
+
 if __name__ == "__main__":
     unittest.main()

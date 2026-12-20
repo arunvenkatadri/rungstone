@@ -3117,9 +3117,9 @@ def parse_file(p, ctx):
 
 
 def name_unnamed(pr):
-    """A block, AOI, AOI parameter or local tag, or data type the export gives no name (templates, generated or
-    damaged files) gets a placeholder name, "(unnamed 1)" and so on, and a warning, so every command can list it
-    instead of failing."""
+    """A block, a block's interface variable, an AOI, AOI parameter or local tag, or a data type the export gives
+    no name (templates, generated or damaged files) gets a placeholder name, "(unnamed 1)" and so on, and a
+    warning, so every command can list it instead of failing."""
     def placeholder(kind):
         return placeholder_name(pr, kind)
     for r in pr.get("routines") or []:
@@ -3127,6 +3127,10 @@ def name_unnamed(pr):
             name = r.get("name") or placeholder(r.get("kind") or "block")
             r["name"] = name
             r["id"] = r.get("id") or ("%s/%s" % (r["program"], name) if r.get("program") else name)
+        for sec in r.get("interface") or []:
+            for m in sec.get("members") or []:
+                if not m.get("name"):
+                    m["name"] = placeholder("variable of %s" % r["name"])
     for a in pr.get("aois") or []:
         if not a.get("name"):
             a["name"] = placeholder("AOI")

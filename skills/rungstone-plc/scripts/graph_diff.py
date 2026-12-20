@@ -135,7 +135,7 @@ def normalize(net):
         p.update(params.get(n["id"], {}))
         if p:
             v["params"] = p
-        neg = sorted(x["name"] for x in n.get("pins", []) if x.get("negated"))
+        neg = sorted((x["name"] for x in n.get("pins", []) if x.get("negated")), key=gm.tkey)
         if neg:
             v["negated_pins"] = neg
         edges = sorted("%s %s" % (x["name"], x["edge"]) for x in n.get("pins", []) if x.get("edge"))
@@ -376,7 +376,7 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
             for f in sorted(set(va).union(vb)):
                 if f == "params":
                     pa, pb = va.get("params") or {}, vb.get("params") or {}
-                    for p in sorted(set(pa).union(pb)):
+                    for p in sorted(set(pa).union(pb), key=gm.tkey):
                         if pa.get(p) != pb.get(p):
                             ch["parameter %s" % p] = {"old": pa.get(p), "new": pb.get(p)}
                 elif va.get(f) != vb.get(f):
@@ -385,15 +385,15 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
         elif k in a["pos"] and k in b["pos"] and a["pos"][k] != b["pos"][k]:
             res["moved"].append(k)
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
-    res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa)]
-    res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb)]
+    res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa, key=gm.tkey)]
+    res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb, key=gm.tkey)]
     res["drives"] = []
     if old and new and (res["wires"]["added"] or res["wires"]["removed"] or any(res["elements"].values())):
         sa, sb = sink_inputs(old_nets, old), sink_inputs(new_nets, new)
         sb = dict((renamed.get(k, k), v) for k, v in sb.items())
         for k in sorted(set(sa) & set(sb)):
             if sa[k] != sb[k]:
-                for pin in sorted(set(sa[k]).union(sb[k])):
+                for pin in sorted(set(sa[k]).union(sb[k]), key=gm.tkey):
                     o, w = sa[k].get(pin, (None, False)), sb[k].get(pin, (None, False))
                     # constant to constant is a parameter change, reported with the element
                     if o[0] != w[0] and not (o[1] and w[1]):

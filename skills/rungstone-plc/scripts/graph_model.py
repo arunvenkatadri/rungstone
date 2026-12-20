@@ -79,6 +79,22 @@ def num(v):
     return int(f) if f == int(f) else f
 
 
+def tkey(v):
+    """A sort key that orders any mix of None, numbers, text and tuples of them (a PLCopen pin without a
+    formalParameter is None beside named pins), so sorting ids and wires never raises."""
+    if v is None:
+        return (0,)
+    if isinstance(v, bool):
+        return (1, int(v))
+    if isinstance(v, (int, float)):
+        return (1, v)
+    if isinstance(v, str):
+        return (2, v)
+    if isinstance(v, (tuple, list)):
+        return (3, tuple(tkey(x) for x in v))
+    return (4, str(v))
+
+
 def to_int(v, default=None):
     f = num(v)
     return int(f) if f is not None and f == int(f) else default

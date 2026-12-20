@@ -13,13 +13,14 @@ main shows removed or added in that routine and names every name main's item giv
 MAIN_SCRIPTS is a folder holding main's skills/rungstone-plc/scripts (for example from
 `git worktree add /tmp/main <rev>`). PAIRS.json is a list of {"set", "name", "fmt", "a", "b"}: two files or
 folders per pair; without it, the before/after pairs under fixtures/plc are used. Results already in OUT are reused.
-Writes OUT/superset.json, OUT/classified.json and OUT/unexplained.json, prints counts by set and format, and exits
-1 when anything is unexplained.
+Writes OUT/superset.json, OUT/classified.json, OUT/unexplained.json and OUT/errored.json, prints counts by set
+and format, and exits 1 when anything is unexplained or a run failed on either side.
 
 Classes:
   E1  the same files not compared (the annotation worded differently)
   E2  an element removed and added in main, kept in the head (the same net count in that network)
-  E3  the same network reported, and every name main's item gives is named there by the head
+  E3  the same network reported, and every name main's item gives is named there by the head (for an attention
+      item, the head also has an attention item at that place)
   E4  the same connection, its element keys aside (the same net count of this wire added minus removed)
   E5  main asked about instruction names (mnemonics) as if they were tags
   E6  the same operand change, worded by the operand's name
@@ -365,7 +366,8 @@ def classify(main, head):
             cls = "E2 removed and added in main, kept in head (same net count)"
         elif b and k == "attention" and net_m[("questions", w, b)] == net_h[("questions", w, b)] and w in hwhere:
             cls = "E2 removed and added in main, kept in head (same net count)"
-        elif w in hwhere and names(raw) and names(raw) <= hnames[w]:
+        elif w in hwhere and names(raw) and names(raw) <= hnames[w] and (
+                k != "attention" or any(h[0] == "attention" and h[2] == w for h in head)):
             cls = "E3 same network reported, every name main gives is named there"
         elif raw.startswith(("This rung was added", "This rung was removed")) and w in hwhere:
             cls = "E8 removed and added in main, one changed rung in head"
@@ -459,6 +461,11 @@ def explain(out, name):
     return classify(fm, fh)
 
 
+def errored_side(out, who, name):
+    with open(os.path.join(out, who, name + ".json"), encoding="utf-8") as f:
+        return "_error" in json.load(f)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
     ap.add_argument("main_scripts")
@@ -480,12 +487,15 @@ def main():
         list(ex.map(one, pairs))
     json.dump(pairs, open(os.path.join(args.out, "superset.json"), "w"), indent=1)
     by, tot, une, everything = collections.defaultdict(collections.Counter), collections.Counter(), [], []
+    errored = []
     for p in pairs:
         key = (p["set"], p.get("fmt", "-"))
         by[key]["pairs"] += 1
         res = explain(args.out, p["name"])
-        if res is None:
+        if res is None:    # a run that failed on either side is a failure, never explained
             by[key]["errors"] += 1
+            errored.append((p["set"], p["name"], [who for who in ("main", "head") if errored_side(args.out, who,
+                                                                                                  p["name"])]))
             continue
         for cls, k, w, raw in res:
             by[key]["%s %s" % (k, cls.split(" ")[0])] += 1
@@ -500,8 +510,10 @@ def main():
         print(v, k)
     json.dump(une, open(os.path.join(args.out, "unexplained.json"), "w"), indent=1)
     json.dump(everything, open(os.path.join(args.out, "classified.json"), "w"), indent=1)
+    json.dump(errored, open(os.path.join(args.out, "errored.json"), "w"), indent=1)
     print("unexplained", len(une))
-    return 1 if une else 0
+    print("errored pairs", len(errored), "".join("\n  %s %s: %s failed" % (s, n, " and ".join(w)) for s, n, w in errored))
+    return 1 if une or errored else 0
 
 
 if __name__ == "__main__":
