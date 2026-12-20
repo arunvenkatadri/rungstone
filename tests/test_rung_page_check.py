@@ -438,6 +438,39 @@ class WordsAndDrawing(Scratch):
         self.assertEqual([x for x in r["problems"] if " says " in x], [], r["problems"])
         self.assertFalse(r["disagree"], r["problems"])
 
+    def test_disagreement_note_still_fires_when_a_sentence_is_lost(self):
+        """Positive control for the page's own cross-check (the test above now has nothing to disagree about).
+        The page is made with rung_page.cross_check handed the sentences minus the last one, the way a lost
+        sentence would reach it; the rung must then carry the disagreement note and the tile must count it."""
+        a, b, page = self.path("a.L5X"), self.path("b.L5X"), self.path("p.html")
+        open(a, "w", encoding="utf-8").write(K.l5x_doc([("XIC(A) XIC(B) OTE(C);", "")]))
+        open(b, "w", encoding="utf-8").write(K.l5x_doc([("XIC(B) XIC(A) OTE(C);", "")]))
+        code = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import rung_page as R; f = R.cross_check; "
+                "R.cross_check = lambda items, m, drawn: f(items[:-1], m, drawn); "
+                "from rungstone import cli; sys.exit(cli.main(sys.argv[1:]))"
+                % (ROOT, os.path.join(ROOT, "skills", "rungstone-plc", "scripts")))
+        p = subprocess.run([sys.executable, "-c", code, "what-changed", a, b, "--html", page], cwd=ROOT,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", p.stderr)
+        text = open(page, encoding="utf-8").read()
+        c = K.page_cards(text)[0]
+        self.assertTrue(K.check_words(c)["disagree"])
+        self.assertIn("has no sentence about it", c["html"])
+        self.assertRegex(re.sub(r"<[^>]+>", " ", text), r"\b1\s+drawn rungs where the report and the drawing disagree")
+
+    @unittest.expectedFailure
+    def test_swapped_legs_that_write_are_a_changed_rung(self):
+        """Finding: Logix runs parallel legs top to bottom, so swapping legs that write the same tag changes the
+        result ([MOV(1,X),MOV(2,X)] leaves X=2, the swap leaves X=1). The page counts 0 changed rungs and says
+        "every rung holds the same elements connected the same way (for example branch legs listed in another
+        order)"; the rung text diff is the only trace. 73436c4 drew this rung as changed."""
+        for before, after in (("[MOV(1,X),MOV(2,X)];", "[MOV(2,X),MOV(1,X)];"),
+                              ("XIC(A) [MOV(1,X),ADD(X,1,X)];", "XIC(A) [ADD(X,1,X),MOV(1,X)];"),
+                              ("[XIC(A) OTL(X),XIC(B) OTU(X)];", "[XIC(B) OTU(X),XIC(A) OTL(X)];")):
+            with self.subTest(before):
+                p, page = self.page_for([(before, "")], [(after, "")])
+                self.assertEqual(len(K.page_cards(page)), 1)
+
     def test_badges_leave_ghost_labels_readable(self):
         """Finding: the first badge of a removed contact or an added element is drawn over its ghost's "was here" /
         "added here" label (the label reads "was he", "added h")."""
