@@ -979,6 +979,16 @@ def roundtrip(src, routine_id, out):
         if x.get("type"):
             raise DraftError("rung %s of %s is marked Type=%s (an online edit in progress); only finished rungs "
                              "(Type N) are written" % (x.get("number"), routine_id, x["type"]))
+        # the reader takes RSLogix 500 keyword branches (BST NXB BND) as branches; this writer only writes the
+        # bracket form, so a rung written that way would not come back as the export holds it
+        bare = x.get("text") or ""
+        while re.search(r"\([^()]*\)", bare):          # operands out, so a tag named BST is not a keyword
+            bare = re.sub(r"\([^()]*\)", "", bare)
+        legacy = [t for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", bare) if t.upper() in LEGACY_KEYWORDS]
+        if legacy:
+            raise DraftError("rung %s of %s: %s is an RSLogix 500 branch or rung keyword, not Logix rung text; Logix "
+                             "5000 writes branches as [ , ], so the rung is not written" % (
+                                 x.get("number"), routine_id, legacy[0]))
         nets.append(gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment")))
     refuse_safety(program, routine, nets)
     with open(src, encoding="utf-8-sig", errors="replace") as f:

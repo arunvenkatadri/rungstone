@@ -836,6 +836,11 @@ def note_bytes(report):
     sides = {}
     for x in report["inputs"]:
         sides.setdefault(x["path"], {})[x["side"]] = x.get("sha256")
+    by_side = dict((sd, [p for p, h in sides.items() if sd in h]) for sd in ("before", "after"))
+    if len(by_side["before"]) == 1 and len(by_side["after"]) == 1 and len(sides) == 2:
+        # one file compared with one file of another name: they are each other's other side
+        pair = dict(sides[by_side["before"][0]], **sides[by_side["after"][0]])
+        sides = dict((p, pair) for p in sides)
     for g in report["gaps"]:
         key = g.get("file") or g["what"]
         if g["kind"] not in ("not_read", "partly_read", "safety_excluded") or key not in sides:

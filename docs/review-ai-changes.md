@@ -119,13 +119,19 @@ HTML file to open in any browser. It shows the change the way a code-review site
   elements are marked red on the before side, added ones green on the after side, changed ones amber, and an
   element that stayed but is connected differently (moved into or out of a branch) purple. Added and removed
   rungs are drawn on their one side only;
-- under each pair of drawings, numbered sentences: what changed, element by element, then the attention
-  questions about that rung. The same number sits on the element each sentence is about, in the before
-  drawing, the after drawing or both. A removed element leaves a faint dashed ghost marked "was here" in the
-  after drawing, and an added one a dashed empty slot marked "added here" in the before drawing, where its
-  neighbours are the same on both sides; elsewhere (a whole branch leg, say) there is no ghost, only the number
-  on the side where the element is. Numbers and ghosts sit in a layer over the drawing and are not part of the
-  logic. The rung text is under the sentences;
+- under each pair of drawings, numbered sentences: what changed, element by element, each with the attention
+  questions about that element numbered under it (1a, 1b), then the questions about the rung as a whole. An
+  element whose own instruction and operands did not change, and whose neighbours did, is "reconnected", never
+  removed and added. The same number sits on the element each sentence is about, in the before drawing, the
+  after drawing or both, placed clear of the names and values. A removed element leaves a faint dashed ghost
+  marked "was here" in the after drawing, and an added one a dashed empty slot marked "added here" in the
+  before drawing, where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost
+  leg under what is left of its branch (or under the run its one remaining leg became). Elsewhere there is no
+  ghost, only the number on the side where the element is. Numbers and ghosts sit in a layer over the drawing
+  and are not part of the logic. The rung text is under the sentences;
+- rung text written with keyword branches (`BST ... NXB ... BND`) is read as branches. A bare word the page does
+  not know as an instruction stops the rung: it is not drawn, its text is shown, and it is listed as read in
+  part, so an unknown word can never hide a branch;
 - a check made while the page is built: every numbered sentence must point at a marked element in the drawings,
   and every marked element must have a sentence. Where they do not agree, the rung says "the report and the
   drawing disagree here; read the rung text", both are still shown, the top of the page counts those rungs, and

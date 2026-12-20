@@ -47,9 +47,10 @@ for example from `git log --format=%h main..feature`.
 
 The top of the page lists every changed rung and network with a link down to it, then what needs the
 engineer's attention and everything that could not be read or compared. Under each pair of drawings the
-sentences about that rung are numbered, and each number also sits on the element it is about in the drawings.
-A removed element leaves a dashed ghost ("was here") in the after drawing and an added one a dashed slot
-("added here") in the before drawing where its neighbours are the same on both sides. Rungs and networks that
+sentences about that rung are numbered, and each number also sits on the element it is about in the drawings;
+the attention questions about an element are numbered under its sentence (1a, 1b). A removed element leaves a
+dashed ghost ("was here") in the after drawing and an added one a dashed slot ("added here") in the before
+drawing where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost leg. Rungs and networks that
 are not drawn are shown as text, with the numbers beside the rows. If the numbered sentences and the marks in a
 drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings.
 [review-ai-changes.md](review-ai-changes.md) describes what is drawn and how.

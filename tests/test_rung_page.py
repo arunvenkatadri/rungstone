@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import html.parser
 import io
+import json
 import os
 import re
 import shlex
@@ -501,9 +502,63 @@ class GraphDiffTwins(unittest.TestCase):
                            "[XIO(H) MOV(0,S),XIC(H) [XIC(O) MOV(1,S),[XIC(C),XIC(N)] MOV(2,S)]];")
         self.assertEqual(els, {"added": ["contact N"], "removed": [], "changed": []})
 
+    def test_swapped_legs_change_nothing(self):
+        """Twins with the same connections are numbered in document order; legs that only changed places must
+        not read as each contact inverted (XIC -> XIO and back)."""
+        for a, b in (("[XIC(P) XIO(Q) OTE(S),XIO(P) XIC(Q) OTE(T)];", "[XIO(P) XIC(Q) OTE(T),XIC(P) XIO(Q) OTE(S)];"),
+                     ("[XIC(E) MOV(H,L),XIO(E) MOV(V,L)];", "[XIO(E) MOV(V,L),XIC(E) MOV(H,L)];")):
+            els, d = self.diff(a, b)
+            self.assertEqual(els, {"added": [], "removed": [], "changed": []}, (a, b))
+
     def test_changed_twin_is_changed(self):
         els, d = self.diff("XIC(A)XIC(A)OTE(Y);", "XIC(A)XIO(A)OTE(Y);")
         self.assertEqual((els["added"], els["removed"], len(els["changed"])), ([], [], 1))
+
+
+class Wording(Base):
+    """The report's words for Logix rungs: operands named as the editor labels them, asked once."""
+
+    def report(self, before, after, names=("x.L5X", "x.L5X")):
+        paths = []
+        for name, rungs, fname in (("b", before, names[0]), ("a", after, names[1])):
+            os.makedirs(os.path.join(self.tmp, name), exist_ok=True)
+            paths.append(os.path.join(self.tmp, name, fname))
+            with open(paths[-1], "w", encoding="utf-8") as f:
+                f.write(rll_l5x([(t, None) for t in rungs]))
+        out = os.path.join(self.tmp, "r.json")
+        run_report(paths[0], paths[1], "-o", out)
+        with open(out, encoding="utf-8") as f:
+            return json.load(f)
+
+    def questions(self, r):
+        return [a["why"] for a in r.get("attention") or []] + [q["question"] for q in r.get("questions") or []]
+
+    def test_timer_preset_asked_once_by_its_operand_name(self):
+        r = self.report(["XIC(A) TON(T1,1000,0);"], ["XIC(A) TON(T1,2000,0);"])
+        qs = [q["question"] for q in r["questions"]]
+        self.assertFalse([q for q in self.questions(r) if "arg2" in q], qs)
+        preset = [q for q in qs if "1000 -> 2000" in q or "from 1000 to 2000" in q]
+        self.assertEqual(len(preset), 1, qs)
+        self.assertIn("Preset", preset[0])
+
+    def test_box_source_is_an_input_not_a_condition(self):
+        qs = self.questions(self.report(["XIC(A) MOV(Src,Dst);"], ["XIC(A) MOV(5,Dst);"]))
+        gone = [q for q in qs if "`Src` no longer appears" in q]
+        self.assertTrue(gone, qs)
+        self.assertTrue(all("as an input" in q and "condition" not in q for q in gone), gone)
+
+    def test_two_files_of_different_names_are_each_others_side(self):
+        paths = []
+        for name, body in (("old.L5X", "not an export 1"), ("new.L5X", "not an export 2")):
+            paths.append(os.path.join(self.tmp, name))
+            with open(paths[-1], "w", encoding="utf-8") as f:
+                f.write(body)
+        run_report(paths[0], paths[1], "-o", os.path.join(self.tmp, "r.json"))
+        with open(os.path.join(self.tmp, "r.json"), encoding="utf-8") as f:
+            r = json.load(f)
+        whys = [g.get("why") or "" for g in r.get("gaps") or [] if g.get("bytes")]
+        self.assertTrue(whys, r.get("gaps"))
+        self.assertFalse([w for w in whys if "only in the" in w], whys)
 
 
 class Pages(Base):
@@ -750,11 +805,26 @@ class WordsAndDrawing(Base):
         self.assertEqual(c["sides"]["Before"]["ghosts"], [("added", "i2")])
         self.assertIn("added here", c["html"])
 
-    def test_no_ghost_where_it_cannot_be_placed_honestly(self):
-        """A removed branch leg has no place in the after rung: only the number on the before side."""
+    def test_removed_branch_leg_leaves_a_ghost_leg(self):
+        """A removed branch leg stands as a dashed ghost leg under the leg that is left, joined by dashed wires
+        in the layer; the after drawing itself stays a plain series (no branch lines)."""
         page = self.rll_page(["[XIC(a) ,XIC(n) ]OTE(y);"], ["XIC(a)OTE(y);"])
         c = self.assert_agree(page)[0]
-        self.assertEqual(c["sides"]["After"]["ghosts"], [])
+        self.assertEqual([s for s, _ in c["sides"]["After"]["ghosts"]], ["removed"])
+        after = re.findall(r'<svg\b[^>]*role="img".*?</svg>', page, re.S)[1]
+        self.assertNotRegex(after, r'd="M[\d.]+ [\d.]+V')       # no vertical branch line in the real drawing
+        self.assertIn('class="ghost-wire"', page)
+        # a branch that is still there gets the ghost as one more leg
+        page = self.rll_page(["[XIC(a) ,XIC(b) ,XIC(n) ]OTE(y);"], ["[XIC(a) ,XIC(b) ]OTE(y);"])
+        c = self.assert_agree(page)[0]
+        self.assertEqual([s for s, _ in c["sides"]["After"]["ghosts"]], ["removed"])
+
+    def test_no_ghost_where_it_cannot_be_placed_honestly(self):
+        """When the leg that is left is no longer one run (an element came in between), the removed leg has no
+        honest place in the after rung: only the number on the before side."""
+        page = self.rll_page(["[XIC(a) XIC(c) ,XIC(n) ]OTE(y);"], ["XIC(a)XIO(z)XIC(c)OTE(y);"])
+        c = self.assert_agree(page)[0]
+        self.assertNotIn("removed", [s for s, _ in c["sides"]["After"]["ghosts"]])
         self.assertTrue(c["sides"]["Before"]["badges"])
 
     def test_ghosts_and_badges_stay_out_of_the_drawing(self):

@@ -124,7 +124,7 @@ def drawable(net, fmt):
 # --------------------------------------------------------------------------
 
 def rll_tree(text):
-    """The rung as nested series and branches: [("ins", node id, mnemonic, args) | ("par", [legs])]. Node ids
+    """The rung as nested series and branches: [("ins", node id, mnemonic, args) | ("par", [legs], [indexes of ghost legs])]. Node ids
     follow graph_model.rll_graph (i1, i2, ... in text order), so graph_diff's marks apply to them."""
     toks = gm.rll_tokens(text or "", keep_case=True)   # names as the export spells them
     pos, count = [0], [0]
@@ -146,7 +146,7 @@ def rll_tree(text):
                     pos[0] += 1
                     if sep == "]":
                         break
-                items.append(("par", legs))
+                items.append(("par", legs, []))
             elif t[0] in (",", "]"):
                 raise ValueError("unexpected %s" % t[0])
             else:
@@ -220,6 +220,7 @@ class Geo(object):
     def __init__(self):
         self.at = {}       # element id -> (x, y, w, h, line y or None, "cc" | "box" | "po")
         self.ghosts = []   # (status, element, x, y, w, h): the rung item or PLCopen node a ghost stands for
+        self.wires = {}    # ghost id -> path of the dashed wires joining its ghost leg to the branch it was a leg of
         self.size = (0, 0)
         self.scale = 1.0
 
@@ -294,16 +295,34 @@ def draw(item, x, y, hl, out, geo=None):
     if item[0] == "par":
         w, h, L = measure(item)
         legs = item[1]
+        ghost_legs = item[2] if len(item) > 2 else ()
         ys, cy = [], y
-        for leg in legs:
+        for i, leg in enumerate(legs):
             lw, lh, ll = measure_seq(leg)
-            ys.append(cy + ll)
-            draw_seq(leg, x + BR, cy, hl, out, width=w - 2 * BR, geo=geo)
+            if i in ghost_legs:     # a leg that is not in this rung: its wires and ghosts go to the layer only
+                if geo is not None:
+                    first = len(geo.ghosts)
+                    draw_seq(leg, x + BR, cy, hl, [], width=w - 2 * BR, geo=geo)
+                    gl, yl = geo.ghosts[first:], cy + ll
+                    # each ghost carries the piece of the leg's wire that leads into it; the first also the drop
+                    # from the branch, the last also the wire on to the branch's far side
+                    at = x + BR
+                    for j, g in enumerate(gl):
+                        d = ('M%.1f %.1fV%.1f' % (at, ys[-1], yl) if j == 0 else 'M%.1f %.1f' % (at, yl)) + \
+                            'H%.1f' % g[2]
+                        at = g[2] + g[4]
+                        if j == len(gl) - 1:
+                            d += 'M%.1f %.1fH%.1fV%.1f' % (at, yl, x + w - BR, ys[-1])
+                        geo.wires[g[1][1]] = d
+            else:
+                ys.append(cy + ll)
+                draw_seq(leg, x + BR, cy, hl, out, width=w - 2 * BR, geo=geo)
             cy += lh + VGAP
         hline(x, x + BR, ys[0], out)
         hline(x + w - BR, x + w, ys[0], out)
-        out.append('<path d="M%.1f %.1fV%.1fM%.1f %.1fV%.1f" stroke="#24292f" stroke-width="1.3" fill="none"/>'
-                   % (x + BR, ys[0], ys[-1], x + w - BR, ys[0], ys[-1]))
+        if len(ys) > 1:    # one real leg (its other leg a ghost) is a plain series, with no branch lines
+            out.append('<path d="M%.1f %.1fV%.1fM%.1f %.1fV%.1f" stroke="#24292f" stroke-width="1.3" fill="none"/>'
+                       % (x + BR, ys[0], ys[-1], x + w - BR, ys[0], ys[-1]))
         return w
     return draw_seq(item, x, y, hl, out, geo=geo)
 
@@ -343,8 +362,9 @@ def rll_svg(net, hl=None, ws=None, geo=None, ghosts=None):
                                          "branches as stacked legs); spacing is Rungstone's own."]
 
 
-def tree_seqs(tree):
-    """{element id: (the series it is in, its index there, whether that series is the rung's own)}."""
+def tree_seqs(tree, branches=None):
+    """{element id: (the series it is in, its index there, whether that series is the rung's own)}.
+    branches, when given, gets {id(series): the branch item it is a leg of}."""
     out = {}
 
     def walk(seq, top):
@@ -353,6 +373,8 @@ def tree_seqs(tree):
                 out[it[1]] = (seq, i, top)
             elif it[0] == "par":
                 for leg in it[1]:
+                    if branches is not None:
+                        branches[id(leg)] = it
                     walk(leg, False)
     walk(tree, True)
     return out
@@ -361,10 +383,21 @@ def tree_seqs(tree):
 def place_ghosts(tree, plan):
     """Put ghost items into a rung tree, each next to the element named in the plan."""
     for mode, anchor, items in plan:
-        got = tree_seqs(tree).get(anchor)
+        branches = {}
+        got = tree_seqs(tree, branches).get(anchor)
         if got is None:
             continue
         seq, k, _ = got
+        if mode == "leg":            # one more leg of the branch the anchor is in
+            par = branches.get(id(seq))
+            if par is not None:
+                par[2].append(len(par[1]))
+                par[1].append(items)
+            continue
+        if mode == "wrap":           # the anchor's run, as the one real leg of a branch whose other leg is a ghost
+            run = len(items[0])
+            seq[k:k + run] = [("par", [seq[k:k + run], items[1]], [1])]
+            continue
         k = k + 1 if mode == "after" else k
         seq[k:k] = items
 
@@ -372,10 +405,40 @@ def place_ghosts(tree, plan):
 def ghost_plan(src, dst, gone, mapping, status):
     """Where each run of elements that exist on one side only can stand as a ghost on the other side: between
     the counterparts of the same two neighbours when those are next to each other there too, or at the same end of
-    the rung. Anywhere else (a whole branch leg, a neighbour that changed or moved) there is no honest place, and
-    no ghost is drawn."""
-    pos = tree_seqs(dst)
+    the rung. A whole branch leg of such elements stands as a ghost leg: under the same branch when the branch is
+    still there, or under the run its one remaining leg became when that run is all there is of it. Anywhere else
+    (a neighbour that changed or moved) there is no honest place, and no ghost is drawn."""
+    branches = {}
+    pos = tree_seqs(dst, branches)
     plan = []
+
+    def whole_leg(leg):
+        return leg and all(x[0] == "ins" and x[1] in gone for x in leg)
+
+    def ghost_leg(it):
+        """The plan entry for the legs of branch it that are gone as a whole, or None."""
+        legs = it[1]
+        dead = [leg for leg in legs if whole_leg(leg)]
+        live = [leg for leg in legs if not whole_leg(leg)]
+        if not dead or not live or any(x[0] != "ins" for leg in live for x in leg):
+            return None
+        if any(x[1] in gone or x[1] not in mapping for leg in live for x in leg):
+            return None
+        there = [pos.get(mapping[x[1]]) for leg in live for x in leg]
+        if any(t is None for t in there):
+            return None
+        ghosts = [[("ghost", x[1], x[2], x[3], status) for x in leg] for leg in dead]
+        pars = set(id(branches.get(id(t[0]))) for t in there)
+        if len(pars) == 1 and branches.get(id(there[0][0])) is not None:
+            par = branches[id(there[0][0])]
+            if len(par[1]) == len(live) and all(len(leg) == len(pl) for leg, pl in zip(live, par[1])):
+                return [("leg", mapping[live[0][0][1]], g) for g in ghosts]
+            return None
+        if len(live) == 1 and len(dead) == 1:
+            seq, k = there[0][0], there[0][1]
+            if all(t[0] is seq and t[1] == k + i for i, t in enumerate(there)):
+                return [("wrap", mapping[live[0][0][1]], ([None] * len(there), ghosts[0]))]
+        return None
 
     def counterpart(it):
         if it is None or it[0] != "ins":
@@ -387,8 +450,10 @@ def ghost_plan(src, dst, gone, mapping, status):
         while i < len(seq):
             it = seq[i]
             if it[0] == "par":
+                plan.extend(ghost_leg(it) or [])
                 for leg in it[1]:
-                    visit(leg, False)
+                    if not whole_leg(leg):
+                        visit(leg, False)
             if it[0] != "ins" or it[1] not in gone:
                 i += 1
                 continue
@@ -1230,10 +1295,10 @@ def base_names(names):
     """A tag's base names: the array of an element (ARR of ARR[0]), the structure of a member (Motor of
     Motor.Run)."""
     out = set()
-    for x in names:
-        for cut in ("[", "."):
-            if cut in x and not x.startswith(cut):
-                out.add(x.split(cut, 1)[0])
+    for x in names:     # every prefix that ends before a "[" or a ".": Tank, Tank.Valve of Tank.Valve.Open
+        for k, ch in enumerate(x):
+            if ch in "[." and k:
+                out.add(x[:k])
     return out
 
 
@@ -1336,13 +1401,21 @@ class Placer(object):
     def spots(self, box, first):
         x, y, w, h, ly, kind = box
         x1, y1, x2, y2 = (x, y + 2, x + w, y + h - 2) if kind == "cc" else (x, y, x + w, y + h)
+        # the element's own labels (a PLCopen operand above its contact, a ghost's "was here") are part of it:
+        # the badge goes around them, not onto them
+        for _ in range(2):
+            for t in self.texts:
+                if hits((x1 - 4, y1 - 4, x2 + 4, y2 + 4), t):
+                    x1, y1, x2, y2 = min(x1, t[0]), min(y1, t[1]), max(x2, t[2]), max(y2, t[3])
         out = [first]
-        for d in (9, 19):               # just outside the element's edges, then one badge further out
-            for i in range(0, int(w / 18) + 2):    # along the top and bottom, right to left
-                out += [(x2 - 4 - 18 * i, y1 - d), (x2 - 4 - 18 * i, y2 + d)]
-            for j in range(0, int(h / 18) + 2):    # down the right side, then the left
-                out += [(x2 + d, y1 + 4 + 18 * j), (x1 - d, y1 + 4 + 18 * j)]
-        return out
+        d = 9                           # just outside the element's edges, so the badge still touches it
+        for i in range(0, max(1, int((x2 - x1 - 8) / 18) + 1)):    # along the top and bottom, right to left
+            out += [(x2 - 4 - 18 * i, y1 - d), (x2 - 4 - 18 * i, y2 + d)]
+        for j in range(0, max(1, int((y2 - y1 - 8) / 18) + 1)):    # down the right side, then the left
+            out += [(x2 + d, y1 + 4 + 18 * j), (x1 - d, y1 + 4 + 18 * j)]
+        # never further than 12 px from the element, so the number is read as its own
+        near = lambda c: (max(x1 - c[0], 0, c[0] - x2) ** 2 + max(y1 - c[1], 0, c[1] - y2) ** 2) ** 0.5 <= 12
+        return [c for c in out if near(c)] or [first]
 
     def free(self, c, own, strict):
         r = self.R
@@ -1361,11 +1434,23 @@ class Placer(object):
         return got
 
 
-def ghost_svg(fmt, status, item, x, y, w, h, scale):
+_STROKED = re.compile(r'<(rect|path)((?:(?!stroke-dasharray)[^>])*?)(/?)>')
+
+
+def dashed(markup):
+    """Every rect and path of a ghost drawn dashed, so a ghost never reads as a real element."""
+    return _STROKED.sub(lambda m: '<%s%s stroke-dasharray="4 3"%s>' % m.groups(), markup)
+
+
+def ghost_svg(fmt, status, item, x, y, w, h, scale, wire=None):
     """A removed element at its old place (faint and dashed, "was here"), or the gap an added element fills
-    (an empty dashed slot, "added here"). Drawn in the layer over the drawing, never in the drawing itself."""
+    (an empty dashed slot, "added here"). Drawn in the layer over the drawing, never in the drawing itself.
+    wire: the path joining a ghost leg to the branch it was a leg of, drawn dashed with the ghost."""
     stroke = COLORS[status][0]
     out = ['<g class="ghost %s" data-for="%s" opacity="0.55">' % (status, e(item[1] if fmt == "rll" else item["id"]))]
+    if wire:
+        out.append('<path class="ghost-wire" d="%s" stroke="%s" stroke-width="1.3" stroke-dasharray="4 3" '
+                   'fill="none"/>' % (wire, stroke))
     if fmt == "rll":
         _, nid, name, args, _ = item
         mn = name.upper()
@@ -1374,7 +1459,7 @@ def ghost_svg(fmt, status, item, x, y, w, h, scale):
         if status == "removed":
             tmp = []
             draw_ins(("ins", nid, name, args), x, y, w, {nid: "removed"}, tmp)
-            out.append("".join(tmp).replace('<g class="el removed"', '<g class="ghost-el"'))
+            out.append(dashed("".join(tmp)).replace('<g class="el removed"', '<g class="ghost-el"'))
             tx, ty = (x + w / 2, ly + 20) if cc else (x + w / 2, ly - 17)
         else:
             bx, by, bw, bh = (x + 2, y + 2, w - 4, LINE + 18) if cc else (x + 8, ly - 14, w - 16, h - (LINE - 14))
@@ -1388,7 +1473,7 @@ def ghost_svg(fmt, status, item, x, y, w, h, scale):
         if status == "removed":
             tmp = []
             po_node(item, (x, y, w, h), "removed", tmp, scale)
-            out.append("".join(tmp).replace('<g class="el ', '<g class="ghost-el '))
+            out.append(dashed("".join(tmp)).replace('<g class="el ', '<g class="ghost-el '))
         else:
             out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3" fill="none" stroke="%s" '
                        'stroke-dasharray="4 3"/>' % (x, y, w, h, stroke))
@@ -1406,8 +1491,8 @@ def layer_svg(fmt, geo, badges, ghost_badges, drawing=""):
     out, todo = [], []
     for g in geo.ghosts:
         status, item, x, y, w, h = g
-        out.append(ghost_svg(fmt, status, item, x, y, w, h, geo.scale))
         nid = item[1] if fmt == "rll" else item["id"]
+        out.append(ghost_svg(fmt, status, item, x, y, w, h, geo.scale, geo.wires.get(nid)))
         if fmt == "rll":
             mn = item[2].upper()
             cc = mn in RLL_CONTACT or mn in RLL_COIL
@@ -1471,9 +1556,13 @@ pre{white-space:pre-wrap;word-break:break-all;margin:0}
 .full{background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:12px}
 .draw{position:relative}.layer{position:absolute;left:6px;top:6px;pointer-events:none}
 ol.items{list-style:none;padding:0;margin:6px 0 8px}
-ol.items li{display:grid;grid-template-columns:24px 1fr;gap:8px;align-items:start;padding:5px 0;border-top:1px solid #d8dee4}
+ol.items li{display:grid;grid-template-columns:32px minmax(0,1fr);gap:8px;align-items:start;padding:5px 0;border-top:1px solid #d8dee4}
+ol.items li.subs{display:block;padding:0;border-top:0}
+ol.questions{list-style:none;padding:0 0 0 40px;margin:0 0 4px}ol.questions li{border-top:1px dashed #d8dee4}
+.say{min-width:0;overflow-wrap:anywhere}.say code,.panel li code{overflow-wrap:anywhere;word-break:break-word}
+.panel li{overflow-wrap:anywhere}h1,h2,h3,.lab,.phead,td{overflow-wrap:anywhere}.num.rung{padding:0 4px}
 .num{display:inline-block;min-width:18px;height:18px;line-height:18px;border-radius:9px;background:#24292f;color:#fff;
-font-size:11px;font-weight:700;text-align:center;margin-right:4px}.num.attention{background:#9a6700}
+font-size:11px;font-weight:700;text-align:center;margin-right:4px;justify-self:start}.num.attention{background:#9a6700}
 .disagree{background:#ffebe9;border:2px solid #cf222e;border-radius:6px;padding:6px 10px;margin:6px 0}
 .rows{padding:2px 6px}.trow{white-space:pre-wrap;word-break:break-all}
 ul.toc{margin:6px 0;padding-left:20px}
@@ -1598,7 +1687,7 @@ class Page(object):
                '<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
                % (head, e(status), e(status), e(summary(d, m)))]
         entry = {"id": cid, "where": where, "summary": summary(d, m), "items": len(items),
-                 "attention": len([it for it in items if it["kind"] == "attention"]) + len(notes) +
+                 "attention": len([it for it in items + notes if it["kind"] == "attention"]) +
                  sum(len(it["subs"]) for it in items), "text": False, "disagree": False}
         self.toc.append(entry)
         if ok_o and ok_n:
@@ -1691,8 +1780,10 @@ class Page(object):
         it; a question about no changed element gets its own number (and, with no element to point at, the
         cross-check says so); a note the name rules make about the rung as a whole is a rung-level line with no
         number on the drawing."""
-        items = [dict(it, kind="change", subs=[]) for it in m["items"]]
-        notes = []
+        # a sentence about no element at all ("no element or connection changed") is about the rung: no number
+        about_rung = lambda it: not it["old"] and not it["new"] and not (m["old"] or m["new"])
+        items = [dict(it, kind="change", subs=[]) for it in m["items"] if not about_rung(it)]
+        notes = [dict(it, kind="change", subs=[]) for it in m["items"] if about_rung(it)]
         for a in att:
             ids = attention_ids(a, o, n, m)
             host = next((it for it in items if it["kind"] == "change" and (set(it["old"]) & set(ids["old"]) or
@@ -1700,7 +1791,9 @@ class Page(object):
             sub = dict(ids, text=a["why"], ref=a.get("ref"), kind="attention", att=a, subs=[])
             if host is not None:
                 host["subs"].append(sub)
-            elif a.get("scope") == "names":
+            elif a.get("scope") == "names" or not (ids["old"] or ids["new"]):
+                # about the rung as a whole, or about an element the drawing does not mark (what drives an output
+                # whose neighbour changed): a line about the rung, with no number on the drawing
                 notes.append(sub)
             else:
                 items.append(sub)
@@ -1710,7 +1803,8 @@ class Page(object):
             for j, sub in enumerate(it["subs"]):
                 self.placed[id(sub["att"])] = ("%s-%d%s" % (cid, k, LETTERS[j % 26]), "%d%s" % (k, LETTERS[j % 26]))
         for j, sub in enumerate(notes, 1):
-            self.placed[id(sub["att"])] = ("%s-r%d" % (cid, j), "about the rung")
+            if sub.get("att") is not None:   # an attention question; a change note has nothing to link from
+                self.placed[id(sub["att"])] = ("%s-r%d" % (cid, j), "about the rung")
         return items, notes
 
     def items_html(self, cid, items, notes=()):
@@ -1734,8 +1828,8 @@ class Page(object):
                                    (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
                 out.append("</ol></li>")
         for j, sub in enumerate(notes, 1):
-            out.append('<li class="rung-note attention" id="%s-r%d"><span class="num attention rung">rung</span>'
-                       '<span class="say">%s%s</span></li>' % (cid, j, say_html(sub["text"]),
+            out.append('<li class="rung-note %s" id="%s-r%d"><span class="num %s rung">rung</span>'
+                       '<span class="say">%s%s</span></li>' % (sub["kind"], cid, j, sub["kind"], say_html(sub["text"]),
                                                                (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
         out.append("</ol>")
         return out
@@ -1797,10 +1891,12 @@ class Page(object):
                'Check anything important in the vendor software.</p>',
                '<p>How to read a rung: each sentence under the two drawings has a number, and the same number sits on '
                'the element it is about, in the before drawing, the after drawing or both. Dark numbers are what '
-               'changed, element by element; amber ones are the questions the attention rules ask. A removed element '
-               'leaves a faint dashed ghost marked "was here" in the after drawing, and an added one a dashed empty '
-               'slot marked "added here" in the before drawing, where the neighbours on both sides are the same; '
-               'elsewhere there is no ghost, only the number on the side where the element is. Ghosts and numbers '
+               'changed, element by element; the amber questions the attention rules ask about an element are '
+               'numbered under its sentence (1a, 1b), and those about the rung as a whole are marked "rung". A '
+               'removed element leaves a faint dashed ghost marked "was here" in the after drawing, and an added one '
+               'a dashed empty slot marked "added here" in the before drawing, where the neighbours on both sides are '
+               'the same; a removed branch leg leaves a dashed ghost leg under what is left of its branch. Elsewhere '
+               'there is no ghost, only the number on the side where the element is. Ghosts and numbers '
                'are not part of the logic. Rungstone checks, while it builds this page, that every numbered sentence '
                'points at a marked element in the drawings and that every marked element has a sentence; where they '
                'do not agree, the rung says so: read its rung text, which is always shown under the drawings.</p>']
@@ -1835,8 +1931,9 @@ class Page(object):
                     rest.append(h)
             if rest:
                 if diffs:
-                    out.append('<div class="fallback">Also changed in this routine, shown as text: rung comments, and '
-                               'any rung text change without an element or wire change.</div>')
+                    out.append('<div class="fallback">Also changed in this routine, shown as text: rung comments, '
+                               'rung text changes without an element or wire change, and rungs that were not read '
+                               'as graphs (too deep, or written in a form Rungstone does not read).</div>')
                 elif all(h.get("op") == "comment" for h in rest):
                     out.append('<div class="fallback">Only rung comments changed in this routine; they are shown as '
                                'text below.</div>')

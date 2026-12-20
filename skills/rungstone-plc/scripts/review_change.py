@@ -116,6 +116,7 @@ class Review(object):
     def __init__(self):
         self.items = []
         self.seen = set()
+        self.rll_presets = set()   # (old, new) Logix timer presets already asked about from the rung's graph
 
     def ask(self, category, where_, question, evidence=None):
         key = (category, where_, question)
@@ -138,6 +139,38 @@ def graph_evidence(d):
 
 
 LADDER = ("LD", "LAD", "RLL")
+
+
+RLL_CONDITIONS = ("XIC", "XIO", "ONS", "OSR", "OSF", "EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MEQ", "CMP")
+RLL_INS_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)")
+
+
+def rll_inputs_only(c, h, names):
+    """True when every name, in the old Logix rung text of hunk h, is read only by box instructions (a MOV source,
+    an ADD operand) and never by a contact or a compare, so it was an input of the rung, not a condition."""
+    if (c.get("language") or "").upper() != "RLL":
+        return False
+    text = " ".join(x.get("text") or "" for x in h.get("old") or [])
+    uses = {}
+    for m in RLL_INS_RE.finditer(text):
+        for a in m.group(2).split(","):
+            base = re.split(r"[.\[]", a.strip(), 1)[0]
+            uses.setdefault(base, set()).add(m.group(1).upper())
+    return all(uses.get(re.split(r"[.\[]", n, 1)[0]) and not uses[re.split(r"[.\[]", n, 1)[0]] & set(RLL_CONDITIONS)
+               for n in names)
+
+
+def rll_operand(d, e, f):
+    """(instruction, operand name as the editor labels it) for an operand of a Logix rung's box instruction, which
+    the graph numbers arg1, arg2, ...; None for anything else."""
+    m = re.match(r"parameter arg(\d+)$", f)
+    if not m or (d.get("language") or "").upper() != "RLL" or e.get("kind") != "block":
+        return None
+    from rung_page import RLL_OPERANDS
+    mn = e["element"].split(" ")[-1].upper()
+    names = RLL_OPERANDS.get(mn, ())
+    k = int(m.group(1)) - 1
+    return mn, (names[k] if k < len(names) else "operand %d" % (k + 1))
 
 
 def review_graph(rv, r, c, outputs):
@@ -212,6 +245,19 @@ def review_graph(rv, r, c, outputs):
                 elif f in ("storage", "edge"):
                     rv.ask("output", w, "%s changed its %s (%s -> %s). Does the output still behave as intended on a "
                            "restart and when the condition drops?" % (name, f, v["old"] or "none", v["new"] or "none"), ev)
+                elif f.startswith("parameter ") and rll_operand(d, e, f):
+                    mn, label = rll_operand(d, e, f)
+                    shown = tuple("wired, not a constant" if x is None else x for x in (v["old"], v["new"]))
+                    if mn in ("TON", "TOF", "RTO") and label == "Preset":
+                        # the rung text's own timer question (review_timers) would ask this again: it is asked once
+                        rv.rll_presets.add((v["old"], v["new"]))
+                        rv.ask("timer", w, "The Preset of %s changed (%s -> %s). Is the new delay what the process "
+                               "needs, and does anything downstream (alarm delays, HMI text, other logic) assume the "
+                               "old one?" % ((name,) + shown), ev)
+                    else:
+                        rv.ask("parameter", w, "The %s operand of %s changed (%s -> %s). What sets the new value, and "
+                               "does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
+                               % ((label, name) + shown), ev)
                 elif f.startswith("parameter "):
                     pin = f.split(" ", 1)[1]
                     is_time = TIME_RE.search("%s %s" % (v["old"], v["new"])) or (e.get("kind") == "block" and
@@ -320,6 +366,14 @@ def review_logic(rv, res, outputs):
                 pairs = [(t, sorted(g)) for t, g in per.items() if g] if per is not None else [(", ".join(sorted(writes)), gone)]
                 for target, gl in pairs:
                     gl = [g for g in gl if INTERLOCK_WORD_RE.search(g)] or gl
+                    if rll_inputs_only(c, h, gl):
+                        # in a Logix rung a tag read by a box (a MOV source, an ADD operand) is an input, not a
+                        # condition of the rung
+                        rv.ask("interlock", w, "%s no longer appear%s in the logic that writes %s. Was removing %s as "
+                               "an input intended, and where does %s get its value from now?"
+                               % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
+                                  "it" if len(gl) == 1 else "them", "`%s`" % target), ev)
+                        continue
                     rv.ask("interlock", w, "%s no longer appear%s in the logic that writes %s. Was removing %s as a "
                            "condition intended, and what now stops %s when %s is not met?"
                            % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "", "`%s`" % target,
@@ -492,7 +546,7 @@ def review_timers(rv, w, h, ev):
     op = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(old_text))
     np_ = dict((m.group(2), m.group(3)) for m in LADDER_PRESET_RE.finditer(new_text))
     for t in sorted(set(op).intersection(np_)):
-        if op[t] != np_[t]:
+        if op[t] != np_[t] and (op[t], np_[t]) not in rv.rll_presets:
             rv.ask("timer", w, "Timer `%s` preset changed from %s to %s. Is the new delay what the process needs?" % (t, op[t], np_[t]), ev)
     of, nf = set(TIMER_FB_RE.findall(old_text)), set(TIMER_FB_RE.findall(new_text))
     if of != nf and (of or nf):
