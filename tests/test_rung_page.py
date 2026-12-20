@@ -829,6 +829,16 @@ class TwinCandidates(unittest.TestCase):
         m = rp.exact_marks(o, n)
         self.assertEqual(m["lines"], ["removed XIO(p)"])
 
+    def test_twins_added_together_need_no_note(self):
+        # both twins are new (no kept one could be mistaken for them): plainly added, no note, no crash
+        import graph_diff as gd
+        o = gm.rll_graph("XIC(A) OTE(B);", 0)
+        n = gm.rll_graph("XIC(A) [TRN(X,Y),TRN(X,Y)] OTE(B);", 0)
+        m = rp.exact_marks(o, n)
+        self.assertFalse(any("cannot be told apart" in l for l in m["lines"]))
+        self.assertEqual(sum(1 for l in m["lines"] if l.startswith("added TRN")), 2)
+        self.assertFalse(gd.diff_network(o, n).get("twins"))
+
 
 class Aliases(unittest.TestCase):
     def test_an_alias_and_its_base_are_one_tag(self):

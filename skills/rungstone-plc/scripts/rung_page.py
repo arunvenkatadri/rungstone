@@ -1237,7 +1237,9 @@ def exact_marks(o, n, aliases=None):
         for side, ids in (("old", A), ("new", B)):
             for x in ids:
                 res[side][x] = res[side].get(x) or "rewired"
-        x = next(iter(sorted(A)))
+        if not A or not B:   # a twin with no kept counterpart is plainly added or removed already
+            continue
+        x = min(A)
         say("%s appears %d time(s) before and %d after; which of them changed cannot be told apart, so each is "
             "marked" % (element_label(ob[x]), len(A), len(B)), sorted(A), sorted(B))
     for x in in_order(o):
