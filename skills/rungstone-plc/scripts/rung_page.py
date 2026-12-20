@@ -476,7 +476,7 @@ def po_ld_svg(net, hl=None, ws=None):
         if (top, bottom) != (y, y + h):
             boxes[rid] = (x, top, w, bottom - top)
             longer.append(rid)
-    out = []
+    back, out = [], []   # change marks under everything else
     for i, w, a, b, pts in routes:
         stroke, _, sw = status_attrs(ws.get(i))
         if pts:
@@ -501,7 +501,7 @@ def po_ld_svg(net, hl=None, ws=None):
         notes.append("The export sizes %d power rail(s) shorter than the connections made to them; the rail is "
                      "drawn long enough to reach them." % len(longer))
     for n in nodes:
-        po_node(n, boxes[n["id"]], hl.get(n["id"]), out, s)
+        po_node(n, boxes[n["id"]], hl.get(n["id"]), out, s, back)
     if approx_wires:
         notes.append("This export stores no route for %d connection(s); Rungstone drew them as right-angle lines "
                      "between the pins. Which element connects to which is exact; the line routes are not the "
@@ -516,7 +516,7 @@ def po_ld_svg(net, hl=None, ws=None):
     for w in net.get("wires", []):
         for p in w.get("points") or []:
             width, height = max(width, X(p[0]) + 40), max(height, Y(p[1]) + 20)
-    return svg_doc(width, height, out), notes
+    return svg_doc(width, height, back + out), notes
 
 
 def block_side(n, right):
@@ -524,8 +524,11 @@ def block_side(n, right):
     return [p for p in n.get("pins", []) if (p.get("dir") in ("out", "inout") if right else p.get("dir") != "out")]
 
 
-def po_node(n, box, status, out, s):
+def po_node(n, box, status, out, s, back=None):
+    """Draw one element into `out`; a contact's or coil's change mark (which also takes in its name above it)
+    goes into `back`, drawn under every element and wire, so it never covers a neighbour."""
     x, y, w, h = box
+    back = out if back is None else back
     k = n["kind"]
     stroke, fill, sw = status_attrs(status)
     a = 'stroke="%s" stroke-width="%s"' % (stroke, sw)
@@ -543,8 +546,8 @@ def po_node(n, box, status, out, s):
     elif k in ("contact", "coil"):
         cy, mid = y + h / 2, x + w / 2
         if status:
-            out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" stroke="%s" stroke-dasharray="3 2"/>'
-                       % (x - 3, y - 18, w + 6, h + 22, fill, stroke))
+            back.append('<rect class="mark-back" x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" '
+                        'stroke="%s" stroke-dasharray="3 2"/>' % (x - 3, y - 18, w + 6, h + 22, fill, stroke))
         r = min(10, h / 2)
         if k == "contact":
             out.append('<path d="M%.1f %.1fH%.1fM%.1f %.1fV%.1fM%.1f %.1fV%.1fM%.1f %.1fH%.1f" fill="none" %s/>' % (

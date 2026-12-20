@@ -376,6 +376,34 @@ class ExactMarks(unittest.TestCase):
         self.assertEqual(len(m["lines"]), 2, m["lines"])
         self.assertTrue(all("set" in l and "reset" in l for l in m["lines"]), m["lines"])
 
+    def po_body(self, extra_ref=""):
+        import xml.etree.ElementTree as ET
+        el = ('<leftPowerRail localId="1" width="10" height="80"><position x="10" y="10"/>'
+              '<connectionPointOut formalParameter=""/></leftPowerRail>'
+              '<contact localId="2" width="30" height="20"><position x="60" y="40"/><connectionPointIn>'
+              '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>go</variable></contact>'
+              '<contact localId="4" width="30" height="20"><position x="60" y="10"/><connectionPointIn>'
+              '<connection refLocalId="1"/></connectionPointIn><connectionPointOut/><variable>up</variable></contact>'
+              '<coil localId="3" width="30" height="20"><position x="200" y="40"/><connectionPointIn>'
+              '<connection refLocalId="2"/>%s</connectionPointIn><connectionPointOut/><variable>A</variable></coil>'
+              % extra_ref)
+        return gm.plcopen_graph(ET.fromstring('<LD xmlns="http://www.plcopen.org/xml/tc6_0200">%s</LD>' % el), "LD")
+
+    def test_plcopen_body_with_an_unread_connection_is_not_drawn(self):
+        """A connection that could not be read would be missing from the drawing: the body is shown as text."""
+        self.assertEqual(rp.drawable(self.po_body(), "plcopen-xml"), (True, None))
+        ok, why = rp.drawable(self.po_body('<connection refLocalId="99"/>'), "plcopen-xml")
+        self.assertFalse(ok)
+        self.assertIn("did not read", why)
+
+    def test_plcopen_change_mark_is_drawn_under_its_neighbours(self):
+        """The mark around a changed contact takes in its name above it; it lies under every element, so the
+        contact just above it stays readable."""
+        svg, _ = rp.po_ld_svg(self.po_body(), {"2": "changed"})
+        self.assertIn("mark-back", svg)
+        self.assertLess(svg.index("mark-back"), svg.index("<path"))
+        self.assertLess(svg.index("mark-back"), svg.index('<g class="el'))
+
     def test_moved_twin_in_a_plcopen_body_marks_nothing(self):
         """N2: two identical contacts; moving one past the other changes their order by position, not the logic."""
         import xml.etree.ElementTree as ET
