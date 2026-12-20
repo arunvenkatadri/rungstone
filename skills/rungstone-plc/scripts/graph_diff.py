@@ -332,6 +332,8 @@ def diff_routine(old_r, new_r):
             # not read on one side at least: nothing of it is compared element by element (its gap says so)
             if o is not None and n is not None and o.get("text") == n.get("text"):
                 continue
+            if (o is None or o.get("gap_listed")) and (n is None or n.get("gap_listed")):
+                continue   # too deep on every side it is on: the reader lists it, the text diff shows it
             d = diff_network(None, None)
         else:
             d = diff_network(o, n, ga, gb)
