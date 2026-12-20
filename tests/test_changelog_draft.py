@@ -89,6 +89,9 @@ def exports_repo(tmp):
         f.write("exports\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "readme only")
+    # copytree keeps the files' times, and Linux may reuse an inode: with an equal size git's stat check would
+    # take a changed file for unchanged, so drop plc/ from the index and let git read every file again
+    git(repo, "rm", "-r", "-q", "--cached", "plc")
     shutil.rmtree(os.path.join(repo, "plc"))
     shutil.copytree(os.path.join(FIX, "ai_change", "after"), os.path.join(repo, "plc"))
     git(repo, "add", "-A")
@@ -239,10 +242,7 @@ class DraftCli(unittest.TestCase):
                             "--date", "2026-12-20")
         self.assertEqual(code, 1, err)
         self.assertTrue(out.startswith("## 2026-12-20: HEAD~2 -> HEAD (draft)"))
-        self.assertIn("`plc/Press_Cell.project`", out, "\n".join([
-            git(repo, "ls-tree", "-r", "--name-only", "HEAD~2"), git(repo, "diff", "--name-status", "HEAD~2", "HEAD"),
-            git(repo, "status", "--porcelain", "--ignored"), git(repo, "--version"),
-            subprocess.run(["git", "config", "--show-origin", "--list"], capture_output=True, text=True).stdout]))
+        self.assertIn("`plc/Press_Cell.project`", out)
         self.assertEqual(git(repo, "status", "--porcelain", "--ignored"), "")
         self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
         # inside the repository only its .rungstone/ folder may take the draft
