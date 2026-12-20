@@ -29,6 +29,7 @@ import html
 import itertools
 import json
 import re
+import unicodedata
 
 import graph_diff as gd
 import graph_model as gm
@@ -68,8 +69,11 @@ def e(s):
     return html.escape(str(s if s is not None else ""), quote=True)
 
 
+WIDE = 12.0         # a full-width character (CJK, full-width forms) in the same font, rounded up
+
+
 def text_w(s):
-    return int(CHAR * len(str(s or "")))
+    return int(sum(WIDE if unicodedata.east_asian_width(c) in ("W", "F") else CHAR for c in str(s or "")) + 0.5)
 
 
 def chunks(s, n=48):
@@ -115,7 +119,7 @@ def drawable(net, fmt):
 def rll_tree(text):
     """The rung as nested series and branches: [("ins", node id, mnemonic, args) | ("par", [legs])]. Node ids
     follow graph_model.rll_graph (i1, i2, ... in text order), so graph_diff's marks apply to them."""
-    toks = gm.rll_tokens(text or "")
+    toks = gm.rll_tokens(text or "", keep_case=True)   # names as the export spells them
     pos, count = [0], [0]
 
     def seq(stop, depth=0):
@@ -153,7 +157,9 @@ def box_rows(mn, args):
     names = RLL_OPERANDS.get(mn, ())
     rows = []
     for i, a in enumerate(args):
-        label = names[i] if i < len(names) else ""
+        # an operand the editor does not name is numbered, so a wrapped long operand (its continuation rows carry
+        # no label) cannot be read as two operands, or two operands as one
+        label = names[i] if i < len(names) else "(%d)" % (i + 1)
         for j, part in enumerate(chunks(a, 40)):
             rows.append((label if j == 0 else "", part))
     return rows
@@ -162,7 +168,8 @@ def box_rows(mn, args):
 def measure(item):
     """(width, height, line y) of one element, branch or series."""
     if item[0] == "ins":
-        _, _, mn, args = item
+        _, _, name, args = item
+        mn = name.upper()   # the instruction, for lookups; `name` is drawn as the export spells it
         if mn in RLL_CONTACT or mn in RLL_COIL:
             label = args[0] if args else ""
             return max(70, text_w(label) + 16), LINE + 22, LINE
@@ -170,7 +177,7 @@ def measure(item):
         lw = max([text_w(l) for l, _ in rows] + [0])
         vw = max([text_w(v) for _, v in rows] + [0])
         # box drawn from x+8 to x+w-8; text starts at x+13 (+ label width + 8), and keeps 8 clear of the edge
-        w = max(110, text_w(mn) + 30, 13 + (lw + 8 if lw else 0) + vw + 16)
+        w = max(110, text_w(name) + 30, 13 + (lw + 8 if lw else 0) + vw + 16)
         return w, LINE - 14 + 22 + 16 * len(rows) + 8, LINE
     if item[0] == "par":
         legs = [measure_seq(l) for l in item[1]]
@@ -200,14 +207,15 @@ def hline(x1, x2, y, out, stroke="#24292f"):
 
 
 def draw_ins(item, x, y, w, hl, out):
-    _, nid, mn, args = item
+    _, nid, name, args = item
+    mn = name.upper()
     status = hl.get(nid)
     stroke, fill, sw = status_attrs(status)
     ly = y + LINE
     a = 'stroke="%s" stroke-width="%s" fill="none"' % (stroke, sw)
-    out.append('<g class="el%s" data-mnemonic="%s">' % ((" " + status) if status else "", e(mn)))
+    out.append('<g class="el%s" data-mnemonic="%s">' % ((" " + status) if status else "", e(name)))
     if status:
-        out.append("<title>%s</title>" % e("%s %s: %s" % (mn, " ".join(args), STATUS_TEXT[status])))
+        out.append("<title>%s</title>" % e("%s %s: %s" % (name, " ".join(args), STATUS_TEXT[status])))
     if mn in RLL_CONTACT or mn in RLL_COIL:
         label = args[0] if args else ""
         h = LINE + 22
@@ -238,7 +246,7 @@ def draw_ins(item, x, y, w, hl, out):
     out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" stroke="%s" stroke-width="%s"/>'
                % (x + 8, top, w - 16, h, fill, stroke, sw))
     out.append('<text x="%.1f" y="%.1f" %s text-anchor="middle" font-weight="bold" fill="%s">%s</text>'
-               % (x + w / 2, top + 15, FONT, stroke, e(mn)))
+               % (x + w / 2, top + 15, FONT, stroke, e(name)))
     lw = max([text_w(l) for l, _ in rows] + [0])
     for i, (label, value) in enumerate(rows):
         ry = top + 22 + 16 * i + 11
@@ -291,7 +299,7 @@ def rll_svg(net, hl=None, ws=None):
     tree = rll_tree(net.get("text") or "")
     marks = dict(hl or {})   # a rung's wires are drawn from its structure; the elements carry the marks
     w, h, L = measure_seq(tree)
-    left, right = PAD + 6, PAD + 6 + w + 20
+    left, right = PAD + 4, PAD + 4 + w + 20   # the rung wire starts and ends on the rails
     out = []
     out.append('<rect x="%d" y="%d" width="4" height="%.1f" fill="#24292f"/>' % (PAD, PAD - 6, h + 12))
     draw_seq(tree, left, PAD, marks, out, width=w + 20)

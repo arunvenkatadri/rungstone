@@ -231,8 +231,10 @@ def split_args(s):
     return out
 
 
-def rll_tokens(text):
-    """[("ins", mnemonic, args) | ("[",) | (",",) | ("]",)] or raises ValueError."""
+def rll_tokens(text, keep_case=False):
+    """[("ins", mnemonic, args) | ("[",) | (",",) | ("]",)] or raises ValueError. Mnemonics are upper-cased
+    for comparison unless keep_case (a drawing names them as the export spells them)."""
+    up = (lambda x: x) if keep_case else (lambda x: x.upper())
     toks, i, s = [], 0, text.strip().rstrip(";").strip()
     while i < len(s):
         c = s[i]
@@ -246,7 +248,7 @@ def rll_tokens(text):
             if not m:
                 m2 = re.match(r"([A-Za-z_]\w*)(?=\s*[\[\],;]|\s*$|\s+[A-Za-z_])", s[i:])
                 if m2:  # instruction without operands (NOP, AFI, TND...)
-                    toks.append(("ins", m2.group(1).upper(), []))
+                    toks.append(("ins", up(m2.group(1)), []))
                     i += m2.end()
                     continue
                 raise ValueError("unexpected text at %r" % s[i:i + 20])
@@ -261,7 +263,7 @@ def rll_tokens(text):
                 j += 1
             if depth:
                 raise ValueError("unbalanced parentheses")
-            toks.append(("ins", m.group(1).upper(), split_args(s[i + m.end():j - 1])))
+            toks.append(("ins", up(m.group(1)), split_args(s[i + m.end():j - 1])))
             i = j
     return toks
 

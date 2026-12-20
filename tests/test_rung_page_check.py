@@ -160,7 +160,6 @@ class PictureReadsBackAsText(Scratch):
                     for r in res:
                         self.assertTrue(r["ok"], r["diffs"])
 
-    @unittest.expectedFailure
     def test_left_rail_touches_rung_wire(self):
         """Finding: every L5X rung's wire starts 2 px right of the left rail (rail x 14..18, wire from x 20)."""
         page, after = self.draw_all(RLL_FIXTURES[2], (r"<Rung\b[^>]*?(/>|>.*?</Rung>)", ""), ".L5X")
@@ -352,7 +351,6 @@ class Hostile(Scratch):
         self.assertEqual(B.hostile_check(page), [])
         self.assertNotIn("<script", page.lower().replace("&lt;script", ""))
 
-    @unittest.expectedFailure
     def test_wide_characters_fit_their_box(self):
         """Finding: box widths assume 6.8 px per character, so CJK operands (about 11 px each) run out of the
         MOV box (also measured in Chrome by tools/rung_page_browser.py)."""

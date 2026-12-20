@@ -173,7 +173,7 @@ class RungTree(unittest.TestCase):
         self.assertEqual(rows[1][0], "Expression")
         self.assertEqual("".join(v for _, v in rows[1:]), " ".join(long_expr.split()))
         self.assertEqual(rp.box_rows("TON", ["t", "100", "0"]), [("Timer", "t"), ("Preset", "100"), ("Accum", "0")])
-        self.assertEqual(rp.box_rows("XYZ", ["a"]), [("", "a")])
+        self.assertEqual(rp.box_rows("XYZ", ["a"]), [("(1)", "a")])   # unnamed operands are numbered
 
     def test_what_is_drawn(self):
         self.assertTrue(rp.drawable(gm.rll_graph("XIC(a)OTE(b);", 0), "rockwell-l5x")[0])
