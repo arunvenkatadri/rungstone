@@ -114,7 +114,7 @@ def attention_name(name):
 
 # question categories that go to the attention list: conditions that no longer gate something, safety-related
 # items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
-ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer")
+ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer", "flow")
 GRAPHICAL_LANGS = ("LD", "LAD", "FBD", "CFC", "SFC", "GRAPH", "NWL", "RLL")
 
 
@@ -447,11 +447,13 @@ def attention_items(res, questions):
     every change in the report."""
     out, seen = [], set()
 
-    def add(where, why, ref=None, scope=None):
+    def add(where, why, ref=None, scope=None, removed=False):
         key = (where, why)
         if key not in seen:
             seen.add(key)
-            out.append(dict({"where": where, "why": why, "ref": ref}, **({"scope": scope} if scope else {})))
+            # removed: about a network that was removed (named by its old number, which a kept one can share)
+            out.append(dict({"where": where, "why": why, "ref": ref}, **dict(
+                ({"scope": scope} if scope else {}), **({"removed": True} if removed else {}))))
     asked_safety = set(q["where"] for q in questions if q["category"] == "safety")
     for s in res.get("safety") or []:
         if not s["change"].startswith("unchanged") and s["name"] not in asked_safety:
@@ -479,7 +481,7 @@ def attention_items(res, questions):
             if hit:
                 add(rc.graph_where(c["routine"], d), "Graphical elements that read like a stop, interlock, "
                     "permissive, guard or bypass signal changed here: %s." % ", ".join("`%s`" % n for n in hit),
-                    scope="names")
+                    scope="names", removed=d["status"] == "removed")
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
         if w in asked:
@@ -995,6 +997,9 @@ def run_git(a):
             pr["_label"] = labels.get(pr.get("file"), pr.get("file"))
         inputs = describe_inputs("before", of, seen[0], labels, hashes) + describe_inputs("after", nf, seen[1], labels, hashes)
         report = build(res, seen, ([], []), listing, git_others, inputs, rev_b, rev_a or "working tree", "git", a.svg_dir)
+        # the revisions were checked out into a temporary folder: a path in it reads as the repository path
+        report = de.scrub_roots(report, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                      for side in ("old", "new")])
         status = dict((x.get("path"), x.get("status")) for x in listing)
         for g in report["gaps"]:
             if g["kind"] in ("not_read", "partly_read") and g["what"] in status and \

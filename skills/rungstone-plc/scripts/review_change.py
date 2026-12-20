@@ -42,6 +42,7 @@ CATEGORIES = [
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
     ("output", "What drives outputs"),
+    ("flow", "Execution order and control flow (branch legs, jumps, subroutines, AFI)"),
     ("sequence", "Sequences (steps, transitions) and execution order"),
     ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
@@ -160,6 +161,20 @@ def rll_inputs_only(c, h, names):
                for n in names)
 
 
+FLOW_QUESTION = {
+    "added": "Which rungs, outputs or routines does it now stop, skip or start, and is that intended in every mode "
+             "(auto, manual, fault, restart)?",
+    "removed": "What did it stop, skip or start, and is it intended that this now runs differently in every mode "
+               "(auto, manual, fault, restart)?",
+    "moved": "Which instructions are now before or after it, and does what it stops, skips or starts still match "
+             "what the rung should do in every mode?",
+}
+
+
+def control_of(d, key):
+    import graph_diff as gd
+    return gd.control_of(d, key)
+
 def rll_operand(d, e, f):
     """(instruction, operand name as the editor labels it) for an operand of a Logix rung's box instruction, which
     the graph numbers arg1, arg2, ...; None for anything else."""
@@ -188,8 +203,32 @@ def review_graph(rv, r, c, outputs):
             rv.ask("output" if d["status"] == "added" else "removed", w, "This %s was %s. What did it drive, and is that "
                    "now done elsewhere or no longer needed?" % (d.get("kind") or "network", d["status"]), ev)
             continue
+        flow_done = set()
+        for grp, verb in (("added", "added"), ("removed", "removed")):
+            for e in d["elements"][grp]:
+                note = control_of(d, e["element"])
+                if note:
+                    flow_done.add(e["element"])
+                    rv.ask("flow", w, "`%s` was %s. It is a control-flow instruction, not a function block: %s. %s" % (
+                        note[0], verb, note[1], FLOW_QUESTION[verb]), ev)
+        # moved: it lost a connection and gained another (something added after it alone is not a move)
+        ends = {}
+        for side in ("added", "removed"):
+            for x in d.get("wires", {}).get(side, []):
+                for end in re.findall(r"(?:^| -> )(.+?)\.(?:in|out)\b", x):
+                    ends.setdefault(end, set()).add(side)
+        for end in sorted(ends):
+            if len(ends[end]) == 2:
+                note = control_of(d, end)
+                if note and end not in flow_done and not any(end == e["element"] for g in d["elements"].values()
+                                                               for e in g):
+                    flow_done.add(end)
+                    rv.ask("flow", w, "`%s` moved in the rung (its connections changed). It is a control-flow "
+                           "instruction, not a function block: %s. %s" % (note[0], note[1], FLOW_QUESTION["moved"]), ev)
         for e in d["elements"]["removed"]:
             name = e["element"].split(" ", 1)[1] if " " in e["element"] else e["element"]
+            if e["element"] in flow_done:
+                continue
             if e["kind"] in ("contact", "in_var"):
                 rv.ask("interlock", w, "`%s` was removed from this %s. Was dropping it as a condition intended, and what now "
                        "stops the outputs it gated when it is not met?" % (name, d.get("kind") or "network"), ev)
@@ -210,6 +249,8 @@ def review_graph(rv, r, c, outputs):
                        "nothing: is that intended?" % e["element"], ev)
         for e in d["elements"]["added"]:
             name = e["element"].split(" ", 1)[1] if " " in e["element"] else e["element"]
+            if e["element"] in flow_done:
+                continue
             if e["kind"] in ("coil", "out_var"):
                 kind = outputs.get(name.split(" (")[0].lstrip("#"))
                 rv.ask("output", w, "`%s`%s is now written here. What should it do in every mode (auto, manual, fault, "
@@ -234,7 +275,7 @@ def review_graph(rv, r, c, outputs):
             elif e["kind"] in ("connector", "continuation"):
                 rv.ask("output", w, "%s was added. Which value does it carry, and to where?" % e["element"], ev)
         if d.get("order_unknown"):
-            rv.ask("sequence", w, "Elements of this %s moved into another order on the page (%s), and the export "
+            rv.ask("flow", w, "Elements of this %s moved into another order on the page (%s), and the export "
                    "stores no execution order. If the tool runs the body by position, the elements now run in "
                    "another order. Does any of them write what another reads or writes in the same scan, and is "
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
@@ -249,7 +290,7 @@ def review_graph(rv, r, c, outputs):
             else:
                 why = ("one leg holds an instruction whose effect its operands do not tell (a subroutine call or an "
                        "add-on instruction, say), so it may read or write what another leg writes")
-            rv.ask("output", w, "The legs of this branch now run in a different order: %s before, %s now. Logix runs "
+            rv.ask("flow", w, "The legs of this branch now run in a different order: %s before, %s now. Logix runs "
                    "a branch's legs top to bottom, and %s. Is the new result intended in every mode (auto, manual, "
                    "fault, restart)?" % (before, after, why), ev)
         for e in d["elements"]["changed"]:
@@ -919,6 +960,8 @@ def main(argv=None):
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
             res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
             de.add_git_safety(res, listing)
+            res = de.scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                       for side in ("old", "new")])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing

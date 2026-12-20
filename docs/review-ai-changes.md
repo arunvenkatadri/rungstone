@@ -77,7 +77,7 @@ appears once as a file and once for its graphical body.
 
 | Section | What it shows |
 |---|---|
-| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
+| Needs the engineer's attention | Changes that touch interlocks, permissives, stops, guards, bypasses or safety-related items: conditions that no longer gate an output, contacts added in parallel, rewired block inputs, inverted conditions (a contact or a `NOT`), an AND that became an OR, a second top-level write that overrides an earlier one, a new write inside an IF, CASE or loop to a signal a top-level line already writes (a bypass), a condition set to a constant TRUE or FALSE outside any IF, CASE or loop (comments, strings and pragmas never count as code here), branch legs that now run in another order where that can change a result, control-flow instructions (AFI, JMP, JSR, MCR...) added, removed or moved, ladder bodies without a stored execution order whose elements moved into another order, I/O addresses, tasks, time values, files that changed but were not compared, and changed logic, declarations or tags whose names read like those signals (mostly English abbreviations such as ILK, INTLK, ESTP, EMO and ESD, plus common German, French and Spanish terms such as NotAus, Verriegelung, Freigabe, arrêt d'urgence and paro de emergencia). Look here first. The list comes from names and rules and can miss a change: a signal with an unusual name, or a change written in a form the rules do not recognise, does not appear here |
 | Could not read or compare | Files not read (binary archives, formats Rungstone does not read), files and networks read only in part, safety-related logic excluded on purpose, and what Rungstone never compares. Each unread file says whether its bytes changed |
 | Textual logic changes | Structured Text, SCL and ladder text, line by line or rung by rung, with what each change writes |
 | Graphical logic changes | LD, FBD, CFC, SFC and GRAPH networks element by element and wire by wire, what now drives each coil and block input, and a side-by-side before and after drawing of each changed network (Rungstone's redrawing, not the vendor editor view) |
@@ -129,6 +129,20 @@ HTML file to open in any browser. It shows the change the way a code-review site
   leg under what is left of its branch (or under the run its one remaining leg became). Elsewhere there is no
   ghost, only the number on the side where the element is. Numbers and ghosts sit in a layer over the drawing
   and are not part of the logic. The rung text is under the sentences;
+- branch legs run in order: Logix runs a branch's legs top to bottom, so legs listed in another order are a
+  change of the logic when one of the legs that moved writes a tag another of them writes or reads, or calls a
+  subroutine or an add-on instruction (whose effect its operands do not tell). Such a rung is a changed rung
+  with its own sentence ("legs of this branch now run in a different order: ... before, ... now"), the writing
+  instructions of the moved legs are marked amber, and an attention question asks whether the new result is
+  intended. Legs that touch nothing in common (or only read) may be listed in any order and are not reported.
+  The Markdown report says the same;
+- control-flow instructions (AFI, NOP, JMP and LBL, TND, MCR, JSR, SBR, RET, FOR, BRK, EVENT, SFP, SFR, EOT,
+  UID, UIE) act on the rung, the scan or what runs, not on data. They are drawn light blue with an inner
+  rounded frame, the drawing's tooltip says what each does, and adding, removing or moving one is an attention
+  question that says, in plain words, what it does to the rung or the scan (`AFI` makes the rung condition false
+  from that point; `JMP` skips rungs; `TND` ends the scan of the routine; `MCR` switches off a zone). What drives
+  an output reads `FALSE` after an `AFI`, and passes through the others. Control-flow instructions Rungstone
+  does not describe (JXR, NXT) say to check their effect in the vendor documentation;
 - rung text written with keyword branches (`BST ... NXB ... BND`) is read as branches. A bare word the page does
   not know as an instruction stops the rung: it is not drawn, its text is shown, and it is listed as read in
   part, so an unknown word can never hide a branch;
@@ -149,7 +163,7 @@ What is drawn, and how faithfully:
 | Source | Drawn | How |
 |---|---|---|
 | Rockwell L5X ladder rungs | yes | From the rung text, in the editor's order: series left to right, branches as stacked legs. Spacing is Rungstone's own. Operand names in boxes (Timer, Preset, Accum...) for common instructions; other instructions show their operands in order |
-| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact |
+| PLCopen XML ladder (CODESYS, OpenPLC, Beremiz) | yes | At the element positions and sizes the export stores, wires along the routes it stores. Where an export stores no wire route (or no pin positions on a block), the page says so under the drawing and draws those connections as right-angle lines; which element connects to which is still exact. Execution order: compared only when the export stores an `executionOrderId` for every executable element. Without one, the order a vendor runs the elements in is not in the export; when elements that run (coils, blocks, jumps, returns) moved into another top-to-bottom, left-to-right order, the network is not called "layout only", and a question asks whether any of them writes what another reads or writes in the same scan and whether the new order is intended. A change of the run order that keeps the elements' order on the page is not seen |
 | FBD, SFC, CFC, Siemens LAD/FBD/GRAPH, other ladder text, TwinCAT native graphics | no | Shown as the text description (and the change list) with a note saying it is not drawn |
 | PLCopen bodies whose stored positions put two elements on top of each other | no | Shown as text, with a note naming the two elements: a drawing at those positions would hide one under the other |
 | Any network with a part Rungstone did not read | no | Shown as text, with what was not read |

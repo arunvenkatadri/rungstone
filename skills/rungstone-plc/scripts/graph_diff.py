@@ -207,6 +207,19 @@ def base_of(k):
     return re.sub(r" #\d+$", "", k).split(" [", 1)[0]
 
 
+
+def control_of(d, key):
+    """(instruction, what it does in plain words) when the element key of a Logix rung's diff names a control-flow
+    instruction (AFI, JMP, JSR, MCR, ...), else None."""
+    if (d.get("language") or "").upper() != "RLL":
+        return None
+    base = base_of(key)
+    if not base.startswith("block "):
+        return None
+    mn = base.split(" ", 1)[1].split("(")[0].strip().upper()
+    note = gm.control_note(mn)
+    return (mn, note) if note else None
+
 def rename(b, pairs):
     """Give the new side's elements the keys in pairs ({new key: old key}), all at once."""
     for i, k in list(b["key"].items()):
@@ -404,6 +417,28 @@ def net_text(nets, n):
     return re.sub(r"\(\* order: [^*]*\*\)\n?", "", gm.describe(nets, n)[0]).strip()
 
 
+def merge_short_equal(ops, short=3, limit=4000):
+    """difflib's opcodes with a short equal stretch between two changed ones merged into one changed stretch.
+    Two identical rungs next to each other (NOP(); NOP();) make the match ambiguous: difflib takes the first,
+    so with the first of them edited, the old first was matched to the new second, and the edited rung read as
+    added and its twin as removed. Merged, the pairing inside the stretch (by similarity, never crossing) pairs
+    each with itself again."""
+    ops = [list(o) for o in ops]
+    out = []
+    for k, o in enumerate(ops):
+        if out and out[-1][0] != "equal" and o[0] != "equal":
+            prev = out.pop()   # two changed stretches meet (after a merge): one stretch
+            o = ["replace", prev[1], o[2], prev[3], o[4]]
+        elif (o[0] == "equal" and o[2] - o[1] <= short and out and out[-1][0] != "equal" and k + 1 < len(ops)
+              and ops[k + 1][0] != "equal"):
+            nxt = ops[k + 1]
+            if (nxt[2] - out[-1][1]) * (nxt[4] - out[-1][3]) <= limit:
+                prev = out.pop()
+                o = ["replace", prev[1], o[2], prev[3], o[4]]
+        out.append(o)
+    return [tuple(o) for o in out]
+
+
 def diff_routine(old_r, new_r):
     """[{network old/new numbers, status, elements, wires, moved, counts}] for networks that differ, or []."""
     ga = routine_graphs(old_r, partial=True) if old_r else []
@@ -415,7 +450,7 @@ def diff_routine(old_r, new_r):
     tb = [norm_text("rung text: " + n["text"] if "text" in n else net_text(gb, n)) for n in gb]
     pairs = []
     sm = difflib.SequenceMatcher(a=ta, b=tb, autojunk=False)
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    for op, i1, i2, j1, j2 in merge_short_equal(sm.get_opcodes()):
         if op == "equal":
             pairs += [(ga[i1 + k], gb[j1 + k]) for k in range(i2 - i1)]
             continue
@@ -569,10 +604,11 @@ def markdown(routine, diffs):
             out.append("- %s %s (%s)" % (where, d["status"], summary_line(d)))
             continue
         out.append("- %s: %s" % (where, summary_line(d)))
-        for e in d["elements"]["added"]:
-            out.append("  - added %s" % e["element"])
-        for e in d["elements"]["removed"]:
-            out.append("  - removed %s" % e["element"])
+        for grp in ("added", "removed"):
+            for e in d["elements"][grp]:
+                flow = control_of(d, e["element"])
+                out.append("  - %s %s%s" % (grp, e["element"], " (control-flow instruction: %s)" % flow[1] if flow
+                                            else ""))
         for e in d["elements"]["changed"]:
             out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
         for w in d["wires"]["added"]:

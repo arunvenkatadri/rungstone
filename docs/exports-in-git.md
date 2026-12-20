@@ -50,7 +50,10 @@ engineer's attention and everything that could not be read or compared. Under ea
 sentences about that rung are numbered, and each number also sits on the element it is about in the drawings;
 the attention questions about an element are numbered under its sentence (1a, 1b). A removed element leaves a
 dashed ghost ("was here") in the after drawing and an added one a dashed slot ("added here") in the before
-drawing where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost leg. Rungs and networks that
+drawing where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost leg.
+Branch legs that now run in another order, where that can change a result, have their own sentence and
+attention question; control-flow instructions (AFI, JMP, JSR, MCR...) are drawn light blue with an inner frame,
+and adding, removing or moving one is an attention question that says what it does. Rungs and networks that
 are not drawn are shown as text, with the numbers beside the rows. If the numbered sentences and the marks in a
 drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings.
 [review-ai-changes.md](review-ai-changes.md) describes what is drawn and how.

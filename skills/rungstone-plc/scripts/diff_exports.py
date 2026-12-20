@@ -1442,6 +1442,24 @@ def mark_safety_changes(res, old_objs, new_objs):
             s["change"] = "changed (content not compared)" if sorted(a[n]) != sorted(b[n]) else "unchanged (content not compared)"
 
 
+def scrub_roots(x, roots):
+    """x with every root/ in its strings removed (root/exp/A.L5X -> exp/A.L5X), longest root first."""
+    roots = sorted((os.path.join(r, "") for r in roots), key=len, reverse=True)
+    if isinstance(x, str):
+        for r in roots:
+            x = x.replace(r, "")
+            if os.sep != "/":
+                x = x.replace(r.replace(os.sep, "/"), "")
+        return x
+    if isinstance(x, dict):
+        return dict((scrub_roots(k, roots), scrub_roots(v, roots)) for k, v in x.items())
+    if isinstance(x, list):
+        return [scrub_roots(v, roots) for v in x]
+    if isinstance(x, tuple):
+        return tuple(scrub_roots(v, roots) for v in x)
+    return x
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", nargs="?", help="older export: a file or a project folder")
@@ -1465,6 +1483,8 @@ def main(argv=None):
             res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
                       listing_only=True)
             add_git_safety(res, listing)
+            res = scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
+                                    for side in ("old", "new")])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = rev_old, rev_new or "working tree", listing

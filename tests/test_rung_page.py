@@ -603,7 +603,7 @@ class LegOrder(unittest.TestCase):
             with open(md, encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("legs of this branch now run in a different order", text)
-            self.assertRegex(text, r"\*\*Q\d+\*\* \(output[^)]*\): The legs of this branch now run in a different "
+            self.assertRegex(text, r"\*\*Q\d+\*\* \(flow[^)]*\): The legs of this branch now run in a different "
                                    r"order: 1: MOV\(1,X\); 2: MOV\(2,X\) before")
             with open(page, encoding="utf-8") as f:
                 html_ = f.read()
@@ -630,6 +630,90 @@ class PositionOrder(unittest.TestCase):
         a, b = self.net((10, 50)), self.net((50, 10))
         a["order"] = b["order"] = "export"
         self.assertFalse(gd.position_order_changed(a, b))
+
+
+class ControlFlow(unittest.TestCase):
+    """AFI, JMP, JSR, MCR and the like act on the rung, the scan or what runs, not on data: they are drawn and
+    worded apart from function blocks, and adding, removing or moving one is asked about in the attention list."""
+
+    def report(self, before, after):
+        tmp = tempfile.mkdtemp(prefix="rungstone-flow-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, rungs in (("a", before), ("b", after)):
+            with open(os.path.join(tmp, name + ".L5X"), "w", encoding="utf-8") as f:
+                f.write(rll_l5x([(t, None) for t in rungs]))
+        md, page, js = (os.path.join(tmp, x) for x in ("r.md", "p.html", "r.json"))
+        run_report(os.path.join(tmp, "a.L5X"), os.path.join(tmp, "b.L5X"), "--md", md, "--html", page, "-o", js)
+        with open(md, encoding="utf-8") as f, open(page, encoding="utf-8") as g:
+            return f.read(), g.read()
+
+    def test_notes(self):
+        self.assertIn("always false", gm.control_note("AFI"))
+        self.assertEqual(gm.control_note("JSR", ["Fill"]), "JSR runs routine Fill when its rung condition is true")
+        self.assertIn("the routine it names", gm.control_note("JSR"))
+        self.assertIn("check its effect in the vendor documentation", gm.control_note("JXR"))
+        self.assertIsNone(gm.control_note("MOV"))
+
+    def test_afi_in_front_of_a_rung(self):
+        import graph_diff as gd
+        d = gd.diff_network(gm.rll_graph("XIC(Stop) OTE(Run);", 0), gm.rll_graph("AFI() XIC(Stop) OTE(Run);", 0))
+        self.assertEqual([(x["element"], x["old"], x["new"]) for x in d["drives"]], [("coil Run", "Stop", "FALSE")])
+        md, page = self.report(["XIC(Stop) OTE(Run);"], ["AFI() XIC(Stop) OTE(Run);"])
+        attention = md.split("## Needs the engineer's attention", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`AFI` was added. It is a control-flow instruction, not a function block: AFI (always false)",
+                      attention)
+        self.assertIn("added block AFI (control-flow instruction: AFI (always false)", md)
+        self.assertRegex(md, r"\*\*Q\d+\*\* \(flow")
+        # the page: "added AFI()" with the question nested under it, and the box drawn as control flow
+        self.assertRegex(page, r'id="n1-1"[^>]*>.*?added AFI\(\)')
+        self.assertRegex(page, r'id="n1-1a"[^>]*>.*?AFI</code> was added')
+        self.assertRegex(page, r'data-mnemonic="AFI"[^>]*><title>[^<]*control-flow instruction: AFI \(always false\)')
+        self.assertIn('<rect class="flow"', page)
+        self.assertIn("control-flow instruction (acts on the rung, the scan or what runs, not on data)", page)
+
+    def test_moved_against_appended_after(self):
+        md, _ = self.report(["XIC(A) JSR(Sub,0);", "NOP();"], ["JSR(Sub,0) XIC(A);", "NOP() XIC(B);"])
+        self.assertIn("`JSR` moved in the rung", md)
+        self.assertNotIn("`NOP` moved", md)   # something added after it is not a move
+
+
+class IdenticalNeighbours(unittest.TestCase):
+    """Two identical rungs next to each other (NOP(); NOP();), the first edited: each is paired with itself,
+    not the old first with the new second (which read as rung 0 added and rung 1 removed)."""
+
+    def test_edited_twin_rung_pairs_with_itself(self):
+        import graph_diff as gd
+        r = lambda ts: {"language": "RLL", "rungs": [{"number": str(i), "text": t} for i, t in enumerate(ts)]}
+        for a, b, want in ((["NOP();", "NOP();", "XIC(A) OTE(B);"], ["NOP() XIC(RS_Added_Tag);", "NOP();", "XIC(A) OTE(C);"],
+                            [("changed", "0", "0"), ("changed", "2", "2")]),
+                           (["NOP();", "NOP();"], ["NOP() XIC(RS_Added_Tag);", "NOP();"], [("changed", "0", "0")]),
+                           (["XIC(A) OTE(B);", "NOP();", "XIC(C) OTE(D);"], ["XIC(A) OTE(B);", "XIC(C) OTE(D);"],
+                            [("removed", "1", None)])):
+            self.assertEqual([(d["status"], d["old"], d["new"]) for d in gd.diff_routine(r(a), r(b))], want, a)
+
+
+class OneCardPerQuestion(unittest.TestCase):
+    """A removed rung 0 and the rung now numbered 0 share the name "rung 0": each attention question is nested
+    under one of the two cards, the one whose elements it is about."""
+
+    def test_removed_and_renumbered_share_a_name(self):
+        tmp = tempfile.mkdtemp(prefix="rungstone-onecard-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, rungs in (("a", ["XIC(Stop) OTE(Motor);", "XIC(Guard) OTE(Lamp);"]),
+                            ("b", ["XIC(Guard) XIO(Fault) OTE(Lamp);"])):
+            with open(os.path.join(tmp, name + ".L5X"), "w", encoding="utf-8") as f:
+                f.write(rll_l5x([(t, None) for t in rungs]))
+        page = os.path.join(tmp, "p.html")
+        run_report(os.path.join(tmp, "a.L5X"), os.path.join(tmp, "b.L5X"), "--html", page)
+        with open(page, encoding="utf-8") as f:
+            html_ = f.read()
+        nested = re.findall(r'<li class="(?:question|rung-note)[^"]*" id="([^"]+)"[^>]*>.*?\((Q\d+)\)</span></li>',
+                            html_)
+        self.assertEqual(sorted(q for _, q in nested), ["Q1", "Q2"])   # each once
+        where = dict((q, i) for i, q in nested)
+        self.assertTrue(where["Q1"].startswith("n1-"))   # Fault, added to the rung now numbered 0
+        self.assertTrue(where["Q2"].startswith("n2-"))   # Stop, in the removed rung 0
+        self.assertIn('(Q2) <a href="#%s"' % where["Q2"], html_)
 
 
 class Pages(Base):
@@ -1005,6 +1089,30 @@ class GitPages(Base):
         self.assertEqual(git(repo, "rev-parse", "HEAD"), head)
         self.assertFalse(os.path.exists(marker))
         self.assertFalse([x for x in os.listdir(repo) if x.startswith("rungstone")])
+
+    def test_no_temporary_path_on_the_page(self):
+        # a note about a file read from the revisions' temporary checkout (its encoding) names it by its path in
+        # the repository, not by the temporary folder the user never typed
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(repo, "src"))
+        git(repo, "init", "-q")
+        body = b'FUNCTION_BLOCK FB_A\nVAR_INPUT x : INT; END_VAR\n// r\xe9glage\nBEGIN\n  x := x;\nEND_FUNCTION_BLOCK\n'
+        with open(os.path.join(repo, "src", "FB_A.scl"), "wb") as f:
+            f.write(body)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v1")
+        with open(os.path.join(repo, "src", "FB_A.scl"), "wb") as f:
+            f.write(body.replace(b"x := x;", b"x := x + 1;"))
+        git(repo, "commit", "-qam", "v2")
+        out, md, js = (os.path.join(self.tmp, x) for x in ("p.html", "r.md", "r.json"))
+        run_report("--git", "HEAD~1", "HEAD", "--repo", repo, "--html", out, "--md", md, "-o", js)
+        for p in (out, md, js):
+            with open(p, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("rungstone-change-", text, p)
+            self.assertIn("src/FB_A.scl", text, p)
+        with open(md, encoding="utf-8") as f:
+            self.assertIn("src/FB_A.scl: encoding", f.read())
 
     def test_refused_outside_a_repository(self):
         plain = os.path.join(self.tmp, "plain")

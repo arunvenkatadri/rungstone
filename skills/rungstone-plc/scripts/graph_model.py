@@ -417,6 +417,52 @@ def touched(n):
     return w, names - w, False
 
 
+# Logix instructions that act on what runs (the rung, the scan, other routines, tasks or charts) rather than on
+# data; drawn and worded apart from function blocks. What each does, in plain words (%s: its first operand).
+RLL_CONTROL = {
+    "AFI": "AFI (always false) makes the rung condition false from that point, so every instruction after it in the "
+           "rung always sees a false rung (an OTE after it is written off, a timer after it is reset)",
+    "NOP": "NOP does nothing; the rung condition passes through it unchanged",
+    "JMP": "JMP jumps, when its rung condition is true, to the rung with label %s; the rungs in between do not run "
+           "in that scan",
+    "LBL": "LBL marks label %s, where a JMP with the same label goes; it does nothing itself",
+    "TND": "TND ends the scan of this routine, when its rung condition is true; the rungs after it do not run in that "
+           "scan",
+    "MCR": "MCR marks the start or end of a master control zone; when the zone's first MCR rung is false, the "
+           "non-retentive outputs inside the zone are turned off",
+    "JSR": "JSR runs routine %s when its rung condition is true",
+    "SBR": "SBR receives the input parameters a JSR passes to this subroutine",
+    "RET": "RET ends the subroutine, when its rung condition is true, and returns to the JSR that called it",
+    "FOR": "FOR runs routine %s repeatedly, in a loop, when its rung condition is true",
+    "BRK": "BRK ends the FOR loop it runs in, when its rung condition is true",
+    "EVENT": "EVENT starts event task %s when its rung condition is true",
+    "SFP": "SFP pauses or resumes SFC routine %s",
+    "SFR": "SFR resets SFC routine %s to a step",
+    "EOT": "EOT hands the rung condition to the SFC transition that called this routine, as its result",
+    "UID": "UID stops higher-priority tasks from interrupting this one",
+    "UIE": "UIE lets higher-priority tasks interrupt this one again",
+}
+# control-flow instructions whose effect Rungstone does not describe
+RLL_CONTROL_OTHER = ("JXR", "NXT")
+
+
+def control_note(mn, args=None):
+    """What a Logix control-flow instruction does, in plain words, or None when mn is not one."""
+    mn = (mn or "").upper()
+    if mn in RLL_CONTROL:
+        t = RLL_CONTROL[mn]
+        if "%s" not in t:
+            return t
+        if args:
+            return t % args[0]
+        for k in ("SFC routine", "event task", "routine", "label"):
+            t = t.replace(k + " %s", "the %s it names" % k)
+        return t
+    if mn in RLL_CONTROL_OTHER:
+        return "%s is a control-flow instruction: check its effect in the vendor documentation" % mn
+    return None
+
+
 def instruction_text(n):
     """A Logix instruction as rung text: XIC(A), MOV(1,X)."""
     mn = n.get("spelled") or n.get("type") or n.get("kind")
@@ -1476,6 +1522,12 @@ class Describer(object):
             return conj(self.inp(net, n, "in", stack), self.contact_value(n))
         if k == "coil":
             return self.inp(net, n, "in", stack) or "<unconnected>"
+        if k == "block" and "pos" not in n and (n.get("type") or "").upper() in RLL_CONTROL and pin == "out":
+            # a Logix rung: AFI makes the rung condition false; every other control-flow instruction (NOP, LBL,
+            # JSR, JMP, MCR, ...) acts on the scan or on what runs and passes the rung condition on unchanged
+            if n["type"].upper() == "AFI":
+                return "FALSE"
+            return self.inp(net, n, "in", stack) or "TRUE"
         if k == "block":
             neg_out = pin_attr(n, pin, "negated")
             gate = gate_of(n)
@@ -1737,6 +1789,8 @@ def conj(a, b):
         return "<unconnected> AND " + b
     if a == "TRUE":
         return b
+    if a == "FALSE":
+        return "FALSE"      # a rung made false (AFI) stays false whatever comes after
     return "%s AND %s" % (a, b)
 
 

@@ -45,6 +45,8 @@ CHAR = 6.8          # width of one character of the 11px monospace font (a littl
 FONT = 'font-family="monospace" font-size="11"'
 COLORS = {"added": ("#1a7f37", "#dafbe1"), "removed": ("#cf222e", "#ffebe9"), "changed": ("#9a6700", "#fff8c5"),
           "rewired": ("#8250df", "#fbefff"), None: ("#24292f", "#ffffff")}
+# control-flow instructions (AFI, JMP, JSR, MCR, ...): light blue with an inner rounded frame; not a change mark
+FLOW_FILL, FLOW_STROKE = "#ddf4ff", "#0969da"
 STATUS_TEXT = {"added": "added", "removed": "removed", "changed": "changed", "rewired": "connection changed"}
 
 # Logix instructions drawn as contacts and coils; every other instruction is a box with its operands
@@ -238,8 +240,11 @@ def draw_ins(item, x, y, w, hl, out, geo=None):
             geo.at[nid] = (x, y, w, LINE + 22, ly, "cc")
         else:
             geo.at[nid] = (x + 8, ly - 14, w - 16, 22 + 16 * len(box_rows(mn, args)) + 8, ly, "box")
-    if status:
-        out.append("<title>%s</title>" % e("%s %s: %s" % (name, " ".join(args), STATUS_TEXT[status])))
+    flow = None if mn in RLL_CONTACT or mn in RLL_COIL else gm.control_note(mn, args)
+    if status or flow:
+        out.append("<title>%s</title>" % e("; ".join(x for x in (
+            "%s %s: %s" % (name, " ".join(args), STATUS_TEXT[status]) if status else "",
+            "control-flow instruction: %s" % flow if flow else "") if x)))
     if mn in RLL_CONTACT or mn in RLL_COIL:
         label = args[0] if args else ""
         h = LINE + 22
@@ -268,7 +273,10 @@ def draw_ins(item, x, y, w, hl, out, geo=None):
     hline(x, x + 8, ly, out, stroke)
     hline(x + w - 8, x + w, ly, out, stroke)
     out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" stroke="%s" stroke-width="%s"/>'
-               % (x + 8, top, w - 16, h, fill, stroke, sw))
+               % (x + 8, top, w - 16, h, FLOW_FILL if flow and not status else fill, stroke, sw))
+    if flow:   # a control-flow instruction: an inner rounded frame, so it does not read as a function block
+        out.append('<rect class="flow" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="none" stroke="%s" '
+                   'stroke-width="1"/>' % (x + 11, top + 3, w - 22, h - 6, FLOW_STROKE))
     out.append('<text x="%.1f" y="%.1f" %s text-anchor="middle" font-weight="bold" fill="%s">%s</text>'
                % (x + w / 2, top + 15, FONT, stroke, e(name)))
     lw = max([text_w(l) for l, _ in rows] + [0])
@@ -822,7 +830,7 @@ LAYOUT = ("id", "pos", "size", "spelled")   # not what an element is: where it i
 
 def element_label(n):
     """How an element is named on the page: Logix rung elements as their rung text, PLCopen ones by kind."""
-    if n.get("type") and "pos" not in n and ("params" in n or n["kind"] in ("contact", "coil")):
+    if n.get("type") and "pos" not in n and ("params" in n or n["kind"] in ("contact", "coil", "block")):
         args = [n.get("operand") or ""] if n["kind"] in ("contact", "coil") else \
             [v for _, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0))]
         return "%s(%s)" % (n.get("spelled") or n["type"], ",".join(args))
@@ -1595,6 +1603,16 @@ class Page(object):
         self.att_where = {}   # where -> the attention items about it
         for a in report.get("attention") or []:
             self.att_where.setdefault(a.get("where"), []).append(a)
+        # A removed network is named by its old number, a kept or added one by its new number, so "rung 1" can
+        # name two cards. A question from the graph comparison says which in its evidence ("- rung 1 removed
+        # (...)"); each question goes to one card only.
+        ev = dict((q.get("id"), q.get("evidence") or []) for q in report.get("questions") or [])
+        self.att_removed = set()
+        for a in report.get("attention") or []:
+            first = (ev.get(a.get("ref")) or [""])[0] if a.get("ref") else ""
+            if a.get("removed") or re.match(r"- \S+ \S+ removed \(", str(first)):
+                self.att_removed.add(id(a))
+        self.att_card = {}        # id(attention item) -> id of the one card diff it goes to, where two share a name
         self.fmt = {}
         for side in ("old", "new"):
             for k, (_, fmt) in (self.keep.get("routines") or {}).get(side, {}).items():
@@ -1669,7 +1687,9 @@ class Page(object):
         return ('<p class="legend">%s</p>' % "".join(
             '<span><i class="sw" style="border-color:%s;background:%s"></i>%s</span>' % (COLORS[k][0], COLORS[k][1], e(t))
             for k, t in (("removed", "removed (before)"), ("added", "added (after)"), ("changed", "changed"),
-                         ("rewired", "same element, connections changed"))))
+                         ("rewired", "same element, connections changed"))) +
+            '<span><i class="sw" style="border-color:%s;background:%s;border-radius:4px"></i>control-flow instruction '
+            '(acts on the rung, the scan or what runs, not on data)</span>' % (FLOW_STROKE, FLOW_FILL))
 
     def comment_html(self, net, other):
         c = (net or {}).get("comment")
@@ -1679,9 +1699,36 @@ class Page(object):
         return '<div class="comment%s">%s%s</div>' % (" diff" if differs else "", "Comment changed: " if differs else "",
                                                      e(c))
 
+    def card_where(self, routine, d):
+        word = "rung" if (d.get("kind") or "network") == "rung" else (d.get("kind") or "network")
+        return "%s %s %s" % (routine, word, d["new"] if d["new"] is not None else d["old"])
+
+    def assign_cards(self, routine, diffs):
+        """Where two cards of a routine share a name (a removed rung 1 and the rung now numbered 1), give each
+        attention item about that name to one of them: the removed one when its evidence is about the removed
+        network, else the one whose marked elements it names, else the kept one."""
+        by = {}
+        for d in diffs:
+            by.setdefault(self.card_where(routine, d), []).append(d)
+        for where, ds in by.items():
+            if len(ds) < 2:
+                continue
+            for d in ds:
+                if "_marks" not in d:
+                    d["_marks"] = exact_marks(*d["_nets"])
+            gone = [d for d in ds if d["status"] == "removed"]
+            kept = [d for d in ds if d["status"] != "removed"]
+            for a in self.att_where.get(where, []):
+                if id(a) in self.att_removed and gone:
+                    self.att_card[id(a)] = id(gone[0])
+                    continue
+                named = [d for d in kept + gone
+                         if any(attention_ids(a, d["_nets"][0], d["_nets"][1], d["_marks"]).values())]
+                self.att_card[id(a)] = id((named or kept or gone)[0])
+
     def network_card(self, routine, d, fmt_old, fmt_new):
         o, n = d["_nets"]
-        m = exact_marks(o, n)
+        m = d.get("_marks") or exact_marks(o, n)
         num = d["new"] if d["new"] is not None else d["old"]
         kind = d.get("kind") or "network"
         word = "Rung" if kind == "rung" else kind.capitalize()
@@ -1694,7 +1741,8 @@ class Page(object):
         self.seq += 1
         cid = "n%d" % self.seq
         where = "%s %s %s" % (routine, word.lower(), num)
-        items, notes = self.card_items(cid, m, o, n, self.att_where.get(where, []))
+        att = [a for a in self.att_where.get(where, []) if self.att_card.get(id(a), id(d)) == id(d)]
+        items, notes = self.card_items(cid, m, o, n, att)
         out = ['<a class="anchor" id="%s"></a>' % cid,
                '<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
                % (head, e(status), e(status), e(summary(d, m)))]
@@ -1928,6 +1976,7 @@ class Page(object):
                            '(%s -> %s) but is not read; see <a href="#not-read">Could not read or compare</a>.</div>'
                            % (e(dg.get("old")), e(dg.get("new"))))
             diffs = drawings.get(k) or []
+            self.assign_cards(k, diffs)
             covered = set()
             for d in diffs:
                 out += self.network_card(k, d, fm.get("old"), fm.get("new"))
