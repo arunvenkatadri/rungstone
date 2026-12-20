@@ -568,7 +568,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                         "new": dict((k, (r, fmt.get(id(r)))) for k, r in rn.items())}
 
     def tag_view(t):
-        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant")
+        # dimensions (array size), usage (Input/Output/InOut of a program tag) and external access (what an HMI or
+        # another controller may read or write) are part of a tag's declaration
+        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
+                                   "dimensions", "usage", "external_access")
              if t.get(k) is not None}
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])

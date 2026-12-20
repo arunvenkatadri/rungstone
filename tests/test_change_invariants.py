@@ -71,25 +71,54 @@ class Checks(unittest.TestCase):
         o, n = self.pair("XIC(A)OTE(Y);", "XIC(B)OTE(Y);")
         fails = ci.check_pair(o, n, None)
         self.assertIn("the rung text changed and no change was reported", fails)
-        self.assertIn("XIC(A) removed is not marked", fails)
-        self.assertIn("XIC(B) added is not marked", fails)
+        self.assertIn("XIC(A) was removed or changed and no sentence names it", fails)
+        self.assertIn("XIC(B) was added or changed and no sentence names it", fails)
 
     def test_spacing_only_is_no_change(self):
         o, n = self.pair("XIC(A) OTE(Y);", "XIC(A)  OTE(Y);")
         self.assertEqual(ci.check_pair(o, n, None), [])
 
-    def test_marks_cover_the_surplus(self):
+    def test_sentences_cover_the_surplus(self):
         o, n = self.pair("XIC(A)OTE(Y);", "XIC(B)OTE(Y);")
         d = {"elements": {"added": [1], "removed": [1], "changed": []}}
-        self.assertEqual(ci.check_pair(o, n, d, {"i1"}, {"i1"}), [])
-        self.assertEqual(ci.check_pair(o, n, d, {"i2"}, {"i1"}), ["XIC(A) removed is not marked"])
+        self.assertEqual(ci.check_pair(o, n, d, ["i1"], ["i1"]), [])
+        self.assertEqual(ci.check_pair(o, n, d, ["i2"], ["i1"]), ["XIC(A) was removed or changed and no sentence names it"])
 
-    def test_twins_need_as_many_marks(self):
+    def test_twins_need_as_many_sentences(self):
         o, n = self.pair("XIC(A)XIC(A)OTE(Y);", "XIC(A)OTE(Y);")
         d = {"elements": {"removed": [1]}}
-        self.assertEqual(ci.check_pair(o, n, d, {"i1"}, set()), [])
+        self.assertEqual(ci.check_pair(o, n, d, ["i1"], []), [])
         o, n = self.pair("XIC(A)XIC(A)OTE(Y);", "OTE(Y);")
-        self.assertEqual(ci.check_pair(o, n, d, {"i1"}, set()), ["XIC(A) removed is not marked"])
+        self.assertEqual(ci.check_pair(o, n, d, ["i1"], []), ["XIC(A) was removed or changed and no sentence names it"])
+
+    def test_per_change_not_per_rung(self):
+        """Each surplus instruction needs a sentence of its own: a dropped "added" sentence is not covered by a mark
+        that another sentence (a leg order, a twin note) put on the same element, nor by a sentence about another
+        instruction (round 5 tester: 14 of 1,192 dropped entries went unnoticed when only marks were counted)."""
+        o, n = self.pair("XIC(A)OTE(Y);", "[XIC(A),XIC(C)]XIC(D)OTE(Y);")
+        d = gd.diff_network(o, n)
+        self.assertEqual(ci.check_pair(o, n, d), [])
+        lost = dict(d, elements=dict(d["elements"], added=d["elements"]["added"][1:]),
+                    _said={"old": [], "new": d["_said"]["new"][1:]})
+        fails = ci.check_pair(o, n, lost)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertRegex(fails[0], r"^XIC\((C|D)\) was added or changed and no sentence names it$")
+        o, n = self.pair("XIC(A)OTE(Y);", "XIC(A)XIC(A)OTE(Y);")
+        self.assertEqual(ci.check_pair(o, n, {"wires": {"added": [1]}}, [], ["i1", "i2"]), [])
+        self.assertTrue(ci.check_pair(o, n, {"wires": {"added": [1]}}, [], []))
+
+    def test_pins_are_part_of_the_element(self):
+        """A block input made negated or edge-triggered is a change of the element; the pin's place is not."""
+        base = {"kind": "body", "language": "LD", "wires": [], "nodes": [
+            {"id": "4", "kind": "block", "type": "TON", "instance": "T0",
+             "pins": [{"name": "IN", "dir": "in", "rel": [0, 20]}, {"name": "Q", "dir": "out", "rel": [80, 20]}]}]}
+        def edit(**pin):
+            x = dict(base["nodes"][0], pins=[dict(base["nodes"][0]["pins"][0], **pin), base["nodes"][0]["pins"][1]])
+            return dict(base, nodes=[x])
+        self.assertEqual(ci.check_pair(base, edit(rel=[0, 30]), None), [])
+        for pin in (dict(negated=True), dict(edge="rising")):
+            fails = ci.check_pair(base, edit(**pin), None)
+            self.assertIn("block T0 was added or changed and no sentence names it", fails, pin)
 
     def test_another_order_needs_an_order_sentence(self):
         o, n = self.pair("XIC(A)XIC(B)OTE(Y);", "XIC(B)XIC(A)OTE(Y);")
@@ -123,7 +152,7 @@ class Checks(unittest.TestCase):
         fails = ci.check_pair(self.net(), self.net(neg=True), None)
         self.assertIn("the network's elements, connections, execution order changed and no change was reported",
                       fails)
-        self.assertEqual(len([f for f in fails if "is not marked" in f]), 2)
+        self.assertEqual(len([f for f in fails if "no sentence names it" in f]), 2)
         self.assertIn("connections", ci.check_pair(self.net(), self.net(wire=False), None)[0])
         fails = ci.check_pair(self.net(), self.net(order_a=2, order_b=1), None)
         self.assertEqual(fails, ["the network's execution order changed and no change was reported",
@@ -167,7 +196,7 @@ class Rescue(unittest.TestCase):
         self.assertTrue(ds[0]["unexplained"])
         md = "\n".join(gd.markdown("R", ds))
         self.assertIn("rung 0: " + SENTENCE, md)
-        self.assertIn("the safety net found: XIC(A) removed is not marked", md)
+        self.assertIn("the safety net found: XIC(A) was removed or changed and no sentence names it", md)
 
     def test_reorders_are_said_by_the_comparison_itself(self):
         for a, b in (("XIC(A)XIC(B)OTE(Y);", "XIC(B)XIC(A)OTE(Y);"),

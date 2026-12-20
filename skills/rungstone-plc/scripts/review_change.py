@@ -38,7 +38,7 @@ import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 CATEGORIES = [
-    ("unexplained", "Changed in a way Rungstone could not say exactly (read the rung text)"),
+    ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
@@ -85,17 +85,44 @@ def idents(lines):
     return out
 
 
+# operands of control-flow instructions that are not data: labels, and the routine or task an instruction runs
+# (its other operands, such as a JSR's input and return parameters or a FOR's index and limits, are tags)
+NOT_DATA_OPERANDS = {"JMP": None, "LBL": None, "JSR": 1, "FOR": 1, "SFP": 1, "SFR": 1, "EVENT": 1, "JXR": 1}
+
+
 def rll_idents(lines):
-    """Tags a Logix rung text uses: not the instruction names, and not the operands of control-flow instructions
-    (labels, routine and task names: JMP, LBL, MCR, TND, RET, JSR...), which the flow questions ask about."""
-    import graph_model as gm
-    ctl = sorted(set(gm.RLL_CONTROL) | set(gm.RLL_CONTROL_OTHER), key=len, reverse=True)
-    blank = re.compile(r"(?<![\w.])(?:%s)\s*\((?:[^()]|\([^()]*\))*\)" % "|".join(ctl), re.I)
+    """Tags a Logix rung text uses: not the instruction names, and not the labels or routine and task names that
+    control-flow instructions take (JMP, LBL, JSR's routine...), which the flow questions ask about."""
+    names = sorted(NOT_DATA_OPERANDS, key=len, reverse=True)
+    call = re.compile(r"(?<![\w.])(%s)\s*\(((?:[^()]|\([^()]*\))*)\)" % "|".join(names), re.I)
+
+    def keep_data(m):
+        k = NOT_DATA_OPERANDS[m.group(1).upper()]
+        if k is None:
+            return " "
+        return "(%s)" % ",".join(split_operands(m.group(2))[k:])
     out = []
     for l in lines:
-        text = blank.sub(" ", l.get("text") or "")
+        text = call.sub(keep_data, l.get("text") or "")
         out.append(dict(l, text=re.sub(r"(?<![\w.])[A-Za-z_]\w*\s*\(", "(", text)))
     return idents(out)
+
+
+def split_operands(text):
+    """A Logix instruction's operands, split at the commas outside brackets and parentheses."""
+    out, cur, level = [], [], 0
+    for ch in text:
+        if ch in "([":
+            level += 1
+        elif ch in ")]":
+            level -= 1
+        if ch == "," and level == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
 
 
 def stl_idents(lines):
@@ -217,6 +244,10 @@ def review_graph(rv, r, c, outputs):
                    "before and after: what changed, and is it intended?" % (
                        d.get("kind") or "network", "; ".join(d["unexplained"]),
                        "rung text" if (d.get("kind") or "rung") == "rung" else "network in the vendor software"), ev)
+        if d.get("partly_read"):
+            rv.ask("unexplained", w, "This %s changed and Rungstone could not read all of it (%s): review it in its "
+                   "own tool. What changed in the part not read, and is it intended?" % (
+                       d.get("kind") or "network", "; ".join(d.get("gaps") or [])), ev)
         if d.get("gaps"):
             rv.ask("graphical", w, "Part of this network was not read from the export (%s), so it was not compared. Has "
                    "someone compared that part in the vendor software?" % "; ".join(d["gaps"]), ev)

@@ -317,6 +317,38 @@ def same_elements(a, b):
     return out
 
 
+def swapped_views(a, b):
+    """Elements of one kind kept on both sides whose fields changed, where a new one is exactly another one's old
+    self (MOV(1,X) MOV(2,X) -> MOV(2,X) MOV(1,X), keyed by place): each takes the key of the old element it equals,
+    so the swap reads as instructions that now run in another order, not as each one changed into the other.
+    A permutation within each kind (no two elements share a key). Returns {new key: old key} for the renamed."""
+    groups = {}
+    for k in b["views"]:
+        if k in a["views"] and a["views"][k] != b["views"][k]:
+            groups.setdefault(base_of(k), []).append(k)
+    perm = {}
+    for ks in groups.values():
+        if len(ks) < 2:
+            continue
+        free, took = list(ks), {}
+        for kn in ks:
+            ko = next((x for x in free if x != kn and a["views"][x] == b["views"][kn]), None)
+            if ko is not None:
+                took[kn] = ko
+                free.remove(ko)
+        if not took:
+            continue
+        for kn in ks:
+            if kn not in took:
+                ko = kn if kn in free else free[0]
+                free.remove(ko)
+                took[kn] = ko
+        perm.update((kn, ko) for kn, ko in took.items() if kn != ko)
+    if perm:
+        rename(b, perm)
+    return perm
+
+
 def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     """Element and wire changes between two versions of one network, plus highlight maps for drawing.
     "drives": for each element present in both versions whose inputs now come from a different expression
@@ -324,6 +356,12 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     a = normalize(old) if old else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     b = normalize(new) if new else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     renamed = same_elements(a, b)
+    if rll_net(old) and rll_net(new):
+        perm = swapped_views(a, b)
+        if perm:
+            renamed = dict((k, perm.get(v, v)) for k, v in renamed.items())
+            final = set(renamed.values())
+            renamed.update((k, v) for k, v in perm.items() if k not in renamed and k not in final)
     rank_orders(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
@@ -413,13 +451,20 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     old_hl, new_hl, old_ws, new_ws = {}, {}, {}, {}
     ida = dict((v, k) for k, v in a["key"].items())
     idb = dict((v, k) for k, v in b["key"].items())
+    # the element each sentence is about, one per sentence and side (for the safety net: every instruction one
+    # side holds more often must have a sentence of its own, not only a mark)
+    said = {"old": [], "new": []}
     for e in res["elements"]["removed"]:
         old_hl[ida[e["element"]]] = "removed"
+        said["old"].append(ida[e["element"]])
     for e in res["elements"]["added"]:
         new_hl[idb[e["element"]]] = "added"
+        said["new"].append(idb[e["element"]])
     for e in res["elements"]["changed"]:
         old_hl[ida[e["element"]]] = "changed"
         new_hl[idb[e["element"]]] = "changed"
+        said["old"].append(ida[e["element"]])
+        said["new"].append(idb[e["element"]])
     for i, t in a["wires"].items():
         if t not in wb:
             old_ws[i] = "removed"
@@ -437,8 +482,10 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
             to = norm["key"].get(w["to"][0])
             if w["from"][0] not in norm["key"] and to in changed_keys:
                 hl.setdefault(w["from"][0], "changed")
+                said[side].append(w["from"][0])   # said as the element's parameter
             elif w["from"][0] not in norm["key"] and to in went:
                 hl.setdefault(w["from"][0], gone)
+                said[side].append(w["from"][0])   # went with the element it fed
     # an added or removed element with an identical twin beside it: which one it was cannot be told apart, so every
     # candidate is marked (an extra mark rather than a missing one)
     res["twins"] = []
@@ -475,6 +522,7 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     for x in res["legs"]:
         del x["_ids"]
     res["_draw"] = {"old_hl": old_hl, "new_hl": new_hl, "old_ws": old_ws, "new_ws": new_ws}
+    res["_said"] = said
     return res
 
 
@@ -542,10 +590,9 @@ def diff_routine(old_r, new_r, aliases=None):
                 if ta[i] == tb[j] and not ga[i].get("gaps") and not gb[j].get("gaps"):
                     score[(i, j)] = 2.0 + (0.001 if str(ga[i].get("number")) == str(gb[j].get("number")) else 0)
                     continue
-                r = difflib.SequenceMatcher(a=ta[i], b=tb[j], autojunk=False).ratio()
+                r = similarity(ta[i], tb[j])
                 if "text" in ga[i] and "text" in gb[j]:
-                    r = max(r, difflib.SequenceMatcher(a=norm_text(ga[i]["text"]), b=norm_text(gb[j]["text"]),
-                                                       autojunk=False).ratio())
+                    r = max(r, similarity(norm_text(ga[i]["text"]), norm_text(gb[j]["text"])))
                 same_no = str(ga[i].get("number")) == str(gb[j].get("number"))
                 if r >= 0.4 or (same_no and i2 - i1 == j2 - j1):
                     score[(i, j)] = r + (0.001 if same_no else 0)
@@ -590,7 +637,11 @@ def diff_routine(old_r, new_r, aliases=None):
     lost = set(id(x) for _, x in lost)
     out = []
     for o, n in pairs:
-        unread = (o or {}).get("gaps") or (n or {}).get("gaps")
+        gapped = (o or {}).get("gaps") or (n or {}).get("gaps")
+        # a Logix rung whose text was not read holds only its rail: it is compared by its text alone. Any other
+        # network with a part not read is compared element by element as far as it was read, and its export's
+        # own XML (canonical, positions aside) tells whether anything changed in it at all
+        unread = gapped and "text" in (o or n)
         d = None
         if unread:
             # not read on one side at least: nothing of it is compared element by element (its gap says so)
@@ -603,13 +654,16 @@ def diff_routine(old_r, new_r, aliases=None):
             d = diff_network(o, n, ga, gb, aliases)
             if o is not None and n is not None and is_empty(d) and (id(o), id(n)) not in moves:
                 d = None
+        partly = bool(gapped and not unread and ci.source_changed(o, n))
         # the safety net: facts read from the two texts or bodies by change_invariants, not by this module
         fails = ci.check_pair(o, n, d) if not unread else []   # an unread rung is shown as its text
         if id(o) in lost or id(n) in lost:
             fails.append("the comparison did not pair this network")
+        if (fails or partly) and d is None:
+            d = diff_network(o, n, ga, gb, aliases) if not unread else diff_network(None, None)
+        if partly:
+            d["partly_read"] = True
         if fails:
-            if d is None:
-                d = diff_network(o, n, ga, gb, aliases) if not unread else diff_network(None, None)
             d["unexplained"] = fails
         if d is None:
             continue
@@ -627,7 +681,7 @@ def diff_routine(old_r, new_r, aliases=None):
         d["language"] = (n or o).get("language")
         d["layout_only"] = (d["status"] == "changed" and not unread and not any(d["elements"].values()) and
                             not any(d["wires"].values()) and not d.get("legs") and not d.get("run_order") and
-                            not d.get("unexplained"))
+                            not d.get("unexplained") and not d.get("partly_read"))
         if d["layout_only"] and position_order_changed(o, n):
             # the export stores no execution order, and the elements that run now stand in another order on the
             # page: a tool that runs the body by position (top to bottom, left to right) runs it in another order
@@ -705,6 +759,19 @@ def position_order_changed(o, n):
     return [k for k in a if k in both] != [k for k in b if k in both]
 
 
+# the longest pair of texts whose similarity is worked out in full (the product of their lengths: the full measure
+# takes time that grows with it); longer pairs are scored by difflib's quick_ratio, an upper bound that takes time
+# in proportion to the lengths, so no pair of long rungs runs unbounded
+SIMILARITY_WORK_LIMIT = 2000000
+
+
+def similarity(a, b):
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    if len(a) * len(b) > SIMILARITY_WORK_LIMIT:
+        return sm.quick_ratio()
+    return sm.ratio()
+
+
 def norm_text(t):
     return re.sub(r"\s+", " ", t or "").strip()
 
@@ -743,8 +810,10 @@ def summary_line(d):
     parts = ["%d %s" % (v, k if v != 1 else k.rstrip("s")) for k, v in sorted(c.items())]
     if d.get("moved_rung"):
         return moved_sentence(d)
-    if d.get("unexplained"):
-        return "; ".join([ci.unexplained_sentence(d.get("kind"))] + ([", ".join(parts)] if parts else []))
+    if d.get("unexplained") or d.get("partly_read"):
+        return "; ".join(([ci.unexplained_sentence(d.get("kind"))] if d.get("unexplained") else []) +
+                         ([ci.partly_read_sentence(d.get("kind"))] if d.get("partly_read") else []) +
+                         ([", ".join(parts)] if parts else []))
     if d.get("not_read"):
         return "not compared element by element: its rung text was not read (the text change is below)"
     if d.get("layout_only"):

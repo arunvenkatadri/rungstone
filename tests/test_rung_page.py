@@ -3,6 +3,7 @@
 python3 -m unittest discover -s tests -p 'test_rung_page.py'
 """
 import contextlib
+import difflib
 import hashlib
 import html.parser
 import io
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -748,8 +750,18 @@ class ControlFlow(unittest.TestCase):
                               (["XIC(B) TND() OTE(Y);"], ["XIC(B) OTE(Y);"]),
                               (["XIC(B) RET(R1) OTE(Y);"], ["XIC(B) OTE(Y);"])):
             md, _ = self.report(before, after)
-            self.assertNotRegex(md, r"`(JMP|L1|MCR|TND|RET|R1)`[^.]* no longer appear", before)
+            # the instruction and its label are not conditions; a tag it takes (RET's return value R1, a JSR's
+            # parameters) is a tag like any other, and is asked about as main asks about it
+            self.assertNotRegex(md, r"`(JMP|L1|MCR|TND|RET)`[^.]* no longer appear", before)
             self.assertRegex(md, r"`(JMP|MCR|TND|RET)` was removed\. It is a control-flow instruction", before)
+
+    def test_control_flow_parameters_are_tags(self):
+        """A JSR's input and return parameters and a FOR's index and limits are tags (main asks about them); its
+        routine name and a JMP's label are not."""
+        import review_change as rc
+        self.assertEqual(rc.rll_idents([{"text": "XIC(A) JSR(Fill,2,In1,In2,Ret1);"}]), {"A", "In1", "In2", "Ret1"})
+        self.assertEqual(rc.rll_idents([{"text": "FOR(Sub,Idx,0,End,1);"}]), {"Idx", "End"})
+        self.assertEqual(rc.rll_idents([{"text": "XIC(B) JMP(L1);"}]), {"B"})
 
     def test_jmp_names_the_rungs_it_skips_or_repeats(self):
         md, page = self.report(["XIC(B) OTE(Y);", "XIC(C) OTE(Z);", "XIC(D) OTE(W);", "LBL(L1) XIC(E) OTE(V);"],
@@ -1232,6 +1244,116 @@ class WordsAndDrawing(Base):
         self.assertIn("Rung text before:", page)           # both sides are still shown
         self.assertIn('class="el removed"', page)
         self.assertRegex(page, r"<b>1</b>drawn rungs where the report and the drawing disagree")
+
+
+FBD_SHEET = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<RSLogix5000Content SchemaRevision="1.0" '
+             'SoftwareRevision="35.01" TargetName="P" TargetType="Program" ContainsContext="true"><Controller Use="Context" '
+             'Name="C"><Programs Use="Context"><Program Use="Target" Name="P"><Routines><Routine Name="F" Type="FBD">'
+             '<FBDContent SheetSize="Letter" SheetOrientation="Landscape">%s</FBDContent></Routine></Routines></Program>'
+             '</Programs></Controller></RSLogix5000Content>\n')
+ADD_SHEET = ('<Sheet Number="%d"><Block Type="ADD" ID="2" X="100" Y="100" Operand="ADD_1" VisiblePins="SourceA SourceB '
+             'Dest"><InOutParameter Name="SourceA" Argument="X"/><InOutParameter Name="SourceB" Argument="Y"/></Block>'
+             '<IRef ID="3" X="10" Y="100" Operand="K"/><ORef ID="4" X="300" Y="100" Operand="Q2"/>'
+             '<Wire FromID="3" ToID="2" ToParam="SourceB"/><Wire FromID="2" FromParam="Dest" ToID="4"/></Sheet>')
+PLAIN_SHEET = ('<Sheet Number="%d"><IRef ID="0" X="%d" Y="100" Operand="%s"/><ORef ID="1" X="300" Y="100" Operand="Q%d"/>'
+               '<Wire FromID="0" ToID="1"/>%s</Sheet>')
+
+
+class Round5(Base):
+    """Round 5 of the review: networks with a part not read are compared as far as they are read (B2), a moved
+    sheet whose block has named parameters (I2), same-kind swaps as an order, the pairing work limit."""
+
+    def report(self, before, after, name="x.L5X"):
+        a, b = os.path.join(self.tmp, "a", name), os.path.join(self.tmp, "b", name)
+        for path, text in ((a, before), (b, after)):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        md, js, page = (os.path.join(self.tmp, x) for x in ("r.md", "r.json", "p.html"))
+        run_report(a, b, "--md", md, "-o", js, "--html", page)
+        with open(md, encoding="utf-8") as f, open(js, encoding="utf-8") as g, open(page, encoding="utf-8") as h:
+            return f.read(), json.load(g), h.read()
+
+    def sheet(self, operand, x=100, mystery='<Mystery ID="9" X="1" Y="1"/>'):
+        return FBD_SHEET % (PLAIN_SHEET % (1, x, operand, 1, mystery))
+
+    def test_a_network_with_a_part_not_read_is_compared_as_far_as_it_is_read(self):
+        """B2 (since 3042cf7): a changed FBD sheet holding an element Rungstone does not read lost its element
+        lines, questions and page card (its 'same text' test compared None with None)."""
+        md, js, page = self.report(self.sheet("Start"), self.sheet("Stop"))
+        self.assertIn("  - added input Stop", md)
+        self.assertIn("  - removed input Start", md)
+        self.assertIn("this sheet changed and Rungstone could not read all of it: review it in its own tool", md)
+        cats = [q["category"] for q in js["questions"]]
+        self.assertIn("interlock", cats)
+        self.assertTrue(any("could not read all of it" in a["why"] for a in js["attention"]))
+        self.assertIn("Changed rungs and networks (1)", re.sub(r"<[^>]+>", "", page))
+
+    def test_a_change_in_the_part_not_read_is_said(self):
+        md, js, page = self.report(self.sheet("Start"), self.sheet("Start", mystery='<Mystery ID="9" X="1" Y="1" '
+                                                                                    'Mode="2"/>'))
+        self.assertIn("could not read all of it", md)
+        self.assertTrue(any("could not read all of it" in a["why"] for a in js["attention"]))
+        md, js, page = self.report(self.sheet("Start"), self.sheet("Start", x=140))   # its place only
+        self.assertNotIn("could not read all of it", md)
+
+    def test_odd_numbers_and_names_do_not_stop_the_report(self):
+        """Siblings of I2 (round 5): int() on a rung's or an ST line's Number, and an AOI parameter without a name,
+        stopped the report with a traceback."""
+        plain = ('<?xml version="1.0" encoding="UTF-8"?>\n<RSLogix5000Content SchemaRevision="1.0" '
+                 'SoftwareRevision="35.01" TargetName="P" TargetType="Program" ContainsContext="true">'
+                 '<Controller Use="Context" Name="C"><Programs Use="Context"><Program Use="Target" Name="P"><Routines>'
+                 '<Routine Name="R" Type="RLL"><RLLContent><Rung Number="%s" Type="N"><Text><![CDATA[%s]]></Text>'
+                 '</Rung></RLLContent></Routine><Routine Name="S" Type="ST"><STContent><Line Number="%s">'
+                 '<![CDATA[%s]]></Line></STContent></Routine></Routines></Program></Programs></Controller>'
+                 '</RSLogix5000Content>')
+        md, js, page = self.report(plain % ("0", "XIC(A)OTE(B);", "0", "B := A;"),
+                                   plain % ("x", "XIC(A)OTE(C);", "1e", "C := A;"))
+        self.assertIn("XIC(A)OTE(C);", md)
+        self.assertIn("C := A;", md)
+        with open(os.path.join(ROOT, "fixtures", "plc", "declaration_changes", "v1", "Valve_Ctl_AOI.L5X"),
+                  encoding="utf-8") as f:
+            aoi = f.read()
+        nameless = re.sub(r'<Parameter Name="[^"]*"', '<Parameter Name=""', aoi, count=1)
+        self.assertNotEqual(aoi, nameless)
+        md, js, page = self.report(aoi, nameless)
+        self.assertIn("(unnamed 1)", md)
+
+    def test_a_moved_sheet_with_named_block_parameters(self):
+        """I2: moving an FBD sheet that holds a block with named parameters (SourceA) crashed instruction_text."""
+        body = [ADD_SHEET % 1, PLAIN_SHEET % (2, 100, "A1", 1, ""), PLAIN_SHEET % (3, 100, "A3", 3, "")]
+        moved = [PLAIN_SHEET % (1, 100, "A1", 1, ""), PLAIN_SHEET % (2, 100, "A3", 3, ""), ADD_SHEET % 3]
+        md, js, page = self.report(FBD_SHEET % "".join(body), FBD_SHEET % "".join(moved))
+        self.assertIn("moved from sheet 1 to sheet 3", md)
+        self.assertEqual(gm.instruction_text({"kind": "block", "type": "ADD", "params": {"SourceA": "X", "SourceB": "Y"}}),
+                         "ADD(X,Y)")
+
+    def test_a_swap_of_one_kind_reads_as_an_order(self):
+        import graph_diff as gd
+        for a, b in (("XIC(A) MOV(1,X) MOV(2,X);", "XIC(A) MOV(2,X) MOV(1,X);"),
+                     ("XIC(A) XIO(A) OTE(Y);", "XIO(A) XIC(A) OTE(Y);")):
+            o, n = gm.rll_graph(a, 0), gm.rll_graph(b, 0)
+            d = gd.diff_network(o, n)
+            self.assertEqual(d["elements"]["changed"], [], a)
+            self.assertTrue(d.get("run_order"), a)
+
+    def test_the_pairing_of_identical_elements_stops_at_its_work_limit(self):
+        body = " ".join(["[XIC(A) TRN(B,C),MOV(1,X) XIC(A)] OTE(X)"] * 60)
+        o, n = gm.rll_graph(body + ";", 0), gm.rll_graph(body + " " + body + ";", 0)
+        t = time.time()
+        m = rp.exact_marks(o, n)
+        self.assertLess(time.time() - t, 30)
+        self.assertTrue(m.get("over_limit"))
+        self.assertTrue(any("work limit (%d steps)" % rp.PAIRING_WORK_LIMIT in l for l in m["lines"]))
+        self.assertTrue(any("cannot be told apart, so each is marked" in l for l in m["lines"]))
+        small = rp.exact_marks(gm.rll_graph("XIC(A) XIC(A) OTE(X);", 0), gm.rll_graph("XIC(A) OTE(X);", 0))
+        self.assertFalse(small.get("over_limit"))
+
+    def test_long_rungs_are_paired_by_a_bounded_similarity(self):
+        import graph_diff as gd
+        a, b = "x" * 2000, "x" * 1999 + "y"
+        self.assertGreaterEqual(gd.similarity(a, b), difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio())
+        self.assertEqual(gd.similarity("abc", "abd"), difflib.SequenceMatcher(a="abc", b="abd").ratio())
 
 
 class GitPages(Base):

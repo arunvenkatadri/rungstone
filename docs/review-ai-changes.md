@@ -144,15 +144,39 @@ HTML file to open in any browser. It shows the change the way a code-review site
 - a rung whose text now stands in another place moved: one entry, "moved from rung 3 to rung 7, its text
   unchanged", naming the rungs it now runs before or after, with an attention question when one of them reads or
   writes what it writes or writes what it reads, never as logic removed in one place and added in another;
-- a safety net under all of this (`change_invariants.py`): for every pair of rungs, facts read straight from
-  the two rung texts by separate, simple code are checked against what the comparison said. If the text
-  differs (spacing aside), the rung must be reported with a sentence; each instruction (with its operands) one
-  side holds more often must be marked on that side; and if the instructions both sides hold run in another
-  order, a sentence must say so. PLCopen bodies are checked the same way with their elements, connections and
-  stored execution order. Where the comparison falls short, the rung says "this rung changed and Rungstone could
-  not say exactly what: read the rung text", it is listed under what needs the engineer's attention, and the
-  exit code is the one for a change found. A bug in the comparison can then give an extra or vague report, but
-  not silence;
+- a safety net under the comparison (`change_invariants.py`), with its own reading of the rung text and none of
+  the comparison's pairing. What it compares, and only this:
+  - a pair of Logix rungs, by their rung text: if the text differs (spacing that means nothing aside), the rung
+    must be reported with a sentence; each instruction with its operands that one side holds more often than the
+    other must be named by a sentence of its own (an added, removed or changed sentence about that instruction:
+    two more `XIC(A)` need two, and a mark another sentence puts on it does not count); if the instructions both
+    sides hold run in another order, a sentence must say so;
+  - a pair of other networks (PLCopen LD/FBD/SFC bodies, L5X FBD sheets and SFC charts, Siemens LAD/FBD
+    networks), by the elements and connections Rungstone read: each element (its kind, operand or expression,
+    type, instance, modifiers, and its block pins' names, negation and edges; not its id, position or size) one
+    side holds more often must be named by a sentence of its own, a changed connection must be said, and so must
+    a change of the execution order the export stores (when it stores at least two distinct values);
+  - a network with a part Rungstone does not read: its export's own XML (in a fixed form, positions and sizes
+    aside) is compared as a whole. When it differs, the network says "this network changed and Rungstone could
+    not read all of it: review it in its own tool", in its entry and in what needs the engineer's attention, next
+    to whatever the comparison found in the part it read;
+  - every network of either side must be in exactly one pair (or be added or removed).
+
+  Where the comparison falls short, the rung says "this rung changed and Rungstone could not say exactly what:
+  read the rung text" and is listed under what needs the engineer's attention; `rungstone what-changed` then
+  exits with its code for a change found (as it does whenever anything changed; the skill's `change_report.py`
+  exits 0 either way). What the net does not compare: a Logix rung whose text Rungstone cannot read (it is shown
+  as its text, and listed as read in part); textual languages (ST, SCL, IL, STL), which the line-by-line text
+  diff covers; whether a sentence is right in what it says beyond naming the instruction; connections inside a
+  network part that was not read; and anything outside the logic (tags, types, tasks), which the report
+  compares on its own. A bug in the comparison of what the net compares gives an extra or vague report rather
+  than silence; elsewhere the net is no guarantee;
+- the work Rungstone does to pair identical elements on the page (a rung of hundreds of the same instruction) is
+  limited to 10,000,000 steps per rung or network (a few seconds). Past it, pairing stops where it is, every
+  identical element that may have changed is marked as one that cannot be told apart, and the card says that the
+  work limit was reached and that the connections listed may be more than changed. In the report, two long rungs
+  (whose text lengths multiply to more than 2,000,000) are compared for pairing by an upper bound of their
+  similarity, not the full measure, so no input runs the pairing unbounded;
 - control-flow instructions (AFI, NOP, JMP and LBL, TND, MCR, JSR, SBR, RET, FOR, BRK, EVENT, SFP, SFR, EOT,
   UID, UIE) act on the rung, the scan or what runs, not on data. They are drawn light blue with an inner
   rounded frame, the drawing's tooltip says what each does, and adding, removing or moving one (or a whole rung

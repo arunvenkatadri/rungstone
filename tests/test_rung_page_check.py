@@ -753,7 +753,6 @@ class SafetyNet(Scratch):
                 self.assertNotIn("could not say exactly what", page)
                 self.assertNotIn("could not say exactly what", md)
 
-    @unittest.expectedFailure
     def test_series_swap_of_one_kind_told_as_an_order_in_markdown(self):
         """Finding (102bfb4): XIC(A) MOV(1,X) MOV(2,X) -> XIC(A) MOV(2,X) MOV(1,X) leaves X=1 instead of 2. The
         page says the instructions now run in another order; the Markdown pairs the two MOVs by place ("changed
@@ -785,7 +784,6 @@ class SafetyNet(Scratch):
         self.assertIn("NOT Go", md)
         self.assertEqual(len(K.page_cards(page)), 1)
 
-    @unittest.expectedFailure
     def test_plcopen_block_pin_negation_reported_with_the_comparison_silenced(self):
         """Finding (102bfb4): the net compares a PLCopen element by every field but its id, position, size and
         pins, so a block input that becomes negated (or edge-triggered) is outside it: with the comparison
@@ -826,7 +824,6 @@ class SafetyNet(Scratch):
         self.assertNotIn("Logic that wrote", text)
 
     @unittest.skipUnless(os.environ.get("RUNG_PAGE_SLOW"), "takes up to a minute; set RUNG_PAGE_SLOW=1")
-    @unittest.expectedFailure
     def test_page_finishes_on_a_doubled_rung_of_repeated_instructions(self):
         """Finding (102bfb4): the page's twin pairing grows about with the cube of identical elements. A rung of
         40 copies of "[XIC(A) TRN(B,C),MOV(1,X) XIC(A)] OTE(X)" (200 instructions) pasted twice takes 12 s for
@@ -841,7 +838,6 @@ class SafetyNet(Scratch):
         except subprocess.TimeoutExpired:
             self.fail("the page took over 20 s")
 
-    @unittest.expectedFailure
     def test_tag_dimensions_usage_and_access_reported_or_listed(self):
         """Finding (also on main): an L5X tag whose Dimensions (32 -> 64), Usage (Input -> Output) or
         ExternalAccess (Read/Write -> None) changes gives "Tags: None." and exit code 0, and none of the three is

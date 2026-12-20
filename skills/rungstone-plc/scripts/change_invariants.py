@@ -1,21 +1,27 @@
 """
 change_invariants.py - a safety net under the element-by-element comparison (graph_diff.py, and the rung page's
 own marks): facts read straight from the two rung texts or network bodies by separate, simple code, checked
-against what the comparison says. A bug in the comparison can then give an extra or vague report, but never
-silence a change.
+against what the comparison says. Within what it compares (below), a bug in the comparison gives an extra or
+vague report rather than silence; outside it, it is no guarantee.
 
 For a pair of Logix rungs (the rung text):
   (a) the rung text differs (whitespace aside) -> the rung is reported as changed, with at least one sentence;
   (b) the instructions differ as a multiset of (instruction, operands) -> each instruction one side holds more
-      often than the other is marked on that side (added, removed or changed);
+      often than the other is named by an added, removed or changed sentence of its own on that side (one
+      sentence per surplus instruction; a mark that another sentence put on it does not count);
   (c) the instructions both sides hold run in another order (text order is execution order in Logix) -> a
       sentence says that something moved or now runs in another order.
-For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field
-but ids and positions), connections (between elements, by what they are) and the export's execution order.
+For a pair of other networks (PLCopen LD/FBD/SFC bodies and the like) the same with elements (every field but ids,
+positions and sizes, block pins' negation and edges included), connections (between elements, by what they are)
+and the export's stored execution order. A network with a part that was not read: the export's own XML of it
+(graph_model keeps its digest) is compared, and a difference is said ("could not read all of it").
+
+Not compared here: a rung whose text is not in the bracketed form read here (only (a)), textual languages (the
+line text diff covers them), and what a sentence says beyond the element it names.
 
 Nothing here imports graph_model or graph_diff: the rung text is tokenised here, a network is read from its
 nodes and wires as given, and the comparison's output is read only through its fields (elements, wires,
-moved, drives, legs) and marks (element ids per side).
+moved, drives, legs) and the element each sentence is about (per side).
 """
 
 import re
@@ -25,8 +31,25 @@ UNEXPLAINED_RUNG = "this rung changed and Rungstone could not say exactly what: 
 UNEXPLAINED_NET = ("this %s changed and Rungstone could not say exactly what: compare it in the vendor software")
 
 
+PARTLY_READ_NET = "this %s changed and Rungstone could not read all of it: review it in its own tool"
+
+
 def unexplained_sentence(kind):
     return UNEXPLAINED_RUNG if (kind or "rung") == "rung" else UNEXPLAINED_NET % (kind or "network")
+
+
+def partly_read_sentence(kind):
+    return PARTLY_READ_NET % (kind or "network")
+
+
+def source_changed(o, n):
+    """For a network with a part that was not read (on either side): True when the export's own XML of it
+    (canonical, positions and sizes aside; graph_model keeps its digest) differs, or when only one side has it."""
+    if o is None or n is None:
+        return False
+    if not (o.get("gaps") or n.get("gaps")):
+        return False
+    return o.get("source_digest") != n.get("source_digest")
 
 
 # --------------------------------------------------------------------------
@@ -168,17 +191,21 @@ def says_order(d):
     return any("order" in (e.get("changes") or {}) for e in (d.get("elements") or {}).get("changed", []))
 
 
-def check_marks(surplus, nodes, marked, describe):
-    """The surplus items (Counter) not covered by the marked nodes of that side: [item]."""
-    have = Counter(describe(nodes[i]) for i in marked if i in nodes)
-    return [k for k, v in sorted(surplus.items(), key=str) if have.get(k, 0) < v]
+def check_marks(surplus, nodes, said, describe):
+    """The surplus items (Counter) not each named by a sentence of their own on that side: [item]. said lists the
+    element each sentence is about, once per sentence (a multiset): an instruction one side holds twice more often
+    needs two sentences about such an instruction, and a mark from another sentence (a leg order, a twin note)
+    does not stand in for one."""
+    have = Counter(describe(nodes[i]) for i in said if i in nodes)
+    return [k for k, v in sorted(surplus.items(), key=str) for _ in range(v - min(v, have.get(k, 0)))]
 
 
 # --------------------------------------------------------------------------
 # Networks other than rung text
 # --------------------------------------------------------------------------
 
-IGNORED = ("id", "pos", "pins", "size", "width", "height", "order", "local_id", "localId", "refLocalId", "spelled")
+# a block pin is part of its element (its name, direction, negation and edge), all but its place on the block
+IGNORED = ("id", "pos", "rel", "size", "width", "height", "order", "local_id", "localId", "refLocalId", "spelled")
 
 
 def plain(v):
@@ -194,8 +221,17 @@ def plain(v):
 
 def element_of(x):
     """A network element as a hashable description: every field but its id, position, size and order (also inside
-    nested fields), text with its meaningless whitespace taken out (squeeze)."""
+    nested fields, such as a pin's place on its block; the pins' names, negation and edges are kept), text with its
+    meaningless whitespace taken out (squeeze)."""
     return plain(x)
+
+
+def element_name(el):
+    """A network element described in a few words, from its description: kind and the first name it has."""
+    f = dict(el)
+    name = next((f[k] for k in ("operand", "expr", "instance", "type", "name", "target", "condition", "text")
+                 if isinstance(f.get(k), str) and f.get(k)), "")
+    return ("%s %s" % (str(f.get("kind", "element")).replace("_", " "), name[:60])).strip()
 
 
 def body_facts(net):
@@ -218,17 +254,17 @@ def body_facts(net):
 # The checks
 # --------------------------------------------------------------------------
 
-def check_pair(o, n, d, old_marks=None, new_marks=None):
+def check_pair(o, n, d, old_said=None, new_said=None):
     """The invariants a pair of networks (old o, new n, both present) fails against the comparison's entry d
-    (None when the comparison found nothing to report): [short reason]. old_marks/new_marks: the element ids
-    marked on each side (default: d's drawing marks)."""
+    (None when the comparison found nothing to report): [short reason]. old_said/new_said: the element each
+    added, removed or changed sentence is about, once per sentence, per side (default: d's "_said")."""
     if o is None or n is None:
         return []
     fails = []
-    if old_marks is None:
-        old_marks = set(((d or {}).get("_draw") or {}).get("old_hl") or {})
-    if new_marks is None:
-        new_marks = set(((d or {}).get("_draw") or {}).get("new_hl") or {})
+    if old_said is None:
+        old_said = list(((d or {}).get("_said") or {}).get("old") or [])
+    if new_said is None:
+        new_said = list(((d or {}).get("_said") or {}).get("new") or [])
     if "text" in o or "text" in n:
         ta, tb = o.get("text") or "", n.get("text") or ""
         if ta == tb:
@@ -245,11 +281,11 @@ def check_pair(o, n, d, old_marks=None, new_marks=None):
         ca, cb = Counter(ia), Counter(ib)
         nodes_a = dict((x["id"], x) for x in o.get("nodes", []))
         nodes_b = dict((x["id"], x) for x in n.get("nodes", []))
-        for side, surplus, nodes, marks in (("before", ca - cb, nodes_a, old_marks), ("after", cb - ca, nodes_b,
-                                                                                      new_marks)):
-            for mn, ops in check_marks(surplus, nodes, marks, node_instruction):
-                fails.append("%s(%s) %s is not marked" % (mn, ",".join(ops), "removed" if side == "before" else
-                                                           "added"))
+        for side, surplus, nodes, said in (("before", ca - cb, nodes_a, old_said), ("after", cb - ca, nodes_b,
+                                                                                     new_said)):
+            for mn, ops in check_marks(surplus, nodes, said, node_instruction):
+                fails.append("%s(%s) was %s and no sentence names it" % (
+                    mn, ",".join(ops), "removed or changed" if side == "before" else "added or changed"))
         sa, sb = common_sequence(ia, ib)
         if sa != sb and not says_order(d):
             fails.append("instructions now run in another order and no sentence says so")
@@ -265,11 +301,11 @@ def check_pair(o, n, d, old_marks=None, new_marks=None):
         return fails
     nodes_a = dict((x["id"], x) for x in o.get("nodes", []))
     nodes_b = dict((x["id"], x) for x in n.get("nodes", []))
-    for side, surplus, nodes, marks in (("before", ea - eb, nodes_a, old_marks), ("after", eb - ea, nodes_b,
-                                                                                  new_marks)):
-        for el in check_marks(surplus, nodes, marks, element_of):
-            fails.append("%s %s is not marked" % (dict(el).get("kind", "element"),
-                                                  "removed" if side == "before" else "added"))
+    for side, surplus, nodes, said in (("before", ea - eb, nodes_a, old_said), ("after", eb - ea, nodes_b,
+                                                                                 new_said)):
+        for el in check_marks(surplus, nodes, said, element_of):
+            fails.append("%s was %s and no sentence names it" % (
+                element_name(el), "removed or changed" if side == "before" else "added or changed"))
     sa, sb = common_sequence(qa, qb)
     if sa != sb and not says_order(d):
         fails.append("elements now run in another order and no sentence says so")

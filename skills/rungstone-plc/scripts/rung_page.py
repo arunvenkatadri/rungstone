@@ -909,6 +909,19 @@ def link_changes(o, n, pairs):
     return len(lo ^ ln)
 
 
+# the most work the pairing of identical elements may do for one rung or network: elements and connections visited
+# while comparing pairings (a few seconds of work); past it, pairing stops where it is and every group of
+# identical elements is marked as not told apart, with a sentence saying so (no input runs the pairing unbounded)
+PAIRING_WORK_LIMIT = 10000000
+
+
+class PairingOverLimit(Exception):
+    pass
+
+
+OVER_LIMIT = "over the pairing work limit"   # put in `ambiguous` when the limit was reached
+
+
 def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
     """Identical elements (same kind, operands and modifiers) can be paired in more than one way, and the order or
     position alone cannot say which is which. Within each group of identical elements, keep the pairing under
@@ -928,14 +941,23 @@ def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
     first = dict(pairs)
     group = set()   # the old ids of the group being paired (their places are compared)
     seen = {}   # the connections between kept elements depend only on which elements are kept
+    work = [0]
+    size = len(o.get("wires", [])) + len(n.get("wires", [])) + len(o.get("nodes", [])) + len(n.get("nodes", []))
+
+    def spend(units):
+        work[0] += units
+        if work[0] > PAIRING_WORK_LIMIT:
+            raise PairingOverLimit()
 
     def kept_links(side, net, keep):
         k = (side, frozenset(keep))
         if k not in seen:
-            seen[k] = links(net, keep)
+            spend(size)
+            seen[k] = links(net, keep, spend=spend)
         return seen[k]
 
     def cost(p):
+        spend(2 * len(p))
         back = dict((b, a) for a, b in p.items())
         lo = kept_links(0, o, set(p))
         ln = set((back[a], q, back[b], r) for a, q, b, r in kept_links(1, n, set(back)))
@@ -987,6 +1009,19 @@ def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
                 got[a] = b
                 used.add(b)
         return got
+    try:
+        improve(groups, pairs, rounds, tries, cost, group)
+        if ambiguous is not None:
+            ties(groups, pairs, tries, cost, group, ambiguous)
+    except PairingOverLimit:
+        if ambiguous is not None:   # stopped where it was: every group of identical elements is marked as not told apart
+            ambiguous.append(OVER_LIMIT)
+            for A, B in groups.values():
+                if A and B and len(A) + len(B) >= 3:
+                    ambiguous.append((set(A), set(B)))
+
+
+def improve(groups, pairs, rounds, tries, cost, group):
     for _ in range(rounds):
         better = False
         for A, B in groups.values():
@@ -1008,8 +1043,9 @@ def twins(o, n, pairs, rounds=5, limit=720, ambiguous=None):
                 better = True
         if not better:
             break
-    if ambiguous is None:
-        return
+
+
+def ties(groups, pairs, tries, cost, group, ambiguous):
     # a group whose best pairing is not the only best one: which of its members changed cannot be told apart
     # (identical coils in parallel legs, say). Ties count the connections and the place (in a rung, the branch
     # address: series position, leg, position in the leg), so twins in series are told apart by where they are.
@@ -1064,10 +1100,11 @@ def count(m, k):
     return out
 
 
-def links(net, keep, via=None):
+def links(net, keep, via=None, spend=None):
     """The connections between kept elements, looking through the others (only those in `via`, when given):
-    (from, pin, to, pin)."""
+    (from, pin, to, pin). spend, when given, is told the work done (in steps of 1000 wires followed)."""
     outs = {}
+    steps = 0
     for w in net.get("wires", []):
         outs.setdefault(w["from"][0], []).append(w)
     found = set()
@@ -1077,6 +1114,10 @@ def links(net, keep, via=None):
         todo, seen = [w0], set()
         while todo:
             w = todo.pop()
+            steps += 1
+            if spend is not None and steps >= 1000:
+                spend(steps)
+                steps = 0
             t = w["to"][0]
             if t in keep:
                 found.add((w0["from"][0], w0["from"][1], t, w["to"][1]))
@@ -1145,8 +1186,8 @@ def exact_marks(o, n, aliases=None):
     def say(text, old=(), new=()):
         res["items"].append({"text": text, "old": list(old), "new": list(new)})
         res["lines"].append(text)
-    if (o or {}).get("gaps") or (n or {}).get("gaps"):
-        res["unread"] = True   # not read on one side at least: nothing of it is compared (its gaps say why)
+    if ((o or {}).get("gaps") or (n or {}).get("gaps")) and "text" in (o or n or {}):
+        res["unread"] = True   # a rung whose text was not read: nothing of it is compared (its gaps say why)
         return res
     if o is None or n is None:
         side, net = ("new", n) if o is None else ("old", o)
@@ -1231,6 +1272,12 @@ def exact_marks(o, n, aliases=None):
                 ambiguous.append((set([x["id"]] + cands), set(pairs[c] for c in cands if c in pairs)))
     # identical elements that can be paired more than one way: when one of them is marked, each is, so the
     # change is never shown on the wrong twin only
+    if OVER_LIMIT in ambiguous:
+        ambiguous = [x for x in ambiguous if x != OVER_LIMIT]
+        res["over_limit"] = True
+        say("this %s holds so many identical elements that Rungstone stopped pairing them at its work limit (%d steps): "
+            "each identical element that may have changed is marked, and the connections listed may be more than "
+            "changed" % (o.get("kind") or "network", PAIRING_WORK_LIMIT))
     for A, B in ambiguous:
         if not any(res["old"].get(a) for a in A) and not any(res["new"].get(b) for b in B):
             continue
@@ -1300,8 +1347,10 @@ def exact_marks(o, n, aliases=None):
                                      for x in changed]},
             "wires": {"changed": sorted(gone | new)}, "legs": nlegs, "run_order": ro,
             "moved": sorted(moved) + sorted(bypass)}
-    fails = ci.check_pair(o, n, said, set(k for k, v in res["old"].items() if v),
-                          set(k for k, v in res["new"].items() if v))
+    # the element each added, removed or changed sentence is about, once per sentence: every instruction one side
+    # holds more often needs a sentence of its own
+    own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed "))]
+    fails = ci.check_pair(o, n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
     if fails:
         res["unexplained"] = fails
         res["counts"]["unexplained"] = 1
@@ -1807,6 +1856,11 @@ class Page(object):
         if d.get("unexplained") and not m.get("unread"):
             unexplained_item(m, kind)   # the report's own safety net found it: said on the card too
             m["counts"]["unexplained"] = 1
+        if d.get("partly_read"):        # a part of it not read, and the export's XML of it changed
+            text = ci.partly_read_sentence(kind)
+            if text not in m["lines"]:
+                m["items"].insert(0, {"text": text, "old": [], "new": [], "rung": True})
+                m["lines"].insert(0, text)
         items, notes = self.card_items(cid, m, o, n, att)
         out = ['<a class="anchor" id="%s"></a>' % cid,
                '<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
@@ -2169,6 +2223,9 @@ def summary(d, m):
         return gd.moved_sentence(d)
     if m.get("unread"):
         return "not compared: not read from the export"
+    if d.get("partly_read"):
+        rest = summary(dict(d, partly_read=False), m)
+        return ci.partly_read_sentence(d.get("kind")) + ("" if rest.startswith("no element") else "; " + rest)
     if not c and any(x.startswith("connection ") for x in m["lines"]):
         return "connections changed"
     if not c and m["moved"]:

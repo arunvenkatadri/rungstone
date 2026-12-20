@@ -183,13 +183,50 @@ class Net(object):
                 self.tree(c, schema, what, "%s<%s%s>" % (path + "/" if path else "", n, " " + tag[:40] if tag else ""),
                           depth + 1, lname(el))
 
+    def source(self, *els):
+        """The export's own elements this network is read from: a network with a part not read keeps a digest of
+        them, so a change in that part is still seen (as "changed", never as what changed)."""
+        self.src = [e for e in els if e is not None]
+
     def done(self):
         d = self.d
         if not d["gaps"]:
             del d["gaps"]
+        elif getattr(self, "src", None):
+            d["source_digest"] = source_digest(self.src)
         if d.get("coords") and not all(n.get("pos") for n in d["nodes"] if n["kind"] not in ("left_rail", "right_rail")):
             d["coords"] = "partial"
         return d
+
+
+# where an element stands and how big it is drawn: not part of what a network does
+PLACE_ATTRS = ("x", "y", "X", "Y", "width", "height", "Width", "Height")
+PLACE_ELEMENTS = ("position", "relPosition")
+
+
+def canonical(el, out, depth=0):
+    """The export's XML of a network in a fixed form: names, attributes (sorted) and text with runs of whitespace as
+    one space, without positions and sizes, in document order."""
+    if depth > 200:
+        out.append("...")
+        return
+    attrs = sorted((k.split("}", 1)[-1], " ".join(str(v).split())) for k, v in el.attrib.items())
+    out.append("<%s %s>%s" % (lname(el), " ".join("%s=%s" % kv for kv in attrs if kv[0] not in PLACE_ATTRS),
+                              " ".join((el.text or "").split())))
+    for c in kids(el):
+        if lname(c) in PLACE_ELEMENTS:
+            continue
+        canonical(c, out, depth + 1)
+        if (c.tail or "").strip():
+            out.append(" ".join(c.tail.split()))
+    out.append("</>")
+
+
+def source_digest(els):
+    out = []
+    for e in els:
+        canonical(e, out)
+    return hashlib.sha256("\n".join(out).encode("utf-8", "replace")).hexdigest()
 
 
 FREE = "free"  # a schema entry for free content (documentation, comments, vendor data)
@@ -447,7 +484,7 @@ def touched(n, aliases=None):
         return (tags, idx, False) if k == "coil" else (set(), tags | idx, False)
     if k != "block":
         return set(), set(), False
-    args = [v for _, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
+    args = param_values(n)
     mn = (n.get("type") or "").upper()
     wpos = RLL_WRITES.get(mn, ())
     w, r = set(), set()
@@ -605,12 +642,21 @@ def twin_candidates(net, i):
         (pred.get(x["id"]) == pred.get(i) and succ.get(x["id"]) == succ.get(i)))]
 
 
+def param_values(n):
+    """An element's parameter values in operand order: a Logix rung instruction's arg1, arg2, ... by number; the named
+    parameters of any other block (an FBD ADD's SourceA, SourceB) as the export lists them."""
+    params = n.get("params") or {}
+    if params and all(re.match(r"arg\d+$", k) for k in params):
+        return [v for _, v in sorted(params.items(), key=lambda kv: int(kv[0][3:]))]
+    return list(params.values())
+
+
 def instruction_text(n):
     """A Logix instruction as rung text: XIC(A), MOV(1,X)."""
     mn = n.get("spelled") or n.get("type") or n.get("kind")
     if n.get("kind") in ("contact", "coil"):
         return "%s(%s)" % (mn, n.get("operand") or "")
-    args = [v for k, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
+    args = param_values(n)
     return "%s(%s)" % (mn, ",".join(str(a) for a in args))
 
 
@@ -762,6 +808,7 @@ def l5x_fbd_graphs(content):
     stray = ["the FBD routine holds <%s>, which is not read" % lname(c) for c in kids(content) if lname(c) != "Sheet"]
     for k, sheet in enumerate(kids(content, "Sheet")):
         net = Net(to_int(sheet.attrib.get("Number")) or k + 1, "sheet", "FBD", coords=True)
+        net.source(sheet, *([c for c in kids(content) if lname(c) != "Sheet"] if k == 0 else []))
         for msg in stray if k == 0 else ():
             net.gap(msg)
         wires, attach = [], []
@@ -829,6 +876,7 @@ def l5x_fbd_graphs(content):
         nets.append(net.done())
     if stray and not nets:
         net = Net(1, "sheet", "FBD")
+        net.source(content)
         for msg in stray:
             net.gap(msg)
         nets.append(net.done())
@@ -877,6 +925,7 @@ def l5x_sfc_graph(content):
     net = Net(1, "chart", "SFC", coords=True)
     if content is None:
         return net.done()
+    net.source(content)
     legs = {}
     links, attach = [], []
     for el in kids(content):
@@ -1009,6 +1058,7 @@ def flgnet_graph(fn, number, language, access_text, kind="network", **meta):
     """A LAD/FBD network. Each <Wire> lists its source first and its targets after it. An Access used as a
     contact's or coil's operand becomes that element's operand; other Accesses become variables."""
     net = Net(number, kind, language, **meta)
+    net.source(fn)
     net.children(fn, ("Labels", "Parts", "Wires"), "the network")
     for ld in kids(kid(fn, "Labels")):
         if lname(ld) != "LabelDeclaration":
@@ -1162,6 +1212,7 @@ def sml_graph_networks(g, start_number, access_text, flg_text):
     supervision and pre/post operation (each a LAD/FBD FlgNet). flg_text(fn) renders tokens of actions."""
     nets = []
     chart = Net(start_number, "chart", "GRAPH")
+    chart.source(g)
     nets.append(chart)
     extra_no = [start_number]
 
@@ -1369,6 +1420,7 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
     connectionPointIn's <connection refLocalId formalParameter>. A macro step's own body (a nested SFC) is read
     as a network of its own, appended to `extra` and numbered "<number>.<k>"."""
     net = Net(number, "chart" if language == "SFC" else "body", language, coords=True)
+    net.source(body)
     extra = extra if extra is not None else []
     ins = []   # (consumer id, pin, connectionPointIn element)
     outs_named = {}
