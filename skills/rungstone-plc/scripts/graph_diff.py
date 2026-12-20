@@ -447,8 +447,10 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
         if not rll_net(net):
             continue
         ids = dict((v, k) for k, v in norm["key"].items())
+        went = set(e["element"] for e in res["elements"][grp])
         for e in res["elements"][grp]:
-            cands = gm.twin_candidates(net, ids[e["element"]])
+            # only a kept twin can be mistaken for it (one added or removed too is marked anyway)
+            cands = [c for c in gm.twin_candidates(net, ids[e["element"]]) if norm["key"].get(c) not in went]
             if cands:
                 res["twins"].append({"element": e["element"], "side": side, "count": len(cands) + 1})
                 for c in cands:

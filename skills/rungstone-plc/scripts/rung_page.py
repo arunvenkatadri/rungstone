@@ -1221,12 +1221,12 @@ def exact_marks(o, n, aliases=None):
                                   " (it sits in another place among the same elements)"), [x], [pairs[x]])
     # an added or removed Logix element with an identical twin beside it: any of them may be the one
     if (o.get("language"), n.get("language")) == ("RLL", "RLL"):
-        for x in added:
-            cands = gm.twin_candidates(n, x["id"])
+        for x in added:   # only a kept twin can be mistaken for it
+            cands = [c for c in gm.twin_candidates(n, x["id"]) if c in back]
             if cands:
                 ambiguous.append((set(back[c] for c in cands if c in back), set([x["id"]] + cands)))
         for x in removed:
-            cands = gm.twin_candidates(o, x["id"])
+            cands = [c for c in gm.twin_candidates(o, x["id"]) if c in pairs]
             if cands:
                 ambiguous.append((set([x["id"]] + cands), set(pairs[c] for c in cands if c in pairs)))
     # identical elements that can be paired more than one way: when one of them is marked, each is, so the
