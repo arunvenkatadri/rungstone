@@ -43,6 +43,8 @@ def routine_graphs(r, partial=False):
         for x in r["rungs"]:
             if x.get("withheld"):
                 continue
+            if gm.rll_depth(x.get("text")) > gm.RLL_MAX_NESTING:
+                continue    # listed in the routine's graph_gaps; the text diff covers the rung
             g = gm.rll_graph(x.get("text") or "", x.get("number"), comment=x.get("comment"))
             if g.get("gaps") and not partial:
                 return []   # rung text not in the bracketed form: the text diff covers it

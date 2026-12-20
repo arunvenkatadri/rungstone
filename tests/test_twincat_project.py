@@ -198,7 +198,8 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual(tags["bStartPB"]["address"], "%I*")
         dts = {d["name"]: d for p in self.projects for d in p.get("data_types", [])}
         self.assertEqual(dts["E_CellState"]["kind"], "enum")
-        self.assertEqual(dts["E_CellState"]["values"], ["IDLE", "PICK", "PLACE", "FAULT"])
+        # [name, value] pairs, as every reader gives enum values since #39
+        self.assertEqual(dts["E_CellState"]["values"], [["IDLE", "0"], ["PICK", "10"], ["PLACE", "20"], ["FAULT", "99"]])
         self.assertEqual([m["name"] for m in dts["ST_AxisCmd"]["members"]], ["rTarget", "rVelocity", "bExecute"])
         task = by_file(self.projects, "PlcTask.TcTTO")["tasks"][0]
         self.assertEqual((task["interval"], task["programs"]), ("2 ms", ["MAIN"]))

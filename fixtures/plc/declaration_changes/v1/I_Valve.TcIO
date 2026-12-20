@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <Itf Name="I_Valve" Id="{6c1e0b2a-3d4f-4a5b-9c8d-7e6f5a4b3c2d}">
+    <Declaration><![CDATA[INTERFACE I_Valve
+]]></Declaration>
+    <Method Name="Open" Id="{00000001-1111-2222-3333-444444444444}">
+      <Declaration><![CDATA[METHOD Open : BOOL
+VAR_INPUT
+	bForce : BOOL;
+END_VAR
+]]></Declaration>
+    </Method>
+    <Property Name="IsOpen" Id="{00000002-5555-6666-7777-888888888888}">
+      <Declaration><![CDATA[PROPERTY IsOpen : BOOL]]></Declaration>
+      <Get Name="Get" Id="{00000002-9999-aaaa-bbbb-cccccccccccc}">
+        <Declaration><![CDATA[VAR
+END_VAR
+]]></Declaration>
+      </Get>
+    </Property>
+  </Itf>
+</TcPlcObject>

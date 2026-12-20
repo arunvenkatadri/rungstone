@@ -33,9 +33,27 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(os.path.isdir(os.path.join(ROOT, "hooks")), full)
         self.assertFalse(os.path.exists(os.path.join(ROOT, ".mcp.json")))
 
+    # File-count limits. History: the Claude directory's pre-submission checklist allows at most 512 files in a
+    # plugin, and from the first commit (2026-10-19) this test applied that rule to the whole repo, because the
+    # directory scanned main. Since PR #4 (2026-12-11) the directory scans only the generated `directory` branch,
+    # which tools/build_directory.py writes and checks (MAX_FILES), so the 512 rule is tested on what it
+    # writes, and the repo as a whole has a separate ceiling of 1024 files: our own choice, not a directory rule.
+    # The other built editions (the .skill packages, Codex, Grok) have no documented file-count limit; their
+    # builders refuse any file over 256 KiB, which the per-file check below covers for every file they package.
+    REPO_FILE_CEILING = 1024   # our own choice (see above)
+
+    def test_directory_edition_file_count(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_directory", os.path.join(ROOT, "tools", "build_directory.py"))
+        bd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bd)
+        self.assertEqual(bd.MAX_FILES, 512)
+        shipped = bd.contents()
+        self.assertLessEqual(len(shipped), 512, "the directory edition holds more than 512 files")
+
     def test_repo_limits(self):
         fs = [f for f in files() if not f.endswith(".pyc")]
-        self.assertLess(len(fs), 512, "directory holds plugins with > 512 files for review")
+        self.assertLess(len(fs), self.REPO_FILE_CEILING, "the repo holds more files than our own ceiling")
         for f in fs:
             self.assertNotIn(os.path.basename(f), (".DS_Store", "Thumbs.db"), f)
             self.assertFalse(os.path.islink(f), f)

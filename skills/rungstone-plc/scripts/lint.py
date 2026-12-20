@@ -270,6 +270,17 @@ def fixed_nonzero(r):
     return out
 
 
+def used_path(n, body):
+    """True if the variable, or the structure member n (a.b.c), appears in the code: written with an index on any
+    level (a[i].b[j].c), or through a whole structure or element that holds it (a, a[i]) being used."""
+    idx = r"(?:\s*\[[^\]]*\])*"
+    parts = [re.escape(x) for x in n.split(".")]
+    if re.search(r"(?<![\w])#?%s(?![\w])" % (idx + r"\s*\.\s*").join(parts), body, re.I):
+        return True
+    return any(re.search(r"(?<![\w.])#?%s%s(?!\s*[\w.\[])" % ((idx + r"\s*\.\s*").join(parts[:k]), idx), body, re.I)
+               for k in range(1, len(parts)))
+
+
 INOUT_SECTIONS = ("VAR_IN_OUT", "INOUT", "INOUTVARS")
 GLOBAL_SECTIONS = ("VAR_GLOBAL", "VAR_EXTERNAL", "EXTERNALVARS", "GLOBAL")
 REACH_DEPTH = 4
@@ -997,7 +1008,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt="", reach=None,
         if not (sec.upper().startswith("VAR") and sec.upper() in ("VAR", "VAR_TEMP", "VAR_STAT", "LOCALVARS", "TEMPVARS")
                 or sec in ("localVars", "tempVars")):
             continue
-        if not re.search(r"(?<![\w])#?%s(?![\w])" % re.escape(n), body + "\n" + fam(n), re.I):
+        if not used_path(n, body + "\n" + fam(n)):
             out.append(finding("unused_variable", "low", rid, "%s : %s" % (display_names(r).get(n, n), t or "?")))
     return out
 
@@ -1016,6 +1027,14 @@ def lint_ladder(projects):
     divs = []
     all_text = "\n".join(rung.get("text") or "" for pr in projects for r in pr.get("routines", []) for rung in r.get("rungs") or [])
     for pr in projects:
+        # names local to a program or an AOI: the same name in two of them is two different tags
+        local = {}
+        for t in pr.get("tags", []):
+            if (t.get("scope") or "").startswith("program:") and t.get("name"):
+                local.setdefault(t["scope"][len("program:"):], set()).add(t["name"].lower())
+        for a in pr.get("aois", []):
+            local.setdefault("AOI:%s" % a.get("name"), set()).update(
+                (x.get("name") or "").lower() for x in (a.get("local_tags") or []) + (a.get("parameters") or []))
         for r in pr.get("routines", []):
             rid = "%s/%s" % (r["program"], r["name"]) if r.get("program") else r.get("name")
             for rung in r.get("rungs") or []:
@@ -1031,7 +1050,10 @@ def lint_ladder(projects):
                         out.append(finding("rung_disabled", "medium", where, rung.get("text")[:120]))
                         continue
                     if tag:
-                        uses.setdefault((ins, tag.lower()), []).append((where, tag))
+                        base = re.split(r"[.\[]", tag, 1)[0].lower()
+                        key = tag.lower() if base not in local.get(r.get("program"), ()) else \
+                            "%s::%s" % (r.get("program"), tag.lower())
+                        uses.setdefault((ins, key), []).append((where, tag))
     def has(ins, tag):
         return (ins, tag) in uses
     for where, d in divs:

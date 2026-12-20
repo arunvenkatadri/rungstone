@@ -153,14 +153,14 @@ The software is provided under the MIT license, "as is", without warranty of any
 |---|---|
 | Rockwell Studio 5000 / RSLogix 5000 `.L5X` (full or partial; ST; RLL, FBD and SFC read as graphs, AOIs, UDTs, I/O module comments) and `.L5K` (ladder and ST routines, tags, UDTs, modules, tasks: see [STL source and L5K](#stl-source-and-l5k)) | S7-1500 SCL source (`.scl`) + tag table rows |
 | RSLogix 500 / PLC-5 ladder text (ASCII export `SOR … EOR`, or neutral text) | Rockwell Logix partial-export `.L5X` |
-| Siemens TIA Portal SimaticML `.xml` (SCL, LAD/FBD and GRAPH read as graphs, STL, DBs, tag tables, UDTs), SCL source `.scl`, and STEP 7 Classic STL source `.awl` (see [STL source and L5K](#stl-source-and-l5k)) | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
+| Siemens TIA Portal SimaticML `.xml` (LAD/FBD read as graphs, DBs, tag tables, UDTs; SCL, STL and GRAPH experimental: see [Limits](#limits)), SCL source `.scl`, and STEP 7 Classic STL source `.awl` (see [STL source and L5K](#stl-source-and-l5k)) | IEC 61131-3 Structured Text (`.st`, or PLCopen XML) |
 | PLCopen XML (CODESYS, Beckhoff, Beremiz), TwinCAT 3 project folders: `.plcproj` (which files are compiled, libraries), `.TcPOU/.TcGVL/.TcDUT/.TcIO/.TcTTO` (ST bodies, methods, properties, actions, transitions) and `.tsproj`/`.xti` (tasks, I/O mapping), IEC ST source, IEC 61499 `.fbt` (Eclipse 4diac) | OpenPLC Runtime `.st` (Config0/Res0) and PLCopen `plc.xml` for OpenPLC Editor / Beremiz, with a Modbus register table |
 | | IEC 61499 function block types `.fbt` for Eclipse 4diac |
 | | `mapping.csv`, review queue, verification results, lock-in report, static analysis, diffs |
 | | SVG redrawings of graphical networks, and side-by-side SVGs of graph diffs (read-only views, not importable files) |
 | | Unit tests: CfUnit (CODESYS), TcUnit `.TcPOU` (TwinCAT), plain IEC ST |
 | I/O lists (CSV; XLSX when `openpyxl` is installed) | HMI/SCADA rebind reports, draft tag/alarm databases |
-| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML and project export `.zip` ([what is read](skills/rungstone-hmi-scada/references/ignition.md); project export tested on files written for Rungstone only), WinCC exports, AVEVA InTouch DBDump and System Platform Galaxy dump CSV ([what is read](skills/rungstone-hmi-scada/references/aveva.md); tested on files written for Rungstone only), tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
+| HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML and project export `.zip`, experimental ([what is read](skills/rungstone-hmi-scada/references/ignition.md); project export tested on files written for Rungstone only), WinCC exports, AVEVA InTouch DBDump and System Platform Galaxy dump CSV, experimental ([what is read](skills/rungstone-hmi-scada/references/aveva.md); checked against AVEVA's public format documentation and on files written for Rungstone only, not on real exports), tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
 | Historian and alarm/event CSV exports | Charts (PNG with matplotlib, otherwise SVG) |
 
 Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
@@ -452,8 +452,10 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   are redrawings by Rungstone, not the vendor editor view, and graphical networks are not simulated. Nothing is
   guessed: an element, child element or connection the reader does not recognise, at any depth, is listed as a gap on
   its network, and so is an operand it cannot render exactly.
-  Coverage is tested against files written for Rungstone (including edited copies built to break the readers), not
-  against a corpus of real vendor exports.
+  Coverage is tested against files written for Rungstone (including edited copies built to break the readers) and run
+  on 1,576 PLC files and 101 project folders from public repositories (December 2026: 148 repositories cloned, 131 of
+  them gave PLC files); per-format results are in the table after this one, and
+  `tools/corpus/` fetches the same projects again to repeat the run.
 - TwinCAT 3 project folders are read natively: give the PLC project folder (the one with the `.plcproj`), or the `.plcproj` itself, to
   understand, check, diff, review or the dependency map, as you would an export. ST is read in full, in POU bodies,
   methods, property accessors, actions and transitions, with GVLs, DUTs, interfaces and tasks. Only the files the
@@ -478,6 +480,36 @@ Live monitoring isn't part of this version. The ops skill works on exported data
 | PLCopen XML (CODESYS) | CFC | partly | read like FBD; CODESYS-only elements are gaps |
 | TwinCAT native `.TcPOU` | LD, FBD, IL, CFC, UML | not read | serialized object archive whose element meaning is not published: each body is listed as a gap on its POU, method or action in every command (parse, check, dependency map, diff, review), and a content fingerprint shows that it changed; export as PLCopen XML to read the graph |
 | TwinCAT native `.TcPOU` | SFC | partly | step actions and transitions TwinCAT keeps as their own objects are read when written in ST; the chart (steps, order, branches, qualifiers) is a gap, as above |
+
+Public projects, December 2026. A public project is not a customer project: these are mostly samples, libraries and
+student or hobby work. Every PLC command was run on every PLC file and project folder in one recorded run of
+`tools/corpus/` on commit 985f4f5 (10,275 runs, no crash, no timeout); file counts, refusals, parts not read and
+`check` counts below come from that run (`check` on each file). "By hand" is how many files were read side by side
+with the export in the December 2026 corpus review, on the code before #33; those readings were not repeated for this
+version, and the files are named in that review's report, which is kept with the cloned files, not in this repository.
+
+| Format | Result on public files | Files (projects) / by hand |
+|---|---|---|
+| Rockwell L5X (RLL, ST, FBD, SFC, AOI) | 113 files read in full; 7 not read (2 name a DTD and are refused, 2 are not well-formed XML, 3 hold no logic or tags). In the review, rung and ST text matched the export on every well-formed full export (compared automatically on all 120), and ladder, FBD and SFC graphs matched on the files read by hand. `check` gives 12 high findings. | 120 (23) / 8 |
+| Rockwell L5K | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). All 22 files are read: 10 in full, 12 with parts listed as not read (add-on instruction definitions in 10, FBD routines in 8, one tag statement in a form the reader does not know). `check` gives 10 high findings, not sampled by hand. | 22 (5) / none since #35 |
+| Siemens SimaticML LAD/FBD | 158 files read; 13 not read (11 not well-formed XML, 1 names a DTD and is refused, 1 holds no logic or tags). Networks matched on the files read by hand (V14 SP1 to V21). An InOut call parameter counts as read and written. `check` gives 14 high findings. | 171 (17) / 7 |
+| Siemens SimaticML SCL | **Experimental.** Calls are read with their parameters, in the V17 and later form too. 16 files hold SCL and 6 of them hold calls. | in the 171 / 2 |
+| Siemens SimaticML STL and GRAPH | **Experimental.** STL `CALL` lines are read with the block and parameter names (5 files hold them); GRAPH interlocks and supervisions are read; GRAPH alarm settings are not read (a warning says so). | in the 171 / 3 |
+| Siemens SCL source | Statements are read, with data type `STRUCT` members; REGION titles are not taken as code. 265 files read in full, 2 in part, 4 not read. `check` gives 41 high findings, not sampled by hand (see below). | 271 (32) / 5 |
+| Siemens STL / AWL source | Read since #35 (see [STL source and L5K](#stl-source-and-l5k)). 33 of the 51 files are read; 18 are listed as not read (7 S7-200 statement lists, 6 know-how-protected, 4 of a format Rungstone could not identify, 1 other). Indirect addressing is listed as a warning, not followed (643 warnings). `check` does not run on STL. | 51 (7) / none since #35 |
+| PLCopen XML (CODESYS, Beremiz) | 103 files read in full, 2 with Instruction List bodies reported as not read, 6 not read (2 name a DTD and are refused, 3 are not well-formed XML, 1 holds no logic or tags). In the review, graphical element counts matched the export on all but 4 of the PLCopen and OpenPLC files (compared automatically on all 187), and LD, FBD and SFC matched on the files read by hand. `check` gives 29 high findings. | 111 (20) / 3 |
+| OpenPLC / Beremiz `plc.xml` | Same as PLCopen XML; 70 read in full, 6 with Instruction List bodies reported as not read. `check` gives 6 high findings. | 76 (16) / 3 |
+| TwinCAT 3 (`.TcPOU/.TcGVL/.TcDUT/.TcIO`, project folders) | 213 files read in full, 13 in part, 77 not read (47 POUs whose only body is a native graphical one, listed as a gap; 28 `.tsproj`, `.TcTTO` and `.xti` files, which hold no logic; 2 others); the 39 project folders are read natively, 33 in full and 6 with parts listed as not read. In the review, ST matched the export line for line (compared automatically on 163 `.TcPOU` files). Native graphical POUs are not read (above). `check` gives 24 high findings. | 303 and 39 folders (26) / 5 |
+| IEC ST source (`.st`, `.EXP`) | `TYPE` blocks are read with `STRUCT` members and enum values, every type in a block. Programs, `AT` addresses and tasks matched on the files read by hand. `check` gives 13 high findings, not sampled by hand (see below). STEP 7 STL saved as `.st` (9 files) is read as STL; bodies the ST reader cannot read (39 files), textual SFC (17) and `UNIT` files (5) are reported as not read. | 266 (33) / 5 |
+| Files saved as `.st` or `.EXP` that the corpus tools did not take for IEC ST | 56 are refused; 26 turned out to be IEC ST (CODESYS 2.3 exports and others) and are read; 5 SIGMATEK class files are read in part, with the rest listed as not read. `check` gives 18 high findings on the 26. | 87 (11) / none |
+| IEC 61499 `.fbt` (4diac) | All 98 read, including files that name a DTD (the DTD is never loaded); 4diac's `F_` function types are read, not taken for safety logic. `check` gives 33 findings, all medium. An independent reviewer read the 27 there were at an earlier commit of this change: 3 right, 5 wrong and 19 arguable (`set_never_cleared` looks at one algorithm at a time). | 98 (9) / 5 |
+| Ignition exports | **Experimental.** Not in the recorded run: it reads Ignition files only beside a matching PLC export, and none of the 11 projects the corpus tools listed for Ignition held one. In the review, exports from 5 repositories were run through `deps` against an authored L5X. | none in the run / 5 repositories |
+
+`overwritten_assignment` gave 1,474 high findings in the corpus review while STL and L5K were misread (fixed by #33
+and #35) and before its false alarms on public code were fixed (#38); read by hand, at least 1,404 of them were false
+or caused by a misread format. In the recorded run it gives 58 (SCL 20, PLCopen 17, L5K 10, IEC ST 5, TwinCAT 4,
+L5X 2); the L5K ones are not sampled by hand. The other rules' findings have not been sampled, apart from
+4diac above, so treat every finding as a question to check.
 
 - Motion review has two checks (unread motion errors, hard-coded motion values). An independent review ran them on
   real open-licence TwinCAT and CODESYS projects; Siemens and Rockwell code was tested on authored files only, and
@@ -511,6 +543,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/twincat_project` | Two versions of a TwinCAT-style pick-and-place PLC project folder: `.plcproj` with libraries, POUs with methods, properties, actions and transitions, an LD and an SFC POU and a CFC action (placeholder archives, reported as not read), GVL, DUTs, interface, task, a visualization, and a file the project does not list | authored for Rungstone |
 | `fixtures/plc/twincat_patterns` | Two versions of a TwinCAT-style cell project reproducing patterns found in real public projects: UTF-8 BOM and CRLF, a sibling TwinSAFE project referenced from the `.tsproj`, library parameters and compiler defines, `F_` functions, early-`RETURN` methods, method locals, bit writes | authored for Rungstone |
 | `fixtures/plc/twincat_diff` | Two versions of a small TwinCAT-style conveyor project (POUs, GVLs, DUT, task, `.tsproj` with I/O mapping) for diff and review | authored for Rungstone |
+| `fixtures/plc/declaration_changes` | Two versions of the declarations of a dosing skid: text STRUCT and enum types, a STEP 7 Classic UDT and `STRUCT` data block, a TwinCAT interface and a Logix AOI export, for diff and review | authored for Rungstone |
 | `fixtures/plc/codesys_diff` | Two CODESYS-style PLCopen XML exports of a dosing skid for diff and review | authored for Rungstone |
 | `fixtures/plc/graphical` | Two versions each of graphical logic: PLCopen XML (LD, FBD, SFC, CFC), L5X (RLL, FBD, SFC), SimaticML (LAD, FBD, GRAPH), a TwinCAT native LD POU, with hand-written expected graphs in the tests | authored for Rungstone |
 | `fixtures/plc/siemens_export_forms` | SimaticML blocks in the forms real TIA Portal exports use: SCL and STL calls with parameters, STL instruction names, an LAD call with an InOut parameter, a box with an automatically typed input, GRAPH interlocks, supervisions and pre-operations in their wrappers | authored for Rungstone |
