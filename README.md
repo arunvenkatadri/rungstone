@@ -213,7 +213,10 @@ folder (`UseAsFolder`, in `.L5X` too: the controller does not execute them), and
 (safety) controller: a catalog number with an S in its suffix, or a safety marking in the file (`Class := Safety`
 on a program or task, safety tags or safety signature attributes). A controller type the reader does not
 recognise, with neither, is read as standard logic and the output says the type was not recognised. An L5K file
-whose declared programs and routines do not all reach the model is not read at all, rather than read in part. Tag data values are not read from either format.
+whose declared programs and routines do not all reach the model is not read at all, rather than read in part. Tag data
+values are compared by diff, review and what-changed in both formats (see [Tag data](#limits) under Limits): an
+`.L5K` holds them in L5K form only, so a change there is reported as data changed, by fingerprint, without the
+values.
 STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warning and gives no reference.
 
 ## Install
@@ -338,8 +341,9 @@ of a PLC change is mostly noise. Rungstone gives engineers three things for revi
 - **`/rungstone:diff`** compares two exports, two project folders or two git revisions (`git HEAD~1`, two
   branches, or a revision against the working tree) and reports, as Markdown and JSON: POUs added, removed and
   changed with line-level ST and rung diffs, declaration changes (initial values and comments included), global
-  variables, data types, task cycle times and priorities, TwinCAT I/O mapping links, and where else each written
-  tag is read. Git is only read (`git diff --name-status` and `git show`); nothing is checked out or changed.
+  variables, data types, task cycle times and priorities, TwinCAT I/O mapping links, values held in Rockwell tag
+  data (a timer or counter preset, a setpoint, a UDT or AOI member, a module's configuration), and where else
+  each written tag is read. Git is only read (`git diff --name-status` and `git show`); nothing is checked out or changed.
 - **`/rungstone:git-diff`** sets up a git textconv filter for one repository, so plain `git diff`, `git log -p`
   and git GUIs show `.TcPOU`, `.TcGVL`, `.TcDUT`, `.TcTTO`, `.plcproj`, `.tsproj` and `.xti` files (and PLCopen exports you
   name) as readable text. It shows what it would change first, and only touches `.gitattributes` and the
@@ -476,11 +480,27 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   Beckhoff's and Microsoft's documentation, against authored files, or on the real projects, and what was not
   confirmed.
 
+- **Tag data** (values held in an export next to the declarations). What diff, review and what-changed do with
+  each kind:
+
+  | Held in | Compared value by value | Detected only (data changed, values not compared in detail) |
+  |---|---|---|
+  | Rockwell `.L5X`, Decorated data of controller and program tags, AOI and UDT instances, arrays, AOI parameter and local tag defaults, module configuration, input and output tags | BOOL, SINT, INT, DINT, LINT, REAL and other atomic values; TIMER, COUNTER and CONTROL members; strings; UDT and AOI members by path (`Mixer_Timer.PRE 5000 -> 3000`); array elements | anything in the data the reader does not take apart (it is never guessed); a change only in the L5K form of the data; a change only in how a value is written (its radix) |
+  | Rockwell `.L5X`, other forms (`Message`, `Alarm` and other parameter forms) | no | yes, by a fingerprint of the data as written |
+  | Rockwell `.L5K` tag values and module `ConfigData`, `InputData`, `OutputData` | no (the L5K form is not taken apart) | yes |
+  | Safety-rated tag data (a `Class="Safety"` tag, the tags of an excluded safety program, the defaults of an excluded safety AOI, a safety module's tags) | never read | listed as a safety-related change, by fingerprint |
+  | Siemens SimaticML DB start values (`<StartValue>`) | no | **no: a change only there is not seen** (listed under *Not compared*) |
+
+  Values that also change while the controller runs (timer and counter accumulators and status bits, values the
+  logic that was read writes, AOI outputs, consumed tags, module input and output images) are listed in their own
+  group, so edits stand out, and are attention items only when a preset or setting of the same tag also changed.
+  How a value is put in that group is in [docs/no-ai-mode.md](docs/no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
+
 | Format | Language | Read | Not read, or caveats |
 |---|---|---|---|
 | Rockwell L5X | RLL | fully (rung grammar) | instruction behaviour beyond contacts and coils is not modelled (shown as the instruction with its operands); the export holds no positions |
-| Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data, which is not read |
-| Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data (not read); conditions or bodies in another language than ST are gaps |
+| Rockwell L5X | FBD sheets | fully (sheet elements) | no execution order in the export; values of unwired pins live in tag data: diff, review and what-changed compare them (see Tag data below), the drawings do not show them |
+| Rockwell L5X | SFC | fully (chart elements) | presets and limits that are not expressions live in tag data: compared as tag data, not shown on the chart; conditions or bodies in another language than ST are gaps |
 | Siemens SimaticML | LAD, FBD | fully (parts, calls, labels, jumps, operands including absolute addresses) | the export holds no positions |
 | Siemens SimaticML | GRAPH | partly | interlocks, supervisions and pre/post operations read in the form real TIA exports use; supervision alarm texts are compared as part of the step; alarm settings are not read; anything else not recognised is a gap |
 | PLCopen XML | LD, FBD | fully | execution order is stated only when every executing element has its own distinct id |
@@ -560,6 +580,7 @@ project, and all are released under this repository's MIT license:
 | `fixtures/plc/two_tank` | SLC 500 two-tank ladder (RSLogix 500 ASCII style), SCL translation, scenarios | authored for Rungstone |
 | `fixtures/plc/not_read` | IL bodies (IEC text and PLCopen) and a mnemonic list, reported as not read; `tests/test_language_table.py` adds S7-200 STL, IL with labels and multi-line CAL, textual SFC, Omron-style mnemonics and an alarm-log CSV, and the ST, SCL, STL, L5K and ladder forms that must stay read | authored for Rungstone |
 | `fixtures/plc/stl` | STEP 7 Classic STL sources: a conveyor FB with its OB, and two versions of a mixer (UDT, FC, FB, DBs, OB) for diff and review | authored for Rungstone |
+| `fixtures/plc/tag_data` | Three exports of one batch mixer L5X: as written, with values edited in tag data only (timer preset, setpoint, UDT and AOI members, string, message, module configuration, an AOI default, a safety tag), and as exported from a running controller | authored for Rungstone |
 | `fixtures/plc/l5k` | Rockwell L5K: the Fill_Station project of `timers_hmi` transcribed to L5K, a case packer (UDT bit members, ST and FBD routines, an AOI), a GuardLogix controller | authored for Rungstone |
 | `fixtures/hmi/*` | FactoryTalk, Ignition, WinCC-style exports, scripts, synthetic alarm history (seeded generator in `gen/`) | authored for Rungstone |
 | `fixtures/hmi/aveva` | InTouch DBDump and System Platform Galaxy dump CSV for a fill line, written by hand from AVEVA's public format documentation | authored for Rungstone |

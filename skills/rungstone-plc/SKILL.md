@@ -47,7 +47,8 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `_shared/export.py FILES` | package approved deliverables + MANIFEST; refuses while high-risk items are open |
 | `_shared/workbench/server.py` / `static.py` | local workbench UI (beta) (Claude Code) or one self-contained HTML page (elsewhere) |
 
-Large exports (tens of MB) are streamed and their tag data dropped while parsing. Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
+Large exports (tens of MB) are streamed and their tag data dropped while parsing (diff, review and what-changed
+keep a fingerprint and the values of each tag's data first, to compare them). Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
 
 ## Start of every job
 

@@ -2538,6 +2538,48 @@ class Page(object):
         out.append("</ul>")
         return out
 
+    def tag_data_section(self):
+        """Values changed in Rockwell tag data (tag_data.py): edits first, then data changed but not compared in
+        detail, then values that also change while the controller runs. Nothing when no tag data changed."""
+        sec = (self.r.get("data") or {}).get("tag_data") or {}
+        groups = (("changed", "Values changed", "edits"), ("not_detailed", "Data changed, values not compared in detail", None),
+                  ("running_only", "Values that also change while the controller runs (no preset or setting of these "
+                   "tags changed)", "running"))
+        if not any(sec.get(k) for k, _, _ in groups) and not sec.get("only_in_one"):
+            return []
+        out = ['<h2 id="tag-data">Tag data (values held in the export)</h2>',
+               "<p>Values written in the export's tag data, compared tag by tag. Values that also change while the "
+               "controller runs are listed apart so the edits stand out.</p>"]
+        for key, title, members in groups:
+            if not sec.get(key):
+                continue
+            out.append("<h3>%s</h3><table><tr><th>Tag</th><th>Scope</th><th>Change</th><th>Used by</th></tr>" % e(title))
+            for x in sec[key]:
+                if x.get(members or "") or x.get("running"):
+                    rows = [(m["member"], m.get("what"), m["old"], m["new"], m.get("why_running"))
+                            for m in (x.get(members) or x.get("running") or [])]
+                    change = "<br>".join("<span class=\"mono\">%s</span>%s: %s &rarr; %s%s" % (
+                        e(m), " (%s)" % e(w) if w else "", e("(none)" if o is None else o), e("(none)" if n is None else n),
+                        " <i>%s</i>" % e(why) if why and key != "changed" else "") for m, w, o, n, why in rows)
+                    shown = len(rows)
+                    total = (x.get("counts") or {}).get(members or "running", shown)
+                    if total > shown:
+                        change += "<br>and %d more" % (total - shown)
+                    if key == "changed" and x.get("running"):
+                        change += "<br>also changed while running: %s" % e(", ".join(m["member"] for m in x["running"]))
+                else:
+                    change = e(x.get("why") or "")
+                out.append("<tr><td><b>%s</b>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                    e(x["name"]), " (%s)" % e(x["data_type"]) if x.get("data_type") else "", e(x["scope"]), change,
+                    e("; ".join(x.get("used_by") or [])) or "not used by logic that was read"))
+            out.append("</table>")
+        if sec.get("only_in_one"):
+            out.append("<h3>Data in one version only</h3><ul>%s</ul>" % "".join(
+                "<li>%s %s (%s): only in the %s version</li>" % (e(x["where"]), e(x["name"]), e(x["scope"]),
+                                                                 "before" if x["side"] == "old" else "after")
+                for x in sec["only_in_one"]))
+        return out
+
     def textual_section(self):
         tx = self.r["logic"]["textual"]
         out = ['<h2 id="text">Structured Text and other textual logic (%d routine(s) changed)</h2>' % len(tx)]
@@ -2583,6 +2625,7 @@ class Page(object):
         body += graph
         body += self.routines_section()
         body += textual
+        body += self.tag_data_section()
         body.append('<h2 id="full">Full report</h2><p>The same text as the Markdown report: tags, data types, '
                     'declarations, tasks, I/O mapping, what else the change can reach, review questions and inputs.</p>')
         body.append('<div class="full"><pre>%s</pre></div>' % e(markdown))

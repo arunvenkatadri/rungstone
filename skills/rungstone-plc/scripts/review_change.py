@@ -48,6 +48,7 @@ CATEGORIES = [
     ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
     ("timer", "Timers and time values"),
+    ("data", "Values held in tag data"),
     ("task", "Tasks and cycle times"),
     ("type", "Types, sizes and retained data"),
     ("removed", "Removed items something may still use"),
@@ -964,6 +965,37 @@ def review_removed_and_safety(rv, res):
                "this use?" % (x["name"], x["change"]))
 
 
+def review_tag_data(rv, res):
+    """Questions about values held in Rockwell tag data (tag_data.py): each edited tag, each tag whose data changed
+    but was not compared in detail, and one question for values that also change while the controller runs."""
+    sec = res.get("tag_data") or {}
+    for e in sec.get("changed", []):
+        what = ", ".join("`%s` %s -> %s" % (x["member"], x["old"], x["new"]) for x in e["edits"][:4])
+        more = e["counts"]["edits"] - min(4, len(e["edits"]))
+        if e["where"].startswith("AOI"):
+            used = "It is the value a new instance of the AOI starts with; existing instances keep their own values."
+        elif e["where"] == "module configuration tag":
+            used = "It is the module's configuration (how it reads or drives its signals)."
+        elif e.get("used_by"):
+            used = "It is used by %s." % "; ".join(e["used_by"][:4])
+        else:
+            used = "No logic that was read uses it: is it read by an HMI, a recipe, comms or another controller?"
+        rv.ask("data", "%s %s" % (e["scope"], e["name"]), "Tag data changed: %s%s. %s Was the new value set on purpose, "
+               "and is it the value the machine should start with after a download?" % (
+                   what, " and %d more" % more if more > 0 else "", used))
+    for e in sec.get("not_detailed", []):
+        rv.ask("data", "%s %s" % (e["scope"], e["name"]), "The data of `%s` changed, and its values were not compared in "
+               "detail (%s). What changed in it? Compare its values in the vendor tool." % (e["name"], e["why"]))
+    for x in sec.get("only_in_one", []):
+        rv.ask("data", "%s %s" % (x["scope"], x["name"]), "%s `%s` holds data only in the %s version. Was it added or "
+               "removed on purpose?" % (x["where"].capitalize(), x["name"], "before" if x["side"] == "old" else "after"))
+    ro = sec.get("running_only") or []
+    if ro:
+        rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
+               "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
+               "which?" % (len(ro), ", ".join("`%s`" % e["name"] for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+
+
 def review(res):
     rv = Review()
     outputs = {o["tag"]: o["kind"] for o in res.get("outputs_written") or []}
@@ -974,6 +1006,7 @@ def review(res):
     review_tasks(rv, res)
     review_io(rv, res)
     review_listing(rv, res)
+    review_tag_data(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):
@@ -1017,7 +1050,10 @@ def change_lines(res):
              ("%d data type change(s)", s.get("data_types_changed", 0)),
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0)),
-             ("%d AOI definition change(s)", s.get("aoi_changes", 0))]
+             ("%d AOI definition change(s)", s.get("aoi_changes", 0)),
+             ("%d tag(s) with changed data", s.get("tag_data_changed", 0)),
+             ("%d tag(s) whose data differs only in values that also change while the controller runs",
+              s.get("tag_data_running_only", 0))]
     out += ["- " + f % n for f, n in extra if n]
     if s.get("project_listing_changed"):
         out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])

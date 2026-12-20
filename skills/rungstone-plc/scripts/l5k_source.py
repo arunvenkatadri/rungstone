@@ -346,10 +346,43 @@ def build_datatype(sc, parent):
     sc.expect_end("DATATYPE")
 
 
+MODULE_DATA_RE = re.compile(r"\b(ConfigData|InputData|OutputData)\b\s*(?:\([^()]*\))?\s*:=\s*([^;]*);", re.I)
+CONNECTION_RE = re.compile(r"\bCONNECTION\s+([^\s(;]+)", re.I)
+
+
+def module_data(m, attrs, body):
+    """A module's configuration and connection data, written in the tree as an .L5X writes them (ConfigTag, and
+    InputTag / OutputTag under each Connection), each value as an L5K-form <Data>: tag_data.py fingerprints them."""
+    found = []
+    v = attr(attrs, "ConfigData")
+    if v:
+        found.append((None, "ConfigData", v))
+    conns = [(c.start(), c.group(1)) for c in CONNECTION_RE.finditer(body)]
+    for d in MODULE_DATA_RE.finditer(body):
+        conn = [n for pos, n in conns if pos < d.start()]
+        kind = d.group(1)
+        found.append((conn[-1] if conn and kind.lower() != "configdata" else None, kind, d.group(2).strip()))
+    if not found:
+        return
+    comm = ET.SubElement(m, "Communications")
+    conn_els = {}
+    for conn, kind, value in found:
+        if kind.lower() == "configdata":
+            holder = ET.SubElement(comm, "ConfigTag")
+        else:
+            if conn not in conn_els:
+                cs = comm.find("Connections")
+                if cs is None:
+                    cs = ET.SubElement(comm, "Connections")
+                conn_els[conn] = ET.SubElement(cs, "Connection", {"Name": conn or "?"})
+            holder = ET.SubElement(conn_els[conn], "InputTag" if kind.lower() == "inputdata" else "OutputTag")
+        ET.SubElement(holder, "Data", {"Format": "L5K"}).text = value
+
+
 def build_module(sc, parent):
     name = sc.name()
     attrs = split_attrs(sc.parens())
-    sc.skip_to_end("MODULE")
+    body = sc.skip_to_end("MODULE")
     # a module with no name is written "$NoName" (not in RM014E: seen in a real export whose .L5X twin has no Name)
     m = ET.SubElement(parent, "Module", {} if name == "$NoName" else {"Name": name})
     for k_l5k, k_l5x in (("CatalogNumber", "CatalogNumber"), ("Parent", "ParentModule")):
@@ -361,6 +394,7 @@ def build_module(sc, parent):
     if slot:
         ports = ET.SubElement(m, "Ports")
         ET.SubElement(ports, "Port", {"Address": slot})
+    module_data(m, attrs, body)
 
 
 TAG_NOT_READ = ("this tag statement does not have a form the reader knows (RM014E p.124: \"name : type\" or "
@@ -388,13 +422,18 @@ def build_tags(sc, parent, unread=None):
             typ = m.group(2)
             rest = m.group(3)
             attrs = {}
+            sub = Scanner(rest)
             if rest.startswith("("):
-                sub = Scanner(rest)
                 attrs = split_attrs(sub.parens())
             t = ET.SubElement(tags, "Tag", {"Name": m.group(1), "TagType": "Base", "DataType": typ.split("[")[0]})
             d = dims_of(typ)
             if d:
                 t.set("Dimensions", d)
+            value = rest[sub.i:].strip()
+            if value.startswith(":="):
+                # the tag's data as written (RM014E: "name : type (attributes) := value"), kept as an .L5X keeps
+                # it in <Data Format="L5K">: tag_data.py fingerprints it
+                ET.SubElement(t, "Data", {"Format": "L5K"}).text = value[2:].strip()
         for k in ("Usage", "Class", "Constant", "ExternalAccess"):
             v = attr(attrs, k)
             if v and k == "Constant":

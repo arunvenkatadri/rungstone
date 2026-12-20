@@ -79,7 +79,9 @@ in the file, is read as standard logic, and the output says the type was not rec
 FBD and SFC routines (their L5K text form is not decoded), ST routines with online edits (which edit runs is not
 known from the file), add-on instruction definitions, a `CHILD_PROGRAMS` block with content, the routines of a
 program used as a folder, module I/O point comments, the controller's minor revision and tag data values. Each
-is listed under "Not read" where it occurs. The `.L5X` export of the same project reads FBD, SFC and add-on
+is listed under "Not read" where it occurs. Tag values and module `ConfigData`, `InputData` and `OutputData` are
+still compared by diff, review and what-changed, by a fingerprint of the value as written: a change is reported as
+"data changed, values not compared in detail". The `.L5X` export of the same project reads FBD, SFC and add-on
 instructions.
 
 TON, TOF, RTO, CTU and CTD are written with their preset and accum values in L5K (`TON(t,30000,0)`) and with `?`

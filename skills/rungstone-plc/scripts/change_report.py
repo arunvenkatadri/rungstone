@@ -52,6 +52,7 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
 import rung_page  # noqa: E402
+import tag_data as td  # noqa: E402
 
 PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
 
@@ -513,6 +514,20 @@ def attention_items(res, questions):
     return out
 
 
+def tag_data_attention(sec):
+    """Tag data changes for the attention list (tag_data.attention): an edited value, or data changed but not
+    compared in detail, in a tag that logic which was read uses; and the same for a tag whose name reads like a stop,
+    interlock, permissive, guard or bypass signal, used or not. Values that also change while the controller runs
+    are not attention items on their own."""
+    out = [dict(a, ref=None) for a in td.attention(sec)]
+    for e in sec.get("changed", []) + sec.get("not_detailed", []):
+        if not e.get("used_by") and attention_name(e["name"]):
+            out.append({"where": "%s %s (tag data)" % (e["scope"], e["name"]), "ref": None,
+                        "why": "The data of tag `%s` changed; its name reads like a stop, interlock, permissive, guard "
+                               "or bypass signal." % e["name"]})
+    return out
+
+
 def reach(res, after_projects):
     """What else the change can reach: readers of written tags, outputs driven, and removed tags or POUs the
     after version still names."""
@@ -546,7 +561,7 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
     textual, graphical = split_logic(res)
     gaps = collect_gaps(seen, others, listing, git_others, res)
     after_projects = [pr for pr in seen[1] if pr.get("format") not in de.DROP_FORMATS]
-    attention = attention_items(res, questions)
+    attention = attention_items(res, questions) + tag_data_attention(res.get("tag_data") or {})
     sm = res["summary"]
     # not_read counts files and objects that were not read: they are gaps, not changes
     changes = any(v for k, v in sm.items() if k not in ("safety_items", "not_read") and isinstance(v, int)
@@ -564,13 +579,16 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
                     "tags_changed": sm["tags_changed"], "data_types_changed": sm.get("data_types_changed", 0),
                     "declarations_changed": sm.get("declarations_changed", 0), "tasks_changed": sm["tasks_changed"],
                     "io_links_changed": sm.get("io_links_changed", 0), "graph_changes": sm.get("graph_changes") or {},
+                    "tag_data_changed": sm.get("tag_data_changed", 0),
+                    "tag_data_running_only": sm.get("tag_data_running_only", 0),
                     "gaps": by_kind},
         "attention": attention,
         "logic": {"textual": textual, "graphical": graphical,
                   "added": res["routines"]["added"], "removed": res["routines"]["removed"]},
         "drawings": res.get("drawings") or [], "drawings_written": bool(svg_dir),
         "data": {"tags": res["tags"], "data_types": res["data_types"], "declarations": res.get("declarations") or [],
-                 "tasks": res["tasks"], "io_links": res.get("io_links") or {}, "third_party": res.get("third_party") or []},
+                 "tasks": res["tasks"], "io_links": res.get("io_links") or {}, "third_party": res.get("third_party") or [],
+                 "tag_data": res.get("tag_data") or {}},
         "reach": reach(res, after_projects),
         "questions": questions,
         "gaps": gaps,
@@ -621,6 +639,10 @@ def to_markdown(r, link_base=None):
                 s["tags_added"], s["tags_removed"], s["tags_changed"], s["data_types_changed"],
                 s["declarations_changed"], s["tasks_changed"], s["io_links_changed"]),
             "- Review questions: %d" % s["questions"], ""]
+    if s.get("tag_data_changed") or s.get("tag_data_running_only"):
+        out[-1:-1] = ["- Tag data: %d tag(s) with changed data, %d with only values that also change while the "
+                      "controller runs, listed under *Tag data*" % (s.get("tag_data_changed", 0),
+                                                                    s.get("tag_data_running_only", 0))]
     if not s["changed"]:
         out += ["No differences in what Rungstone compares. That covers only what it read: see *Could not read or "
                 "compare*.", ""]
@@ -792,6 +814,10 @@ def data_section(d):
                 if h["new"]:
                     out.append(de.code(h["new"], "+"))
             out += ["```", ""]
+    tdl = td.markdown(d.get("tag_data") or {}, cell, heading="###")
+    if tdl:
+        empty = False
+        out += tdl
     if d["third_party"]:
         empty = False
         out += ["Library / OEM code:", ""] + ["- `%s` %s" % (x["name"], x["change"]) for x in d["third_party"]] + [""]

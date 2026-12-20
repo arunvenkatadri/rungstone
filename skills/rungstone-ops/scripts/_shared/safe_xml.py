@@ -23,7 +23,9 @@ export comes near it, and deeper trees exhaust Python's call stack later.
 
 parse_file() streams the document with iterparse and drops bulky subtrees
 (tag data values) as soon as they close, so tens-of-MB exports do not have to
-be held in memory with their data.
+be held in memory with their data.  A caller that must still know what a
+dropped subtree held (a fingerprint of tag data, say) passes on_drop: it is
+called with each outermost dropped element, whole, just before it is emptied.
 """
 
 import io
@@ -159,30 +161,32 @@ def _lname(tag):
     return tag.split("}", 1)[1] if isinstance(tag, str) and tag.startswith("{") else tag
 
 
-def parse_file(path, drop=()):
+def parse_file(path, drop=(), on_drop=None):
     """Stream-parse a file; subtrees whose local name is in `drop` are emptied.
 
     Returns the root Element.  Dropped elements keep their tag and attributes
-    (so structure stays inspectable) but lose children and text.
+    (so structure stays inspectable) but lose children and text.  on_drop, when
+    given, is called with each outermost dropped element while it is still
+    whole (a dropped element inside another one is emptied with it).
     """
     with open(path, "rb") as f:   # one open file for the guard and the parse: what was checked is what is parsed
         span = _guard_open(f)
         f.seek(0)
         if span:   # parse a copy with the DOCTYPE blanked; files that carry one (4diac types) are small
-            return _parse(io.BytesIO(_blank(f.read(), span)), set(drop))
-        return _parse(f, set(drop))
+            return _parse(io.BytesIO(_blank(f.read(), span)), set(drop), on_drop)
+        return _parse(f, set(drop), on_drop)
 
 
-def _parse(source, drop):
+def _parse(source, drop, on_drop=None):
     it = (_DET.iterparse(source, events=("start", "end"), forbid_dtd=True) if HAVE_DEFUSED
           else _ET.iterparse(source, events=("start", "end")))
     try:
-        return _stream(it, drop)
+        return _stream(it, drop, on_drop)
     except _DefusedError as e:
         raise _refused(e)
 
 
-def _stream(it, drop):
+def _stream(it, drop, on_drop=None):
     root = None
     depth_in_drop = depth = 0
     for ev, el in it:
@@ -198,6 +202,10 @@ def _stream(it, drop):
             depth -= 1
             if _lname(el.tag) in drop:
                 depth_in_drop -= 1
+                if depth_in_drop:
+                    continue   # inside another dropped element: emptied with it
+                if on_drop is not None:
+                    on_drop(el)
                 for c in list(el):
                     el.remove(c)
                 el.text = None

@@ -51,6 +51,7 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
+import tag_data as td  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
 # folder searches (too common); name them directly to include them.
@@ -648,6 +649,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):
             res["third_party"].append({"name": k, "change": "added" if k in tpn else "removed"})
+    # values held in Rockwell tag data (tag_data.py): compared by fingerprint, and value by value where they are read
+    res["tag_data"], data_safety = td.compare(old_projects, new_projects, dm, gm)
+    res["safety"] += data_safety
 
     # what the changed writes reach: every other reader of those tags in the new version
     written, shown, owners = {}, {}, {}
@@ -704,6 +708,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                           len(v.get("added", []) + v.get("removed", [])) if isinstance(v, dict) else len(v)
                           for v in res["project_listing"].values()),
                       "safety_items": len(res["safety"])}
+    res["summary"].update(td.counts(res["tag_data"]))
     res["not_compared"] = ["Safety logic (excluded from both versions).",
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
                            "LD/FBD/IL, CFC, UML and SFC chart implementations (only a content fingerprint is compared; "
@@ -711,10 +716,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "TwinCAT objects other than POUs, GVLs, DUTs, interfaces and tasks (visualizations, text "
                            "lists and the like), and object files a .plcproj does not list (folder and git mode read "
                            "only the listed ones; skipped files are named in the file list).",
-                           "Tag values held outside declarations: L5X tag data and AOI parameter defaults, the start "
-                           "values of DBs in a TIA SimaticML export, timer presets in tag data. Initial values written in "
-                           "declarations (TwinCAT, PLCopen, ST and SCL source, including SCL DB start values) are compared "
-                           "under Declarations.",
+                           "Tag values held outside declarations in exports other than Rockwell's: the start values "
+                           "of DBs in a TIA SimaticML export. Initial values written in declarations (TwinCAT, PLCopen, "
+                           "ST and SCL source, including SCL DB start values) are compared under Declarations. Rockwell "
+                           "tag data (.L5X and .L5K tags, AOI defaults, module tags) is compared under Tag data: value "
+                           "by value where it is held in Decorated or String form and every part of it is read, "
+                           "otherwise by a fingerprint of the data as written (data changed, values not compared in "
+                           "detail).",
                            "Interfaces in a CODESYS PLCopen XML export (held in vendor data Rungstone does not read; "
                            "TwinCAT .TcIO interfaces are compared).",
                            "TwinCAT project options and other .plcproj settings (ProjectExtensions, PropertyGroup "
@@ -725,6 +733,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
+    res["not_compared"] += res["tag_data"].pop("not_compared", [])
     # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
     for side, projects in (("old", old_projects), ("new", new_projects)):
         for pr in projects:
@@ -764,6 +773,9 @@ def to_markdown(res, old_name, new_name):
               s["tags_added"], s["tags_removed"], s["tags_changed"], s.get("data_types_changed", 0),
               s.get("declarations_changed", 0), s["tasks_changed"], s.get("io_links_changed", 0),
               s.get("aoi_changes", 0)), ""]
+    if s.get("tag_data_changed") or s.get("tag_data_running_only"):
+        out += ["Tag data: %d tag(s) with changed data, %d with only values that also change while the controller "
+                "runs." % (s.get("tag_data_changed", 0), s.get("tag_data_running_only", 0)), ""]
     if res.get("files"):
         out += ["Files compared: " + "; ".join("%s %s" % (f["status"], f["path"]) for f in res["files"]), ""]
     changed_safety = [x for x in res["safety"] if x["change"] in ("added", "removed") or x["change"].startswith("changed")]
@@ -853,6 +865,7 @@ def to_markdown(res, old_name, new_name):
                                                        "; ".join("%s: %s -> %s" % (k, v["old"], v["new"])
                                                                  for k, v in sorted(x["changes"].items()))))
         out.append("")
+    out += td.markdown(res.get("tag_data") or {})
     d = res["data_types"]
     if d["added"] or d["removed"] or d["changed"]:
         out += ["## Data types", ""]
