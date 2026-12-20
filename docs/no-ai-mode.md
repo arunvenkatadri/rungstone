@@ -190,7 +190,10 @@ else, changes what the machine does, so `diff`, `review` and `what-changed` comp
      `CD`, `DN`, `OV`, `UN`) and CONTROL (`POS`, `EN`, `EU`, `DN`, `EM`, `ER`, `UL`, `IN`, `FD`) structures, and of
      the ST/FBD timer and counter blocks FBD_TIMER (`EnableIn`, `EnableOut`, `ACC`, `EN`, `TT`, `DN`, `Status`,
      `InstructFault`, `PresetInv`) and FBD_COUNTER (`EnableIn`, `EnableOut`, `ACC`, `CU`, `CD`, `DN`, `OV`, `UN`),
-     wherever they are (a tag, a UDT member, an array element);
+     in a tag, a UDT member or an array element, only where the logic that was read runs that exact structure with
+     an instruction that updates them (`TON`, `TOF`, `RTO`, `RES` for a timer; `CTU`, `CTD`, `RES` for a counter;
+     the file and shift instructions for a control; the block's call or a graphical routine for FBD_TIMER and
+     FBD_COUNTER). A timer inside a UDT that no instruction runs is an edit;
    - `EnableIn` and `EnableOut` of an AOI instance, its Output parameters and its required Input parameters (the
      call copies the argument in on every scan), as above;
    - a value the logic that was read writes (a coil, a `MOV` destination, an ST assignment, a bit of a DINT), only
@@ -265,7 +268,12 @@ elements a later Logix version adds. So that a change in any of them is never re
    description without its surrounding spaces, `Required="False"` read as false, `Radix="NullType"` or a missing
    `Dimensions="0"`), so every read part is also fingerprinted exactly, and when it differs while its reader found
    no change in that routine, tag, AOI, data type or task, it is listed below as "changed, and the reader found no
-   difference in what it compares";
+   difference in what it compares". A part counts as read only as the readers take it: the first of a container
+   or description (the readers take `Tags`, `Programs`, `Description` and the like as the first child of that
+   name, so a second one is not read), and an attribute by its plain name (a namespaced `x:Name` is not the
+   `Name` the readers look up). An element a reader reads that is in one version only (a tag's `Data` form, a
+   rung, a member) is listed when that reader reported no change in its routine, tag, AOI, data type or task:
+   `Format="L5K"` in one version and `Format="l5k"` in the other is listed, for example;
 2. **left out on purpose**, for the reason given here; only these attributes are:
 
    | Element | Attribute | Why it is left out |
@@ -287,10 +295,15 @@ elements a later Logix version adds. So that a change in any of them is never re
    `Controller/Modules/Module[AI]/Communications/ConfigData`). `diff` and `what-changed` exit 1; `review` asks
    about it; `what-changed` makes a change in a module an attention item. A part that is safety-related (a safety
    module, a part with "safety" in its name, a `Class="Safety"` element) is listed as a safety-related change for
-   the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again.
+   the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again. Under a
+   safety-related part, a part no reader knows is named by its place (`Odd`, or `Odd[2]` among several), never by
+   its own attributes.
 
 The routine comparison folds runs of spaces inside a rung or line (see *Not compared*); the backstop compares rung
 and line text exactly, so a rung that differs only in its spaces is listed here.
+
+The add-on instruction comparison also lists local tags that are in a different order in the definition, and
+`review` asks whether the new order was intended. It says nothing about what the order changes.
 
 In an `.L5K` the same applies as far as its structure allows: attributes and statements the L5K reader does not
 map (message attributes, which an `.L5K` keeps in the tag statement, a module's configuration, components it does

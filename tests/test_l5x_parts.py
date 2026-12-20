@@ -4,7 +4,9 @@ change in a part that is not read is reported as "changed, not read by Rungstone
 exits 1. An element a future Logix version adds falls into "not read". Fixtures are written by plc_l5x_gen."""
 import os
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -334,6 +336,166 @@ class L5KParts(unittest.TestCase):
             self.assertEqual(rc, 3)
             self.assertTrue(any(s.get("name") == "Main" for s in res["safety"]), res["safety"])
             self.assertNotIn("XIO", p.everything(page=False))
+
+
+class Guards(unittest.TestCase):
+    """Each line that keeps a part no reader reads from going silent, or keeps its safety label, has a test that fails
+    without it (the tester's surviving mutants P02, P03, P23, P10, P30, P32, P18 and P12)."""
+
+    def test_text_inside_an_element(self):  # P02
+        a = project()
+        b = a.replace('<Tag Name="Count" TagType="Base" DataType="DINT" Radix="Decimal">',
+                      '<Tag Name="Count" TagType="Base" DataType="DINT" Radix="Decimal">junk', 1)
+        self.assertNotEqual(a, b)
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertIn("Controller/Tags/Tag[Count] text", [e["path"] for e in parts(res)])
+
+    def test_text_after_an_element(self):  # P03
+        a = project()
+        b = a.replace("</Data></Tag>", "</Data>junk</Tag>", 1)
+        self.assertNotEqual(a, b)
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertIn("Controller/Tags/Tag[Count]/Data[Decorated] (text after it)", [e["path"] for e in parts(res)])
+
+    L5K = ('IE_VER := 2.6;\nCONTROLLER C (ProcessorType := "1756-L73", Major := 33)\n'
+           'MODULE AI_1 (Parent := Local, CatalogNumber := 1756-IF8, Major := 2, Slot := 1)\n'
+           '\tCONNECTION StandardInput (Rate := %s, InputData := [0,0,%s])\n\tEND_CONNECTION\nEND_MODULE\n'
+           'TAG\n\tCount : DINT := 5;\nEND_TAG\n'
+           'PROGRAM Main (Main := R)\nROUTINE R\nN: XIC(Start)OTE(Run);\nEND_ROUTINE\nEND_PROGRAM\n'
+           'CONFIG ASCII (XONXOFFEnable := 0, BaudRate := %s) END_CONFIG\n'
+           'TASK T (Type := CONTINUOUS)\nMain;\nEND_TASK\nEND_CONTROLLER\n')
+
+    def test_l5k_parts_kept_as_text(self):  # P23
+        base = ("20000", "0", "9600")
+        for label, after in (("CONFIG component", ("20000", "0", "19200")), ("module InputData", ("20000", "1", "9600")),
+                             ("connection Rate", ("10000", "0", "9600"))):
+            with self.subTest(label):
+                with Pair(self.L5K % base, self.L5K % after, name="Cell.L5K") as p:
+                    rc, res = p.json()
+                    self.assertEqual(rc, 1, label)
+                    self.assertTrue(parts(res), label)
+                    for cmd in ("review", "what-changed"):
+                        self.assertEqual(p.run(cmd)[0], 1, (label, cmd))
+
+    def test_safety_module_keeps_its_label(self):  # P10
+        mod = ('<Module Name="SafeIn" CatalogNumber="5094-IB16S/A" Vendor="1" ParentModule="Local" '
+               'ParentModPortId="1" Inhibited="%s"/>')
+        a = project().replace("<Modules>", "<Modules>" + mod % "false")
+        b = project().replace("<Modules>", "<Modules>" + mod % "true")
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            e = [x for x in parts(res) if "Module[SafeIn]" in x["path"]]
+            self.assertTrue(e and all("safety I/O module" in (x.get("safety") or "") for x in e), e)
+            self.assertTrue(any("Module[SafeIn]" in s.get("name", "") for s in res["safety"]), res["safety"])
+
+    def test_a_safety_word_in_a_part_name(self):  # P30
+        a = project('<SafetyLimit V="1"/>', "Tag")
+        b = project('<SafetyLimit V="2"/>', "Tag")
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            e = [x for x in parts(res) if x["path"].endswith("SafetyLimit")]
+            self.assertTrue(e and e[0].get("safety"), parts(res))
+            self.assertTrue(res["safety"])
+
+    def test_tag_of_an_excluded_type_keeps_its_label(self):  # P32
+        udt = ('<DataType Name="EStop_Cfg" Family="NoFamily" Class="User"><Members><Member Name="Lim" DataType="DINT" '
+               'Dimension="0" Radix="Decimal" Hidden="false" ExternalAccess="Read/Write"/></Members></DataType>')
+        tag = ('<Tag Name="Cfg1" TagType="Base" DataType="EStop_Cfg" ExternalAccess="Read/Write" Odd="%s"/>')
+        def one(v):
+            return project().replace("<DataTypes>", "<DataTypes>" + udt).replace("<Tags>", "<Tags>" + tag % v, 1)
+        with Pair(one("1"), one("2")) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            e = [x for x in parts(res) if "Tag[Cfg1]" in x["path"]]
+            self.assertTrue(e and e[0].get("safety"), parts(res))
+
+    def test_every_part_of_a_guardlogix_l5k_is_safety(self):  # P18
+        a = (self.L5K % ("20000", "0", "9600")).replace("1756-L73", "1756-L73S")
+        b = (self.L5K % ("20000", "0", "19200")).replace("1756-L73", "1756-L73S")
+        with Pair(a, b, name="Cell.L5K") as p:
+            rc, res = p.json()
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(parts(res))
+            self.assertTrue(all(e.get("safety") for e in parts(res)), parts(res))
+
+    def test_folders_of_several_exports(self):  # P12
+        d = tempfile.mkdtemp()
+        try:
+            for side, v in (("before", "1"), ("after", "2")):
+                os.mkdir(os.path.join(d, side))
+                for name, text in (("A.L5X", project()), ("B.L5X", project('<Zork V="%s"/>' % v, "Tag"))):
+                    with open(os.path.join(d, side, name), "w", encoding="utf-8") as f:
+                        f.write(text)
+            rc, res = cli_json("diff", os.path.join(d, "before"), os.path.join(d, "after"))
+            self.assertEqual(rc, 1)
+            self.assertEqual([(e.get("file"), e["path"]) for e in parts(res)],
+                             [("B.L5X", "Controller/Tags/Tag[Count]/Zork")])
+        finally:
+            shutil.rmtree(d)
+
+
+class ContainersAndNames(unittest.TestCase):
+    """A part is read only as the readers take it: the first of a container (a second Tags block is not read), an
+    attribute by its plain name (a namespaced x:Name is not the key), and an element a reader reads that is in one
+    version only is reported unless that reader reported a change there."""
+
+    def test_second_tags_block(self):
+        extra = '<Tags>%s</Tags>' % g.dint("Hidden_SP", "%s")
+        a = project().replace("</Tags>", "</Tags>" + extra % "1", 1)
+        b = project().replace("</Tags>", "</Tags>" + extra % "2", 1)
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertIn("Controller/Tags[2]", [e["path"] for e in parts(res)])
+            for cmd in ("review", "what-changed"):
+                self.assertEqual(p.run(cmd)[0], 1, cmd)
+
+    def test_second_description(self):
+        d = '<Description><![CDATA[a]]></Description>'
+        a = project().replace('<Data Format="Decorated">', d + d.replace("a", "x") + '<Data Format="Decorated">', 1)
+        b = project().replace('<Data Format="Decorated">', d + d.replace("a", "y") + '<Data Format="Decorated">', 1)
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertTrue(any("Description[2]" in e["path"] for e in parts(res)), parts(res))
+
+    def test_namespaced_key_attribute(self):
+        def one(v):
+            return project().replace("<Tag Name=\"Count\"", "<Tag xmlns:x=\"urn:x\" x:Name=\"%s\" Name=\"Count\"" % v, 1)
+        with Pair(one("a"), one("b")) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            self.assertIn("Controller/Tags/Tag[Count] attribute {urn:x}Name", [e["path"] for e in parts(res)])
+
+    def test_format_in_another_letter_case(self):
+        a = project().replace('<Data Format="Decorated">', '<Data Format="L5K"><![CDATA[5]]></Data><Data Format="Decorated">', 1)
+        b = a.replace('Format="L5K"', 'Format="l5k"')
+        with Pair(a, b) as p:
+            rc, res = p.json()
+            self.assertEqual(rc, 1)
+            paths = [e["path"] for e in parts(res)]
+            self.assertIn("Controller/Tags/Tag[Count]/Data[l5k]", paths)
+
+    def test_an_added_tag_is_still_reported_once(self):
+        b = project().replace("</Tags>", g.dint("Extra", 1) + "</Tags>", 1)
+        with Pair(project(), b) as p:
+            rc, res = p.json()
+            self.assertEqual(parts(res), [])
+            self.assertEqual(res["summary"]["tags_added"], 1)
+
+    def test_no_attribute_of_an_unknown_part_under_a_safety_part_is_shown(self):
+        def one(v):
+            return project('<Odd Name="Secret_%s"/>' % v, "Tag").replace(
+                '<Tag Name="Count" TagType="Base" DataType="DINT"', '<Tag Name="Count" TagType="Base" DataType="DINT" '
+                'Class="Safety"', 1)
+        with Pair(one("88000"), one("88001")) as p:
+            self.assertNotIn("Secret", p.everything())
 
 
 class Docs(unittest.TestCase):

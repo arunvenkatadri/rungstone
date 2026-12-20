@@ -843,6 +843,10 @@ def review_declared(rv, res):
             rv.ask("parameter", "AOI %s" % a["name"], "AOI `%s` now runs its routines in these scan modes: %s (was %s). "
                    "What do its outputs do on first scan, after a mode change, and while EnableIn is false?"
                    % (a["name"], modes[0]["new"] or "none", modes[0]["old"] or "none"))
+        order = [c for c in a["changes"] if c["item"] == "local tag order"]
+        if order:
+            rv.ask("parameter", "AOI %s" % a["name"], "The local tags of AOI `%s` are in a different order in its "
+                   "definition (%s -> %s). Was the new order intended?" % (a["name"], order[0]["old"], order[0]["new"]))
         shape = [c["item"] for c in a["changes"] if c["item"] not in ("revision", "description", "scan modes executed")
                  and not c["item"].endswith((" external_access", " visible", " description", " radix"))
                  and not c["item"].startswith("local tag")]

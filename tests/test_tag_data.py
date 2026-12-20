@@ -269,8 +269,18 @@ class FallsBackToFingerprint(unittest.TestCase):
         rc, sec = self.run_case([('<Data Format="L5K"><![CDATA[4.55000000e+001]]></Data>\n'
                                   '<Data Format="Decorated"><DataValue DataType="REAL" Radix="Float" Value="45.5"/></Data>',
                                   '<Data Format="L5K"><![CDATA[4.55000000e+001]]></Data>')])
-        # the L5K form both hold is the same: the data did not change
-        self.assertEqual(rc, 0)
+        # the L5K form both hold is the same, so tag data finds no change; the Decorated form held by one version
+        # only is still listed, under parts not read in detail (l5x_parts.py)
+        self.assertEqual(rc, 1)
+        self.assertEqual(sec["changed"] + sec["not_detailed"], [])
+        d0, path = edited(V1, [('<Data Format="L5K"><![CDATA[4.55000000e+001]]></Data>\n'
+                                '<Data Format="Decorated"><DataValue DataType="REAL" Radix="Float" Value="45.5"/></Data>',
+                                '<Data Format="L5K"><![CDATA[4.55000000e+001]]></Data>')], os.path.basename(V1))
+        try:
+            rc, res = cli_json("diff", V1, path)
+            self.assertIn("Controller/Tags/Tag[Speed_SP]/Data[Decorated]", [e["path"] for e in res["parts"]["changed"]])
+        finally:
+            shutil.rmtree(d0)
         d, one = edited(V1, [('<Data Format="L5K"><![CDATA[4.55000000e+001]]></Data>\n', '')])
         d2, other = edited(V1, [('\n<Data Format="Decorated"><DataValue DataType="REAL" Radix="Float" Value="45.5"/></Data>', '')])
         try:

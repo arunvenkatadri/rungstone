@@ -220,7 +220,7 @@ def diff_aois(old_projects, new_projects):
     it executes (Prescan, Postscan, EnableInFalse), parameter order, each parameter's type, usage, Required, Visible,
     ExternalAccess, Dimensions, Constant, Radix and description, and each local tag's type, ExternalAccess,
     Dimensions, Radix and description. Default values are tag data and are not compared. The AOI's routines are
-    compared with the other routines."""
+    compared with the other routines. The order of the local tags is compared too."""
     def idx(projects):
         return {a.get("name"): a for pr in projects for a in pr.get("aois") or [] if a.get("name")}
     a, b = idx(old_projects), idx(new_projects)
@@ -236,6 +236,12 @@ def diff_aois(old_projects, new_projects):
         if [n for n in oa if n in ob] != [n for n in ob if n in oa]:
             changes.append({"item": "parameter order", "old": ", ".join(n for n in oa if n in ob),
                             "new": ", ".join(n for n in ob if n in oa)})
+        # local tags in another order: reported as written, with no claim about what it changes
+        la = [p.get("name") for p in a[k].get("local_tags") or []]
+        lb = [p.get("name") for p in b[k].get("local_tags") or []]
+        if [n for n in la if n in lb] != [n for n in lb if n in la]:
+            changes.append({"item": "local tag order", "old": ", ".join(n for n in la if n in lb),
+                            "new": ", ".join(n for n in lb if n in la)})
         for group, fields in (("parameters", AOI_PARAM_FIELDS), ("local_tags", AOI_LOCAL_FIELDS)):
             pa = {p.get("name"): p for p in a[k].get(group) or []}
             pb = {p.get("name"): p for p in b[k].get(group) or []}
@@ -663,6 +669,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     read_owners |= set(l5x_parts.owner_key("type", n if isinstance(n, str) else n.get("name"))
                   for k in ("added", "removed", "changed") for n in res["data_types"][k])
     read_owners |= set(l5x_parts.owner_key("task", t.get("name")) for t in res["tasks"])
+    read_owners |= set(l5x_parts.owner_key("tag", e.get("scope"), e.get("name")) for k in ("changed", "not_detailed",
+                       "running_only", "only_in_one") for e in res["tag_data"].get(k) or [])
+    read_owners |= set(l5x_parts.owner_key("aoi", e["scope"][4:]) for k in ("changed", "not_detailed", "running_only",
+                       "only_in_one") for e in res["tag_data"].get(k) or [] if (e.get("scope") or "").startswith("aoi:"))
     res["parts"] = l5x_parts.compare(old_projects, new_projects, [c["routine"] for k in ("changed", "added", "removed")
                                                                   for c in res["routines"][k]], read_owners)
     res["safety"] += l5x_parts.safety_items(res["parts"])

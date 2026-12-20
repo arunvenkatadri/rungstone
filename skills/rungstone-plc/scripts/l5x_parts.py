@@ -56,50 +56,57 @@ class Spec(object):
     """How one element is read. read: attributes a reader compares; key: the attribute naming it in a path (also
     compared, as its identity); kids: {child name: Spec}; whole: the reader that reads the whole subtree; check: the
     reader that reads the whole subtree and may not compare every detail (its fingerprint is checked against the
-    routine's result); anchor: a reader reports this element being added or removed."""
+    routine's result); anchor: a reader reports this element being added or removed (checked against the reader's
+    result like a check); many: the readers read every child of this name, not only the first (the readers take a
+    container such as Tags or Description with kid(), which returns the first: a second one is not read).
 
-    def __init__(self, read=(), key=None, kids=None, whole=None, check=None, anchor=False):
+    An attribute is read only under its exact name: a namespaced attribute ({uri}Name) is never the key or a read
+    attribute, as the readers look attributes up by their plain name."""
+
+    def __init__(self, read=(), key=None, kids=None, whole=None, check=None, anchor=False, many=False):
         self.read = set(read)
         self.key = key
         self.kids = kids or {}
         self.whole = whole
         self.check = check
         self.anchor = anchor
+        self.many = many
 
 
 def _schema():
-    data = Spec(key="Format", whole=R_DATA, anchor=True)
+    data = Spec(key="Format", whole=R_DATA, anchor=True, many=True)
     desc = Spec(check=R_DESC, anchor=True)
     tag = Spec(key="Name", read=("DataType", "AliasFor", "Usage", "Dimensions", "Constant", "ExternalAccess"), anchor=True,
-               kids={"Description": desc, "Data": data})
-    rung = Spec(key="Number", anchor=True, kids={"Text": Spec(check=R_ROUTINE, anchor=True),
+               many=True, kids={"Description": desc, "Data": data})
+    rung = Spec(key="Number", anchor=True, many=True, kids={"Text": Spec(check=R_ROUTINE, anchor=True),
                                                  "Comment": Spec(check=R_ROUTINE, anchor=True)})
-    routine = Spec(key="Name", read=("Type",), anchor=True, kids={
+    routine = Spec(key="Name", read=("Type",), anchor=True, many=True, kids={
         "RLLContent": Spec(anchor=True, kids={"Rung": rung}),
-        "STContent": Spec(anchor=True, kids={"Line": Spec(key="Number", check=R_ROUTINE, anchor=True)}),
+        "STContent": Spec(anchor=True, kids={"Line": Spec(key="Number", check=R_ROUTINE, anchor=True, many=True)}),
         "FBDContent": Spec(check=R_GRAPH, anchor=True),
         "SFCContent": Spec(check=R_GRAPH, anchor=True)})
     routines = Spec(anchor=True, kids={"Routine": routine})
     param = Spec(key="Name", read=("DataType", "Usage", "Required", "Visible", "ExternalAccess", "Dimensions", "Constant", "Radix"),
-                 anchor=True, kids={"Description": desc, "DefaultData": data})
-    local = Spec(key="Name", read=("DataType", "ExternalAccess", "Dimensions", "Radix"), anchor=True,
+                 anchor=True, many=True, kids={"Description": desc, "DefaultData": data})
+    local = Spec(key="Name", read=("DataType", "ExternalAccess", "Dimensions", "Radix"), anchor=True, many=True,
                  kids={"Description": desc, "DefaultData": data})
-    aoi = Spec(key="Name", read=("Revision", "ExecutePrescan", "ExecutePostscan", "ExecuteEnableInFalse"), anchor=True, kids={
+    aoi = Spec(key="Name", read=("Revision", "ExecutePrescan", "ExecutePostscan", "ExecuteEnableInFalse"), anchor=True,
+               many=True, kids={
         "Description": desc, "Parameters": Spec(anchor=True, kids={"Parameter": param}),
         "LocalTags": Spec(anchor=True, kids={"LocalTag": local}), "Routines": routines})
 
     def member(el):
         if (el.attrib.get("Hidden") or "").lower() == "true":
-            return Spec(key="Name")   # a hidden member is not compared: only its name identifies it
-        return Spec(key="Name", read=("DataType", "Hidden"), anchor=True)
-    dtype = Spec(key="Name", anchor=True, kids={"Members": Spec(anchor=True, kids={"Member": member})})
-    task = Spec(key="Name", read=("Type", "Rate", "RateL5K", "Priority", "Class"), anchor=True, kids={
-        "ScheduledPrograms": Spec(anchor=True, kids={"ScheduledProgram": Spec(key="Name", anchor=True)})})
-    program = Spec(key="Name", kids={"Tags": Spec(anchor=True, kids={"Tag": tag}), "Routines": routines})
+            return Spec(key="Name", many=True)   # a hidden member is not compared: only its name identifies it
+        return Spec(key="Name", read=("DataType", "Hidden"), anchor=True, many=True)
+    dtype = Spec(key="Name", anchor=True, many=True, kids={"Members": Spec(anchor=True, kids={"Member": member})})
+    task = Spec(key="Name", read=("Type", "Rate", "RateL5K", "Priority", "Class"), anchor=True, many=True, kids={
+        "ScheduledPrograms": Spec(anchor=True, kids={"ScheduledProgram": Spec(key="Name", anchor=True, many=True)})})
+    program = Spec(key="Name", many=True, kids={"Tags": Spec(anchor=True, kids={"Tag": tag}), "Routines": routines})
     holder = Spec(anchor=True, kids={"Data": data})   # a module's configuration, input or output tag
-    module = Spec(key="Name", kids={"Communications": Spec(kids={
+    module = Spec(key="Name", many=True, kids={"Communications": Spec(kids={
         "ConfigTag": holder,
-        "Connections": Spec(kids={"Connection": Spec(key="Name", kids={"InputTag": holder, "OutputTag": holder})})})})
+        "Connections": Spec(kids={"Connection": Spec(key="Name", many=True, kids={"InputTag": holder, "OutputTag": holder})})})})
     controller = Spec(anchor=True, kids={
         "Tasks": Spec(anchor=True, kids={"Task": task}),
         "DataTypes": Spec(anchor=True, kids={"DataType": dtype}),
@@ -122,9 +129,15 @@ def lname(el):
     return td.lname(el)
 
 
-def _keyed(el, spec, siblings):
+COVERED = "(covered)"   # owner of a part reported by other means (excluded safety content, the root)
+
+
+def _keyed(el, spec, siblings, by_place=False):
     """The [key] of an element in a path: its key attribute (an element no reader reads: its name, number, operand,
-    index or id), else its place among the siblings of the same name when there is more than one."""
+    index or id), else its place among the siblings of the same name when there is more than one. by_place: only
+    its place (a part no reader knows, under a safety-related part: its attributes are not shown)."""
+    if by_place:
+        return "[%d]" % siblings if siblings else ""
     for k in ((spec.key,) if spec.key else ()) if spec is not None else KEY_ATTRS:
         v = el.attrib.get(k)
         if v is not None:
@@ -164,7 +177,7 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
     def visit(el, spec, path, safety, module, program, owner):
         name = lname(el)
         for k, v in el.attrib.items():
-            kn = k.split("}", 1)[-1]
+            kn = k   # the exact name: a namespaced attribute ({uri}Name) is not the one the readers look up
             if kn == spec.key or (name, kn) in IGNORED:
                 continue
             if kn in spec.read:
@@ -189,28 +202,25 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
             cs = spec.kids.get(n)
             if callable(cs):
                 cs = cs(c)
-            seg = n + _keyed(c, cs, place[n] if count[n] > 1 else 0)
+            if cs is not None and not cs.many and place[n] > 1:
+                cs = None   # a second container or description: the readers read the first only
+            csafety = safety or safety_of(c, n)
+            # under a safety-related part, a part no reader knows is named by its place, never by its own attributes
+            seg = n + _keyed(c, cs, place[n] if count[n] > 1 else 0, by_place=bool(csafety) and cs is None)
             seen[seg] = seen.get(seg, 0) + 1
             if seen[seg] > 1:
                 seg += "#%d" % seen[seg]   # the same name twice: kept apart, in file order
             cpath = path + "/" + seg if path else seg
-            csafety = safety or safety_of(c, n)
             cmodule = module or (cpath if n == "Module" else None)
             tail = c.tail or ""
             if tail.strip():
                 add(cpath + "#tail", td.fingerprint_text(tail), path, "%s (text after it)" % cpath, "text after an element",
                     csafety, cmodule)
             if id(c) in covered:
-                walked[cpath] = (True, path)   # excluded as safety-related: compared by its own fingerprint
+                walked[cpath] = (True, path, COVERED, csafety, cmodule)   # excluded: compared by its own fingerprint
                 continue
             if cs is None:
                 add(cpath, td.fingerprint(c, summaries), path, cpath, "element", csafety, cmodule)
-                continue
-            walked[cpath] = (cs.anchor, path)
-            if cs.whole:
-                continue
-            if cs.check:
-                checks[cpath] = (td.fingerprint(c, summaries), owner, path, cs.check, csafety, cmodule)
                 continue
             cprogram, cowner = program, owner
             cname = c.attrib.get("Name") or ""
@@ -228,10 +238,18 @@ def walk(root, covered=None, safety_ids=None, summaries=None, safety_module_re=N
                 cowner = owner_key("type", cname)
             elif n == "Task":
                 cowner = owner_key("task", cname)
+            elif n == "ConfigTag" and module:
+                cowner = owner_key("tag", "controller", module.rsplit("Module[", 1)[-1].rstrip("]") + ":C")
+            walked[cpath] = (cs.anchor, path, cowner, csafety, cmodule)
+            if cs.whole:
+                continue
+            if cs.check:
+                checks[cpath] = (td.fingerprint(c, summaries), cowner, path, cs.check, csafety, cmodule)
+                continue
             visit(c, cs, cpath, csafety, cmodule, cprogram, cowner)
 
     rn = lname(root)
-    walked[rn] = (True, "")
+    walked[rn] = (True, "", COVERED, None, None)
     if rn != "RSLogix5000Content":
         add(rn, td.fingerprint(root, summaries), "", rn, "element", None, None)
         return out
@@ -319,13 +337,16 @@ def compare_pair(pa, pb, changed_routines, lab):
         if lab:
             e["file"] = lab
         res.append(e)
-    # elements a reader reads in part, present in one version only, whose addition no reader reports
+    # elements a reader reads, present in one version only: reported unless their reader reported a change there
     for side, here, there in (("before", wa, wb), ("after", wb, wa)):
-        for path, (anchor, parent) in here.items():
-            if path not in there and not anchor and both(parent):
-                m = re.search(r"(^|/)(Modules/Module[^/]*)", path)
-                entry(path, "only in the %s version" % side, "element", None,
-                      path[:path.index(m.group(2)) + len(m.group(2))] if m else None)
+        for path, (anchor, parent, owner, safety, module) in here.items():
+            if path in there or not both(parent) or owner == COVERED:
+                continue
+            if not anchor:
+                entry(path, "only in the %s version" % side, "element", safety, module)
+            elif owner not in changed_routines:
+                entry(path, "only in the %s version, and its reader reported no change there" % side,
+                      "element read in part", safety, module)
     ia, ib = pa["items"], pb["items"]
     for k in sorted(set(ia).union(ib), key=td.natural):
         x, y = ia.get(k), ib.get(k)
