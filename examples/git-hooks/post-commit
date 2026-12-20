@@ -1,0 +1,19 @@
+#!/bin/sh
+# Optional post-commit hook for a repository of PLC exports: after each commit, write the what-changed report,
+# the visual page and a changelog draft for that commit under .rungstone/reports/.
+#
+# Rungstone never installs hooks and never writes into your repository. If you want this, install it yourself:
+# copy this file to .git/hooks/post-commit in the exports repository, make it executable, and set RUNGSTONE and
+# EXPORTS below. Add .rungstone/ to .gitignore so the reports are not committed. A post-commit hook runs after
+# the commit is made, so it never blocks or changes a commit.
+RUNGSTONE=/path/to/rungstone-main/rungstone
+EXPORTS=plc
+
+git rev-parse -q --verify HEAD~1 >/dev/null || exit 0   # the first commit has nothing to compare with
+c=$(git rev-parse --short HEAD)
+out=.rungstone/reports
+python3 "$RUNGSTONE" what-changed --git HEAD~1 HEAD --path "$EXPORTS" --html "$out/$c.html" -o "$out/$c.md" 2>/dev/null
+code=$?
+python3 "$RUNGSTONE" changelog-draft --git HEAD~1 HEAD --path "$EXPORTS" -o "$out/$c-changelog-draft.md" --exit-zero 2>/dev/null
+echo "rungstone: what-changed for $c in $out/$c.md and $out/$c.html (exit $code; 1 means there is something to review)"
+exit 0

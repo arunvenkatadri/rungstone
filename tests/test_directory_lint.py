@@ -96,6 +96,10 @@ ALLOWED_LINES = {
     ("skills/rungstone-plc/scripts/diff_exports.py", 'for k in sorted(set(a) | set(b), key=str.lower):'):
         "Python set union of two dicts' keys (set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing "
         "is run; the .py scripts are not in the directory edition",
+    ("docs/review-every-commit.md",
+     "(`persist-credentials: false`; Rungstone also refuses a repository whose git config pulls in other files,"):
+        "names the actions/checkout input of the example workflow (examples/ci/rungstone-what-changed.yml) that "
+        "drops the token after checkout; nothing reads a credential; docs/ is not in the directory edition",
     ("docs/review-ai-changes.md",
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "

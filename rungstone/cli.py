@@ -23,6 +23,7 @@ Exit codes (the same for every command):
 
 import argparse
 import contextlib
+import datetime
 import importlib
 import importlib.util
 import io
@@ -398,6 +399,41 @@ def cmd_what_changed(a):
     return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
 
 
+def cmd_changelog_draft(a):
+    """The same comparison what-changed runs (or a saved what-changed --json report), drafted as a changelog
+    entry by changelog_draft.py. No second comparison: the draft is made from that one report."""
+    cd = _module("changelog_draft")
+    if a.date and not cd.DATE_RE.match(a.date):
+        a._error("--date must be YYYY-MM-DD")
+    if a.report:
+        if a.git or a.old or a.new:
+            a._error("--report takes no other inputs")
+        need_files([a.report], dirs_ok=False)
+    else:
+        argv = diff_inputs(a, a._error)
+    date = a.date or datetime.date.today().isoformat()
+    try:
+        if a.output:
+            cd.check_output(a.output, a.report)
+            if not a.report:
+                _module("change_report").outside_inputs(a.output, [a.repo] if a.git else [a.old, a.new], "-o")
+        if a.report:
+            try:
+                with open(a.report, encoding="utf-8") as f:
+                    res = json.load(f)
+            except ValueError as e:
+                raise CliError(INPUT, "%s is not a JSON report: %s" % (a.report, e))
+        else:
+            with Scratch() as s:
+                call("change_report", argv + ["--context", str(a.context), "-o", s.path("report.json")])
+                res = s.read("report.json", True)
+        md = cd.draft(res, date)
+    except SystemExit as e:
+        raise CliError(INPUT, str(e.code))
+    emit(a, md, {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]})
+    return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
+
+
 def cmd_deps(a):
     need_files(a.hmi + ([a.mapping] if a.mapping else []))
     argv = ["--plc"] + plc_files(a.plc, json_ok=True)
@@ -704,6 +740,8 @@ def self_tests():
         ("what-changed (mixed, with gaps)", ["what-changed", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
                                              os.path.join(ROOT, "fixtures", "plc", "ai_change", "after"),
                                              "--svg-dir", "{tmp}/what-changed", "--exit-zero"]),
+        ("changelog-draft", ["changelog-draft", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
+                             os.path.join(ROOT, "fixtures", "plc", "ai_change", "after"), "--exit-zero"]),
         ("deps", ["deps", "--plc", f("timers_hmi", "Fill_Station.L5X"), "--hmi", f("timers_hmi", "FTView_Fill_tags.csv")]),
         ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "sim", "Fill_Station.st"),
                           "--scenarios", f("timers_hmi", "sim", "scenarios.json")]),
@@ -913,6 +951,24 @@ def build_parser():
                                                  "changed ladder rung drawn before and after (L5X rungs and PLCopen "
                                                  "ladder; other networks as text), what could not be read or compared, "
                                                  "and text diffs of changed Structured Text")
+    p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
+    _suspected_flag(p)
+    _exit_zero(p, "something changed, needs attention or could not be read")
+    _out_flags(p)
+
+    p = add("changelog-draft", "a short dated changelog entry drafted from what-changed, for the engineer to edit",
+            cmd_changelog_draft,
+            desc="A Markdown draft of a changelog entry for one change, made from the same comparison what-changed "
+                 "runs (same inputs), or from a saved `what-changed --json` report with --report: what changed per "
+                 "POU / routine and in tags and data in plain words, every attention item as a question, and "
+                 "everything that was not read or not compared. It is a draft: the engineer edits it and copies what "
+                 "they keep into the changelog. It writes only to -o (or standard output), never into an existing "
+                 "changelog file or an input folder, and never appends. Exit 1 when anything changed, needs "
+                 "attention or could not be read or compared.")
+    _diff_inputs(p)
+    p.add_argument("--report", metavar="FILE", help="draft from this saved `rungstone what-changed --json` report "
+                                                    "instead of comparing again")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="date of the entry (default: today)")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
     _exit_zero(p, "something changed, needs attention or could not be read")

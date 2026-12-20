@@ -40,8 +40,10 @@ anywhere outside the repository, for example `--html ../review/HEAD.html`.
 stops and says so. A repository that is a partial clone, or whose config pulls in other files, is refused (see
 [git-diff-review.md](git-diff-review.md)).
 
-To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`,
-for example from `git log --format=%h main..feature`.
+To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`.
+[review-every-commit.md](review-every-commit.md) has copy-paste recipes: a loop over a range of commits, an
+example GitHub Actions workflow for pull requests, an optional git hook you install yourself, and
+`changelog-draft`, which drafts the changelog entry for a commit from the same comparison.
 
 ## Reading the page
 
