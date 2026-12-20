@@ -519,11 +519,74 @@ class WordsAndDrawing(Scratch):
             with self.subTest(before):
                 self.assertEqual(self.order_said(before, after), (1, False))
 
-    def test_exclusive_legs_that_only_move_data_change_no_result(self):
-        """The exemption where it holds: MOV and CPT do nothing with a false rung condition, A is written by
-        nothing, so the swap of these legs changes no result and is said so."""
+    @unittest.expectedFailure
+    def test_exclusive_legs_reorder_reported_without_a_result_conclusion(self):
+        """Rule (coordinator, round 4): the product reads and traces, it does not simulate, so a reorder of legs
+        holding more than plain contacts is reported as legs running in a different order, with no conclusion
+        about the result, even where the legs look exclusive (XIC(A) ... / XIO(A) ...). Fails at f885ac4, which
+        says "at most one of them runs in a scan" and "changes no result"."""
         self.assertEqual(self.order_said("[XIC(A) MOV(1,X),XIO(A) MOV(2,X)];", "[XIO(A) MOV(2,X),XIC(A) MOV(1,X)];"),
-                         (1, True))
+                         (1, False))
+
+    @unittest.expectedFailure
+    def test_no_leg_swap_gets_a_result_conclusion(self):
+        """Rule (coordinator, round 4): no page or Markdown output concludes that a difference has no effect.
+        Seeded leg swaps of the kinds the tester's fuzz uses (plain outputs, XIC/XIO-guarded legs, ONS, nested
+        outputs, an instruction after the branch, a swap plus an edit), each rung its own pair, checked in the
+        HTML page and in the Markdown report. Fails at f885ac4 ("changes no result")."""
+        rnd = random.Random(4)
+        ins, outs = ["A", "B"], ["X", "Y"]
+
+        def con(pool):
+            return "%s(%s)" % (rnd.choice(["XIC", "XIO"]), rnd.choice(pool))
+
+        def leg(mode):
+            pool = ins + outs + (["S"] if mode == "ons" else [])
+            cs = [con(pool) for _ in range(rnd.randint(0, 2))]
+            if mode == "excl":
+                cs = [rnd.choice(["XIC(A)", "XIO(A)"])] + cs
+            if mode == "ons" and rnd.random() < .5:
+                cs.append("ONS(S)")
+            kind = rnd.choice(["OTE", "OTL", "OTU", "MOV"])
+            o = "MOV(%d,%s)" % (rnd.randint(0, 1), rnd.choice(outs)) if kind == "MOV" else "%s(%s)" % (kind, rnd.choice(outs))
+            if mode == "nested" and rnd.random() < .4:
+                o = "[%s,%s OTE(%s)]" % (o, con(pool), rnd.choice(outs))
+            return " ".join(cs + [o])
+
+        before, after = [], []
+        for mode in ("plain", "excl", "ons", "nested", "post", "edit"):
+            n = 0
+            while n < 8:
+                legs = [leg(mode) for _ in range(rnd.randint(2, 3))]
+                if len(set(legs)) < 2:
+                    continue
+                swapped = legs[:]
+                while swapped == legs:
+                    rnd.shuffle(swapped)
+                post = " XIC(X) OTE(Y)" if mode == "post" else ""
+                b, a = "[%s]%s;" % (",".join(legs), post), "[%s]%s;" % (",".join(swapped), post)
+                if mode == "edit":
+                    a = a.replace("XIC(", "XIO(", 1) if "XIC(" in a else a.replace("OTE(", "OTL(", 1)
+                before.append(b)
+                after.append(a)
+                n += 1
+        before += ["[XIC(A) MOV(1,X),XIO(A) MOV(2,X)];", "[XIC(A) OTE(X),XIO(A) OTE(X)];",
+                   "XIC(A) [[MOV(1,X),MOV(2,X)],XIC(B)];", "[MOV(1,I),XIC(A[I]) OTL(X)];"]
+        after += ["[XIO(A) MOV(2,X),XIC(A) MOV(1,X)];", "[XIO(A) OTE(X),XIC(A) OTE(X)];",
+                  "XIC(A) [[MOV(2,X),MOV(1,X)],XIC(B)];", "[XIC(A[I]) OTL(X),MOV(1,I)];"]
+        conclusion = re.compile(r"(?i)changes? no result|no result is changed|at most one of them runs|"
+                                r"(?:gives?|leaves?) the same result|order (?:does not|cannot) (?:matter|change)")
+        found = []
+        for k, (b, a) in enumerate(zip(before, after)):
+            ctx = [("XIC(U1) OTE(V1);", "")]
+            p, page = self.page_for(ctx + [(b, "")], ctx + [(a, "")])
+            md = subprocess.run([sys.executable, "-m", "rungstone", "what-changed", self.path("a.L5X"),
+                                 self.path("b.L5X")], cwd=ROOT, capture_output=True, text=True).stdout
+            for where, text in (("page", K.unescape(re.sub(r"<[^>]+>", " ", page))), ("markdown", md)):
+                m = conclusion.search(text)
+                if m:
+                    found.append("%s: %s -> %s: %r" % (where, b, a, m.group(0)))
+        self.assertEqual(found, [], "%d of %d outputs conclude about the result" % (len(found), 2 * len(before)))
 
     def test_always_false_before_a_stop_is_in_the_attention_list(self):
         page, c = self.card("XIC(Stop) OTE(Run);", "AFI() XIC(Stop) OTE(Run);")
