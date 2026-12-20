@@ -159,7 +159,7 @@ ALLOWED = (
     ("emerge as a verb",
      lambda n, i: _word_ends(n, i, r"(?i:emerg(?:ence|ent|ing|ed|es|e))"),
      "Emergence, Emergent, EmergingFault: the English verb emerge, not emergency"),
-    ("muting inside another word",
+    ("commuting, transmuting",
      lambda n, i: n[i] == "m" and (n[max(0, i - 3):i] in ("com", "Com") or n[max(0, i - 5):i] in ("trans", "Trans")),
      "Commuting, transmuting: the English words, written with a lower-case m. Every other word that holds muting "
      "(Anlagenmuting, AudioMuting) and all-caps COMMUTING stay excluded"),
