@@ -207,6 +207,52 @@ def base_of(k):
     return re.sub(r" #\d+$", "", k).split(" [", 1)[0]
 
 
+def rename(b, pairs):
+    """Give the new side's elements the keys in pairs ({new key: old key}), all at once."""
+    for i, k in list(b["key"].items()):
+        b["key"][i] = pairs.get(k, k)
+    b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
+    b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
+    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
+
+
+def same_twins(a, b):
+    """Twins with the same connections are numbered (#1, #2) in document order, so two such twins that changed
+    places (the legs of a branch swapped) would be compared each with the other's old self and read as changed,
+    an XIC "inverted" to XIO and back. Within one numbered group present on both sides, a new twin whose view is
+    exactly an old twin's view takes that twin's key. Returns {new key: old key} for the renamed ones."""
+    groups = {}
+    for side, net in (("a", a), ("b", b)):
+        for k in net["views"]:
+            if re.search(r" #\d+$", k):
+                groups.setdefault(re.sub(r" #\d+$", "", k), {"a": [], "b": []})[side].append(k)
+    pairs = {}
+    for stem, g in groups.items():
+        if len(g["a"]) < 2 or len(g["b"]) < 2:
+            continue
+        free = list(g["a"])
+        took = {}
+        for kn in g["b"]:      # its own key first when the view is the same, then any old twin with that view
+            want = b["views"][kn]
+            ko = kn if kn in free and a["views"][kn] == want else \
+                next((x for x in free if a["views"][x] == want), None)
+            if ko is not None:
+                took[kn] = ko
+                free.remove(ko)
+        rest = [kn for kn in g["b"] if kn not in took]
+        for kn in rest:        # the others keep their key if it is free, else take a free one in order
+            ko = kn if kn in free else (free[0] if free else None)
+            if ko is not None:
+                took[kn] = ko
+                free.remove(ko)
+        pairs.update((kn, ko) for kn, ko in took.items() if kn != ko)
+    if len(set(pairs.values())) != len(pairs):
+        return {}
+    if pairs:
+        rename(b, pairs)
+    return pairs
+
+
 def same_elements(a, b):
     """Twins (elements with the same kind and operand) are told apart by their connections, so a twin whose
     neighbour changed gets a new key and would read as removed and added although it is the same element, with
@@ -214,10 +260,11 @@ def same_elements(a, b):
     element is compared as itself (unchanged, or changed in its own fields) and only its connections that
     changed are reported, as connections. Pairs are made within one base key: same view first, in document
     order, then the rest in order. Returns {new key: old key} for the renamed ones."""
+    renamed = same_twins(a, b)
     gone = [k for k in a["views"] if k not in b["views"]]
     new = [k for k in b["views"] if k not in a["views"]]
     if not gone or not new:
-        return {}
+        return renamed
     order_a = dict((k, i) for i, k in enumerate(a["key"].values()))
     order_b = dict((k, i) for i, k in enumerate(b["key"].values()))
     gone.sort(key=lambda k: order_a.get(k, 0))
@@ -235,13 +282,13 @@ def same_elements(a, b):
                 pairs[kn] = ko
                 break
     if not pairs:
-        return {}
-    for i, k in list(b["key"].items()):
-        b["key"][i] = pairs.get(k, k)
-    b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
-    b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
-    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
-    return pairs
+        return renamed
+    rename(b, pairs)
+    back = dict((v, k) for k, v in renamed.items())
+    out = dict(renamed)
+    for kn, ko in pairs.items():   # chain: original new key -> final key
+        out[back.get(kn, kn)] = ko
+    return out
 
 
 def diff_network(old, new, old_nets=None, new_nets=None):
