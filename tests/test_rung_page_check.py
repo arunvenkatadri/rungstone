@@ -486,7 +486,6 @@ class WordsAndDrawing(Scratch):
         text = K.unescape(re.sub(r"<[^>]+>", " ", page))
         return len(K.page_cards(page)), "changes no result" in text or "at most one of them runs" in text
 
-    @unittest.expectedFailure
     def test_swapped_legs_inside_a_nested_branch_are_a_changed_rung(self):
         """Finding (f885ac4): legs swapped inside an inner branch are not compared for order. The page counts 0
         changed rungs and says the order "changes no result", though X ends 2 before and 1 after."""
@@ -496,7 +495,6 @@ class WordsAndDrawing(Scratch):
             with self.subTest(before):
                 self.assertEqual(self.order_said(before, after), (1, False))
 
-    @unittest.expectedFailure
     def test_swapped_legs_that_write_an_index_are_a_changed_rung(self):
         """Finding (f885ac4): a leg that writes I and a leg that uses A[I] depend on their order (the index is
         read), but the page counts 0 changed rungs and says the order changes no result."""
@@ -505,7 +503,6 @@ class WordsAndDrawing(Scratch):
             with self.subTest(before):
                 self.assertEqual(self.order_said(before, after), (1, False))
 
-    @unittest.expectedFailure
     def test_exclusive_legs_still_run_with_a_false_rung(self):
         """Finding (f885ac4): legs that start with XIC(A) and XIO(A) are said to change no result when swapped
         ("at most one of them runs in a scan"). In Logix every leg runs each scan, the other with a false rung
@@ -519,7 +516,6 @@ class WordsAndDrawing(Scratch):
             with self.subTest(before):
                 self.assertEqual(self.order_said(before, after), (1, False))
 
-    @unittest.expectedFailure
     def test_exclusive_legs_reorder_reported_without_a_result_conclusion(self):
         """Rule (coordinator, round 4): the product reads and traces, it does not simulate, so a reorder of legs
         holding more than plain contacts is reported as legs running in a different order, with no conclusion
@@ -528,7 +524,6 @@ class WordsAndDrawing(Scratch):
         self.assertEqual(self.order_said("[XIC(A) MOV(1,X),XIO(A) MOV(2,X)];", "[XIO(A) MOV(2,X),XIC(A) MOV(1,X)];"),
                          (1, False))
 
-    @unittest.expectedFailure
     def test_no_leg_swap_gets_a_result_conclusion(self):
         """Rule (coordinator, round 4): no page or Markdown output concludes that a difference has no effect.
         Seeded leg swaps of the kinds the tester's fuzz uses (plain outputs, XIC/XIO-guarded legs, ONS, nested

@@ -28,6 +28,7 @@ export defines it) and the tag references with read/write access, for the unders
 dependency-map and diff paths.
 """
 
+import difflib
 import math
 import hashlib
 import re
@@ -385,27 +386,31 @@ def tag_base(name):
     return re.split(r"[.\[]", str(name or "").strip(), 1)[0].upper()
 
 
-def tag_path(name):
-    """A tag reference as the part of the data it names: Motor.Run, Arr[3], T1.DN. An index that is not a
-    literal number names the whole array (Step[I].SP -> Step)."""
-    t = re.sub(r"\s+", "", str(name or ""))
-    m = re.search(r"\[(?![\d,]+\])", t)
-    return t[:m.start()] if m else t
+NOT_NAMES = re.compile(r"(?i)^(AND|OR|XOR|NOT|MOD|SQR|SQRT|ABS|SIN|COS|TAN|ASN|ACS|ATN|LN|LOG|DEG|RAD|TRN|FRD|TOD|"
+                       r"ALL|INC|EQU|NEQ|LES|LEQ|GRT|GEQ)$")
 
 
-def overlaps(a, b):
-    """Two tag paths name overlapping data: equal, or one holds the other (T1 and T1.DN, X and X.0, Arr and
-    Arr[3]); Motor.Run and Motor.Stop do not."""
-    a, b = a.upper(), b.upper()
-    if a == b:
-        return True
-    s, t = (a, b) if len(a) < len(b) else (b, a)
-    return bool(s) and t.startswith(s) and t[len(s)] in ".["
+def operand_tags(operand):
+    """(the tag an operand names, every tag it reads to find it) by base name, upper case: A[I].B -> ("A",
+    {"I"}). Conservative on purpose: members and elements of one tag are the same tag (Motor.Run and Motor.Stop,
+    A[1] and A[2]), since aliases, indexes and whole-array copies make them hard to tell apart by reading."""
+    t = str(operand or "").strip()
+    m = re.match(r"[A-Za-z_][\w:]*", t)
+    if not m or not re.match(r"[A-Za-z_][\w:]*(?:\[[^\]]*\]|\.\w+)*$", t):
+        return None, expression_tags(t)
+    inner = set()
+    for idx in re.findall(r"\[([^\]]*)\]", t):
+        inner |= expression_tags(idx)
+    return m.group(0).upper(), inner
 
 
-def common_paths(xs, ys):
-    """The paths of xs and ys that overlap one of the other's (the shorter of each overlapping pair)."""
-    return set(min((x, y), key=len) for x in xs for y in ys if overlaps(x, y))
+def expression_tags(text):
+    """Every tag an expression (CPT's, CMP's, an index) reads, by base name."""
+    out = set()
+    for x in re.findall(r"(?<![\w.])[A-Za-z_][\w:]*", str(text or "")):
+        if not NOT_NAMES.match(x):
+            out.add(x.upper())
+    return out
 
 
 # the operands a Logix box writes, by position (0-based)
@@ -419,31 +424,41 @@ RLL_WRITES = {"MOV": (1,), "ADD": (2,), "SUB": (2,), "MUL": (2,), "DIV": (2,), "
 RLL_READ_ONLY = ("EQU", "NEQ", "GRT", "GEQ", "LES", "LEQ", "LIM", "MEQ", "CMP", "NOP")
 
 
-def touched(n):
-    """(tags written, tags read, opaque) for one Logix instruction, as tag paths (tag_path). opaque: what it does
-    is not told by its operands (JSR, an add-on instruction, MSG...), so it may read or write anything."""
-    if n.get("kind") == "contact":
-        return set(), {tag_path(n.get("operand"))}, False
-    if n.get("kind") == "coil":
-        return {tag_path(n.get("operand"))}, set(), False
-    if n.get("kind") != "block":
+def alias_root(t, aliases):
+    """The base tag an alias stands for, through aliases of aliases ({ALIAS: BASE}, upper case)."""
+    seen = set()
+    while aliases and t in aliases and t not in seen:
+        seen.add(t)
+        t = aliases[t]
+    return t
+
+
+def touched(n, aliases=None):
+    """(tags written, tags read, opaque) for one Logix instruction, by base tag name (operand_tags), an alias
+    counted as the tag it stands for (aliases: {ALIAS: BASE}). opaque: what it does is not told by its operands
+    (JSR, an add-on instruction, MSG...), so it may read or write anything."""
+    if aliases:
+        w, r, o = touched(n)
+        return (set(alias_root(t, aliases) for t in w), set(alias_root(t, aliases) for t in r), o)
+    k = n.get("kind")
+    if k in ("contact", "coil"):
+        t, idx = operand_tags(n.get("operand"))
+        tags = {t} if t else set()
+        return (tags, idx, False) if k == "coil" else (set(), tags | idx, False)
+    if k != "block":
         return set(), set(), False
-    args = [v for k, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
-    is_tag = lambda a: re.match(r"\s*[A-Za-z_][\w.\[\]:, ]*$", str(a)) is not None
-    # an expression operand (CPT's, CMP's) reads every name in it
-    names = set(tag_path(a) for a in args if is_tag(a))
-    for a in args:
-        if not is_tag(a):
-            names |= set(tag_path(x) for x in re.findall(r"[A-Za-z_][\w.]*(?:\[[^\]]*\])?(?:\.[\w]+)*", str(a))
-                         if not re.match(r"(?i)(AND|OR|XOR|NOT|MOD|SQR|SQRT|ABS|SIN|COS|TAN|LN|LOG|DEG|RAD|TRN|"
-                                         r"FRD|TOD)$", x))
+    args = [v for _, v in sorted((n.get("params") or {}).items(), key=lambda kv: int(kv[0][3:]))]
     mn = (n.get("type") or "").upper()
-    if mn in RLL_READ_ONLY:
-        return set(), names, False
-    if mn not in RLL_WRITES:
-        return names, names, True
-    w = set(tag_path(args[i]) for i in RLL_WRITES[mn] if i < len(args) and is_tag(args[i]))
-    return w, names - w, False
+    wpos = RLL_WRITES.get(mn, ())
+    w, r = set(), set()
+    for i, a in enumerate(args):
+        t, idx = operand_tags(a)
+        r |= idx
+        if t:
+            (w if i in wpos else r).add(t)
+    if mn in RLL_READ_ONLY or mn in RLL_WRITES:
+        return w, r, False
+    return w | r, w | r, True
 
 
 # Logix instructions that act on what runs (the rung, the scan, other routines, tasks or charts) rather than on
@@ -492,6 +507,86 @@ def control_note(mn, args=None):
     return None
 
 
+def rung_span(nets):
+    """Rung numbers of a run of rungs, in words: "rung 4", "rungs 4 to 9"."""
+    nums = [str(x.get("number")) for x in nets]
+    if not nums:
+        return ""
+    return "rung %s" % nums[0] if len(nums) == 1 else "rungs %s to %s" % (nums[0], nums[-1])
+
+
+def holding(nets, mn, label=None):
+    """Indexes of the rungs that hold instruction mn (with first operand label, when given)."""
+    out = []
+    for k, x in enumerate(nets or []):
+        for y in x.get("nodes", []):
+            if (y.get("type") or "").upper() == mn and (label is None or str((y.get("params") or {}).get(
+                    "arg1", "")).strip().upper() == str(label).strip().upper()):
+                out.append(k)
+                break
+    return out
+
+
+def control_in_context(node, net, nets, other_nets=None):
+    """What a Logix control-flow instruction does where it stands, in plain words: AFI in a branch leg acts on
+    that leg only; JMP names its label's rung and the rungs it skips or repeats; LBL the rungs that jump to it;
+    MCR the rungs of its zone. nets: the routine's rungs in this version (net among them); other_nets: the other
+    version's, to tell when the MCR pairing changed. None when the plain note says all there is to say."""
+    mn = (node.get("type") or "").upper()
+    label = str((node.get("params") or {}).get("arg1", "")).strip()
+    if mn == "AFI":
+        if any(node["id"] in leg for legs in net.get("branches") or [] for leg in legs):
+            return ("AFI (always false) makes the condition of the branch leg it sits in false from that point, so "
+                    "the instructions after it in that leg always see a false condition; the other legs of the "
+                    "branch, and what follows the branch, still follow their own conditions")
+        return None
+    k = next((i for i, x in enumerate(nets or []) if x is net), None)
+    if k is None:
+        return None
+    if mn == "JMP" and label:
+        at = holding(nets, "LBL", label)
+        if not at:
+            return ("JMP jumps, when its rung condition is true, to the rung with label %s; no rung of this routine "
+                    "holds LBL(%s) in this version, so which rungs it skips could not be worked out" % (label, label))
+        if len(at) > 1:
+            return ("JMP jumps, when its rung condition is true, to the rung with label %s; more than one rung holds "
+                    "LBL(%s) (%s), so where it goes could not be worked out" % (
+                        label, label, ", ".join(str(nets[i].get("number")) for i in at)))
+        j = at[0]
+        if j > k:
+            skipped = nets[k + 1:j]
+            return ("JMP jumps, when its rung condition is true, to rung %s (LBL(%s)); %s" % (
+                nets[j].get("number"), label,
+                "%s in between do%s not run in that scan, and %s outputs keep their last state" % (
+                    rung_span(skipped), "es" if len(skipped) == 1 else "", "its" if len(skipped) == 1 else "their")
+                if skipped else "no rung lies in between"))
+        return ("JMP jumps back, when its rung condition is true, to rung %s (LBL(%s)): %s run again in the same "
+                "scan, as a loop" % (nets[j].get("number"), label, rung_span(nets[j:k + 1])))
+    if mn == "LBL" and label:
+        at = holding(nets, "JMP", label)
+        return ("LBL marks label %s; %s" % (label, "JMP(%s) in %s jumps here" % (
+            label, ", ".join("rung %s" % nets[i].get("number") for i in at)) if at else
+            "no rung of this routine jumps to it in this version"))
+    if mn == "MCR":
+        at = holding(nets, "MCR")
+        pos = at.index(k) if k in at else None
+        if pos is None:
+            return None
+        mate = pos + 1 if pos % 2 == 0 else pos - 1
+        changed = other_nets is not None and len(holding(other_nets, "MCR")) != len(at)
+        tail = ("; MCR rungs pair up in order, and the number of them changed, so the zones after this one may now "
+                "cover other rungs" if changed else "")
+        if mate >= len(at):
+            return ("MCR marks the start of a master control zone, but no later MCR rung ends it in this version, so "
+                    "which rungs the zone covers could not be worked out%s" % tail)
+        a, b = sorted((k, at[mate]))
+        inside = rung_span(nets[a + 1:b]) or "no rung"
+        return ("MCR %s a master control zone (from rung %s to rung %s; inside it: %s); when the zone's first MCR "
+                "rung is false, the non-retentive outputs inside the zone are turned off%s" % (
+                    "starts" if k == a else "ends", nets[a].get("number"), nets[b].get("number"), inside, tail))
+    return None
+
+
 def instruction_text(n):
     """A Logix instruction as rung text: XIC(A), MOV(1,X)."""
     mn = n.get("spelled") or n.get("type") or n.get("kind")
@@ -501,98 +596,135 @@ def instruction_text(n):
     return "%s(%s)" % (mn, ",".join(str(a) for a in args))
 
 
-def leading_contacts(leg, nodes, branches):
-    """[(tag path, negated)] of the contacts a leg starts with, in series before anything else in it: they gate
-    every instruction of the leg (a contact inside a nested branch gates only that branch)."""
-    inner = set()
-    for b in branches:
-        ids = set(i for l in b for i in l)
-        if ids < set(leg):
-            inner |= ids
-    out = []
-    for i in leg:
-        n = nodes[i]
-        if i in inner or n.get("kind") != "contact" or (n.get("type") or "").upper() not in ("XIC", "XIO"):
-            break
-        out.append((tag_path(n.get("operand")), bool(n.get("negated"))))
-    return out
-
-
-def leg_order_changes(old, new, pairs):
-    """Branches of a Logix rung whose legs now run in an order that can change a result. Logix runs a branch's
-    legs top to bottom, so two legs depend on their order when one writes a tag the other writes or reads, or one
-    holds an instruction whose effect its operands do not tell (JSR, an add-on instruction) and the other writes;
-    legs that do not touch each other's tags give the same result in any order. pairs: {old id: new id} for the
-    instructions both sides hold; a leg is matched to the new leg of the same branch holding most of its
-    instructions. Returns [{"old": [[ids]], "new": [[ids]], "old_legs": [[ids]], "new_legs": [[ids]],
-    "shared": [tags], "opaque": bool}]: the instructions that write in the legs whose order changed (old and new
-    side), the whole branch's legs in their old and new order, the tags those legs share, and whether one of them
-    holds an instruction whose effect its operands do not tell. exclusive: the gate tags when the only legs that
-    moved and depend on each other never both run in one scan (one starts with XIC(C), the other with XIO(C), and
-    nothing in the branch writes C): listed in another order, with no result changed."""
+def leg_order_changes(old, new, pairs, aliases=None):
+    """Branches of a Logix rung, at any depth, whose legs now run in another order. Logix runs a branch's legs top
+    to bottom, so legs that hold anything but plain contacts (XIC, XIO) may give another result in another order;
+    Rungstone reads, it does not simulate, so it reports every such reorder and never concludes that one changes
+    nothing. pairs: {old id: new id} for the instructions both sides hold; a leg is matched to the new leg of the
+    same branch holding most of its instructions (what writes weighs more). Returns [{"old": [[ids]], "new":
+    [[ids]], "old_legs": [[ids]], "new_legs": [[ids]], "dependent": bool, "shared": [tags], "opaque": bool}]:
+    the instructions that act (not contacts) in the legs that moved (old and new side), the branch's legs in their
+    old and new order, whether two legs that moved touch the same tag (by base name, an index read counted, so
+    A[I] and A[J] and members of one structure count as the same), the tags they share, and whether one holds an
+    instruction whose effect its operands do not tell (it is then taken to touch every tag)."""
     out = []
     ob = dict((x["id"], x) for x in old.get("nodes", []))
+    nb = dict((x["id"], x) for x in new.get("nodes", []))
+    sig = lambda leg, nodes: tuple(instruction_text(nodes[i]).upper() for i in leg)
+    used = set()
     for legs in old.get("branches") or []:
-        best, choice = 0, None
-        for nlegs in new.get("branches") or []:
-            match = []
-            for leg in legs:
-                # weighted by what writes: twin contacts (XIC(C) in two legs) pair by place, so they say little
-                got = dict((pairs[i], 2 if effect(ob[i]) else 1) for i in leg if i in pairs)
-                score = [sum(v for k, v in got.items() if k in set(nl)) for nl in nlegs]
-                j = max(range(len(nlegs)), key=lambda k: score[k])
-                match.append(j if score[j] else None)
-            total = sum(1 for leg in legs for i in leg if i in pairs and any(pairs[i] in nl for nl in nlegs))
-            if total > best:
-                best, choice = total, (nlegs, match)
+        choice = None
+        # first without the element pairing: a branch of the new side holding exactly the same legs (by their
+        # instructions and operands) is this branch, its legs matched by their text (twins in order)
+        so = [sig(l, ob) for l in legs]
+        for bi, nlegs in enumerate(new.get("branches") or []):
+            sn = [sig(l, nb) for l in nlegs]
+            if bi in used or sorted(sn) != sorted(so):
+                continue
+            free, match = list(range(len(nlegs))), []
+            for x in so:
+                j = next(k for k in free if sn[k] == x)
+                free.remove(j)
+                match.append(j)
+            choice = (bi, nlegs, match)
+            if match != sorted(match):
+                break
+        if choice is None:   # else through the pairing: the branch whose legs hold most of these instructions
+            best = (0, False)
+            for bi, nlegs in enumerate(new.get("branches") or []):
+                match = []
+                for leg in legs:
+                    got = dict((pairs[i], 2 if effect(ob[i]) else 1) for i in leg if i in pairs)
+                    score = [sum(v for k, v in got.items() if k in set(nl)) for nl in nlegs]
+                    j = max(range(len(nlegs)), key=lambda k: score[k])
+                    match.append(j if score[j] else None)
+                total = sum(1 for leg in legs for i in leg if i in pairs and any(pairs[i] in nl for nl in nlegs))
+                key = (total, len(nlegs) == len(legs) and len(set(m for m in match if m is not None)) == len(legs))
+                if total and key > best:
+                    best, choice = key, (bi, nlegs, match)
         if choice is None:
             continue
-        nlegs, match = choice
+        bi, nlegs, match = choice
+        used.add(bi)
         info = []
         for leg in legs:
             w, r, opaque = set(), set(), False
             for i in leg:
-                a, b, c = touched(ob[i])
+                a, b, c = touched(ob[i], aliases)
                 w, r, opaque = w | a, r | b, opaque or c
-            w.discard("")
-            r.discard("")
-            info.append((w, r, opaque))
-        written = set().union(*[x[0] for x in info])
-        any_opaque = any(x[2] for x in info)
-        gates = [leading_contacts(leg, ob, old.get("branches") or []) for leg in legs]
-        moved, shared, opaque = set(), set(), False
-        excl_moved, excl_shared, excl_gates = set(), set(), set()
+            info.append((w, r, opaque, any(effect(ob[i]) for i in leg)))
+        moved, shared, opaque, dependent = set(), set(), False, False
         for x in range(len(legs)):
             for y in range(x + 1, len(legs)):
                 if match[x] is None or match[y] is None or match[x] <= match[y]:
                     continue        # same order (or merged, split, gone: those show as element and wire changes)
-                (wx, rx, ox), (wy, ry, oy) = info[x], info[y]
-                common = common_paths(wx, wy | ry) | common_paths(wy, rx)
-                if not (common or ((ox or oy) and (wx or wy))):
-                    continue
-                # never both in one scan: one leg starts with XIC(C), the other with XIO(C), and nothing in the
-                # branch writes C (XIC(Up) MOV(1,X) and XIO(Up) MOV(2,X) in either order leave the same X)
-                gate = [t for t, nx in gates[x] for u, ny in gates[y] if t.upper() == u.upper() and nx != ny and
-                        not any(overlaps(t, v) for v in written)] if not any_opaque else []
-                if gate:
-                    excl_moved |= {x, y}
-                    excl_shared |= common
-                    excl_gates.add(gate[0])
-                    continue
-                moved |= {x, y}
-                shared |= common
-                opaque = opaque or ox or oy
-        exclusive = []
-        if not moved and excl_moved:
-            moved, shared, exclusive = excl_moved, excl_shared, sorted(excl_gates)
+                (wx, rx, ox, ex), (wy, ry, oy, ey) = info[x], info[y]
+                moved |= {x, y}     # plain contacts too: said, with no question (no write, so nothing shared)
+                common = (wx & (wy | ry)) | (wy & rx)
+                if common or ox or oy:     # when unsure, ask
+                    dependent = True
+                    shared |= common
+                    opaque = opaque or ox or oy
         if not moved:
             continue
+        shared = spelled_tags(shared, [ob[i] for leg in legs for i in leg])   # as the export spells them
         order = sorted((k for k in range(len(legs)) if match[k] is not None), key=lambda k: match[k])
         out.append({"old": [[i for i in legs[k] if effect(ob[i])] for k in sorted(moved)],
-                    "new": [[pairs[i] for i in legs[k] if effect(ob[i]) and i in pairs] for k in sorted(moved)],
+                    "new": [[i for i in nlegs[match[k]] if effect(nb[i])] for k in sorted(moved)],
                     "old_legs": legs, "new_legs": [nlegs[match[k]] for k in order],
-                    "shared": sorted(shared), "opaque": opaque, "exclusive": exclusive})
+                    "moved_ids": [i for k in sorted(moved) for i in legs[k]],
+                    "contacts_only": not any(info[k][3] for k in moved),
+                    "dependent": dependent, "shared": sorted(shared), "opaque": opaque})
     return out
+
+
+def run_order_change(old, new, pairs, skip=(), aliases=None):
+    """Instructions of a Logix rung that both versions hold and that now run in another order relative to the
+    others (text order is execution order: left to right, a branch's legs top to bottom), leaving out those in
+    skip (old ids, such as the legs leg_order_changes reports). pairs: {old id: new id}. Returns None, or
+    {"moved": [(old id, new id, old predecessor id or None, new predecessor id or None)], "dependent": bool,
+    "shared": [tags], "opaque": bool}: the predecessors are among the instructions both versions hold (new ones as
+    new ids). dependent: a moved instruction writes a tag another instruction of the rung reads or writes, or reads
+    one another writes, or its effect is not told by its operands."""
+    ob = [x for x in old.get("nodes", []) if x["kind"] not in ("left_rail", "right_rail")]
+    nb = [x for x in new.get("nodes", []) if x["kind"] not in ("left_rail", "right_rail")]
+    back = dict((v, k) for k, v in pairs.items())
+    sa = [x["id"] for x in ob if x["id"] in pairs]
+    sb = [back[x["id"]] for x in nb if x["id"] in back]
+    if sa == sb:
+        return None
+    keep = set()
+    for blk in difflib.SequenceMatcher(a=sa, b=sb, autojunk=False).get_matching_blocks():
+        keep |= set(sa[blk.a:blk.a + blk.size])
+    skip = set(skip)
+    moved_ids = [i for i in sa if i not in keep and i not in skip]
+    if not moved_ids:
+        return None
+    nodes = dict((x["id"], x) for x in ob)
+    moved, dependent, shared, opaque = [], False, set(), False
+    for i in moved_ids:
+        ka, kb = sa.index(i), sb.index(i)
+        moved.append((i, pairs[i], sa[ka - 1] if ka else None, pairs[sb[kb - 1]] if kb else None))
+        w, r, o = touched(nodes[i], aliases)
+        for x in ob:
+            if x["id"] == i:
+                continue
+            w2, r2, o2 = touched(x, aliases)
+            common = (w & (w2 | r2)) | (w2 & r)
+            if common or (o and (w2 or r2 or o2)) or (o2 and (w or r)):
+                dependent = True
+                shared |= common
+                opaque = opaque or o or o2
+    return {"moved": moved, "dependent": dependent, "shared": sorted(spelled_tags(shared, ob)), "opaque": opaque}
+
+
+def spelled_tags(tags, nodes):
+    """Base tag names (upper case) as the rung text spells them."""
+    spell = {}
+    for x in nodes:
+        for t in re.findall(r"(?<![\w.])[A-Za-z_][\w:]*", instruction_text(x)):
+            spell.setdefault(t.upper(), t)
+    return set(spell.get(t, t) for t in tags)
 
 
 # --------------------------------------------------------------------------

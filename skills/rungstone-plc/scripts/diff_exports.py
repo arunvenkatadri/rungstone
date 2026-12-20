@@ -541,9 +541,12 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["removed"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
     drawings = []
+    # alias tags of either version, by base name: an alias and its base are one tag where order matters
+    aliases = dict((name.split("::", 1)[-1].upper(), gd.gm.tag_base(t["alias_for"]))
+                   for tags in (to, tn) for name, t in tags.items() if t.get("alias_for"))
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
-        graph = gd.diff_routine(ro[k], rn[k]) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
+        graph = gd.diff_routine(ro[k], rn[k], aliases) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
         if graph and "content_digest" in meta and not any(d.get("gaps") for d in graph) \
                 and gd.has_graph(ro[k]) and gd.has_graph(rn[k]):
             del meta["content_digest"]   # the graph diff shows what changed; the digest is no longer needed

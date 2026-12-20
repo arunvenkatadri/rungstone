@@ -51,8 +51,10 @@ sentences about that rung are numbered, and each number also sits on the element
 the attention questions about an element are numbered under its sentence (1a, 1b). A removed element leaves a
 dashed ghost ("was here") in the after drawing and an added one a dashed slot ("added here") in the before
 drawing where its neighbours are the same on both sides; a removed branch leg leaves a dashed ghost leg.
-Branch legs that now run in another order, where that can change a result, have their own sentence and
-attention question; control-flow instructions (AFI, JMP, JSR, MCR...) are drawn light blue with an inner frame,
+Branch legs and instructions that now run in another order have their own sentence (Rungstone does not work
+out whether the result changes), with an attention question when what moved touches the same tag; a rung that
+moved is said as a move; a rung the comparison could not explain says "this rung changed and Rungstone could not
+say exactly what: read the rung text" and is in the attention list; control-flow instructions (AFI, JMP, JSR, MCR...) are drawn light blue with an inner frame,
 and adding, removing or moving one is an attention question that says what it does. Rungs and networks that
 are not drawn are shown as text, with the numbers beside the rows. If the numbered sentences and the marks in a
 drawing do not match, the rung says so and asks you to read its rung text, which is always under the drawings.

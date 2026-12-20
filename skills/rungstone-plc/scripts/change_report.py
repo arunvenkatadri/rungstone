@@ -114,7 +114,7 @@ def attention_name(name):
 
 # question categories that go to the attention list: conditions that no longer gate something, safety-related
 # items, I/O addresses, tasks (a POU that no longer runs, a cycle time) and time values
-ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer", "flow")
+ATTENTION_CATEGORIES = ("safety", "interlock", "io", "task", "timer", "flow", "unexplained")
 GRAPHICAL_LANGS = ("LD", "LAD", "FBD", "CFC", "SFC", "GRAPH", "NWL", "RLL")
 
 

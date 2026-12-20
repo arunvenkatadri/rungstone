@@ -38,6 +38,7 @@ import json
 import re
 import unicodedata
 
+import change_invariants as ci
 import graph_diff as gd
 import graph_model as gm
 
@@ -240,7 +241,8 @@ def draw_ins(item, x, y, w, hl, out, geo=None):
             geo.at[nid] = (x, y, w, LINE + 22, ly, "cc")
         else:
             geo.at[nid] = (x + 8, ly - 14, w - 16, 22 + 16 * len(box_rows(mn, args)) + 8, ly, "box")
-    flow = None if mn in RLL_CONTACT or mn in RLL_COIL else gm.control_note(mn, args)
+    flow = None if mn in RLL_CONTACT or mn in RLL_COIL else (
+        (getattr(geo, "flow", None) or {}).get(nid) or gm.control_note(mn, args))
     if status or flow:
         out.append("<title>%s</title>" % e("; ".join(x for x in (
             "%s %s: %s" % (name, " ".join(args), STATUS_TEXT[status]) if status else "",
@@ -1134,7 +1136,7 @@ def explain(o, n, pairs, gone, new, limit=12):
     return None
 
 
-def exact_marks(o, n):
+def exact_marks(o, n, aliases=None):
     """Marks for both drawings and the change list, from matching the elements of the two sides. "items" holds
     each sentence with the elements it is about ({"text", "old": [ids], "new": [ids]}); "lines" the sentences."""
     res = {"old": {}, "new": {}, "old_wires": {}, "new_wires": {}, "lines": [], "items": [], "counts": {}, "moved": [],
@@ -1243,25 +1245,66 @@ def exact_marks(o, n):
         k = (back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1])
         if k[0] is None or k[2] is None or k not in direct_o:
             res["new_wires"][i] = "added"
-    # Logix runs a branch's legs top to bottom: writing legs listed in another order run in another order
-    nlegs = 0
-    if o.get("branches") and n.get("branches"):
-        for x in gm.leg_order_changes(o, n, pairs):
+    # Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order, and
+    # instructions that now run in another order, run in another order (no conclusion about the result)
+    nlegs, skip, ro = 0, [], None
+    rll = (o.get("language"), n.get("language")) == ("RLL", "RLL")
+    if rll and o.get("branches") and n.get("branches"):
+        for x in gm.leg_order_changes(o, n, pairs, aliases):
             nlegs += 1
+            skip += x["moved_ids"]
+            text = gd.legs_sentence({"old": [[element_label(ob[i]) for i in leg] for leg in x["old_legs"]],
+                                     "new": [[element_label(nb[i]) for i in leg] for leg in x["new_legs"]]})
+            if not x["dependent"]:
+                # legs that touch no tag in common: said about the rung, with no element marked
+                res["items"].append({"text": text, "old": [], "new": [], "rung": True})
+                res["lines"].append(text)
+                continue
             for side, legs in (("old", x["old"]), ("new", x["new"])):
                 for leg in legs:
                     for i in leg:
                         res[side].setdefault(i, "changed")
-            say(gd.legs_sentence({"old": [[element_label(ob[i]) for i in leg] for leg in x["old_legs"]],
-                                  "new": [[element_label(nb[i]) for i in leg] for leg in x["new_legs"]],
-                                  "exclusive": x.get("exclusive")}),
-                [i for leg in x["old"] for i in leg], [i for leg in x["new"] for i in leg])
+            say(text, [i for leg in x["old"] for i in leg], [i for leg in x["new"] for i in leg])
+    ro = gm.run_order_change(o, n, pairs, skip, aliases) if rll else None
+    if ro:
+        lab = lambda nodes, i: element_label(nodes[i]) if i is not None else None  # noqa: E731
+        text = gd.run_order_sentence({"moved": [{"text": lab(ob, i), "after_old": lab(ob, pa),
+                                                 "after_new": lab(nb, pb)} for i, j, pa, pb in ro["moved"]]})
+        if not ro["dependent"]:
+            res["items"].append({"text": text, "old": [], "new": [], "rung": True})
+            res["lines"].append(text)
+        else:
+            for i, j, _, _ in ro["moved"]:
+                res["old"].setdefault(i, "changed")
+                res["new"].setdefault(j, "changed")
+            say(text, [i for i, _, _, _ in ro["moved"]], [j for _, j, _, _ in ro["moved"]])
     c = {"added": len(added), "removed": len(removed), "changed": len(changed),
-         "reconnected": len([v for v in res["new"].values() if v == "rewired"]), "leg orders": nlegs}
+         "reconnected": len([v for v in res["new"].values() if v == "rewired"]), "leg orders": nlegs,
+         "run orders": len(ro["moved"]) if ro else 0}
     res["counts"] = dict((k, v) for k, v in c.items() if v)
+    # the safety net, on the page's own matching: facts read from the two texts or bodies by change_invariants
+    said = {"elements": {"added": added, "removed": removed,
+                         "changed": [{"changes": dict((f, 1) for f in ("order",) if ob[x].get(f) != nb[pairs[x]].get(f))}
+                                     for x in changed]},
+            "wires": {"changed": sorted(gone | new)}, "legs": nlegs, "run_order": ro,
+            "moved": sorted(moved) + sorted(bypass)}
+    fails = ci.check_pair(o, n, said, set(k for k, v in res["old"].items() if v),
+                          set(k for k, v in res["new"].items() if v))
+    if fails:
+        res["unexplained"] = fails
+        res["counts"]["unexplained"] = 1
+        unexplained_item(res, o.get("kind") or n.get("kind"))
     if not res["lines"]:
         say("no element or connection changed: the same elements connect the same way")
     return res
+
+
+def unexplained_item(res, kind):
+    """The safety net's sentence, once, first, about the rung as a whole."""
+    text = ci.unexplained_sentence(kind)
+    if text not in res["lines"]:
+        res["items"].insert(0, {"text": text, "old": [], "new": [], "rung": True})
+        res["lines"].insert(0, text)
 
 
 # --------------------------------------------------------------------------
@@ -1565,7 +1608,7 @@ th{background:#f6f8fa}
 .comment.diff{border-left-color:#9a6700;background:#fff8c5}
 .badge{display:inline-block;border-radius:10px;padding:0 8px;font-size:12px;font-weight:600;margin-left:6px}
 .b-added{background:#dafbe1;color:#1a7f37}.b-removed{background:#ffebe9;color:#cf222e}
-.b-changed{background:#fff8c5;color:#9a6700}.b-text{background:#ddf4ff;color:#0969da}
+.b-changed{background:#fff8c5;color:#9a6700}.b-moved{background:#fff8c5;color:#9a6700}.b-text{background:#ddf4ff;color:#0969da}
 .legend span{display:inline-block;margin-right:14px}.sw{display:inline-block;width:12px;height:12px;border:2px solid;vertical-align:-2px;margin-right:4px}
 ul.changes{margin:6px 0;padding-left:20px}
 pre{white-space:pre-wrap;word-break:break-all;margin:0}
@@ -1716,7 +1759,7 @@ class Page(object):
                 continue
             for d in ds:
                 if "_marks" not in d:
-                    d["_marks"] = exact_marks(*d["_nets"])
+                    d["_marks"] = exact_marks(*d["_nets"], aliases=d.get("_aliases"))
             gone = [d for d in ds if d["status"] == "removed"]
             kept = [d for d in ds if d["status"] != "removed"]
             for a in self.att_where.get(where, []):
@@ -1729,7 +1772,7 @@ class Page(object):
 
     def network_card(self, routine, d, fmt_old, fmt_new):
         o, n = d["_nets"]
-        m = d.get("_marks") or exact_marks(o, n)
+        m = d.get("_marks") or exact_marks(o, n, d.get("_aliases"))
         num = d["new"] if d["new"] is not None else d["old"]
         kind = d.get("kind") or "network"
         word = "Rung" if kind == "rung" else kind.capitalize()
@@ -1737,12 +1780,21 @@ class Page(object):
         ok_n, why_n = drawable(n, fmt_new)
         status = d["status"]
         head = "%s %s" % (word, e(num))
-        if status == "changed" and d.get("old") != d.get("new"):
+        if status in ("changed", "moved") and d.get("old") != d.get("new"):
             head = "%s %s (was %s)" % (word, e(d["new"]), e(d["old"]))
         self.seq += 1
         cid = "n%d" % self.seq
         where = "%s %s %s" % (routine, word.lower(), num)
         att = [a for a in self.att_where.get(where, []) if self.att_card.get(id(a), id(d)) == id(d)]
+        if d.get("moved_rung"):   # the same text in another place: said as a move, not as "no change"
+            text = gd.moved_sentence(d)
+            m["items"] = [{"text": text, "old": [], "new": [], "rung": True}] + [
+                it for it in m["items"] if not it["text"].startswith("no element or connection changed")
+                and it["text"] != text]
+            m["lines"] = [it["text"] for it in m["items"]]
+        if d.get("unexplained") and not m.get("unread"):
+            unexplained_item(m, kind)   # the report's own safety net found it: said on the card too
+            m["counts"]["unexplained"] = 1
         items, notes = self.card_items(cid, m, o, n, att)
         out = ['<a class="anchor" id="%s"></a>' % cid,
                '<div class="panel net"><div class="phead">%s<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>'
@@ -1778,6 +1830,7 @@ class Page(object):
                 else:
                     cell.append(self.comment_html(net, other))
                     geo = Geo()
+                    geo.flow = (d.get("_control_ids") or {}).get(key) or {}   # what each control-flow one does there
                     svg, ns = draw_net(net, fmt, hl, ws, geo, ghosts[key])
                     drawn[key] = set(geo.at)
                     widest = max(widest, int(re.match(r'<svg[^>]* width="(\d+)"', svg).group(1)))
@@ -1842,7 +1895,7 @@ class Page(object):
         cross-check says so); a note the name rules make about the rung as a whole is a rung-level line with no
         number on the drawing."""
         # a sentence about no element at all ("no element or connection changed") is about the rung: no number
-        about_rung = lambda it: not it["old"] and not it["new"] and not (m["old"] or m["new"])
+        about_rung = lambda it: it.get("rung") or (not it["old"] and not it["new"] and not (m["old"] or m["new"]))
         items = [dict(it, kind="change", subs=[]) for it in m["items"] if not about_rung(it)]
         notes = [dict(it, kind="change", subs=[]) for it in m["items"] if about_rung(it)]
         for a in att:
@@ -2000,11 +2053,9 @@ class Page(object):
                     out.append('<div class="fallback">Only rung comments changed in this routine; they are shown as '
                                'text below.</div>')
                 elif self.read_as_graphs(k):
-                    out.append('<div class="fallback">The rung text changed, but every rung holds the same elements '
-                               'connected the same way. Where branch legs are listed in another order, no leg that '
-                               'moved writes a tag another of them writes or reads, and none calls a subroutine or '
-                               'an add-on instruction, so the order (Logix runs legs top to bottom) changes no '
-                               'result. There is no element to mark in a drawing; the text change is below.</div>')
+                    out.append('<div class="fallback">The rung text changed, but the comparison found no element, '
+                               'connection or order change to mark in a drawing (spacing, say); the text change is '
+                               'below.</div>')
                 elif not c.get("graph_gaps") and "content_digest" not in (c.get("meta") or {}):
                     out.append('<div class="fallback"><b>Not drawn, shown as text:</b> the rungs of this routine could '
                                'not all be read as rung structures, so the change is shown as rung text.</div>')
@@ -2102,6 +2153,8 @@ def net_text(net):
 
 def summary(d, m):
     c = m["counts"]
+    if d.get("moved_rung") and not c:
+        return gd.moved_sentence(d)
     if m.get("unread"):
         return "not compared: not read from the export"
     if not c and any(x.startswith("connection ") for x in m["lines"]):
@@ -2110,7 +2163,10 @@ def summary(d, m):
         return "layout only (elements moved, nothing else changed)"
     if not c and d.get("status") in ("added", "removed"):
         return "an empty rung %s" % d["status"] if d.get("language") == "RLL" else "an empty network %s" % d["status"]
-    return ", ".join("%d element%s %s" % (v, "" if v == 1 else "s", k) for k, v in sorted(c.items())) or \
+    if c.get("unexplained") or d.get("unexplained"):
+        return ci.unexplained_sentence(d.get("kind"))
+    return ", ".join(("%d %s" % (v, k if v != 1 else k[:-1])) if k.endswith("orders") else
+                     "%d element%s %s" % (v, "" if v == 1 else "s", k) for k, v in sorted(c.items())) or \
         "no element or connection changes"
 
 

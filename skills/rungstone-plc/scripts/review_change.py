@@ -38,6 +38,7 @@ import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
 
 CATEGORIES = [
+    ("unexplained", "Changed in a way Rungstone could not say exactly (read the rung text)"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
@@ -82,6 +83,19 @@ def idents(lines):
             if w.upper() not in ST_KEYWORDS and not re.match(r"^\d", w) and not re.match(r"^[A-Za-z_]+#\d+$", w):
                 out.add(w)
     return out
+
+
+def rll_idents(lines):
+    """Tags a Logix rung text uses: not the instruction names, and not the operands of control-flow instructions
+    (labels, routine and task names: JMP, LBL, MCR, TND, RET, JSR...), which the flow questions ask about."""
+    import graph_model as gm
+    ctl = sorted(set(gm.RLL_CONTROL) | set(gm.RLL_CONTROL_OTHER), key=len, reverse=True)
+    blank = re.compile(r"(?<![\w.])(?:%s)\s*\((?:[^()]|\([^()]*\))*\)" % "|".join(ctl), re.I)
+    out = []
+    for l in lines:
+        text = blank.sub(" ", l.get("text") or "")
+        out.append(dict(l, text=re.sub(r"(?<![\w.])[A-Za-z_]\w*\s*\(", "(", text)))
+    return idents(out)
 
 
 def stl_idents(lines):
@@ -198,6 +212,11 @@ def review_graph(rv, r, c, outputs):
         ev = graph_evidence(d)
         if d.get("svg"):
             ev = ev + ["side-by-side drawing: %s" % d["svg"]]
+        if d.get("unexplained"):
+            rv.ask("unexplained", w, "This %s changed and Rungstone could not say exactly what (%s). Read the %s "
+                   "before and after: what changed, and is it intended?" % (
+                       d.get("kind") or "network", "; ".join(d["unexplained"]),
+                       "rung text" if (d.get("kind") or "rung") == "rung" else "network in the vendor software"), ev)
         if d.get("gaps"):
             rv.ask("graphical", w, "Part of this network was not read from the export (%s), so it was not compared. Has "
                    "someone compared that part in the vendor software?" % "; ".join(d["gaps"]), ev)
@@ -211,6 +230,21 @@ def review_graph(rv, r, c, outputs):
                            "block: %s. %s" % (d.get("kind") or "network", note[0], d["status"], note[1],
                                               FLOW_QUESTION[d["status"]]), ev)
             continue
+        mv = d.get("moved_rung")
+        if mv and mv["passed"] and mv["dependent"]:
+            word = d.get("kind") or "network"
+            others = "%s %s" % (word + ("s" if len(mv["passed"]) > 1 else ""), ", ".join(str(x) for x in mv["passed"]))
+            if mv["shared"]:
+                one = len(mv["shared"]) == 1
+                why = ("%s %s written by one of them and read or written by another, so which runs first now decides "
+                       "what %s in the scan" % (", ".join("`%s`" % t for t in mv["shared"]), "is" if one else "are",
+                                               "it reads or ends up as" if one else "they read or end up as"))
+            else:
+                why = ("one of them holds an instruction whose effect its operands do not tell (a subroutine call or "
+                       "an add-on instruction, say), so it may read or write what another writes")
+            rv.ask("flow", w, "%s %s moved from %s %s to %s %s, its text unchanged, so it and %s now run in the other "
+                   "order; %s. Is the new order intended in every mode (auto, manual, fault, restart)?" % (
+                       word.capitalize(), mv["to"], word, mv["from"], word, mv["to"], others, why), ev)
         flow_done = set()
         for e in d["elements"]["changed"]:
             ops = dict((f, v) for f, v in e["changes"].items() if f.startswith("parameter arg"))
@@ -308,8 +342,8 @@ def review_graph(rv, r, c, outputs):
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
         for x in d.get("legs") or []:
             import graph_diff as gd
-            if x.get("exclusive"):
-                continue    # never both in one scan: the order changes no result (said in the change list)
+            if not x.get("dependent"):
+                continue    # said in the change list; asked about when the legs touch the same tag
             before, after = gd.legs_orders(x)
             if x["shared"]:
                 one = len(x["shared"]) == 1
@@ -322,6 +356,22 @@ def review_graph(rv, r, c, outputs):
             rv.ask("flow", w, "The legs of this branch now run in a different order: %s before, %s now. Logix runs "
                    "a branch's legs top to bottom, and %s. Is the new result intended in every mode (auto, manual, "
                    "fault, restart)?" % (before, after, why), ev)
+        ro = d.get("run_order")
+        if ro and ro.get("dependent"):
+            said = "; ".join("%s ran %s and now runs %s" % (
+                m["text"], "after %s" % m["after_old"] if m["after_old"] else "first",
+                "after %s" % m["after_new"] if m["after_new"] else "first") for m in ro["moved"])
+            if ro["shared"]:
+                one = len(ro["shared"]) == 1
+                why = ("%s %s written by one of them and written or read by another, so which runs first now "
+                       "decides what %s" % (", ".join("`%s`" % t for t in ro["shared"]), "is" if one else "are",
+                                           "it reads or ends up as" if one else "they read or end up as"))
+            else:
+                why = ("one of them holds an instruction whose effect its operands do not tell (a subroutine call or "
+                       "an add-on instruction, say), so it may read or write what another writes")
+            rv.ask("flow", w, "Instructions of this rung now run in a different order: %s. Logix runs a rung left to "
+                   "right, and %s. Is the new order intended in every mode (auto, manual, fault, restart)?"
+                   % (said, why), ev)
         for e in d["elements"]["changed"]:
             name = e["element"]
             if name in flow_done:
@@ -437,13 +487,29 @@ def review_logic(rv, res, outputs):
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
         asked_before = len(rv.items)
+        # rungs that only moved (the same text removed in one place and added in another, and the graph comparison
+        # says a rung moved): asked about as a move above, not as logic removed or added
+        moved = set()
+        if any(d.get("moved_rung") for d in c.get("graph") or []):
+            norm = lambda x: " ".join((x.get("text") or "").split())  # noqa: E731
+            gone = set(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
+            came = set(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
+            for h in c["hunks"]:
+                for side, other in (("old", came), ("new", gone)):
+                    for x in h.get(side) or []:
+                        if norm(x) in other:
+                            moved.add((side, str(x.get("number"))))
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
+            if moved and h.get("kind") != "network" and h["op"] in ("removed", "added") and all(
+                    (side, str(x.get("number"))) in moved for side in ("old", "new") for x in h.get(side) or []):
+                continue
             w = where(r, h)
             ev = snippet(h)
-            ids = stl_idents if (c.get("language") or "").upper() == "STL" else idents
+            lang = (c.get("language") or "").upper()
+            ids = stl_idents if lang == "STL" else rll_idents if lang == "RLL" else idents
             old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])
             writes = set(h.get("writes") or [])
             gone = sorted(i for i in old_ids - new_ids if i not in writes and i.split(".")[0] not in writes)

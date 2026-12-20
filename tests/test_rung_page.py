@@ -309,9 +309,12 @@ class ExactMarks(unittest.TestCase):
         self.assertEqual((old, new), ([("OTE(y)", "changed")], [("OTL(y)", "changed")]))
 
     def test_swapped_legs_mark_nothing(self):
+        """Legs of plain contacts listed in another order: nothing marked, said about the rung (no conclusion)."""
         old, new, m = marks_of("[XIC(a) ,XIO(b) ]OTE(y);", "[XIO(b) ,XIC(a) ]OTE(y);")
         self.assertEqual((old, new), ([], []))
-        self.assertTrue(any("no element" in l for l in m["lines"]), m["lines"])
+        self.assertEqual([it["rung"] for it in m["items"]], [True])
+        self.assertIn("legs of this branch now run in a different order", m["lines"][0])
+        self.assertNotIn("unexplained", m)
 
     def test_series_into_branch_marks_the_reconnected_elements(self):
         old, new, m = marks_of("XIC(a)XIC(b)OTE(y);", "[XIC(a) ,XIC(b) ]OTE(y);")
@@ -336,8 +339,11 @@ class ExactMarks(unittest.TestCase):
         old, new, m = marks_of("XIC(a)XIC(b)XIC(c)XIC(d)XIC(e)OTE(y);", "XIC(a)XIC(c)XIC(d)XIC(e)XIC(b)OTE(y);")
         self.assertEqual(old, [("XIC(b)", "rewired")])
         self.assertEqual(new, [("XIC(b)", "rewired")])
-        self.assertEqual(len(m["items"]), 1)
         self.assertEqual(m["items"][0]["old"], ["i2"])
+        # and that it now runs later in the rung, said about the rung (contacts write nothing: no question)
+        self.assertEqual(len(m["items"]), 2)
+        self.assertTrue(m["items"][1]["rung"])
+        self.assertIn("XIC(b) ran after XIC(a) and now runs after XIC(e)", m["items"][1]["text"])
 
     def test_bypass_of_a_contact_is_marked(self):
         """An empty leg added around a contact removes it from the logic: it must be marked."""
@@ -582,37 +588,55 @@ class LegOrder(unittest.TestCase):
 
     def test_subroutine_call_moved_against_a_writing_leg(self):
         legs, empty = self.legs("[JSR(Sub,0),OTE(Y)];", "[OTE(Y),JSR(Sub,0)];")
-        self.assertEqual([(x["shared"], x["opaque"]) for x in legs], [([], True)])
+        self.assertEqual([(x["dependent"], x["opaque"]) for x in legs], [(True, True)])
 
-    def test_members_and_elements_are_told_apart(self):
-        # different members or elements of one structure or array do not depend on each other's order; a member
-        # and its structure, a bit and its word, an element with a computed index and its array do
-        for a, b, want in (("XIO(E) [MOV(0,PID.SO),MOV(0,PID.OUT)];", "XIO(E) [MOV(0,PID.OUT),MOV(0,PID.SO)];", []),
-                           ("[OTL(M[1]),OTU(M[0])];", "[OTU(M[0]),OTL(M[1])];", []),
-                           ("[MOV(1,X),OTE(X.0)];", "[OTE(X.0),MOV(1,X)];", [["X"]]),
-                           ("[MOV(1,S[I].A),MOV(2,S[3].A)];", "[MOV(2,S[3].A),MOV(1,S[I].A)];", [["S"]]),
-                           ("[CPT(Y,X*2),MOV(1,X)];", "[MOV(1,X),CPT(Y,X*2)];", [["X"]])):
+    def test_same_tag_is_conservative(self):
+        # members of one structure, elements of one array, an index and the array it picks, a whole-array copy:
+        # all taken as possibly the same tag, so the reorder is asked about
+        for a, b, want in (("XIO(E) [MOV(0,PID.SO),MOV(0,PID.OUT)];", "XIO(E) [MOV(0,PID.OUT),MOV(0,PID.SO)];", ["PID"]),
+                           ("[OTL(M[1]),OTU(M[0])];", "[OTU(M[0]),OTL(M[1])];", ["M"]),
+                           ("[MOV(1,X),OTE(X.0)];", "[OTE(X.0),MOV(1,X)];", ["X"]),
+                           ("[MOV(1,I),XIC(A[I]) OTL(X)];", "[XIC(A[I]) OTL(X),MOV(1,I)];", ["I"]),
+                           ("XIC(S) [MOV(Arr[2],Y),COP(Src,Arr[0],10)];", "XIC(S) [COP(Src,Arr[0],10),MOV(Arr[2],Y)];",
+                            ["Arr"]),
+                           ("[CPT(Y,X*2),MOV(1,X)];", "[MOV(1,X),CPT(Y,X*2)];", ["X"])):
             legs, _ = self.legs(a, b)
-            self.assertEqual([x["shared"] for x in legs], want, a)
+            self.assertEqual([(x["dependent"], x["shared"]) for x in legs], [(True, want)], a)
 
-    def test_legs_that_never_run_in_one_scan(self):
-        # XIC(C) and XIO(C) in front, C written by nothing in the branch: the order changes no result, said as such
-        legs, _ = self.legs("[XIC(C) MOV(1,X),XIO(C) MOV(2,X)];", "[XIO(C) MOV(2,X),XIC(C) MOV(1,X)];")
-        self.assertEqual([x.get("exclusive") for x in legs], [["C"]])
-        # but not when a leg writes C, or when both legs start with the same contact
-        for a, b in (("[XIO(S) OTL(S) OTE(T),XIO(T) XIC(S) OTU(S)];", "[XIO(T) XIC(S) OTU(S),XIO(S) OTL(S) OTE(T)];"),
-                     ("[XIC(C) MOV(1,X),XIC(C) MOV(2,X)];", "[XIC(C) MOV(2,X),XIC(C) MOV(1,X)];")):
-            legs, _ = self.legs(a, b)
-            self.assertTrue(legs, a)
-            self.assertEqual([x.get("exclusive") for x in legs], [None], a)
-
-    def test_legs_that_touch_nothing_in_common_or_only_read(self):
-        for a, b in (("[XIC(A) OTE(X),XIC(B) OTE(Y)];", "[XIC(B) OTE(Y),XIC(A) OTE(X)];"),
-                     ("[XIC(A),XIC(B)] OTE(Y);", "[XIC(B),XIC(A)] OTE(Y);"),
-                     ("[EQU(A,1),GRT(B,2)] OTE(Y);", "[GRT(B,2),EQU(A,1)] OTE(Y);")):
+    def test_no_leg_is_exempt_by_its_conditions(self):
+        # legs behind XIC(C) and XIO(C) still run (with a false rung condition): reported and asked about
+        for a, b in (("[XIC(C) MOV(1,X),XIO(C) MOV(2,X)];", "[XIO(C) MOV(2,X),XIC(C) MOV(1,X)];"),
+                     ("[XIC(A) OTE(X),XIO(A) OTE(X)];", "[XIO(A) OTE(X),XIC(A) OTE(X)];")):
             legs, empty = self.legs(a, b)
-            self.assertEqual(legs, [], a)
-            self.assertTrue(empty, a)
+            self.assertFalse(empty, a)
+            self.assertEqual([x["dependent"] for x in legs], [True], a)
+
+    def test_inside_a_nested_branch(self):
+        legs, empty = self.legs("XIC(A) [[MOV(1,X),MOV(2,X)],XIC(B)];", "XIC(A) [[MOV(2,X),MOV(1,X)],XIC(B)];")
+        self.assertFalse(empty)
+        self.assertEqual([x["old"] for x in legs], [[["MOV(1,X)"], ["MOV(2,X)"]]])
+
+    def test_legs_that_touch_nothing_in_common_are_reported_not_asked(self):
+        legs, empty = self.legs("[XIC(A) OTE(X),XIC(B) OTE(Y)];", "[XIC(B) OTE(Y),XIC(A) OTE(X)];")
+        self.assertFalse(empty)
+        self.assertEqual([x["dependent"] for x in legs], [False])
+
+    def test_legs_of_plain_contacts(self):
+        for a, b in (("[XIC(A),XIC(B)] OTE(Y);", "[XIC(B),XIC(A)] OTE(Y);"),
+                     ("[XIC(A),XIO(B) XIC(C)] OTE(Y);", "[XIO(B) XIC(C),XIC(A)] OTE(Y);")):
+            legs, empty = self.legs(a, b)
+            self.assertEqual([(x["dependent"], x["contacts_only"]) for x in legs], [(False, True)], a)
+            self.assertFalse(empty, a)
+
+    def test_no_result_conclusion(self):
+        import graph_diff as gd
+        for a, b in (("[XIC(C) MOV(1,X),XIO(C) MOV(2,X)];", "[XIO(C) MOV(2,X),XIC(C) MOV(1,X)];"),
+                     ("[XIC(A) OTE(X),XIC(B) OTE(Y)];", "[XIC(B) OTE(Y),XIC(A) OTE(X)];")):
+            d = gd.diff_network(gm.rll_graph(a, 0), gm.rll_graph(b, 0))
+            d.update(old=0, new=0, status="changed", kind="rung")
+            text = "\n".join(gd.markdown("", [d]))
+            self.assertIn("Rungstone does not work out whether the result changes", text)
+            self.assertNotRegex(text, r"(?i)no result|no effect|at most one")
 
     def test_markdown_and_page_say_it(self):
         tmp = tempfile.mkdtemp(prefix="rungstone-legs-")
@@ -712,6 +736,83 @@ class ControlFlow(unittest.TestCase):
         self.assertIn("`JMP`, was added", attention)
 
 
+    def test_afi_in_a_parallel_leg_acts_on_that_leg(self):
+        md, page = self.report(["XIC(A) OTE(X);"], ["[XIC(A),AFI()] OTE(X);"])
+        self.assertIn("makes the condition of the branch leg it sits in false from that point", md)
+        self.assertNotIn("every instruction after it in the rung always sees a false rung", md)
+        self.assertRegex(page, r'data-mnemonic="AFI"[^>]*><title>[^<]*the branch leg it sits in')
+
+    def test_removed_control_flow_is_not_a_condition(self):
+        for before, after in ((["XIC(B) JMP(L1);", "LBL(L1) XIC(C) OTE(Z);"], ["XIC(B) OTE(Y);", "LBL(L1) XIC(C) OTE(Z);"]),
+                              (["XIC(B) MCR() OTE(Y);", "MCR();"], ["XIC(B) OTE(Y);", "MCR();"]),
+                              (["XIC(B) TND() OTE(Y);"], ["XIC(B) OTE(Y);"]),
+                              (["XIC(B) RET(R1) OTE(Y);"], ["XIC(B) OTE(Y);"])):
+            md, _ = self.report(before, after)
+            self.assertNotRegex(md, r"`(JMP|L1|MCR|TND|RET|R1)`[^.]* no longer appear", before)
+            self.assertRegex(md, r"`(JMP|MCR|TND|RET)` was removed\. It is a control-flow instruction", before)
+
+    def test_jmp_names_the_rungs_it_skips_or_repeats(self):
+        md, page = self.report(["XIC(B) OTE(Y);", "XIC(C) OTE(Z);", "XIC(D) OTE(W);", "LBL(L1) XIC(E) OTE(V);"],
+                               ["XIC(B) JMP(L1);", "XIC(C) OTE(Z);", "XIC(D) OTE(W);", "LBL(L1) XIC(E) OTE(V);"])
+        self.assertIn("to rung 3 (LBL(L1)); rungs 1 to 2 in between do not run in that scan, and their outputs keep "
+                      "their last state", md)
+        md, _ = self.report(["LBL(L1) XIC(E) OTE(V);", "XIC(C) OTE(Z);", "XIC(B) OTE(Y);"],
+                            ["LBL(L1) XIC(E) OTE(V);", "XIC(C) OTE(Z);", "XIC(B) JMP(L1);"])
+        self.assertIn("JMP jumps back, when its rung condition is true, to rung 0 (LBL(L1)): rungs 0 to 2 run again "
+                      "in the same scan", md)
+        md, _ = self.report(["XIC(B) OTE(Y);"], ["XIC(B) JMP(Gone);"])
+        self.assertIn("no rung of this routine holds LBL(Gone) in this version, so which rungs it skips could not be "
+                      "worked out", md)
+
+    def test_mcr_names_its_zone(self):
+        md, _ = self.report(["XIC(B) OTE(Y);", "XIC(C) OTE(Z);", "OTE(Q);", "MCR();"],
+                            ["XIC(B) MCR();", "XIC(C) OTE(Z);", "OTE(Q);", "MCR();"])
+        self.assertIn("MCR starts a master control zone (from rung 0 to rung 3; inside it: rungs 1 to 2)", md)
+        self.assertIn("the number of them changed, so the zones after this one may now cover other rungs", md)
+        md, _ = self.report(["XIC(B) OTE(Y);", "OTE(Q);"], ["XIC(B) MCR();", "OTE(Q);"])
+        self.assertIn("no later MCR rung ends it in this version, so which rungs the zone covers could not be worked "
+                      "out", md)
+
+
+class MovedRungs(ControlFlow):
+    """A rung whose text now stands elsewhere moved: said as a move, from where to where, with an order question
+    when a rung it passed reads or writes what it writes (or writes what it reads)."""
+
+    def test_rung_moved_past_its_reader(self):
+        md, page = self.report(["XIC(A) OTE(X);", "XIC(X) OTE(Y);"], ["XIC(X) OTE(Y);", "XIC(A) OTE(X);"])
+        self.assertRegex(md, r"- rung \d: moved from rung \d to rung \d, its text unchanged")
+        self.assertNotIn("Logic that wrote", md)
+        self.assertNotIn("no longer appear", md)
+        attention = md.split("## Needs the engineer's attention", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`X` is written by one of them and read or written by another", attention)
+        self.assertIn('class="badge b-moved">moved', page)
+        self.assertIn("(was ", page)
+
+    def test_independent_rungs_moved_say_so_without_a_question(self):
+        md, _ = self.report(["XIC(A) OTE(X);", "XIC(B) OTE(Y);", "XIC(C) OTE(Z);"],
+                            ["XIC(B) OTE(Y);", "XIC(C) OTE(Z);", "XIC(A) OTE(X);"])
+        self.assertIn("moved from rung 0 to rung 2, its text unchanged; Logix runs a routine's rungs top to bottom, so "
+                      "it and rungs 0, 1 now run in the other order relative to each other (Rungstone does not work "
+                      "out whether the result changes)", md)
+        self.assertNotIn("now run in the other order;", md)    # no question: nothing it passed touches X
+
+    def test_twin_edited_in_place_is_not_a_move(self):
+        import graph_diff as gd
+        r = lambda ts: {"language": "RLL", "rungs": [{"number": i, "text": t} for i, t in enumerate(ts)]}
+        ds = gd.diff_routine(r(["NOP();", "NOP();", "XIC(A) OTE(B);"]), r(["NOP() XIC(Q);", "NOP();", "XIC(A) OTE(C);"]))
+        self.assertEqual([d["status"] for d in ds], ["changed", "changed"])
+
+
+class Aliases(unittest.TestCase):
+    def test_an_alias_and_its_base_are_one_tag(self):
+        import graph_diff as gd
+        r = lambda t: {"language": "RLL", "rungs": [{"number": 0, "text": t}]}
+        a, b = r("[MOV(1,Fill_Valve),MOV(0,Out_Word)];"), r("[MOV(0,Out_Word),MOV(1,Fill_Valve)];")
+        self.assertEqual([x["dependent"] for d in gd.diff_routine(a, b) for x in d["legs"]], [False])
+        ds = gd.diff_routine(a, b, {"FILL_VALVE": "OUT_WORD"})
+        self.assertEqual([(x["dependent"], x["shared"]) for d in ds for x in d["legs"]], [(True, ["Out_Word"])])
+
+
 class IdenticalNeighbours(unittest.TestCase):
     """Two identical rungs next to each other (NOP(); NOP();), the first edited: each is paired with itself,
     not the old first with the new second (which read as rung 0 added and rung 1 removed)."""
@@ -808,17 +909,17 @@ class Pages(Base):
 
     def test_change_list_has_one_source(self):
         """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reported changed contacts and
-        "input ... now comes from" lines; the card lists only what the element matching found. Both legs write b,
-        but one starts with XIC(E) and the other with XIO(E), so at most one runs in a scan: the swap is said once,
-        as legs listed in another order that change no result, on the two MOVs only, and asked about nowhere."""
+        "input ... now comes from" lines; the card lists only what the element matching found. Both legs write b
+        (the leg behind the false condition still runs, with a false rung): the swap is said once, as legs that now
+        run in a different order, with no conclusion about the result, on the two MOVs, and asked about."""
         page = self.two([("[XIC(E)MOV(a,b) ,XIO(E)MOV(a,b) ];", None)], [("[XIO(E)MOV(a,b) ,XIC(E)MOV(a,b) ];", None)])
         card = page.split('id="ladder"', 1)[1].split("<h3>", 1)[1].split('id="routines"')[0]
         self.assertNotIn("now comes from", card)
         self.assertNotIn("no element or connection changed", card)
         self.assertNotIn("same elements", card)
-        self.assertEqual(card.count("legs of this branch are listed in another order"), 1)
-        self.assertIn("at most one of them runs in a scan and the order changes no result", card)
-        self.assertNotIn("now run in a different order", page)
+        self.assertEqual(card.count('<span class="say">legs of this branch now run in a different order'), 1)
+        self.assertIn("Rungstone does not work out whether the result changes", card)
+        self.assertNotIn("no result", page)
         self.assertEqual(sorted(re.findall(r'<g class="el changed" data-mnemonic="(\w+)"', card)), ["MOV"] * 4)
         self.assertNotIn('class="el removed', card)
         self.assertNotIn('class="el added', card)
@@ -827,7 +928,8 @@ class Pages(Base):
         page = self.two([("[XIC(a) ,XIO(b) ]OTE(y);", None)], [("[XIO(b) ,XIC(a) ]OTE(y);", None)])
         self.assertNotIn("could not all be read", page)
         self.assertNotIn("Not drawn", page)
-        self.assertIn("same elements connected the same way", page)
+        self.assertIn("legs of this branch now run in a different order", page)
+        self.assertNotIn("could not say exactly what", page)
 
     def test_l5x_rung_drawn_before_and_after_with_marks(self):
         page = self.page(MIXER1, MIXER2)
@@ -1076,8 +1178,8 @@ class WordsAndDrawing(Base):
         rc_agree = run()
         real = rp.exact_marks
 
-        def without_sentences(o, n):
-            m = real(o, n)
+        def without_sentences(o, n, aliases=None):
+            m = real(o, n, aliases)
             m["items"] = [dict(it, old=[], new=[]) for it in m["items"]]
             return m
         rp.exact_marks = without_sentences
