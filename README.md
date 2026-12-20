@@ -216,7 +216,9 @@ recognise, with neither, is read as standard logic and the output says the type 
 whose declared programs and routines do not all reach the model is not read at all, rather than read in part. Tag data
 values are compared by diff, review and what-changed in both formats (see [Tag data](#limits) under Limits): an
 `.L5K` holds them in L5K form only, so a change there is reported as data changed, by fingerprint, without the
-values.
+values. For a GuardLogix `.L5K`, each program and the controller tags as one item are compared by a fingerprint of
+their text and listed as safety-related changes; nothing else in the file is read, so the run says nothing was
+analysed (exit 3) and lists the safety changes.
 STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warning and gives no reference.
 
 ## Install
@@ -488,12 +490,15 @@ Live monitoring isn't part of this version. The ops skill works on exported data
   | Rockwell `.L5X`, Decorated data of controller and program tags, AOI and UDT instances, arrays, AOI parameter and local tag defaults, module configuration, input and output tags | BOOL, SINT, INT, DINT, LINT, REAL and other atomic values; TIMER, COUNTER and CONTROL members; strings; UDT and AOI members by path (`Mixer_Timer.PRE 5000 -> 3000`); array elements | anything in the data the reader does not take apart (it is never guessed); a change only in the L5K form of the data; a change only in how a value is written (its radix) |
   | Rockwell `.L5X`, other forms (`Message`, `Alarm` and other parameter forms) | no | yes, by a fingerprint of the data as written |
   | Rockwell `.L5K` tag values and module `ConfigData`, `InputData`, `OutputData` | no (the L5K form is not taken apart) | yes |
-  | Safety-rated tag data (a `Class="Safety"` tag, the tags of an excluded safety program, the defaults of an excluded safety AOI, a safety module's tags) | never read | listed as a safety-related change, by fingerprint |
+  | Safety-rated tag data (a `Class="Safety"` tag, the tags of an excluded safety program, the defaults of an excluded safety AOI, a safety module's tags, instances of an excluded AOI or of a UDT whose name looks safety-related, every tag of a possible GuardLogix `.L5K`) | never read; no value, member or use is shown | listed as a safety-related change, by fingerprint |
+  | Any other part of a Rockwell `.L5X` no reader takes apart (module `ConfigData`, `ConfigScript`, a safety module's `SafetyScript`, connection `RPI`, tag `Radix`, `ForceData`, elements a later Logix version adds), and in `.L5K` attributes and components the reader does not map (message attributes, module configuration) | no | yes: listed under *Changed, not read by Rungstone* with its path in the file. Only export dates and similar, listed in [docs/no-ai-mode.md](docs/no-ai-mode.md#parts-of-a-rockwell-export-rungstone-does-not-read), are left out |
   | Siemens SimaticML DB start values (`<StartValue>`) | no | **no: a change only there is not seen** (listed under *Not compared*) |
 
   Values that also change while the controller runs (timer and counter accumulators and status bits, values the
-  logic that was read writes, AOI outputs, consumed tags, module input and output images) are listed in their own
-  group, so edits stand out, and are attention items only when a preset or setting of the same tag also changed.
+  logic that was read writes at the same tag path, member, index and bit, AOI outputs, consumed tags, module input
+  and output images) are listed in their own group, so edits stand out, and are attention items only when a preset
+  or setting of the same tag also changed. A write through a computed index, or to another index or bit, does not
+  put a change in that group. Fingerprints are of the data exactly as written.
   How a value is put in that group is in [docs/no-ai-mode.md](docs/no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
 
 | Format | Language | Read | Not read, or caveats |

@@ -20,6 +20,8 @@ sys.path.insert(0, SCRIPTS)
 import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
 import tag_data as td  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plc_l5x_gen as g  # noqa: E402
 
 
 def cli(*args):
@@ -31,6 +33,48 @@ def cli(*args):
 def cli_json(*args):
     rc, out = cli(*(list(args) + ["--json"]))
     return rc, json.loads(out)
+
+
+class Pair(object):
+    """Two versions of a small export, written to before/ and after/ of a temporary folder."""
+
+    def __init__(self, before, after, name="Cell.L5X"):
+        self.d = tempfile.mkdtemp()
+        self.paths = []
+        for side, text in (("before", before), ("after", after)):
+            os.mkdir(os.path.join(self.d, side))
+            path = os.path.join(self.d, side, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.paths.append(path)
+
+    def run(self, *args):
+        return cli(*(list(args[:1]) + self.paths + list(args[1:])))
+
+    def json(self, cmd="diff"):
+        return cli_json(cmd, *self.paths)
+
+    def everything(self, page=True):
+        """Every output a person sees: diff, review and what-changed in Markdown and JSON, and the page."""
+        out = []
+        for cmd in ("diff", "review", "what-changed"):
+            out.append(self.run(cmd)[1])
+            out.append(self.run(cmd, "--json")[1])
+        if page:
+            out.append(self.page())
+        return "\n".join(out)
+
+    def page(self):
+        page = os.path.join(self.d, "page.html")
+        self.run("what-changed", "--html", page)
+        with open(page, encoding="utf-8") as f:
+            return f.read()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.d)
 
 
 def by_name(entries):
@@ -90,9 +134,9 @@ class Edited(unittest.TestCase):
         rc, md = cli("diff", V1, V2)
         self.assertEqual(rc, 1)
         self.assertIn("## Tag data (values held in the export)", md)
-        self.assertIn("`Mixer_Timer.PRE` (timer preset): 5000 -> 3000", md)
-        self.assertIn("Used by: MainProgram/MainRoutine rung 0 (TON)", md)
-        self.assertIn("**Report_Msg** (controller, MESSAGE): only the Message form of the data changed", md)
+        self.assertIn("`Mixer_Timer.PRE` (timer preset): `5000` -> `3000`", md)
+        self.assertIn("Used by: `MainProgram/MainRoutine rung 0 (TON)`", md)
+        self.assertIn("`Report_Msg` (`controller`, `MESSAGE`): only the `Message` form of the data changed", md)
 
     def test_what_changed(self):
         rc, md = cli("what-changed", V1, V2)
@@ -103,9 +147,9 @@ class Edited(unittest.TestCase):
         self.assertTrue(r["summary"]["changed"])
         self.assertEqual(r["summary"]["tag_data_changed"], 8)
         att = dict((a["where"], a["why"]) for a in r["attention"])
-        self.assertIn("controller Mixer_Timer (tag data)", att)
-        self.assertIn("`Mixer_Timer.PRE` 5000 -> 3000", att["controller Mixer_Timer (tag data)"])
-        self.assertIn("AI_Card:C (module configuration)", att)
+        self.assertIn("`controller Mixer_Timer` (tag data)", att)
+        self.assertIn("`Mixer_Timer.PRE` `5000` -> `3000`", att["`controller Mixer_Timer` (tag data)"])
+        self.assertIn("`AI_Card:C` (module configuration)", att)
         # a tag no logic that was read uses is listed, not an attention item
         self.assertFalse(any("Batch_Name" in w for w in att))
         self.assertIn("Mixer_Timer", json.dumps(r["data"]["tag_data"]))
@@ -141,7 +185,8 @@ class Running(unittest.TestCase):
         self.assertEqual(sorted(ro), ["AI_Card:I", "Batch_Counter", "Mixer_Timer", "Mode", "Valve_1"])
         self.assertEqual(members(ro["Mixer_Timer"], "running"), {
             "Mixer_Timer.ACC": ("0", "1234"), "Mixer_Timer.EN": ("0", "1"), "Mixer_Timer.TT": ("0", "1")})
-        self.assertEqual(ro["Mode"]["running"][0]["why_running"], "written by logic that was read")
+        self.assertEqual(ro["Mode"]["running"][0]["why_running"],
+                         "written by logic that was read (`MainProgram/MainRoutine rung 3`)")
         # Cmd is a required input (copied in on each scan), EnableOut is set by the instruction
         self.assertEqual(sorted(members(ro["Valve_1"], "running")), ["Valve_1.Cmd", "Valve_1.EnableOut"])
 
@@ -168,7 +213,7 @@ class Running(unittest.TestCase):
             self.assertEqual(members(ch["Mixer_Timer"]), {"Mixer_Timer.PRE": ("5000", "4000")})
             self.assertEqual(sorted(members(ch["Mixer_Timer"], "running")),
                              ["Mixer_Timer.ACC", "Mixer_Timer.EN", "Mixer_Timer.TT"])
-            self.assertTrue([a for a in r["attention"] if a["where"] == "controller Mixer_Timer (tag data)"])
+            self.assertTrue([a for a in r["attention"] if a["where"] == "`controller Mixer_Timer` (tag data)"])
         finally:
             shutil.rmtree(d)
 
@@ -203,7 +248,7 @@ class FallsBackToFingerprint(unittest.TestCase):
         self.assertEqual(rc, 1)
         nd = by_name(sec["not_detailed"])
         self.assertEqual(list(nd), ["Batch_Counter"])
-        self.assertIn("Decorated values read are the same", nd["Batch_Counter"]["why"])
+        self.assertIn("`Decorated` values read are the same", nd["Batch_Counter"]["why"])
 
     def test_unknown_element(self):
         rc, sec = self.run_case([(
@@ -388,9 +433,10 @@ class Review(unittest.TestCase):
         rc, r = cli_json("review", V1, V2)
         self.assertEqual(rc, 1)
         data = dict((q["where"], q["question"]) for q in r["questions"] if q["category"] == "data")
-        self.assertIn("`Mixer_Timer.PRE` 5000 -> 3000", data["controller Mixer_Timer"])
-        self.assertIn("What changed in it?", data["controller Report_Msg"])
-        self.assertIn("a new instance of the AOI", data["aoi:Valve_Ctl Open_Time"])
+        self.assertIn("`Mixer_Timer.PRE` `5000` -> `3000`", data["`controller Mixer_Timer`"])
+        self.assertIn("What changed in it?", data["`controller Report_Msg`"])
+        self.assertIn("an instance created from it starts with this value", data["`aoi:Valve_Ctl Open_Time`"])
+        self.assertIn("Used by: `AOI:Valve_Ctl/Logic line 1`", data["`aoi:Valve_Ctl Open_Time`"])
 
     def test_running_controller_is_not_no_differences(self):
         rc, md = cli("review", V1, RUN)
@@ -413,16 +459,358 @@ class Members(unittest.TestCase):
         self.assertEqual(val(0, ""), "''")
         self.assertEqual(val(9, ""), "'' (LEN 9)")
 
-    def test_fbd_timer(self):
-        rec = {}
-        leaf = ("1", "BOOL", "FBD_TIMER", "EnableIn", None)
-        self.assertTrue(td.running_reason(rec, ".EnableIn", leaf, set(), {}))
-        leaf = ("500", "DINT", "FBD_TIMER", "PRE", None)
-        self.assertIsNone(td.running_reason(rec, ".PRE", leaf, set(), {}))
-        self.assertTrue(td.running_reason(rec, ".PRE", leaf, {".pre"}, {}))
-        # a user structure with a member named like a timer status bit is not put in the group by its name
-        leaf = ("1", "BOOL", "My_Timer_UDT", "DN", None)
-        self.assertIsNone(td.running_reason(rec, ".DN", leaf, set(), {}))
+    def test_string_forms_keep_what_is_written(self):
+        import xml.etree.ElementTree as ET
+        # the String form: one pair of quotes is taken off, never more (M30)
+        el = ET.fromstring("<Data Format=\"String\"><![CDATA['it$'']]></Data>")
+        self.assertEqual(td.read_values(el)[""][0], "'it$''")
+        # an index written with spaces is the same index (M23)
+        el = ET.fromstring('<Data Format="Decorated"><Array DataType="DINT" Dimensions="2,2"><Element Index="[1, 0]" '
+                           'Value="5"/></Array></Data>')
+        self.assertEqual(list(td.read_values(el)), ["[1,0]"])
+
+
+def section(res, name):
+    """(group, entry) of a tag in a diff's tag data section."""
+    for k in ("changed", "not_detailed", "running_only"):
+        for e in res["tag_data"][k]:
+            if e["name"] == name:
+                return k, e
+    return None, None
+
+
+class RunningIsExact(unittest.TestCase):
+    """B4: a value is put in the running group only on exact evidence: the same tag, member, index and bit."""
+
+    def case(self, tags, rungs, edit, aois=""):
+        before = g.l5x(tags=tags, programs=g.rll("R", rungs), aois=aois)
+        with Pair(before, before.replace(edit[0], edit[1], 1)) as p:
+            rc, res = p.json()
+        return rc, res
+
+    def rcp(self, speeds):
+        return g.struct("Rcps", "Rcp", [[("Speed", "REAL", v)] for v in speeds], dims=3)
+
+    def test_other_index_is_an_edit(self):
+        tags = self.rcp(["1.0", "1.0", "1.0"]) + g.dint("X", 0)
+        rc, res = self.case(tags, ["MOV(X,Rcps[0].Speed);"], ('Value="1.0"/></Structure></Element></Array>',
+                                                              'Value="9.0"/></Structure></Element></Array>'))
+        grp, e = section(res, "Rcps")
+        self.assertEqual((rc, grp), (1, "changed"))
+        self.assertEqual(members(e), {"Rcps[2].Speed": ("1.0", "9.0")})
+
+    def test_same_index_is_running(self):
+        tags = self.rcp(["1.0", "2.0", "3.0"]) + g.dint("X", 0)
+        rc, res = self.case(tags, ["MOV(X,Rcps[0].Speed);"], ('Value="1.0"', 'Value="7.0"'))
+        grp, e = section(res, "Rcps")
+        self.assertEqual(grp, "running_only")
+        self.assertIn("`Main/R rung 0`", e["running"][0]["why_running"])
+
+    def test_computed_index_is_an_edit(self):
+        tags = self.rcp(["1.0", "2.0", "3.0"]) + g.dint("X", 0) + g.dint("i", 0)
+        rc, res = self.case(tags, ["MOV(X,Rcps[i].Speed);"], ('Value="1.0"', 'Value="7.0"'))
+        self.assertEqual(section(res, "Rcps")[0], "changed")
+
+    def test_bits(self):
+        tags = g.dint("Word", "2#0000_0000") + g.dint("Go", 0)
+        rc, res = self.case(tags, ["XIC(Go)OTE(Word.3);"], ('Value="2#0000_0000"', 'Value="2#0000_0001"'))
+        self.assertEqual(section(res, "Word")[0], "changed")   # bit 0 changed, the logic writes bit 3
+        rc, res = self.case(tags, ["XIC(Go)OTE(Word.3);"], ('Value="2#0000_0000"', 'Value="2#0000_1000"'))
+        grp, e = section(res, "Word")
+        self.assertEqual(grp, "running_only")
+        self.assertIn("bit 3", e["running"][0]["why_running"])
+
+    def timers(self, acc):
+        return g.struct("Timers", "TIMER", [[("PRE", "DINT", 100), ("ACC", "DINT", a)] for a in acc], dims=3)
+
+    def test_timer_run_on_another_element(self):
+        rc, res = self.case(self.timers([0, 0, 0]), ["TON(Timers[1],100,0);"],
+                            ('Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/></Structure></Element></Array>',
+                             'Name="ACC" DataType="DINT" Radix="Decimal" Value="5"/></Structure></Element></Array>'))
+        self.assertEqual(section(res, "Timers")[0], "changed")
+        rc, res = self.case(self.timers([0, 0, 0]), ["TON(Timers[0],100,0);"],
+                            ('Name="ACC" DataType="DINT" Radix="Decimal" Value="0"',
+                             'Name="ACC" DataType="DINT" Radix="Decimal" Value="5"'))
+        grp, e = section(res, "Timers")
+        self.assertEqual(grp, "running_only")
+        self.assertIn("TON", e["running"][0]["why_running"])
+
+    def test_timer_no_logic_is_an_edit(self):
+        rc, res = self.case(self.timers([0, 0, 0]), ["NOP();"], ('Name="ACC" DataType="DINT" Radix="Decimal" Value="0"',
+                                                                 'Name="ACC" DataType="DINT" Radix="Decimal" Value="5"'))
+        self.assertEqual(section(res, "Timers")[0], "changed")
+
+    def test_aoi_instance_called_exactly(self):
+        aoi = ('<AddOnInstructionDefinition Name="Pump" Revision="1.0"><Parameters>'
+               '<Parameter Name="EnableIn" TagType="Base" DataType="BOOL" Usage="Input" Required="false"/>'
+               '<Parameter Name="EnableOut" TagType="Base" DataType="BOOL" Usage="Output" Required="false"/>'
+               '</Parameters><Routines><Routine Name="Logic" Type="ST"><STContent><Line Number="0">'
+               '<![CDATA[;]]></Line></STContent></Routine></Routines></AddOnInstructionDefinition>')
+        tags = g.struct("Pumps", "Pump", [[("EnableIn", "BOOL", 0), ("EnableOut", "BOOL", 0)]] * 2, dims=2)
+        edit = ('Name="EnableOut" DataType="BOOL" Radix="Decimal" Value="0"/></Structure></Element></Array>',
+                'Name="EnableOut" DataType="BOOL" Radix="Decimal" Value="1"/></Structure></Element></Array>')
+        rc, res = self.case(tags, ["Pump(Pumps[0]);"], edit, aois=aoi)
+        self.assertEqual(section(res, "Pumps")[0], "changed")      # Pumps[1] changed, the logic calls Pumps[0]
+        rc, res = self.case(tags, ["Pump(Pumps[1]);"], edit, aois=aoi)
+        self.assertEqual(section(res, "Pumps")[0], "running_only")
+
+    def test_consumed_tag_is_running(self):
+        """M24: a consumed tag's values are written by the producing controller."""
+        tag = g.dint("Remote", 1).replace('TagType="Base"', 'TagType="Consumed"')
+        rc, res = self.case(tag, ["NOP();"], ('Value="1"', 'Value="2"'))
+        grp, e = section(res, "Remote")
+        self.assertEqual(grp, "running_only")
+        self.assertIn("consumed", e["running"][0]["why_running"])
+
+    def test_helpers(self):
+        self.assertEqual(td.as_int("2#0000_0101"), 5)
+        self.assertEqual(td.as_int("-16#10"), -16)
+        self.assertIsNone(td.as_int("1.5"))
+        self.assertEqual(td.changed_bits(("5",), ("4",)), {0})
+        self.assertEqual(td.calls_in("Valve(Vs[a,b].X, 1) Other(Y)", {"VALVE"}), [("VALVE", "Vs[a,b].X")])
+        self.assertEqual(td.op_path(" Rcps[ 2 ].Speed"), "rcps[2].speed")
+
+
+class ExactFingerprint(unittest.TestCase):
+    """B2: stored values are fingerprinted exactly; only what the format defines as insignificant is left out."""
+
+    def test_spaces_moved_in_a_string(self):
+        with Pair(g.l5x(tags=g.string("Txt", "a b  c")), g.l5x(tags=g.string("Txt", "a  b c"))) as p:
+            rc, res = p.json()
+        self.assertEqual(rc, 1)
+        self.assertEqual(members(section(res, "Txt")[1]), {"Txt": ("'a b  c'", "'a  b c'")})
+
+    def test_tab_and_text_value(self):
+        import xml.etree.ElementTree as ET
+        a = ET.fromstring('<Data Format="String"><![CDATA[\'a\tb\']]></Data>')
+        b = ET.fromstring("<Data Format=\"String\"><![CDATA['a b']]></Data>")
+        self.assertNotEqual(td.fingerprint(a), td.fingerprint(b))
+        self.assertNotEqual(td.read_values(a)[""][0], td.read_values(b)[""][0])
+
+    def test_l5k_form(self):
+        import xml.etree.ElementTree as ET
+        one = ET.fromstring("<Data Format=\"L5K\"><![CDATA[[6,'a b  c$00']]]></Data>")
+        two = ET.fromstring("<Data Format=\"L5K\"><![CDATA[[6,'a  b c$00']]]></Data>")
+        self.assertNotEqual(td.fingerprint(one), td.fingerprint(two))
+        # outside quotes, L5K separates values with whitespace: a line break there holds nothing
+        three = ET.fromstring("<Data Format=\"L5K\"><![CDATA[[6, 'a b  c$00']]]></Data>")
+        four = ET.fromstring("<Data Format=\"L5K\"><![CDATA[[6,\n   'a b  c$00']]]></Data>")
+        self.assertEqual(td.fingerprint(three), td.fingerprint(four))
+
+    def test_indentation_between_elements(self):
+        import xml.etree.ElementTree as ET
+        a = ET.fromstring('<Data Format="Decorated"><DataValue DataType="DINT" Value="1"/></Data>')
+        b = ET.fromstring('<Data Format="Decorated">\n   <DataValue DataType="DINT" Value="1"/>\n</Data>')
+        self.assertEqual(td.fingerprint(a), td.fingerprint(b))
+        c = ET.fromstring('<Data Format="Decorated"><DataValue DataType="DINT" Value="1"/>x</Data>')
+        self.assertNotEqual(td.fingerprint(a), td.fingerprint(c))
+
+    def test_l5k_file(self):
+        """R1b: the same move in an .L5K."""
+        d, a = edited(L5K_FILE, [("Fill_Timer : TIMER (Description := \"Fill duration timer\") := [0,30000,0];",
+                                  "Note : STRING := [6,'a b  c$00',...];")], "Fill_Station.L5K")
+        d2, b = edited(a, [("'a b  c$00'", "'a  b c$00'")], "Fill_Station.L5K")
+        try:
+            rc, res = cli_json("diff", a, b)
+            self.assertEqual(rc, 1)
+            self.assertEqual(section(res, "Note")[0], "not_detailed")
+        finally:
+            shutil.rmtree(d)
+            shutil.rmtree(d2)
+
+
+class ExcludedTypes(unittest.TestCase):
+    """B3: nothing from an AOI, UDT or tag excluded as safety-related shows in any output."""
+
+    AOI = ('<AddOnInstructionDefinition Name="%s" Revision="1.0"%s><Parameters>'
+           '<Parameter Name="EnableIn" TagType="Base" DataType="BOOL" Usage="Input" Required="false"/>'
+           '<Parameter Name="Trip_Delay" TagType="Base" DataType="DINT" Usage="Input" Required="false"/>'
+           '</Parameters><Routines><Routine Name="Logic" Type="ST"><STContent><Line Number="0"><![CDATA[;]]></Line>'
+           '</STContent></Routine></Routines></AddOnInstructionDefinition>')
+
+    def check(self, before, after, secret="4711", secret2="9999", member="Trip_Delay"):
+        with Pair(before, after) as p:
+            rc, res = p.json()
+            text = p.everything()
+        self.assertEqual(rc, 1)
+        for x in (secret, secret2, member):
+            self.assertNotIn(x, text)
+        self.assertTrue([s for s in res["safety"] if s["name"].startswith("Safety-rated tag data")])
+        return res
+
+    def tags(self, v):
+        return g.struct("Cell_EStop", "EStop_Monitor", [("EnableIn", "BOOL", 1), ("Trip_Delay", "DINT", v)])
+
+    def test_aoi_excluded_by_name(self):
+        aoi = self.AOI % ("EStop_Monitor", "")
+        rungs = g.rll("R", ["EStop_Monitor(Cell_EStop);"])
+        self.check(g.l5x(tags=self.tags(4711), aois=aoi, programs=rungs),
+                   g.l5x(tags=self.tags(9999), aois=aoi, programs=rungs))
+
+    def test_class_safety_aoi(self):
+        aoi = self.AOI % ("Monitor", ' Class="Safety"')
+        tags = lambda v: g.struct("M1", "Monitor", [("EnableIn", "BOOL", 1), ("Trip_Delay", "DINT", v)])
+        self.check(g.l5x(tags=tags(4711), aois=aoi), g.l5x(tags=tags(9999), aois=aoi))
+
+    def test_held_in_a_udt(self):
+        aoi = self.AOI % ("EStop_Monitor", "")
+        dt = ('<DataType Name="Cell_Data" Family="NoFamily" Class="User"><Members>'
+              '<Member Name="Mon" DataType="EStop_Monitor" Dimension="0" Hidden="false"/></Members></DataType>')
+
+        def tag(v):
+            return ('<Tag Name="Cell" TagType="Base" DataType="Cell_Data"><Data Format="Decorated"><Structure '
+                    'DataType="Cell_Data"><StructureMember Name="Mon" DataType="EStop_Monitor"><DataValueMember '
+                    'Name="Trip_Delay" DataType="DINT" Radix="Decimal" Value="%s"/></StructureMember></Structure>'
+                    '</Data></Tag>' % v)
+        self.check(g.l5x(tags=tag(4711), aois=aoi, datatypes=dt), g.l5x(tags=tag(9999), aois=aoi, datatypes=dt))
+
+    def test_udt_excluded_by_name(self):
+        dt = ('<DataType Name="EStop_Cfg" Family="NoFamily" Class="User"><Members>'
+              '<Member Name="Trip_Delay" DataType="DINT" Dimension="0" Hidden="false"/></Members></DataType>')
+        tags = lambda v: g.struct("G1", "EStop_Cfg", [("Trip_Delay", "DINT", v)])
+        with Pair(g.l5x(tags=tags(4711), datatypes=dt), g.l5x(tags=tags(9999), datatypes=dt)) as p:
+            rc, res = p.json()
+            text = p.everything()
+        self.assertEqual(rc, 1)
+        self.assertNotIn("4711", text)
+        self.assertNotIn("9999", text)
+
+    def test_class_safety_tag(self):
+        def tag(v):
+            return g.dint("Safe_Dly", v, ' Class="Safety"')
+        with Pair(g.l5x(tags=tag(4711)), g.l5x(tags=tag(9999))) as p:
+            text = p.everything()
+        self.assertNotIn("4711", text)
+        self.assertNotIn("9999", text)
+
+
+class Usage(unittest.TestCase):
+    """B5: where a value is used, inside an AOI too; never a negative that was not established."""
+
+    def aoi(self, default, routine):
+        return ('<AddOnInstructionDefinition Name="Valve" Revision="1.0"><Parameters>'
+                '<Parameter Name="EnableIn" TagType="Base" DataType="BOOL" Usage="Input" Required="false"/>'
+                '<Parameter Name="Open_Time" TagType="Base" DataType="DINT" Usage="Input" Required="false">'
+                '<DefaultData Format="Decorated"><DataValue DataType="DINT" Radix="Decimal" Value="%s"/></DefaultData>'
+                '</Parameter></Parameters><LocalTags><LocalTag Name="T" DataType="TIMER"/></LocalTags>'
+                '<Routines>%s</Routines></AddOnInstructionDefinition>' % (default, routine))
+
+    def test_used_inside_the_aoi(self):
+        r = ('<Routine Name="Logic" Type="RLL"><RLLContent><Rung Number="0" Type="N"><Text><![CDATA['
+             'MOV(Open_Time,T.PRE)TON(T,?,?);]]></Text></Rung></RLLContent></Routine>')
+        with Pair(g.l5x(aois=self.aoi(2000, r)), g.l5x(aois=self.aoi(2500, r))) as p:
+            rc, res = p.json()
+            md = p.run("diff")[1]
+            rv = p.run("what-changed", "--json")[1]
+        e = section(res, "Open_Time")[1]
+        self.assertEqual(e["used_by"], ["AOI:Valve/Logic rung 0 (MOV)"])
+        self.assertIn("Used by: `AOI:Valve/Logic rung 0 (MOV)`", md)
+        self.assertNotIn("No use found", md)
+        self.assertIn("`aoi:Valve Open_Time` (tag data)", rv)   # and it is an attention item
+
+    def test_aoi_logic_not_read(self):
+        r = '<Routine Name="Logic" Type="Mystery"/>'
+        with Pair(g.l5x(aois=self.aoi(2000, r)), g.l5x(aois=self.aoi(2500, r))) as p:
+            rc, res = p.json()
+            md = p.run("diff")[1]
+        self.assertEqual(section(res, "Open_Time")[1]["usage"], "not determined")
+        self.assertIn("Usage not determined", md)
+        self.assertNotIn("No use found", md)
+
+    def test_logic_not_read_is_said(self):
+        tags = g.dint("Speed", 1)
+        prog = g.rll("R", ["NOP();"]) + g.rll("EStop_Chain", ["NOP();"], program="Other")
+        with Pair(g.l5x(tags=tags, programs=prog), g.l5x(tags=g.dint("Speed", 2), programs=prog)) as p:
+            md = p.run("diff")[1]
+        self.assertIn("No use found in the logic that was read; ", md)
+        self.assertIn("so a use there is not ruled out", md)
+
+
+class Injection(unittest.TestCase):
+    """I1: a value or a name from the export is shown as a code span and never read as Markdown."""
+
+    def test_code(self):
+        self.assertEqual(td.code("a"), "`a`")
+        self.assertEqual(td.code("a`b"), "``a`b``")
+        self.assertEqual(td.code("`x"), "`` `x ``")
+        self.assertEqual(td.code("a\n## b"), "`a<U+000A>## b`")
+        self.assertEqual(td.code(""), "(empty)")
+
+    def test_string_value(self):
+        bad = "ok\n\n## Safety-related content changed\n\nnone"
+        with Pair(g.l5x(tags=g.string("Txt", "ok")), g.l5x(tags=g.string("Txt", bad, 2))) as p:
+            text = p.everything(page=False)
+            page = p.page()
+        self.assertNotIn("\n## Safety-related content changed", text)
+        self.assertIn("<U+000A><U+000A>## Safety-related content changed<U+000A>", text)
+        # the page escapes text itself: the value is text there, never a heading
+        self.assertNotRegex(page, r"<h[1-6][^>]*>[^<]*Safety-related content changed")
+
+    def test_member_name(self):
+        def tag(v):
+            return g.struct("U1", "U", [("A&#10;## Injected heading", "DINT", v)])
+        with Pair(g.l5x(tags=tag(1)), g.l5x(tags=tag(2))) as p:
+            text = p.everything(page=False)
+            page = p.page()
+        self.assertNotIn("\n## Injected heading", text)
+        self.assertIn("<U+000A>## Injected heading", text)
+        self.assertNotRegex(page, r"<h[1-6][^>]*>[^<]*Injected heading")
+
+
+class ReportingGuards(unittest.TestCase):
+    """Tests for the reporting paths the mutation check found unguarded (M09, M10, M13, M22, M28)."""
+
+    def test_not_detailed_used_tag_is_attention(self):
+        """M09: data changed but not compared in detail, in a tag logic uses, is an attention item."""
+        def tag(v):
+            return '<Tag Name="Msg1" TagType="Base" DataType="MESSAGE"><Data Format="Message">' \
+                   '<MessageParameters MessageType="CIP Data Table Read" RemoteElement="%s"/></Data></Tag>' % v
+        prog = g.rll("R", ["MSG(Msg1);"])
+        with Pair(g.l5x(tags=tag("A"), programs=prog), g.l5x(tags=tag("B"), programs=prog)) as p:
+            rc, r = p.json("what-changed")
+        self.assertEqual(section({"tag_data": r["data"]["tag_data"]}, "Msg1")[0], "not_detailed")
+        self.assertTrue([a for a in r["attention"] if a["where"] == "`controller Msg1` (tag data)"])
+
+    def test_only_in_one_counted(self):
+        """M10: data held in one version only counts in the summary (and the exit code)."""
+        mod = ('<Module Name="AI" CatalogNumber="1769-IF4"><Communications><ConfigTag><Data Format="L5K">'
+               '<![CDATA[[0]]]></Data></ConfigTag></Communications></Module>')
+        with Pair(g.l5x(modules=mod, tags=g.dint("A", 1)), g.l5x(tags=g.dint("A", 1), modules=mod.replace('<ConfigTag><Data Format="L5K"><![CDATA[[0]]]>'
+                                                                '</Data></ConfigTag>', ""))) as p:
+            rc, res = p.json()
+        self.assertEqual(rc, 1)
+        self.assertEqual(res["summary"]["tag_data_changed"], 1)
+        self.assertEqual(res["tag_data"]["only_in_one"][0]["name"], "AI:C")
+
+    def test_markdown_lists_the_running_group(self):
+        """M13."""
+        rc, md = cli("diff", V1, RUN)
+        self.assertIn("Values that also change while the controller runs (no preset", md)
+        self.assertIn("`Mixer_Timer.ACC` (timer accumulated time): `0` -> `1234`", md)
+
+    def test_second_copy_of_a_form(self):
+        """M22: the second copy of the same form is compared too."""
+        twice = ('<Data Format="L5K"><![CDATA[1]]></Data>',
+                 '<Data Format="L5K"><![CDATA[1]]></Data>\n<Data Format="L5K"><![CDATA[1]]></Data>')
+        d, a = edited(V1, [twice])
+        d2, b = edited(V1, [(twice[0], '<Data Format="L5K"><![CDATA[1]]></Data>\n<Data Format="L5K"><![CDATA[6]]>'
+                                       '</Data>')])
+        try:
+            rc, res = cli_json("diff", a, b)
+            self.assertEqual(rc, 1)
+            self.assertIn("Mode", [e["name"] for e in res["tag_data"]["not_detailed"]])
+        finally:
+            shutil.rmtree(d)
+            shutil.rmtree(d2)
+
+    def test_data_on_one_side_says_so(self):
+        """M28."""
+        tag = g.dint("Speed", 1)
+        bare = '<Tag Name="Speed" TagType="Base" DataType="DINT" Radix="Decimal"></Tag>'
+        with Pair(g.l5x(tags=tag), g.l5x(tags=bare)) as p:
+            rc, res = p.json()
+        self.assertEqual(rc, 1)
+        self.assertIn("only the before version holds data", section(res, "Speed")[1]["why"])
 
 
 class Model(unittest.TestCase):
@@ -449,7 +837,7 @@ class Model(unittest.TestCase):
                            'DataType="DINT"/></Structure></Data>')
         s = td.summarize(el)
         self.assertNotIn("values", s)
-        self.assertIn("has no value", s["unread"])
+        self.assertIn("with no value", s["unread"])
 
     def test_wording(self):
         with open(os.path.join(SCRIPTS, "tag_data.py"), encoding="utf-8") as f:

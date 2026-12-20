@@ -8,7 +8,8 @@ Written for Rungstone's tests (original content). None is a real project file.
   a member comment, program tags, a ladder routine with rung comments (one with a `;` inside the
   comment) and branches, an ST routine, an FBD routine (not read), an AOI definition (not read) and a
   periodic task.
-- `Guard_Cell.L5K`: a GuardLogix controller (`1756-L61S`). Its programs are excluded as safety logic.
+- `Guard_Cell.L5K`: a GuardLogix controller (`1756-L61S`). Its programs and its controller tags are excluded as
+  safety logic; a change to either is reported as a safety-related change, by fingerprint.
 
 ## How each part of the reader was checked
 

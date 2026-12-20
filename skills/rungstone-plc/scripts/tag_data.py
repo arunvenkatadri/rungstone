@@ -7,9 +7,10 @@ comparison must see it. Three layers, each safe on its own:
 
 1. Fingerprint. Every form the export holds a tag's data in (<Data Format="L5K">, "Decorated", "String", "Message",
    "Alarm" ...; <DefaultData> of an AOI parameter or local tag; a module's configuration, input and output tags) gets a
-   fingerprint of what is written there. When a form both versions hold differs, the tag's data changed. When nothing
-   below explains that change, the report says "data changed, values not compared in detail": a change is never
-   left out because its values could not be read.
+   fingerprint of exactly what is written there (fingerprint(): only what the format itself defines as insignificant
+   is left out, see FOLDED). When a form both versions hold differs, the tag's data changed. When nothing below
+   explains that change, the report says "data changed, values not compared in detail": a change is never left out
+   because its values could not be read.
 2. Values. Decorated data (and the String form of a STRING tag) is read member by member: atomic values (BOOL, SINT,
    INT, DINT, LINT, REAL ...), TIMER, COUNTER and CONTROL members, strings, arrays, and members of UDT and AOI
    instances by path (Mixer_Timer.PRE 5000 -> 3000). Anything the reader does not know makes the whole tag fall back
@@ -17,21 +18,23 @@ comparison must see it. Three layers, each safe on its own:
 3. Values that also change while the controller runs. An export taken from a running controller differs in
    accumulated values and status bits without anyone editing anything. Those changes are still reported, in their own
    group, and are not attention items unless a preset or configuration member of the same tag also changed. A value
-   belongs to that group by what holds it, never by the tag's name:
-   - the status and accumulator members of the built-in TIMER (ACC, EN, TT, DN), COUNTER (ACC, CU, CD, DN, OV, UN) and
-     CONTROL (POS, EN, EU, DN, EM, ER, UL, IN, FD) structures and of FBD_TIMER and FBD_COUNTER (RUNNING_MEMBERS),
-     wherever they are (a tag, a UDT member, an array);
+   is put in that group only on exact evidence, never by the tag's name (running_reason):
+   - a status or accumulator member of a built-in TIMER (ACC, EN, TT, DN), COUNTER (ACC, CU, CD, DN, OV, UN) or
+     CONTROL (POS, EN, EU, DN, EM, ER, UL, IN, FD) structure, or of an FBD_TIMER or FBD_COUNTER, when logic that was
+     read runs an instruction of that kind on exactly that structure (the same tag, member path and array index);
    - EnableIn and EnableOut of an AOI instance, its Output parameters, its required Input parameters (the call copies
-     the argument in on every scan) and the members the AOI's own logic writes;
-   - a value the logic that was read writes (an OTE/OTL/OTU coil, a MOV destination, an ST assignment ...): the exact
-     member, or a whole atomic tag or array; a whole structure written by an instruction (a TON's timer, a PID's
-     block) does not put its other members in the group;
-   - consumed tags (written by the producing controller) and the input and output tags of a module (the I/O image).
-   Values written by an HMI or another controller, or by logic that was not read, cannot be told from edits and are
-   reported as edits.
+     the argument in on every scan) and the parameters and local tags the AOI's own logic writes (the same member, and
+     for a bit write only that bit), when logic that was read calls exactly that instance;
+   - a value that logic which was read writes (an OTE/OTL/OTU coil, a MOV destination, an ST assignment ...): the same
+     tag, member path and array index, and for a write to one bit of an integer only a change of that bit;
+   - every value of a consumed tag (written by the producing controller) and of a module's input tag (written by the
+     module).
+   An array index the logic computes (Rcps[i]) matches no element, so a change there stays an edit; so does a value
+   written by an HMI, another controller or logic that was not read.
 
-Safety-rated tag data (a Class=Safety tag, a tag of an excluded safety program, the defaults of an excluded safety
-AOI) is never read: only its fingerprint is compared, to say that it changed.
+Safety: the data of safety-related tags is never read, only its fingerprint is compared, to say that it changed: a
+Class=Safety tag, a tag of an excluded safety program, the defaults of an excluded safety AOI, an instance of an AOI or
+UDT excluded as safety-related (or a tag that holds one), and every tag of a possible GuardLogix .L5K.
 """
 
 import hashlib
@@ -39,8 +42,13 @@ import os
 import re
 
 DATA_ELEMENTS = ("Data", "DefaultData")
+# elements a big export is streamed past (parse_project): each is summarised, by its fingerprint, before it is dropped
+DROPPED = ("Data", "DefaultData", "DataValue", "Structure", "ArrayMember", "StartValue")
 # forms whose values the reader takes apart; every other form is fingerprinted only
 VALUE_FORMATS = ("Decorated", "String")
+# what fingerprint() leaves out, as the formats define it (docs/no-ai-mode.md lists the same)
+FOLDED = ("whitespace-only text between elements (the export's indentation; XML element content)",
+          "in the L5K form of data, whitespace outside quoted strings (L5K separates its values with it)")
 
 # built-in structures: which members change while the controller runs (the rest are presets and configuration)
 RUNNING_MEMBERS = {
@@ -51,6 +59,21 @@ RUNNING_MEMBERS = {
     "FBD_TIMER": {"ENABLEIN", "ENABLEOUT", "ACC", "EN", "TT", "DN", "STATUS", "INSTRUCTFAULT", "PRESETINV"},
     "FBD_COUNTER": {"ENABLEIN", "ENABLEOUT", "ACC", "CU", "CD", "DN", "OV", "UN"},
 }
+GRAPHICAL = "(graphical logic)"
+# the instructions that run each structure, operating on it as their operand
+TIMER_INSTR = {"TON", "TOF", "RTO", "TONR", "TOFR", "RTOR"}
+COUNTER_INSTR = {"CTU", "CTD", "CTUD"}
+CONTROL_INSTR = {"FFL", "FFU", "LFL", "LFU", "BSL", "BSR", "SQI", "SQO", "SQL", "FAL", "FSC", "DDT", "FBC", "AVE", "SRT",
+                 "STD", "RES"}
+STRUCT_INSTR = {
+    "TIMER": {"TON", "TOF", "RTO", "RES"},
+    "COUNTER": {"CTU", "CTD", "RES"},
+    "CONTROL": CONTROL_INSTR,
+    # in ST a block is called by its instance name; in a graphical routine its instance is the block's operand
+    "FBD_TIMER": {"TONR", "TOFR", "RTOR", GRAPHICAL},
+    "FBD_COUNTER": {"CTUD", GRAPHICAL},
+}
+ST_CALLS = {"TONR", "TOFR", "RTOR", "CTUD"}
 MEMBER_LABELS = {
     ("TIMER", "PRE"): "timer preset", ("TIMER", "ACC"): "timer accumulated time",
     ("COUNTER", "PRE"): "counter preset", ("COUNTER", "ACC"): "counter accumulated count",
@@ -60,14 +83,13 @@ MEMBER_LABELS = {
 }
 AOI_RUNNING = {"ENABLEIN", "ENABLEOUT"}
 
-TIMER_INSTR = {"TON", "TOF", "RTO", "TONR", "TOFR", "RTOR"}
-COUNTER_INSTR = {"CTU", "CTD", "CTUD"}
 COMPARE_INSTR = {"EQU", "NEQ", "LES", "LEQ", "GRT", "GEQ", "LIM", "MEQ", "CMP"}
 COIL_INSTR = {"OTE", "OTL", "OTU"}
-ST_CALL_RE = re.compile(r"\b(TONR|TOFR|RTOR|CTUD)\s*\(\s*([A-Za-z_][\w.:\[\]]*)", re.I)
 ST_COMPARE_RE = re.compile(r"<>|<=|>=|(?<![:<>])=|<|>")
+CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 MEMBER_CAP = 200      # member changes kept per tag in the JSON (the count is always given)
 MD_MEMBER_CAP = 12    # and listed per tag in the Markdown
+USE_CAP = 12          # uses listed per tag
 
 
 def lname(el):
@@ -75,34 +97,135 @@ def lname(el):
     return t.split("}", 1)[1] if isinstance(t, str) and t.startswith("{") else t
 
 
-def fingerprint(el):
-    """sha256 (16 hex) of what an element holds: names, attributes and text, whitespace folded. Two exports that
-    write the same data the same way get the same fingerprint; any edit to a value changes it."""
+# ------------------------------------------------------------------ showing values
+
+CONTROL_CHAR_RE = re.compile("[\x00-\x1f\x7f\x85  ]")
+
+
+def code(v):
+    """v as a Markdown code span sized to hold it, so a value or a name from the export is shown as it is and never
+    read as Markdown: the fence is one backtick longer than any run of backticks in it, and a line break or another
+    control character is shown as <U+000A> (a code span cannot hold a line break without ending the line)."""
+    s = "(none)" if v is None else str(v)
+    s = CONTROL_CHAR_RE.sub(lambda m: "<U+%04X>" % ord(m.group(0)), s)
+    if s == "":
+        return "(empty)"
+    run = max([len(x) for x in re.findall(r"`+", s)] or [0])
+    fence = "`" * (run + 1)
+    pad = " " if s[0] in "` " or s[-1] in "` " else ""
+    return fence + pad + s + pad + fence
+
+
+def fmt(v):
+    return code(v)
+
+
+def safe_name(s):
+    """A name from the export, written so it cannot end a code span or a line in other Markdown (a renderer may
+    wrap it in backticks): control characters and backticks are shown as <U+...>."""
+    return CONTROL_CHAR_RE.sub(lambda m: "<U+%04X>" % ord(m.group(0)), str(s)).replace("`", "<U+0060>")
+
+
+CODE_SPAN_RE = re.compile(r"(`+)( ?)(.+?)\2\1(?!`)", re.S)
+
+
+def plain(s):
+    """Text written with code() spans, with the fences taken off (for a page that escapes text itself)."""
+    return CODE_SPAN_RE.sub(lambda m: m.group(3), s or "")
+
+
+# ------------------------------------------------------------------ fingerprint
+
+L5K_TOKEN_RE = re.compile(r"""'(?:\$.|[^'$])*'?|"(?:\$.|[^"$])*"?|\s+""", re.S)
+
+
+def l5k_fold(text):
+    """L5K text with whitespace outside quoted strings made one space (none at the ends): L5K separates values and
+    tokens with it, so it holds nothing. Inside '...' and "..." (with $ escapes) every character is kept."""
+    text = text or ""
+    out, last, end = [], 0, 0
+    for m in L5K_TOKEN_RE.finditer(text):
+        out.append(text[last:m.start()])
+        tok = m.group(0)
+        if tok[0] in "'\"":
+            out.append(tok)
+        elif m.start() > 0 and m.end() < len(text):
+            out.append(" ")
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _field(h, tag, s):
+    b = s.encode("utf-8", "surrogatepass")
+    h.update(("%s%d:" % (tag, len(b))).encode("ascii"))
+    h.update(b)
+
+
+def fingerprint_text(s):
+    """sha256 (16 hex) of a text exactly as written."""
+    return hashlib.sha256((s or "").encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def fingerprint(el, summaries=None):
+    """sha256 (16 hex) of exactly what an element holds: names, attributes, text and text after a child element, as
+    written. Only what the format defines as insignificant is left out (FOLDED): whitespace-only text between
+    elements, and whitespace outside quoted strings in L5K-form data. A child that a big export is streamed past
+    (DROPPED) counts by its own fingerprint, so a file gives the same fingerprints streamed or not. summaries: elements
+    already summarised while streaming (their content is gone)."""
+    if summaries and el in summaries:
+        return summaries[el]["fp"]
     h = hashlib.sha256()
 
     def walk(e):
-        h.update(("<%s" % lname(e)).encode("utf-8"))
+        name = lname(e)
+        _field(h, "<", name)
         for k in sorted(e.attrib):
-            h.update((" %s=%s" % (k.split("}", 1)[-1], e.attrib[k])).encode("utf-8"))
-        h.update((">" + " ".join((e.text or "").split())).encode("utf-8"))
-        for c in list(e):
-            walk(c)
-        h.update(("</%s>" % lname(e)).encode("utf-8"))
+            _field(h, "@", k.split("}", 1)[-1])
+            _field(h, "=", e.attrib[k])
+        kids = [c for c in e if isinstance(c.tag, str)]   # a comment or processing instruction is not data
+        text = e.text or ""
+        if kids and not text.strip():
+            text = ""
+        elif name in DATA_ELEMENTS and e.attrib.get("Format") == "L5K":
+            text = l5k_fold(text)
+        _field(h, ">", text)
+        for c in kids:
+            if lname(c) in DROPPED:
+                _field(h, "#", fingerprint(c, summaries))
+            else:
+                walk(c)
+            tail = c.tail or ""
+            if tail.strip():
+                _field(h, "~", tail)
+        _field(h, "/", "")
     walk(el)
     return h.hexdigest()[:16]
 
 
+# ------------------------------------------------------------------ values
+
 class Unreadable(Exception):
     pass
+
+
+def _quoted(text):
+    """The inside of a '...' string as written (outside the quotes, the export's layout is left out), else None."""
+    t = (text or "").strip()
+    if len(t) >= 2 and t[0] == "'" and t[-1] == "'":
+        return t[1:-1]
+    return None
 
 
 def _value(el):
     v = el.attrib.get("Value")
     if v is not None:
         return v
-    if el.text is not None and el.text.strip() != "" or (el.attrib.get("Radix") or "").upper() == "ASCII":
-        return (el.text or "").strip()
-    raise Unreadable("<%s Name=\"%s\"> has no value" % (lname(el), el.attrib.get("Name") or ""))
+    text = el.text
+    if text is not None and text.strip() != "" or (el.attrib.get("Radix") or "").upper() == "ASCII":
+        inner = _quoted(text)
+        return "'%s'" % inner if inner is not None else (text or "")
+    raise Unreadable("%s with no value" % code('<%s Name="%s">' % (lname(el), el.attrib.get("Name") or "")))
 
 
 STRING_CHAR_RE = re.compile(r"\$[0-9A-Fa-f]{2}|\$.|.", re.S)
@@ -114,9 +237,10 @@ def _string_value(members):
     if len(members) == 2 and [lname(m) for m in members] == ["DataValueMember", "DataValueMember"]:
         by = dict((m.attrib.get("Name"), m) for m in members)
         if set(by) == {"LEN", "DATA"} and (by["DATA"].attrib.get("Radix") or "").upper() == "ASCII":
-            text = (by["DATA"].text or "").strip()
-            if text.startswith("'") and text.endswith("'") and len(text) >= 2:
-                text = text[1:-1]
+            raw = by["DATA"].text or ""
+            text = _quoted(raw)
+            if text is None:
+                text = raw
             ln = by["LEN"].attrib.get("Value")
             if ln is None:
                 raise Unreadable("a string with no LEN value")
@@ -134,7 +258,9 @@ def _members(el, prefix, stype, out):
     for c in kids:
         n, name = lname(c), c.attrib.get("Name")
         if not name:
-            raise Unreadable("a member with no name in %s" % (stype or "a structure"))
+            raise Unreadable("a member with no name in %s" % (code(stype) if stype else "a structure"))
+        if (c.tail or "").strip():
+            raise Unreadable("text after a member in %s" % (code(stype) if stype else "a structure"))
         path = "%s.%s" % (prefix, name)
         if n == "DataValueMember":
             out[path] = (_value(c), c.attrib.get("DataType"), stype, name, c.attrib.get("Radix"))
@@ -143,35 +269,40 @@ def _members(el, prefix, stype, out):
         elif n == "ArrayMember":
             _elements(c, path, c.attrib.get("DataType"), out)
         else:
-            raise Unreadable("<%s> in %s" % (n, stype or "a structure"))
+            raise Unreadable("%s in %s" % (code("<%s>" % n), code(stype) if stype else "a structure"))
 
 
 def _elements(el, prefix, etype, out):
     for c in el:
         if lname(c) != "Element" or not c.attrib.get("Index"):
-            raise Unreadable("<%s> in an array" % lname(c))
-        path = prefix + c.attrib["Index"].replace(" ", "")
+            raise Unreadable("%s in an array" % code("<%s>" % lname(c)))
+        if (c.tail or "").strip():
+            raise Unreadable("text after an array element")
+        path = prefix + re.sub(r"\s+", "", c.attrib["Index"])   # [1, 2] and [1,2] are one index
         inner = list(c)
         if not inner:
             out[path] = (_value(c), etype, None, None, el.attrib.get("Radix"))
         elif len(inner) == 1 and lname(inner[0]) == "Structure":
             _members(inner[0], path, inner[0].attrib.get("DataType") or etype, out)
         else:
-            raise Unreadable("an array element holding <%s>" % lname(inner[0]))
+            raise Unreadable("an array element holding %s" % code("<%s>" % lname(inner[0])))
 
 
 def read_values(data):
     """{member path: (value as written, data type, type of the structure it is a member of, member name, radix)} of
     one Decorated or String data element; raises Unreadable for anything the reader does not know."""
-    fmt = data.attrib.get("Format")
+    fmt_ = data.attrib.get("Format")
     out = {}
-    if fmt == "String":
-        out[""] = ("'%s'" % (data.text or "").strip().strip("'"), "STRING", None, None, "ASCII")
+    if fmt_ == "String":
+        inner = _quoted(data.text)
+        out[""] = ("'%s'" % inner if inner is not None else (data.text or ""), "STRING", None, None, "ASCII")
         return out
     kids = list(data)
     if len(kids) != 1:
         raise Unreadable("Decorated data with %d top elements" % len(kids))
     top = kids[0]
+    if (top.tail or "").strip():
+        raise Unreadable("text after the data")
     n = lname(top)
     if n == "DataValue":
         out[""] = (_value(top), top.attrib.get("DataType"), None, None, top.attrib.get("Radix"))
@@ -180,28 +311,28 @@ def read_values(data):
     elif n == "Array":
         _elements(top, "", top.attrib.get("DataType"), out)
     else:
-        raise Unreadable("<%s>" % n)
+        raise Unreadable(code("<%s>" % n))
     return out
 
 
 def summarize(data):
     """What one data element holds: its form, fingerprint and, for a form whose values are read, the values (or
     why they could not be read)."""
-    fmt = data.attrib.get("Format") or "(no format)"
-    s = {"format": fmt, "fp": fingerprint(data)}
-    if fmt in VALUE_FORMATS:
+    fmt_ = data.attrib.get("Format") or "(no format)"
+    s = {"format": fmt_, "fp": fingerprint(data)}
+    if fmt_ in VALUE_FORMATS:
         try:
             s["values"] = read_values(data)
         except Unreadable as e:
-            s["unread"] = "the %s data holds %s, which the reader does not take apart" % (fmt, e)
+            s["unread"] = "the %s data holds %s, which the reader does not take apart" % (code(fmt_), e)
     return s
 
 
 def on_drop(summaries):
-    """A safe_xml.parse_file on_drop callback that keeps the summary of each tag data element it drops."""
+    """A safe_xml.parse_file on_drop callback: it keeps the summary of each tag data element it drops, and the
+    fingerprint of any other element it drops (so l5x_parts.py still sees a change in one)."""
     def keep(el):
-        if lname(el) in DATA_ELEMENTS:
-            summaries[el] = summarize(el)
+        summaries[el] = summarize(el) if lname(el) in DATA_ELEMENTS else {"fp": fingerprint(el)}
     return keep
 
 
@@ -216,11 +347,11 @@ def record(holder, summaries, name, scope, where, data_type=None, safety=None, r
         rec["tag_type"] = tag_type
     for d in forms:
         s = (summaries or {}).get(d) or summarize(d)
-        fmt, n = s["format"], 1
-        while fmt in rec["formats"]:   # the same form twice: each is compared, none hides the other
+        fmt_, n = s["format"], 1
+        while fmt_ in rec["formats"]:   # the same form twice: each is compared, none hides the other
             n += 1
-            fmt = "%s #%d" % (s["format"], n)
-        rec["formats"][fmt] = s["fp"]
+            fmt_ = "%s #%d" % (s["format"], n)
+        rec["formats"][fmt_] = s["fp"]
         if n > 1:
             continue
         if safety:
@@ -234,6 +365,17 @@ def record(holder, summaries, name, scope, where, data_type=None, safety=None, r
     if running:
         rec["running"] = running
     return rec
+
+
+def make_safety(rec, reason):
+    """Turn a record into a safety-rated one: its values (and why they could not be read) are dropped."""
+    for k in ("values", "values_format", "unread"):
+        rec.pop(k, None)
+    rec["safety"] = reason
+
+
+def base_type(data_type):
+    return re.split(r"[\[\s]", (data_type or "").strip(), 1)[0].upper()
 
 
 # ------------------------------------------------------------------ comparison
@@ -262,9 +404,65 @@ def side_index(projects):
     return out
 
 
-def norm_path(p):
-    """Tag.Member[3].X -> tag.member.x: array indexes dropped, lower case."""
-    return re.sub(r"\[[^\]]*\]", "", p or "").lower()
+def op_path(p):
+    """An operand or value path as compared: no '#', no whitespace, lower case. Indexes and bits are kept:
+    Rcps[ 2 ].Speed -> rcps[2].speed."""
+    return re.sub(r"\s+", "", (p or "").strip().lstrip("#")).lower()
+
+
+BIT_RE = re.compile(r"^(.*)\.(\d+)$")
+
+
+def calls_in(text, names):
+    """[(NAME, first operand as written)] of each call NAME(...) in text whose name (upper case) is in names."""
+    out = []
+    for m in CALL_RE.finditer(text or ""):
+        n = m.group(1).upper()
+        if n not in names:
+            continue
+        i, depth, start = m.end(), 0, m.end()
+        while i < len(text):
+            ch = text[i]
+            if ch in "[(":
+                depth += 1
+            elif ch in "])":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif ch == "," and depth == 0:
+                break
+            i += 1
+        out.append((n, text[start:i].strip()))
+    return out
+
+
+class Logic(object):
+    """What the logic that was read does with tags (scan_logic)."""
+
+    def __init__(self):
+        self.uses = {}       # (scope, base) -> [(where, instruction or None, kinds)]
+        self.ops = {}        # (scope, base) -> {operand path: {instruction: where}}
+        self.writes = {}     # (scope, base) -> {operand path: where}
+        self.bits = {}       # (scope, base) -> {operand path: {bit: where}}
+        self.calls = {}      # (scope, base) -> {instance path: (AOI upper, where)}
+        self.aoi_uses = {}   # (AOI upper, member lower) -> [(where, instruction or None, kinds)]
+        self.aoi_writes = {}  # AOI upper -> {member path: where}
+        self.aoi_bits = {}   # AOI upper -> {member path: {bit: where}}
+        self.failed = []     # places of logic that was read but could not be taken apart (no use is taken from them)
+        self.aoi_failed = set()  # AOIs (upper) with such a place, or with logic that was not read
+
+    def merge(self, other):
+        """Writes, operations and calls of both versions: a value either version's logic writes or runs."""
+        for a in ("ops", "writes", "bits", "calls", "aoi_writes", "aoi_bits"):
+            mine = getattr(self, a)
+            for k, v in getattr(other, a).items():
+                d = mine.setdefault(k, {})
+                for p, w in v.items():
+                    if isinstance(w, dict):
+                        for x, y in w.items():
+                            d.setdefault(p, {}).setdefault(x, y)
+                    else:
+                        d.setdefault(p, w)
 
 
 def _local_tags(projects):
@@ -279,10 +477,9 @@ def _local_tags(projects):
 
 
 def scan_logic(projects, dm, gm):
-    """(uses, writes, aoi_writes) of the logic that was read in projects.
-    uses: {(scope, tag lower): [(where, instruction or None, kinds)]}; writes: {(scope, tag lower): set of member
-    paths written (normalized, "" for the whole tag)}; aoi_writes: {aoi name upper: set of member names upper its own
-    logic writes}."""
+    """What the logic that was read in projects does with tags (a Logic)."""
+    import plc_text   # comments and strings blanked before ST calls are looked for
+    lg = Logic()
     local = _local_tags(projects)
     aoi_params = {}
     for pr in projects:
@@ -292,44 +489,81 @@ def scan_logic(projects, dm, gm):
     aoi_names = set(n.upper() for n in aoi_params)
     known_types = set(n.upper() for pr in projects for n in
                       [d.get("name") for d in pr.get("data_types") or []] + list(aoi_params) if n)
-    uses, writes, aoi_writes = {}, {}, {}
 
     def resolve(program, operand):
-        base = re.split(r"[.\[]", operand.lstrip("#"), 1)[0].lower()
+        p = op_path(operand)
+        base = re.split(r"[.\[]", p, 1)[0]
         if not base:
-            return None, None
+            return None, None, p
         if program and base in local.get(program.lower(), ()):
-            return ("program:%s" % program).lower(), base
-        return "controller", base
+            return ("program:%s" % program).lower(), base, p
+        return "controller", base, p
 
-    def note(program, where, refs, kinds_of):
+    def wrote(writes, bits, p, where):
+        writes.setdefault(p, where)
+        m = BIT_RE.match(p)
+        if m:
+            bits.setdefault(m.group(1), {}).setdefault(int(m.group(2)), where)
+
+    def note(program, where, refs, kinds_of, calls):
         if program and program.startswith("AOI:"):
             aoi = program[4:].upper()
-            for t, acc, _ in refs:
+            for t, acc, instr in refs:
+                p = op_path(t)
+                base = re.split(r"[.\[]", p, 1)[0]
+                if not base:
+                    continue
+                lg.aoi_uses.setdefault((aoi, base), []).append((where, instr, kinds_of(t, acc, instr)))
                 if acc == "write":
-                    aoi_writes.setdefault(aoi, set()).add(re.split(r"[.\[]", t, 1)[0].upper())
+                    wrote(lg.aoi_writes.setdefault(aoi, {}), lg.aoi_bits.setdefault(aoi, {}), p, where)
             return
         for t, acc, instr in refs:
-            scope, base = resolve(program, t)
+            scope, base, p = resolve(program, t)
             if not base:
                 continue
-            uses.setdefault((scope, base), []).append((where, instr, kinds_of(t, acc, instr)))
+            key = (scope, base)
+            lg.uses.setdefault(key, []).append((where, instr, kinds_of(t, acc, instr)))
+            lg.ops.setdefault(key, {}).setdefault(p, {}).setdefault((instr or "").upper(), where)
             if acc == "write":
-                member = norm_path(t.lstrip("#"))[len(base):]
-                writes.setdefault((scope, base), set()).add(member)
+                wrote(lg.writes.setdefault(key, {}), lg.bits.setdefault(key, {}), p, where)
+        for name, operand in calls:
+            scope, base, p = resolve(program, operand)
+            if not base:
+                continue
+            key = (scope, base)
+            if name in aoi_names:
+                lg.calls.setdefault(key, {}).setdefault(p, (name, where))
+            else:
+                lg.ops.setdefault(key, {}).setdefault(p, {}).setdefault(name, where)
 
     for pr in projects:
         if not str(pr.get("format") or "").startswith("rockwell"):
             continue
+        for n in pr.get("not_read") or []:
+            item = str(n.get("item") or "")
+            m = re.match(r"^(?:AOI:|AOI )([^/]+)", item)
+            if m:
+                lg.aoi_failed.add(m.group(1).strip().upper())
         for r in pr.get("routines") or []:
             program = r.get("program")
             rid = "%s/%s" % (program, r.get("name")) if program else r.get("name")
+            aoi = program[4:].upper() if program and program.startswith("AOI:") else None
+            if r.get("protected"):
+                if aoi:
+                    lg.aoi_failed.add(aoi)
+                continue
             for x in r.get("rungs") or []:
                 if x.get("withheld") or not (x.get("text") or "").strip():
+                    if x.get("withheld") and aoi:
+                        lg.aoi_failed.add(aoi)
                     continue
+                where = "%s rung %s" % (rid, x.get("number"))
                 try:
                     refs = dm.refs_from_ladder(x["text"], aoi_params)
-                except Exception:   # a rung the reference reader cannot take apart: it gives no use
+                except Exception:   # a rung the reference reader cannot take apart: no use is taken from it
+                    lg.failed.append(where)
+                    if aoi:
+                        lg.aoi_failed.add(aoi)
                     continue
                 coil = any(i in COIL_INSTR for _, _, i in refs)
 
@@ -346,48 +580,66 @@ def scan_logic(projects, dm, gm):
                     if (instr or "").upper() in aoi_names:
                         k.add("add-on instruction")
                     return k or {"other instruction"}
-                note(program, "%s rung %s" % (rid, x.get("number")), refs, kinds)
-            for x in r.get("lines") or []:
+                note(program, where, refs, kinds, calls_in(x["text"], aoi_names))
+            lines = r.get("lines") or []
+            codes = plc_text.st_code_lines([x.get("text") or "" for x in lines])
+            for x, code_line in zip(lines, codes):
                 text = x.get("text") or ""
                 if not text.strip():
                     continue
+                where = "%s line %s" % (rid, x.get("number"))
                 try:
                     refs = dm.refs_from_st(text, False, known_types)
                 except Exception:
+                    lg.failed.append(where)
+                    if aoi:
+                        lg.aoi_failed.add(aoi)
                     continue
-                calls = dict((m.group(2).lower(), m.group(1).upper()) for m in ST_CALL_RE.finditer(text))
-                compare = bool(ST_COMPARE_RE.search(text.replace(":=", "  ")))
+                calls = calls_in(code_line, ST_CALLS | aoi_names)
+                called = dict((op_path(o), n) for n, o in calls)
+                compare = bool(ST_COMPARE_RE.search(code_line.replace(":=", "  ")))
 
-                def kinds(t, acc, instr, calls=calls, compare=compare):
+                def kinds(t, acc, instr, called=called, compare=compare):
                     k = set()
-                    c = calls.get(t.lower())
+                    c = called.get(op_path(t))
                     if c in TIMER_INSTR:
                         k.add("timer")
                     elif c in COUNTER_INSTR:
                         k.add("counter")
+                    elif c in aoi_names:
+                        k.add("add-on instruction")
                     if compare and acc == "read":
                         k.add("comparison")
                     if acc == "write":
                         k.add("output")
                     return k or {"expression"}
-                refs = [(t, acc, calls.get(t.lower()) or instr) for t, acc, instr in refs]
-                note(program, "%s line %s" % (rid, x.get("number")), refs, kinds)
+                refs = [(t, acc, called.get(op_path(t)) or instr) for t, acc, instr in refs
+                        if not (instr == "call" and t.upper() in ST_CALLS | aoi_names)]
+                note(program, where, refs, kinds, calls)
             graphs = [n["graph"] for n in r.get("networks") or [] if n.get("graph")]
             for n in r.get("networks") or []:
-                if not n.get("graph"):
+                where = "%s network %s" % (rid, n.get("number"))
+                if n.get("withheld") or not n.get("graph"):
+                    if aoi:
+                        lg.aoi_failed.add(aoi)
+                    if not n.get("withheld"):
+                        lg.failed.append(where)
                     continue
                 try:
-                    lines = gm.describe_lines(graphs, n["graph"])
+                    lines_ = gm.describe_lines(graphs, n["graph"])
                 except Exception:
+                    lg.failed.append(where)
+                    if aoi:
+                        lg.aoi_failed.add(aoi)
                     continue
-                refs = [(t["tag"], t["access"], None) for _, rs in lines for t in rs]
-                note(program, "%s network %s" % (rid, n.get("number")), refs,
-                     lambda t, acc, instr: {"graphical logic"})
-    return uses, writes, aoi_writes
+                refs = [(t["tag"], t["access"], GRAPHICAL) for _, rs in lines_ for t in rs]
+                note(program, where, refs, lambda t, acc, instr: {"graphical logic"}, [])
+    return lg
 
 
-def aoi_running(projects, aoi_writes):
-    """{AOI name upper: member names upper that change while the controller runs}."""
+def aoi_running(projects):
+    """{AOI name upper: member names upper the instruction sets on each call}: EnableIn, EnableOut, its Output
+    parameters and its required Input parameters."""
     out = {}
     for pr in projects:
         for a in pr.get("aois") or []:
@@ -396,25 +648,71 @@ def aoi_running(projects, aoi_writes):
             for p in a.get("parameters") or []:
                 if p.get("usage") == "Output" or (p.get("usage") == "Input" and p.get("required")):
                     s.add((p.get("name") or "").upper())
-            s.update(aoi_writes.get(n, ()))
     return out
 
 
-def running_reason(rec, path, leaf, written, aois):
-    """Why the value at path changes while the controller runs, or None (it is a preset, a setting or a start
-    value)."""
+def as_int(v):
+    """An integer value as an export writes it (5, -5, 2#0000_0101, 8#17, 16#00FF), else None."""
+    s = (v or "").strip().replace("_", "")
+    m = re.fullmatch(r"([+-]?)(2|8|16)#([0-9A-Fa-f]+)", s)
+    if m:
+        n = int(m.group(3), int(m.group(2)))
+        return -n if m.group(1) == "-" else n
+    if re.fullmatch(r"[+-]?\d+", s):
+        return int(s)
+    return None
+
+
+def changed_bits(va, vb):
+    """The bits that differ between two integer values, or None when either is not an integer."""
+    a, b = as_int(va and va[0]), as_int(vb and vb[0])
+    if a is None or b is None:
+        return None
+    x = (a ^ b) & ((1 << 64) - 1)
+    return set(i for i in range(64) if x >> i & 1)
+
+
+def running_reason(rec, key, path, leaf, va, vb, lg, aois):
+    """Why the value at path changes while the controller runs, on exact evidence (see the module docstring), or
+    None: then it is an edit (a preset, a setting, a start value, or a value written by something that was not
+    read)."""
     if rec.get("running"):
         return rec["running"]
+    full = op_path(rec["name"] + path)
     _, _, parent, member, _ = leaf
     p, m = (parent or "").upper(), (member or "").upper()
-    if p in RUNNING_MEMBERS and m in RUNNING_MEMBERS[p]:
-        return "%s is a status or accumulated value of the %s structure" % (member, parent)
-    if p in aois and m in aois[p]:
-        return "%s of an instance of %s is set by the instruction on each scan" % (member, parent)
-    n = norm_path(path)
-    for w in written:
-        if w == n or (w.startswith(n + ".") and w[len(n) + 1:].isdigit()):
-            return "written by logic that was read"
+    if parent and member and full.endswith("." + member.lower()):
+        struct = full[:-(len(member) + 1)]
+        if p in RUNNING_MEMBERS and m in RUNNING_MEMBERS[p]:
+            ops = lg.ops.get(key, {}).get(struct, {})
+            hit = sorted(i for i in ops if i in STRUCT_INSTR[p])
+            if hit:
+                return "%s is a status or accumulated value of the %s structure %s, which logic that was read runs " \
+                       "(%s, %s)" % (code(member), parent, code(struct), hit[0], code(ops[hit[0]]))
+        if p in aois:
+            call = lg.calls.get(key, {}).get(struct)
+            if call and call[0] == p:
+                if m in aois[p]:
+                    return "%s of %s is set by the %s instruction on each call, and logic that was read calls this " \
+                           "instance (%s)" % (code(member), code(struct), code(parent), code(call[1]))
+                w = lg.aoi_writes.get(p, {}).get(member.lower())
+                if w:
+                    return "written by the logic of %s (%s), and logic that was read calls this instance (%s)" % (
+                        code(parent), code(w), code(call[1]))
+                bits = lg.aoi_bits.get(p, {}).get(member.lower())
+                cb = changed_bits(va, vb)
+                if bits and cb and cb <= set(bits):
+                    return "bit %s written by the logic of %s (%s), and logic that was read calls this instance " \
+                           "(%s)" % (", ".join(str(b) for b in sorted(cb)), code(parent),
+                                     code(bits[min(cb)]), code(call[1]))
+    w = lg.writes.get(key, {}).get(full)
+    if w:
+        return "written by logic that was read (%s)" % code(w)
+    bits = lg.bits.get(key, {}).get(full)
+    cb = changed_bits(va, vb)
+    if bits and cb and cb <= set(bits):
+        return "bit %s written by logic that was read (%s)" % (", ".join(str(b) for b in sorted(cb)),
+                                                               code(bits[min(cb)]))
     return None
 
 
@@ -439,7 +737,56 @@ def natural(s):
 
 def use_text(u):
     where, instr, kinds = u
-    return "%s (%s)" % (where, instr) if instr and instr not in ("expr", "assign", "call") else where
+    return "%s (%s)" % (where, instr) if instr and instr not in ("expr", "assign", "call", GRAPHICAL) else where
+
+
+def alias_index(projects):
+    """{(scope, alias lower): (scope, base lower) of the tag it is an alias for}."""
+    local = _local_tags(projects)
+    out = {}
+    for pr in projects:
+        for t in pr.get("tags") or []:
+            if not t.get("alias_for"):
+                continue
+            sc = (t.get("scope") or "").lower()
+            base = re.split(r"[.\[]", op_path(t["alias_for"]), 1)[0]
+            prog = sc[len("program:"):] if sc.startswith("program:") else None
+            target = (sc, base) if prog and base in local.get(prog, ()) else ("controller", base)
+            out[(sc, (t.get("name") or "").lower())] = target
+    return out
+
+
+def not_read_logic(projects, lg):
+    """How many places of logic were not read or could not be taken apart: uses there are not known."""
+    n = len(lg.failed)
+    for pr in projects:
+        if not str(pr.get("format") or "").startswith("rockwell"):
+            continue
+        n += sum(1 for e in pr.get("excluded_safety") or [] if e.get("kind") in
+                 ("program", "routine", "rung", "network", "aoi"))
+        n += sum(1 for x in pr.get("not_read") or [] if x.get("item") not in
+                 (None, os.path.basename(pr.get("file") or "")))
+        n += sum(1 for r in pr.get("routines") or [] if r.get("protected"))
+    return n
+
+
+def usage(entry, uses, determined, unknown_places):
+    """Fill entry's used_by, use_kinds and usage (used / none found / not determined) from what was established."""
+    entry["used_by"] = sorted(set(use_text(u) for u in uses), key=natural)
+    entry["use_kinds"] = sorted(set(x for u in uses for x in u[2]))
+    if len(entry["used_by"]) > USE_CAP:
+        entry["uses_more"] = len(entry["used_by"]) - USE_CAP
+        entry["used_by"] = entry["used_by"][:USE_CAP]
+    if entry["used_by"]:
+        entry["usage"] = "used"
+    elif not determined:
+        entry["usage"] = "not determined"
+    else:
+        entry["usage"] = "none found"
+        if unknown_places:
+            entry["usage_note"] = ("%d place(s) of logic were not read or could not be taken apart (excluded as "
+                                   "safety-related, source-protected or unreadable), so a use there is not ruled out"
+                                   % unknown_places)
 
 
 def compare(old_projects, new_projects, dm, gm):
@@ -462,13 +809,11 @@ def compare(old_projects, new_projects, dm, gm):
     both = [k for k in a if k in b]
     if not any(a[k]["formats"] != b[k]["formats"] for k in both):
         return sec, safety
-    new_uses, writes, aoi_w = scan_logic(new_projects, dm, gm)
-    _, old_writes, old_aoi_w = scan_logic(old_projects, dm, gm)
-    for k, v in old_writes.items():
-        writes.setdefault(k, set()).update(v)
-    for k, v in old_aoi_w.items():
-        aoi_w.setdefault(k, set()).update(v)
-    aois = aoi_running(list(old_projects) + list(new_projects), aoi_w)
+    lg = scan_logic(new_projects, dm, gm)
+    lg.merge(scan_logic(old_projects, dm, gm))
+    aois = aoi_running(list(old_projects) + list(new_projects))
+    aliases = alias_index(new_projects)
+    unknown_places = not_read_logic(new_projects, lg)
     safety_changed = {}
     for k in sorted(both, key=str):
         ra, rb = a[k], b[k]
@@ -483,10 +828,19 @@ def compare(old_projects, new_projects, dm, gm):
             safety_changed.setdefault(rb["scope"], []).append(rb["name"])
             continue
         uk = (rb["scope"].lower(), rb["name"].lower())
-        used = new_uses.get(uk) or []
-        entry = {"name": rb["name"], "scope": rb["scope"], "where": rb["where"], "data_type": rb.get("data_type"),
-                 "used_by": sorted(set(use_text(u) for u in used), key=natural)[:12],
-                 "use_kinds": sorted(set(x for u in used for x in u[2]))}
+        entry = {"name": rb["name"], "scope": rb["scope"], "where": rb["where"], "data_type": rb.get("data_type")}
+        if rb["scope"].startswith("aoi:"):
+            # an AOI default: the AOI's own logic is what uses it
+            aoi = rb["scope"][4:].upper()
+            usage(entry, lg.aoi_uses.get((aoi, rb["name"].lower()), []), aoi not in lg.aoi_failed, 0)
+            if entry["usage"] == "not determined":
+                entry["usage_note"] = "the logic of AOI %s was not read in full" % code(rb["scope"][4:])
+        else:
+            uses = list(lg.uses.get(uk, []))
+            for al, target in aliases.items():
+                if target == uk and al != uk:
+                    uses += [("%s (through alias %s)" % (u[0], al[1]), u[1], u[2]) for u in lg.uses.get(al, [])]
+            usage(entry, uses, True, unknown_places)
         if rb.get("tag_type"):
             entry["tag_type"] = rb["tag_type"]
         if not fa or not fb:
@@ -495,19 +849,19 @@ def compare(old_projects, new_projects, dm, gm):
                             % ("after" if fb else "before"))
         elif not common:
             entry["why"] = ("the two versions hold this data in different forms (%s before, %s after), so it is not "
-                            "compared value by value" % (", ".join(sorted(fa)) or "none", ", ".join(sorted(fb)) or "none"))
+                            "compared value by value" % (", ".join(code(f) for f in sorted(fa)) or "none",
+                                                         ", ".join(code(f) for f in sorted(fb)) or "none"))
         elif ra.get("values") is not None and rb.get("values") is not None and \
                 ra.get("values_format") == rb.get("values_format") and ra["values_format"] in differ:
             changes = value_changes(ra["values"], rb["values"])
             if not changes:
                 entry["why"] = ("the %s data differs but every value read is the same (a detail the reader does "
-                                "not report changed, such as the radix a value is shown in)" % ra["values_format"])
+                                "not report changed, such as the radix a value is shown in)" % code(ra["values_format"]))
             else:
-                written = writes.get(uk, set())
                 edits, running = [], []
                 for p, va, vb in changes:
                     leaf = vb or va
-                    why = running_reason(rb, p, leaf, written, aois)
+                    why = running_reason(rb, uk, p, leaf, va, vb, lg, aois)
                     item = {"member": rb["name"] + p, "old": va[0] if va else None, "new": vb[0] if vb else None,
                             "what": describe(rb, p, leaf)}
                     if why:
@@ -521,11 +875,11 @@ def compare(old_projects, new_projects, dm, gm):
                 continue
         else:
             unread = rb.get("unread") or ra.get("unread")
-            entry["why"] = ("only the %s form of the data changed, and its values are not read" % ", ".join(differ)
-                            if not unread else unread)
+            entry["why"] = ("only the %s form of the data changed, and its values are not read" %
+                            ", ".join(code(f) for f in differ) if not unread else unread)
             if rb.get("values_format") and rb["values_format"] not in differ:
                 entry["why"] = ("the %s data differs while the %s values read are the same" % (
-                    ", ".join(differ), rb["values_format"]))
+                    ", ".join(code(f) for f in differ), code(rb["values_format"])))
         entry["formats_changed"] = differ
         if rb.get("running"):
             entry["running_reason"] = rb["running"]
@@ -538,36 +892,54 @@ def compare(old_projects, new_projects, dm, gm):
     return sec, safety
 
 
+def uses_text(e, cap=None):
+    """The uses of an entry as Markdown, each one a code span."""
+    ub = e.get("used_by") or []
+    shown = ub if cap is None else ub[:cap]
+    more = len(ub) - len(shown) + (e.get("uses_more") or 0)
+    return "; ".join(code(u) for u in shown) + (" and %d more" % more if more > 0 else "")
+
+
+def usage_text(e):
+    """One sentence on where the tag is used, saying only what was established."""
+    u = e.get("usage") or ("used" if e.get("used_by") else "none found")
+    if u == "used":
+        return "Used by: %s." % uses_text(e)
+    if u == "not determined":
+        return "Usage not determined%s." % (": %s" % e["usage_note"] if e.get("usage_note") else "")
+    return "No use found in the logic that was read%s." % ("; %s" % e["usage_note"] if e.get("usage_note") else "")
+
+
 def attention(sec):
     """Attention items for tag data: an edited value (or data changed but not compared in detail) of a tag that logic
-    which was read uses. Values that also change while the controller runs are not attention items on their own."""
+    which was read uses, or whose use was not determined, and any change to a module's configuration. Values that
+    also change while the controller runs are not attention items on their own."""
     out = []
     for e in sec.get("changed", []) + sec.get("not_detailed", []):
         if e.get("where") == "module configuration tag":
-            out.append({"where": "%s (module configuration)" % e["name"], "why": (
-                "The configuration data of module tag `%s` changed (%s): it sets how the module reads or drives its "
-                "signals (ranges, filters, alarms)." % (e["name"], ", ".join(
-                    "`%s` %s -> %s" % (x["member"], fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
+            out.append({"where": "%s (module configuration)" % code(e["name"]), "why": (
+                "The configuration data of module tag %s changed (%s): it sets how the module reads or drives its "
+                "signals (ranges, filters, alarms)." % (code(e["name"]), ", ".join(
+                    "%s %s -> %s" % (code(x["member"]), fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
                     if e.get("edits") else e.get("why")))})
             continue
-        if not e.get("used_by"):
-            continue
-        uses = "; ".join(e["used_by"][:4]) + (" and more" if len(e["used_by"]) > 4 else "")
-        kinds = ", ".join(e.get("use_kinds") or [])
-        if e.get("edits"):
-            what = ", ".join("`%s` %s -> %s" % (x["member"], fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
-            more = e["counts"]["edits"] - min(4, len(e["edits"]))
-            why = ("Tag data changed: %s%s. Logic that was read uses this tag (%s: %s), so the new value can change "
-                   "what that logic does." % (what, " and %d more" % more if more > 0 else "", kinds, uses))
+        if e.get("usage") == "not determined":
+            ctx = "Whether logic uses this value was not determined (%s), so it is listed here" % (
+                e.get("usage_note") or "not all of the logic was read")
+        elif e.get("used_by"):
+            ctx = "Logic that was read uses this tag (%s: %s), so the new value can change what that logic does" % (
+                ", ".join(e.get("use_kinds") or []), uses_text(e, 4))
         else:
-            why = ("The data of tag `%s` changed and its values were not compared in detail (%s). Logic that was read "
-                   "uses this tag (%s: %s): compare its values in the vendor tool." % (e["name"], e["why"], kinds, uses))
-        out.append({"where": "%s %s (tag data)" % (e["scope"], e["name"]), "why": why})
+            continue
+        if e.get("edits"):
+            what = ", ".join("%s %s -> %s" % (code(x["member"]), fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
+            more = e["counts"]["edits"] - min(4, len(e["edits"]))
+            why = "Tag data changed: %s%s. %s." % (what, " and %d more" % more if more > 0 else "", ctx)
+        else:
+            why = ("The data of tag %s changed and its values were not compared in detail (%s). %s: compare its "
+                   "values in the vendor tool." % (code(e["name"]), e["why"], ctx))
+        out.append({"where": "%s (tag data)" % code("%s %s" % (e["scope"], e["name"])), "why": why})
     return out
-
-
-def fmt(v):
-    return "(none)" if v is None else str(v)
 
 
 def counts(sec):
@@ -576,8 +948,9 @@ def counts(sec):
             "tag_data_running_only": len(sec.get("running_only", []))}
 
 
-def markdown(sec, cell=lambda s: s, heading="##"):
-    """Markdown lines of the tag data section (empty when nothing changed)."""
+def markdown(sec, heading="##"):
+    """Markdown lines of the tag data section (empty when nothing changed). Every name and value from the export is
+    a code span (code())."""
     if not (sec.get("changed") or sec.get("not_detailed") or sec.get("running_only") or sec.get("only_in_one")):
         return []
     out = ["%s Tag data (values held in the export)" % heading, "",
@@ -585,19 +958,15 @@ def markdown(sec, cell=lambda s: s, heading="##"):
            "controller runs are listed apart, below, so the edits stand out; how a value is put in that group is in "
            "docs/no-ai-mode.md.", ""]
 
-    def used(e):
-        return ("Used by: %s." % "; ".join(cell(u) for u in e["used_by"]) if e.get("used_by") else
-                "Not used by any logic that was read.")
-
     def head(e):
-        return "**%s** (%s%s)" % (cell(e["name"]), cell(e["scope"]), ", " + cell(e["data_type"]) if e.get("data_type") else "")
+        return "%s (%s%s)" % (code(e["name"]), code(e["scope"]), ", " + code(e["data_type"]) if e.get("data_type") else "")
 
     def items(e, key, cap):
         lines = []
         for x in e[key][:cap]:
-            lines.append("  - `%s`%s: %s -> %s%s" % (cell(x["member"]), " (%s)" % cell(x["what"]) if x.get("what") else "",
-                                                    cell(fmt(x["old"])), cell(fmt(x["new"])),
-                                                    "; %s" % cell(x["why_running"]) if key == "running" else ""))
+            lines.append("  - %s%s: %s -> %s%s" % (code(x["member"]), " (%s)" % x["what"] if x.get("what") else "",
+                                                  fmt(x["old"]), fmt(x["new"]),
+                                                  "; %s" % x["why_running"] if key == "running" else ""))
         more = e["counts"][key] - len(e[key][:cap])
         if more > 0:
             lines.append("  - and %d more" % more)
@@ -605,7 +974,7 @@ def markdown(sec, cell=lambda s: s, heading="##"):
     if sec.get("changed"):
         out += ["Values changed:", ""]
         for e in sec["changed"]:
-            out.append("- %s. %s" % (head(e), used(e)))
+            out.append("- %s. %s" % (head(e), usage_text(e)))
             out += items(e, "edits", MD_MEMBER_CAP)
             if e.get("running"):
                 out.append("  - also changed, values that change while the controller runs:")
@@ -614,21 +983,21 @@ def markdown(sec, cell=lambda s: s, heading="##"):
     if sec.get("not_detailed"):
         out += ["Data changed, values not compared in detail:", ""]
         for e in sec["not_detailed"]:
-            out.append("- %s: %s. %s" % (head(e), cell(e["why"]), used(e)))
+            out.append("- %s: %s. %s" % (head(e), e["why"], usage_text(e)))
         out.append("")
     if sec.get("running_only"):
         out += ["Values that also change while the controller runs (no preset or setting of these tags changed):", ""]
         for e in sec["running_only"]:
             if e.get("running"):
-                out.append("- %s. %s" % (head(e), used(e)))
+                out.append("- %s. %s" % (head(e), usage_text(e)))
                 out += items(e, "running", MD_MEMBER_CAP)
             else:
                 out.append("- %s: data changed, values not compared in detail (%s); %s. %s" % (
-                    head(e), cell(e["why"]), cell(e.get("running_reason") or ""), used(e)))
+                    head(e), e["why"], e.get("running_reason") or "", usage_text(e)))
         out.append("")
     if sec.get("only_in_one"):
         out += ["Data in one version only (its values are not compared):", ""]
-        out += ["- %s %s (%s): only in the %s version" % (cell(x["where"]), cell(x["name"]), cell(x["scope"]),
+        out += ["- %s %s (%s): only in the %s version" % (x["where"], code(x["name"]), code(x["scope"]),
                                                           "before" if x["side"] == "old" else "after")
                 for x in sec["only_in_one"]] + [""]
     return out

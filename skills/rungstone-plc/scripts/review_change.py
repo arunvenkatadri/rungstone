@@ -36,9 +36,12 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
+import l5x_parts  # noqa: E402
+import tag_data as td  # noqa: E402
 
 CATEGORIES = [
     ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
+    ("parts", "Parts of the export Rungstone does not read"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
@@ -967,33 +970,52 @@ def review_removed_and_safety(rv, res):
 
 def review_tag_data(rv, res):
     """Questions about values held in Rockwell tag data (tag_data.py): each edited tag, each tag whose data changed
-    but was not compared in detail, and one question for values that also change while the controller runs."""
+    but was not compared in detail, and one question for values that also change while the controller runs. Every
+    name and value from the export is a code span (td.code)."""
     sec = res.get("tag_data") or {}
     for e in sec.get("changed", []):
-        what = ", ".join("`%s` %s -> %s" % (x["member"], x["old"], x["new"]) for x in e["edits"][:4])
+        what = ", ".join("%s %s -> %s" % (td.code(x["member"]), td.fmt(x["old"]), td.fmt(x["new"]))
+                         for x in e["edits"][:4])
         more = e["counts"]["edits"] - min(4, len(e["edits"]))
         if e["where"].startswith("AOI"):
-            used = "It is the value a new instance of the AOI starts with; existing instances keep their own values."
+            used = "It is a default of the AOI: an instance created from it starts with this value. %s" % (
+                td.usage_text(e))
         elif e["where"] == "module configuration tag":
             used = "It is the module's configuration (how it reads or drives its signals)."
-        elif e.get("used_by"):
-            used = "It is used by %s." % "; ".join(e["used_by"][:4])
+        elif e.get("usage") == "not determined" or e.get("used_by"):
+            used = td.usage_text(e)
         else:
-            used = "No logic that was read uses it: is it read by an HMI, a recipe, comms or another controller?"
-        rv.ask("data", "%s %s" % (e["scope"], e["name"]), "Tag data changed: %s%s. %s Was the new value set on purpose, "
-               "and is it the value the machine should start with after a download?" % (
+            used = "%s Is it read by an HMI, a recipe, comms or another controller?" % td.usage_text(e)
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "Tag data changed: %s%s. %s Was the new "
+               "value set on purpose, and is it the value the machine should start with after a download?" % (
                    what, " and %d more" % more if more > 0 else "", used))
     for e in sec.get("not_detailed", []):
-        rv.ask("data", "%s %s" % (e["scope"], e["name"]), "The data of `%s` changed, and its values were not compared in "
-               "detail (%s). What changed in it? Compare its values in the vendor tool." % (e["name"], e["why"]))
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
+               "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (
+                   td.code(e["name"]), e["why"]))
     for x in sec.get("only_in_one", []):
-        rv.ask("data", "%s %s" % (x["scope"], x["name"]), "%s `%s` holds data only in the %s version. Was it added or "
-               "removed on purpose?" % (x["where"].capitalize(), x["name"], "before" if x["side"] == "old" else "after"))
+        rv.ask("data", td.code("%s %s" % (x["scope"], x["name"])), "%s %s holds data only in the %s version. "
+               "Was it added or removed on purpose?" % (x["where"].capitalize(), td.code(x["name"]),
+                                                       "before" if x["side"] == "old" else "after"))
     ro = sec.get("running_only") or []
     if ro:
         rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
                "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
-               "which?" % (len(ro), ", ".join("`%s`" % e["name"] for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+               "which?" % (len(ro), ", ".join(td.code(e["name"]) for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+
+
+def review_parts(rv, res):
+    """One question per named thing (a module, a tag, a routine, the controller) with parts that Rungstone does not
+    read and that changed (l5x_parts.py). Safety-related ones are asked about as safety items."""
+    by = {}
+    for e in (res.get("parts") or {}).get("changed") or []:
+        if not e.get("safety"):
+            by.setdefault((e.get("file") or "", l5x_parts.group_of(e["path"])), []).append(e)
+    for (f, grp), es in sorted(by.items()):
+        rv.ask("parts", td.code(("%s: %s" % (f, grp)) if f else grp), "%d part(s) of %s that Rungstone does not read "
+               "changed: %s%s. What changed in them, and was it on purpose? Compare them in the vendor tool." % (
+                   len(es), td.code(grp), ", ".join("%s (%s)" % (td.code(e["path"]), e["change"]) for e in es[:6]),
+                   " and %d more" % (len(es) - 6) if len(es) > 6 else ""))
 
 
 def review(res):
@@ -1007,6 +1029,7 @@ def review(res):
     review_io(rv, res)
     review_listing(rv, res)
     review_tag_data(rv, res)
+    review_parts(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):

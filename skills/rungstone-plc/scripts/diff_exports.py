@@ -24,9 +24,13 @@ Safety logic is excluded from both versions and its content never compared: a fi
 its file's bytes) says only whether it changed. If anything safety-related was added, removed or changed,
 say so and hand it to the safety team.
 
-Not compared: tag data values held outside declarations (L5X tag data, SimaticML DB start values), HMI
-files, device configuration other than TwinCAT I/O links, and CODESYS I/O mapping other than AT addresses.
-Initial values written in declarations (TwinCAT, PLCopen, ST and SCL source) are compared.
+Rockwell tag data is compared under Tag data (tag_data.py), and every other part of a Rockwell export is
+accounted for (l5x_parts.py): a part Rungstone does not read that differs is listed under "Changed, not read by
+Rungstone" with its path in the file.
+
+Not compared: SimaticML DB start values, HMI files, device configuration other than TwinCAT I/O links, and
+CODESYS I/O mapping other than AT addresses. Initial values written in declarations (TwinCAT, PLCopen, ST and SCL
+source) are compared.
 
 Usage:
   python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1] [--svg-dir DIR]
@@ -51,6 +55,7 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
+import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
@@ -241,8 +246,6 @@ def diff_aois(old_projects, new_projects):
                 changes.append({"item": "%s %s" % (label, n), "old": None, "new": "added"})
             for n in [x for x in pa if x in pb]:
                 for f in fields:
-                    if f == "radix" and {pa[n].get(f), pb[n].get(f)} <= {None, "NullType"}:
-                        continue   # NullType is how some exports write "no radix"
                     if pa[n].get(f) != pb[n].get(f):
                         changes.append({"item": "%s %s %s" % (label, n, f), "old": pa[n].get(f), "new": pb[n].get(f)})
         if changes:
@@ -652,6 +655,17 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     # values held in Rockwell tag data (tag_data.py): compared by fingerprint, and value by value where they are read
     res["tag_data"], data_safety = td.compare(old_projects, new_projects, dm, gm)
     res["safety"] += data_safety
+    # every other part of a Rockwell export (l5x_parts.py): a part no reader compares, changed, is listed
+    read_owners = set(l5x_parts.owner_key("tag", t.get("scope"), t.get("name")) for k in ("added", "removed", "changed")
+                 for t in res["tags"][k])
+    read_owners |= set(l5x_parts.owner_key("aoi", n) for k in ("added", "removed") for n in res["aois"][k])
+    read_owners |= set(l5x_parts.owner_key("aoi", a["name"]) for a in res["aois"]["changed"])
+    read_owners |= set(l5x_parts.owner_key("type", n if isinstance(n, str) else n.get("name"))
+                  for k in ("added", "removed", "changed") for n in res["data_types"][k])
+    read_owners |= set(l5x_parts.owner_key("task", t.get("name")) for t in res["tasks"])
+    res["parts"] = l5x_parts.compare(old_projects, new_projects, [c["routine"] for k in ("changed", "added", "removed")
+                                                                  for c in res["routines"][k]], read_owners)
+    res["safety"] += l5x_parts.safety_items(res["parts"])
 
     # what the changed writes reach: every other reader of those tags in the new version
     written, shown, owners = {}, {}, {}
@@ -709,6 +723,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                           for v in res["project_listing"].values()),
                       "safety_items": len(res["safety"])}
     res["summary"].update(td.counts(res["tag_data"]))
+    res["summary"]["parts_not_read_changed"] = len(res["parts"]["changed"])
     res["not_compared"] = ["Safety logic (excluded from both versions).",
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
                            "LD/FBD/IL, CFC, UML and SFC chart implementations (only a content fingerprint is compared; "
@@ -729,11 +744,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "values other than compiler defines): a change is named under TwinCAT project file, its "
                            "content is not compared. Library parameters and compiler defines are compared.",
                            "Whitespace inside a line: lines are compared with runs of spaces and tabs folded to one, "
-                           "including inside string literals ('A  B' and 'A B' compare equal).",
+                           "including inside string literals ('A  B' and 'A B' compare equal). In a Rockwell export, "
+                           "a rung or line that differs only so is listed under Changed, not read by Rungstone.",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]
     res["not_compared"] += res["tag_data"].pop("not_compared", [])
+    res["not_compared"] += res["parts"].pop("not_compared", [])
     # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
     for side, projects in (("old", old_projects), ("new", new_projects)):
         for pr in projects:
@@ -776,6 +793,9 @@ def to_markdown(res, old_name, new_name):
     if s.get("tag_data_changed") or s.get("tag_data_running_only"):
         out += ["Tag data: %d tag(s) with changed data, %d with only values that also change while the controller "
                 "runs." % (s.get("tag_data_changed", 0), s.get("tag_data_running_only", 0)), ""]
+    if s.get("parts_not_read_changed"):
+        out += ["Parts of the export Rungstone does not read: %d changed, listed under Changed, not read by "
+                "Rungstone." % s["parts_not_read_changed"], ""]
     if res.get("files"):
         out += ["Files compared: " + "; ".join("%s %s" % (f["status"], f["path"]) for f in res["files"]), ""]
     changed_safety = [x for x in res["safety"] if x["change"] in ("added", "removed") or x["change"].startswith("changed")]
@@ -866,6 +886,7 @@ def to_markdown(res, old_name, new_name):
                                                                  for k, v in sorted(x["changes"].items()))))
         out.append("")
     out += td.markdown(res.get("tag_data") or {})
+    out += l5x_parts.markdown(res.get("parts") or {})
     d = res["data_types"]
     if d["added"] or d["removed"] or d["changed"]:
         out += ["## Data types", ""]

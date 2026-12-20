@@ -48,7 +48,7 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `_shared/workbench/server.py` / `static.py` | local workbench UI (beta) (Claude Code) or one self-contained HTML page (elsewhere) |
 
 Large exports (tens of MB) are streamed and their tag data dropped while parsing (diff, review and what-changed
-keep a fingerprint and the values of each tag's data first, to compare them). Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
+keep a fingerprint and the values of each tag's data first, to compare them). Every other part of an `.L5X` no reader takes apart (module configuration, a safety module's `SafetyScript`, elements a later Logix version adds) is fingerprinted too: a change there is listed under "Changed, not read by Rungstone" with its path. Report it as a change whose effect was not read; never say it has no effect. Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
 
 ## Start of every job
 

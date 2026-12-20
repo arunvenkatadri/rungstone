@@ -52,6 +52,7 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
 import rung_page  # noqa: E402
+import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
 
 PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
@@ -411,6 +412,11 @@ def collect_gaps(seen, others, listing, git_others, res):
     for s in res.get("safety") or []:
         out.append(gap("safety_excluded", "both", s["name"], "%s; %s" % (s.get("reason") or "safety-related",
                                                                           s["change"])))
+    # parts of a Rockwell export that Rungstone does not read, and that differ (l5x_parts.py)
+    for e in (res.get("parts") or {}).get("changed") or []:
+        out.append(gap("changed_not_read", "both", "%s%s" % ("%s: " % e["file"] if e.get("file") else "", e["path"]),
+                       "%s (%s)%s" % (e["change"], e["part"], "; safety-related: %s" % e["safety"] if e.get("safety")
+                                      else "; module configuration or connection" if e.get("module") else "")))
     # diff_exports puts one "Not read (old/new version) ..." line per not-read file or object at the front of
     # not_compared; they are listed above per file, so only the rest is what Rungstone never compares
     per_file = sum(len(v) for v in (res.get("not_read") or {}).values())
@@ -522,9 +528,9 @@ def tag_data_attention(sec):
     out = [dict(a, ref=None) for a in td.attention(sec)]
     for e in sec.get("changed", []) + sec.get("not_detailed", []):
         if not e.get("used_by") and attention_name(e["name"]):
-            out.append({"where": "%s %s (tag data)" % (e["scope"], e["name"]), "ref": None,
-                        "why": "The data of tag `%s` changed; its name reads like a stop, interlock, permissive, guard "
-                               "or bypass signal." % e["name"]})
+            out.append({"where": "%s (tag data)" % td.code("%s %s" % (e["scope"], e["name"])), "ref": None,
+                        "why": "The data of tag %s changed; its name reads like a stop, interlock, permissive, guard "
+                               "or bypass signal." % td.code(e["name"])})
     return out
 
 
@@ -561,7 +567,8 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
     textual, graphical = split_logic(res)
     gaps = collect_gaps(seen, others, listing, git_others, res)
     after_projects = [pr for pr in seen[1] if pr.get("format") not in de.DROP_FORMATS]
-    attention = attention_items(res, questions) + tag_data_attention(res.get("tag_data") or {})
+    attention = attention_items(res, questions) + tag_data_attention(res.get("tag_data") or {}) + [
+        dict(a, ref=None) for a in l5x_parts.module_attention(res.get("parts") or {})]
     sm = res["summary"]
     # not_read counts files and objects that were not read: they are gaps, not changes
     changes = any(v for k, v in sm.items() if k not in ("safety_items", "not_read") and isinstance(v, int)
@@ -569,7 +576,7 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
         or bool(sm.get("graph_changes")) or bool(res.get("third_party")) \
         or any(s["change"] in ("added", "removed") or s["change"].startswith("changed") for s in res.get("safety") or [])
     by_kind = dict((k, sum(1 for g in gaps if g["kind"] == k)) for k in
-                   ("not_read", "partly_read", "safety_excluded", "never_compared"))
+                   ("not_read", "partly_read", "safety_excluded", "changed_not_read", "never_compared"))
     return {
         "tool": TOOL, "version": 1, "mode": mode, "before": before, "after": after, "note": NOTE, "label": LABEL,
         "summary": {"changed": changes, "attention": len(attention), "questions": len(questions),
@@ -616,6 +623,10 @@ GAP_TITLES = [
     ("not_read", "Not read", "Files Rungstone could not read, so nothing in them was compared."),
     ("partly_read", "Read in part", "Files or parts of the logic that were read only in part; what was not read was "
                                     "not compared."),
+    ("changed_not_read", "Changed, not read by Rungstone",
+     "Parts of the export that differ between before and after and that Rungstone does not read (or reads without "
+     "finding the difference): what changed in them is not shown. Each is named by its place in the file; compare "
+     "them in the vendor tool."),
     ("safety_excluded", "Safety-related logic (excluded on purpose)",
      "Never read, shown or compared. If any of it may have changed, the safety team reviews it in the vendor's "
      "safety tools."),
@@ -629,9 +640,10 @@ def to_markdown(r, link_base=None):
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
             "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
-            "item(s) excluded), listed under *Could not read or compare*" % (
-                g["not_read"] + g["partly_read"] + g["safety_excluded"], g["not_read"], g["partly_read"],
-                g["safety_excluded"]),
+            "item(s) excluded, %d part(s) changed that Rungstone does not read), listed under *Could not read or "
+            "compare*" % (
+                g["not_read"] + g["partly_read"] + g["safety_excluded"] + g.get("changed_not_read", 0), g["not_read"],
+                g["partly_read"], g["safety_excluded"], g.get("changed_not_read", 0)),
             "- Logic: %d textual and %d graphical POU(s)/routine(s) changed, %d added, %d removed" % (
                 s["textual_routines_changed"], s["graphical_routines_changed"], s["routines_added"], s["routines_removed"]),
             "- Data: %d tag(s) added, %d removed, %d changed; %d data type change(s); %d declaration(s) changed; "
@@ -668,7 +680,7 @@ def to_markdown(r, link_base=None):
             continue
         out += ["### %s" % title, "", intro, ""]
         for x in items:
-            out.append("- %s%s" % ("`%s` (%s): " % (x["what"], x["side"]) if x["what"] else "", x["why"]))
+            out.append("- %s%s" % ("%s (%s): " % (td.code(x["what"]), x["side"]) if x["what"] else "", x["why"]))
         out.append("")
 
     lg = r["logic"]
@@ -814,7 +826,7 @@ def data_section(d):
                 if h["new"]:
                     out.append(de.code(h["new"], "+"))
             out += ["```", ""]
-    tdl = td.markdown(d.get("tag_data") or {}, cell, heading="###")
+    tdl = td.markdown(d.get("tag_data") or {}, heading="###")
     if tdl:
         empty = False
         out += tdl
