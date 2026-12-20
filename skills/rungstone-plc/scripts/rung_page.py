@@ -1649,12 +1649,16 @@ def layer_svg(fmt, geo, badges, ghost_badges, drawing=""):
 # The page
 # --------------------------------------------------------------------------
 
+EXPERIMENTAL = ("This page is experimental: the drawings are built from the export and have not been compared with the "
+                "vendor editor's view. Read the rung text and the Markdown report alongside it; the Markdown report is "
+                "the same with or without this page.")
 CSS = """
 body{font:14px/1.45 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#1f2328;margin:0;background:#f6f8fa}
 main{max-width:1500px;margin:0 auto;padding:16px 24px 48px}
 h1{font-size:22px;margin:8px 0}h2{font-size:18px;margin:28px 0 8px;padding-bottom:4px;border-bottom:1px solid #d0d7de}
 h3{font-size:15px;margin:18px 0 6px}code,pre,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 .note{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:8px 12px;margin:8px 0}
+.experimental{color:#57606a;font-size:13px;margin:4px 0 8px}
 .tiles{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
 .tile{flex:1 1 180px;background:#fff;border:1px solid #d0d7de;border-radius:6px;padding:10px 12px}
 .tile b{display:block;font-size:24px}.tile.gap{border:2px solid #cf222e}.tile.att{border:2px solid #9a6700}
@@ -2182,6 +2186,7 @@ class Page(object):
         body = []
         body.append("<h1>What changed: %s &rarr; %s</h1>" % (e(r.get("before")), e(r.get("after"))))
         body.append('<div class="note">%s</div>' % e(r.get("note")))
+        body.append('<p class="experimental">%s</p>' % e(EXPERIMENTAL))
         graph = self.graphical_section()
         textual = self.textual_section()
         g = sm.get("gaps") or {}

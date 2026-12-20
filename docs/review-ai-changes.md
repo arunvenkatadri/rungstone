@@ -112,7 +112,10 @@ listed as a gap on its network rather than guessed.
 ## The visual page (`--html`)
 
 `python3 -m rungstone what-changed <before> <after> --html what-changed.html` (or with `--git`) also writes one
-HTML file to open in any browser. It shows the change the way a code-review site shows a software diff:
+HTML file to open in any browser. The page is experimental: its drawings are built from the export and have not
+been compared with the vendor editor's view, so read the rung text and the Markdown report alongside it; the
+Markdown report is the same with or without `--html`. It shows the change the way a code-review site shows a
+software diff:
 
 - each changed ladder rung drawn twice, before and after, side by side (one above the other when the rung is
   wide): contacts, coils, instruction boxes with their operands, branches, and the rung comment. Removed
