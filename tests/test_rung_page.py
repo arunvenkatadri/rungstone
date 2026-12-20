@@ -39,7 +39,9 @@ ALLOWED_TAGS = {"html", "head", "meta", "title", "style", "body", "main", "h1", 
                 "i", "a", "ul", "ol", "li", "table", "tr", "th", "td", "pre", "code", "svg", "rect", "path", "text", "g"}
 ALLOWED_ATTRS = {"charset", "http-equiv", "content", "name", "lang", "class", "id", "href", "style", "xmlns", "width",
                  "height", "viewbox", "role", "x", "y", "rx", "d", "fill", "stroke", "stroke-width", "stroke-dasharray",
-                 "font-family", "font-size", "font-weight", "text-anchor", "data-mnemonic"}
+                 "font-family", "font-size", "font-weight", "text-anchor", "data-mnemonic",
+                 # the numbered badges and ghosts in the layer over each drawing, and the sentences they belong to
+                 "data-id", "data-item", "data-for", "data-old", "data-new", "opacity", "overflow"}
 
 
 class Audit(html.parser.HTMLParser):
@@ -483,7 +485,7 @@ class Pages(Base):
         page = self.two(before, after)
         with open(os.path.join(self.tmp, "out", "page.md"), encoding="utf-8") as f:
             md = f.read()
-        self.assertNotIn("removed", re.sub(r"<[^>]+>", " ", page.split('id="ladder"', 1)[1].split('id="routines"')[0])
+        self.assertNotIn("removed", re.sub(r"<[^>]+>", " ", page.split('id="ladder"', 1)[1].split("<h3>", 1)[1].split('id="routines"')[0])
                          .replace("removed (before)", ""))
         self.assertNotIn("Not in this version", page)
         self.assertIn("added XIO(q)", page)                     # rung 1 is drawn and compared as usual
@@ -511,7 +513,7 @@ class Pages(Base):
         """N3: graph_diff keys twins by position (#1, #2), so with the legs swapped it reports changed contacts and
         "input ... now comes from" lines; the card lists only what the element matching found."""
         page = self.two([("[XIC(E)MOV(a,b) ,XIO(E)MOV(a,b) ];", None)], [("[XIO(E)MOV(a,b) ,XIC(E)MOV(a,b) ];", None)])
-        card = page.split('id="ladder"', 1)[1].split('id="routines"')[0]
+        card = page.split('id="ladder"', 1)[1].split("<h3>", 1)[1].split('id="routines"')[0]
         self.assertNotIn("now comes from", card)
         self.assertIn("no element or connection changed", card)
         self.assertNotIn('class="el ', card)
@@ -527,7 +529,7 @@ class Pages(Base):
         a = audit(page)
         self.assertEqual(a.bad, [])
         self.assertIn("Rung 0", page)
-        self.assertEqual(page.count("<svg"), 2)          # the one changed rung, before and after
+        self.assertEqual(page.count('role="img"'), 2)          # the one changed rung, before and after
         self.assertIn('class="el removed"', page)          # XIC(Jog) removed
         self.assertIn("Agitator runs with the lid closed", page)
         # FBD and SFC are not drawn: shown as text with a note
@@ -540,7 +542,7 @@ class Pages(Base):
         page = self.page(BEFORE, AFTER)
         self.assertEqual(audit(page).bad, [])
         self.assertIn("LD_Infeed", page)
-        self.assertGreaterEqual(page.count("<svg"), 2)
+        self.assertGreaterEqual(page.count('role="img"'), 2)
         self.assertIn('class="el contact added"', page)
         self.assertIn('class="el contact removed"', page)
         self.assertIn("This export stores no route", page)   # the fixture has no wire routes: said on the page
@@ -616,6 +618,136 @@ def git(repo, *args):
 
 
 @unittest.skipUnless(HAS_GIT, "git not installed")
+def cards_of(page):
+    """Each drawn card's sentences, drawings and layers, read from the page with plain patterns."""
+    out = []
+    for chunk in page.split('<div class="panel net">')[1:]:
+        chunk = chunk.split("<h3>")[0].split("<h2 ")[0]
+        sides = {}
+        for side in ("Before", "After"):
+            k = chunk.find('<div class="lab">%s:' % side)
+            part = chunk[k:chunk.find('<div class="lab">', k + 10)] if k >= 0 else ""
+            svgs = re.findall(r"<svg\b.*?</svg>", part, re.S)
+            sides[side] = {
+                "marked": set(re.findall(r'<g class="el [a-z ]*?(?:added|removed|changed|rewired)"[^>]*data-id="([^"]+)"',
+                                         svgs[0])) if svgs else set(),
+                "ids": set(re.findall(r'<g class="el[^"]*"[^>]*data-id="([^"]+)"', svgs[0])) if svgs else set(),
+                "badges": re.findall(r'<g class="badge [a-z -]*" data-item="(\d+)" data-for="([^"]+)"', svgs[1])
+                if len(svgs) > 1 else [],
+                "ghosts": re.findall(r'<g class="ghost (added|removed)" data-for="([^"]+)"', svgs[1])
+                if len(svgs) > 1 else []}
+        items = re.findall(r'<li class="item (change|attention)" id="[^"]+" data-item="(\d+)" data-old="([^"]*)" '
+                           r'data-new="([^"]*)">', chunk)
+        out.append({"sides": sides, "items": items, "disagree": 'class="disagree"' in chunk,
+                    "drawn": "Not drawn, shown as text" not in chunk, "html": chunk})
+    return out
+
+
+class WordsAndDrawing(Base):
+    """Every numbered sentence under a drawn rung has its number on a marked element of the drawings, and every
+    marked element carries the number of a sentence about it (the page's own cross-check, read back here)."""
+
+    def rll_page(self, before, after):
+        for name, rungs in (("b", before), ("a", after)):
+            os.makedirs(os.path.join(self.tmp, name), exist_ok=True)
+            with open(os.path.join(self.tmp, name, "x.L5X"), "w", encoding="utf-8") as f:
+                f.write(rll_l5x([(t, None) for t in rungs]))
+        return self.page(os.path.join(self.tmp, "b"), os.path.join(self.tmp, "a"))
+
+    def assert_agree(self, page):
+        cards = [c for c in cards_of(page) if c["drawn"]]
+        self.assertTrue(cards)
+        for c in cards:
+            self.assertFalse(c["disagree"], c["html"][:400])
+            b, a = c["sides"]["Before"], c["sides"]["After"]
+            numbered = set(n for n, _ in b["badges"] + a["badges"])
+            for kind, num, old, new in c["items"]:
+                self.assertIn(num, numbered, "sentence %s has no badge" % num)
+            for side in (b, a):
+                ghosts = set(g for _, g in side["ghosts"])
+                for num, for_id in side["badges"]:
+                    self.assertTrue(for_id in side["ids"] or for_id in ghosts, for_id)
+                for x in side["marked"]:
+                    self.assertIn(x, set(f for _, f in side["badges"]), "marked %s has no number" % x)
+        return cards
+
+    def test_mixer_words_and_drawing_agree(self):
+        page = self.page(MIXER1, MIXER2)
+        cards = self.assert_agree(page)
+        self.assertEqual(audit(page).bad, [])
+        # the attention questions about the rung are numbered under it, and the top list links down to them
+        self.assertTrue(any(k == "attention" for c in cards for k, _, _, _ in c["items"]))
+        self.assertRegex(page, r'<a href="#n\d+-\d+">sentence \d+, beside its rung</a>')
+        self.assertIn('<h2 id="rungs">Changed rungs and networks', page)
+        # FBD shown as text: its sentences are numbered too, and the numbers sit beside the text rows
+        text = [c for c in cards_of(page) if not c["drawn"]]
+        self.assertTrue(any('<div class="trow"><span class="num' in c["html"] for c in text))
+
+    def test_removed_contact_leaves_a_ghost_in_the_after_drawing(self):
+        page = self.rll_page(["XIC(a)XIC(b)OTE(y);"], ["XIC(a)OTE(y);"])
+        c = self.assert_agree(page)[0]
+        self.assertEqual(c["sides"]["After"]["ghosts"], [("removed", "i2")])
+        self.assertEqual(c["sides"]["Before"]["ghosts"], [])
+        self.assertIn("was here", c["html"])
+
+    def test_added_contact_leaves_a_ghost_gap_in_the_before_drawing(self):
+        page = self.rll_page(["XIC(a)OTE(y);"], ["XIC(a)XIO(n)OTE(y);"])
+        c = self.assert_agree(page)[0]
+        self.assertEqual(c["sides"]["Before"]["ghosts"], [("added", "i2")])
+        self.assertIn("added here", c["html"])
+
+    def test_no_ghost_where_it_cannot_be_placed_honestly(self):
+        """A removed branch leg has no place in the after rung: only the number on the before side."""
+        page = self.rll_page(["[XIC(a) ,XIC(n) ]OTE(y);"], ["XIC(a)OTE(y);"])
+        c = self.assert_agree(page)[0]
+        self.assertEqual(c["sides"]["After"]["ghosts"], [])
+        self.assertTrue(c["sides"]["Before"]["badges"])
+
+    def test_ghosts_and_badges_stay_out_of_the_drawing(self):
+        """The drawing itself (the first SVG) holds the logic only; the reader of the drawing still reads it."""
+        page = self.rll_page(["XIC(a)XIC(b)OTE(y);"], ["XIC(a)OTE(y);"])
+        svgs = re.findall(r'<svg\b[^>]*role="img".*?</svg>', page, re.S)
+        self.assertEqual(len(svgs), 2)
+        for svg in svgs:
+            self.assertNotIn("ghost", svg)
+            self.assertNotIn("badge", svg)
+
+    def test_cross_check(self):
+        m = {"old": {"i2": "removed"}, "new": {}}
+        ok = [{"kind": "change", "old": ["i2"], "new": []}]
+        self.assertEqual(rp.cross_check(ok, m, {"old": {"i1", "i2"}, "new": {"i1"}}), [])
+        lost = [{"kind": "change", "old": [], "new": []}]
+        self.assertEqual(len(rp.cross_check(lost, m, {"old": {"i1", "i2"}, "new": {"i1"}})), 2)
+        self.assertEqual(len(rp.cross_check(ok, m, {"old": {"i1"}, "new": {"i1"}})), 2)   # marked but not drawn
+
+    def test_disagreement_is_said_on_the_rung_and_the_exit_code_stays(self):
+        out = os.path.join(self.tmp, "d", "page.html")
+
+        def run():
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return cli.main(["what-changed", MIXER1, MIXER2, "--html", out])
+        rc_agree = run()
+        real = rp.exact_marks
+
+        def without_sentences(o, n):
+            m = real(o, n)
+            m["items"] = [dict(it, old=[], new=[]) for it in m["items"]]
+            return m
+        rp.exact_marks = without_sentences
+        try:
+            rc = run()
+        finally:
+            rp.exact_marks = real
+        self.assertEqual(rc, rc_agree)
+        self.assertNotEqual(rc, 0)
+        with open(out, encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("The report and the drawing disagree here; read the rung text.", page)
+        self.assertIn("Rung text before:", page)           # both sides are still shown
+        self.assertIn('class="el removed"', page)
+        self.assertRegex(page, r"<b>1</b>drawn rungs where the report and the drawing disagree")
+
+
 class GitPages(Base):
     def test_two_commits_of_a_folder(self):
         repo = os.path.join(self.tmp, "repo")
@@ -642,7 +774,7 @@ class GitPages(Base):
         run_report("--git", "HEAD~1", "HEAD", "--repo", repo, "--path", "exports", "--html", out)
         with open(out, encoding="utf-8") as f:
             page = f.read()
-        self.assertEqual(page.count("<svg"), 2)
+        self.assertEqual(page.count('role="img"'), 2)
         self.assertIn("HEAD~1", page)
         self.assertEqual(git(repo, "status", "--porcelain"), status)
         self.assertEqual(read_bytes(os.path.join(repo, ".git", "index")), index)
