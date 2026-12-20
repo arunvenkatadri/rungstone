@@ -63,13 +63,14 @@ and the PID loop review in the ops skill use the same copy). A name is taken for
 either of two nets catches it:
 
 1. **Words.** The name is split into words at `_`, `-`, `.`, spaces, digits and case changes,
-   and matched against the terms below, which must start at a word start and end at a word end,
-   with plural and inflected endings (`GuardDoors`, `EStopped`, `SchutzTueren`). German terms
-   that are usually compounded also match inside a longer word (`Hauptnotaus`, `Anlagennothalt`).
+   and matched against the terms below, with plural and inflected endings (`GuardDoors`,
+   `EStopped`, `SchutzTueren`). A term may run on into a longer word (`NOT_AUSKREIS`) and, unless
+   it is an abbreviation, may start inside one (`Hauptnotaus`, `xnot_aus`, `fbpull_cord`). Each
+   stretch of letters between separators is also searched with the terms run together
+   (`ZUHALTUNGs`). Abbreviations (STO, SIS, ESD, OSSD...) match only as whole words.
 2. **Letters.** The substring patterns Rungstone used before the word table are kept, so that
    all-caps compounds (`MAINESTOP`, `PARADAEMERGENCIA`) and acronyms run into a term (`HMIEStop`)
-   are still caught. A hit of this net is set aside only for the four reasons in the allow-list
-   below.
+   are still caught.
 
 | Group | Source | Examples |
 |---|---|---|
@@ -87,25 +88,25 @@ either of two nets catches it:
 | Process safety | IEC 61511; burner management (NFPA 85/86, EN 746-2) | SIS, SIF, ESD, HIPPS, BMS, failsafe |
 | Vendor names | vendor products, not standard terms | Siemens F-Runtime, sicherer Halt (older SINAMICS name for STO), GuardLogix, Pilz PNOZ, F-Safe |
 
-**Allow-list.** A hit of the letters net is set aside only when:
+**Exceptions.** Five explicit entries, each naming its words. An exception removes only the
+letters of the words it names; the rest of the name is searched again by both nets, and any hit
+there excludes the name (`SCHUTZTUERNOTAUSGANG`: Notausgang is removed, Schutztuer is found).
 
-| Entry | Reason |
-|---|---|
-| e of another word before Stop | `LineStop`, `Line_Stop`, `cycle_stop`, `MachineStop`: a lower-case e inside a lower-case word, with a case change or a separator inside the e-stop letters, belongs to that word |
-| emerge as a verb | `Emergence`, `Emergent`, `EmergingFault`: the English verb, when the word visibly ends there |
-| commuting, transmuting | the English words, written with a lower-case m |
-| safety factor | `safety_factor`, `SafetyFactor`: a design margin in a calculation |
+| Entry | Words | Reason |
+|---|---|---|
+| Ordinary word before Stop | Line, Cycle, Machine, Sequence, Phase, Pause, Stage, Time, Pipe, starting a word, then Stop with a separator (`Line_Stop`, `MACHINE_STOP`) or a case change after a lower-case e (`LineStop`) | these end in e: line and sequence stops. Any other word, letter or prefix before e-stop letters stays excluded (`xe_stop`, `be_stop`, `fbe_stop`, `Celle_stop`, `CableStop`, `FiresTop`) |
+| Emerge as a verb | Emergence, Emergent, Emerging, Emerged, Emerges, Emerge, as whole words | the English verb; not applied when the name also holds stop, halt, aus, off, switch, button, relay, trip or another word of a safety function (`Emerge_Stop` stays excluded) |
+| Commuting, transmuting | the two English words, with a lower-case m | `Anlagenmuting`, `AudioMuting` and `COMMUTING` stay excluded |
+| Safety factor | safety_factor, SafetyFactor, as whole words | a design margin in a calculation |
+| German ordinary compounds | Notausgang, Notausstieg, Notausgabe, not_ausgefuehrt, Not_Austausch, Sicherheitskopie, Sicherheitsabfrage, Sicherheitsfaktor, Sicherheitsfrage, Daten-, Kontakt-, Zugriffs-, Netzwerk-, Informations- and Versorgungssicherheit | emergency exit, escape hatch, not executed, backup copy, confirmation prompt, and data, contact, access, network, information and supply security. A Notausgang door (`NotausgangTuer`) is not removed: emergency-exit doors in guard fences are often monitored |
 
-Words that start with a term but are ordinary are not matched: `Notausgang`, `Notausstieg`,
-`Notausgabe`, `Sicherheitskopie`, `Sicherheitsabfrage`, `Sicherheitsfaktor`, `Sicherheitsfrage`.
-
-**Names that cannot be told apart are excluded.** `LINESTOP`, `linestop`, `LINE_STOP`, `Gestop`
-and `Westop` hold the letters of ESTOP with no case change to show they belong to another word,
-so they are taken for e-stops; `COMMUTING`, `AudioMuting` and `Anlagenmuting` hold muting. These
+**Names that cannot be told apart are excluded.** `LINESTOP`, `linestop`, `Gestop`, `Westop`,
+`xe_stop` and `Celle_stop` hold the letters of ESTOP and no listed ordinary word, so they are
+taken for e-stops; `COMMUTING`, `AudioMuting` and `Anlagenmuting` hold muting. These
 also stay excluded although they often have an ordinary meaning, because the name alone does not
 say which: `Seilzug` (pull-cord switch or rope hoist), `SafetyStock`, `SafetyMargin`,
 `SafetyTime`, `Sicherheitsabstand`, `EmergencyLighting`, `SDI_Interface`, `SLS_Printer`,
-`SOS_Alarm`, `EDM_Machining`, `ESD_Bag`, `STO_Store`. Release them as described above
+`SOS_Alarm`, `EDM_Machining`, `ESD_Bag`, `STO_Store`, `Cannot_Halt`, `Nothaltestelle`. Release them as described above
 (suspected items) once the engineer confirms.
 
 **Not on the list.** IEC 61800-5-2 abbreviations that are also ordinary PLC words (SSR
