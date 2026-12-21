@@ -49,13 +49,8 @@ What it does not do, by design:
   (`persist-credentials: false`; Rungstone also refuses a repository whose git config pulls in other files,
   which a kept token would add).
 - **It pins every action by its full commit sha**, and Rungstone by a full commit sha too. Update them on
-  purpose, after reading what changed, not automatically. The example pins a Rungstone commit from before
-  `changelog-draft` and the report's escaping of export text; pin a later commit to get both. The job summary
-  does not depend on either.
-
-  > **To do after this change is merged:** in `examples/ci/rungstone-what-changed.yml`, set the second
-  > checkout's `ref:` (now `50eb58ca6ee17355a45f2708bfb0d7be36166d69`) to the full sha of the merge commit on
-  > `main`.
+  purpose, after reading what changed, not automatically. The example pins the Rungstone commit that added
+  `changelog-draft` and the report's escaping of export text. The job summary does not depend on either.
 - **It runs on `pull_request`, not `pull_request_target`**, so a pull request from a fork runs with a
   read-only token and no secrets. Such a pull request can also change the workflow file in its own branch;
   that is the accepted model for `pull_request`, and the reason never to switch this example to
