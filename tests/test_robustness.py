@@ -100,6 +100,43 @@ class UnnamedBlocks(unittest.TestCase):
         cli("check", "--json", "--fail-on", "none", p)
 
 
+    def test_placeholder_skips_a_real_name(self):
+        """PLCopen allows any text as a name: a POU really called "(unnamed 1)" is not mixed up with the placeholder
+        given to a POU with no name."""
+        pou = ('<pou %spouType="program"><interface><localVars><variable name="a"><type><BOOL/></type></variable>'
+               '</localVars></interface><body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">a := NOT a;</xhtml>'
+               '</ST></body></pou>')
+        xml = ('<?xml version="1.0" encoding="utf-8"?>'
+               '<project xmlns="http://www.plcopen.org/xml/tc6_0201"><fileHeader companyName="x" productName="x" '
+               'productVersion="1" creationDateTime="2024-01-01T00:00:00"/><contentHeader name="p"><coordinateInfo>'
+               '<fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld><sfc><scaling x="1" y="1"/></sfc>'
+               '</coordinateInfo></contentHeader><types><dataTypes/><pous>%s%s</pous></types><instances>'
+               '<configurations/></instances></project>' % (pou % 'name="(unnamed 1)" ', pou % ""))
+        pr = parsed(self.f.write("clash.xml", xml))
+        names = [r["name"] for r in pr["routines"]]
+        self.assertEqual(sorted(names), ["(unnamed 1)", "(unnamed 2)"])
+        self.assertTrue(any("listed as (unnamed 2)" in w for w in pr["warnings"]), pr["warnings"])
+
+    def test_l5x_program_without_name_is_not_read(self):
+        """Fuzz (seed 2027): an L5X Program with no Name stopped every command with a traceback. It is listed as not
+        read, its routines are not compared, and the other programs still are."""
+        nameless = program("Main", ["XIC(A)OTE(B);"]).replace('<Program Name="Main">', "<Program>")
+        p = self.f.write("noprog.L5X", L5X % ("", nameless + program("Other", ["XIC(C)OTE(D);"])))
+        pr = parsed(p, rc=1)   # 1: not everything was read
+        self.assertEqual([r["program"] for r in pr["routines"]], ["Other"])
+        self.assertEqual([n["item"] for n in pr["not_read"]], ["Program 1 of the controller (it has no Name)"])
+        self.assertTrue(any("it has no Name" in w and "not read" in w for w in pr.get("warnings") or []),
+                        pr.get("warnings"))
+        old = self.f.write("old.L5X", L5X % ("", program("Main", ["XIC(A)OTE(B);"])))
+        res = cli("what-changed", old, p, rc=1)
+        self.assertIn("it has no Name", res.stdout)
+        self.assertNotIn("Traceback", res.stderr)
+        safety = nameless.replace("<Program>", '<Program Class="Safety">')
+        pr = parsed(self.f.write("safe.L5X", L5X % ("", safety)), rc=None)
+        self.assertEqual(pr.get("routines") or [], [])
+        self.assertEqual([e["name"] for e in pr["excluded_safety"]], ["Program 1 of the controller (it has no Name)"])
+
+
 class DeepBranches(unittest.TestCase):
     def test_rung_nested_past_the_limit_is_a_gap(self):
         f = Files()

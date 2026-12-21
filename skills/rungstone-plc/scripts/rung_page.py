@@ -521,7 +521,9 @@ PO_DRAWN = {"left_rail": (), "right_rail": (), "contact": ("operand", "negated",
             "in_var": ("expr", "literal", "negated"), "out_var": ("expr", "negated"), "inout_var": ("expr",),
             "connector": ("name",), "continuation": ("name",), "label": ("name",), "jump": ("target",),
             "return": (), "comment": ("text",)}
-PO_PIN_DRAWN = ("name", "dir", "rel", "negated", "edge")
+# "derived" is the reader's own note that it made the pin, or its direction, from a wire (graph_model.Net.pin): the
+# pin is drawn like any other, and its wire with it
+PO_PIN_DRAWN = ("name", "dir", "rel", "negated", "edge", "derived")
 PO_KIND_TEXT = {"left_rail": "left rail", "right_rail": "right rail", "in_var": "input variable",
                 "out_var": "output variable", "inout_var": "in/out variable"}
 
@@ -1101,10 +1103,83 @@ def element_label(n):
 
 
 def element_key(n):
-    """Everything that makes an element what it is: all its fields but its id and drawing place."""
-    k = dict((a, v) for a, v in n.items() if a not in LAYOUT and a != "pins")
-    k["pins"] = [dict((a, v) for a, v in p.items() if a != "rel") for p in n.get("pins", [])]
+    """Everything that makes an element what it is: all its fields but its id and drawing place, its pins as the
+    export stores them (a pin the reader made from a wire is that wire's), and a comment's anchor apart (an
+    element id: compared through the pairing, anchor_changes)."""
+    k = dict((a, v) for a, v in n.items() if a not in LAYOUT and a not in ("pins", "attached_to"))
+    k["pins"] = gm.stored_pins(n)
     return json.dumps(k, sort_keys=True, default=str)
+
+
+def short_text(x):
+    """A comment's text in a few words, for a sentence about it."""
+    t = " ".join((x.get("text") or "").split())
+    return '"%s"' % (t if len(t) <= 40 else t[:37] + "...")
+
+
+def anchor_changes(o, n, pairs):
+    """Paired comments now attached to another element: [(old id, new id)]. Anchors are element ids, so they are
+    compared through the pairing (the old anchor's partner against the new anchor)."""
+    ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
+    out = []
+    for a, b in sorted(pairs.items(), key=lambda kv: tkey(kv[0])):
+        x, y = ob.get(a), nb.get(b)
+        if x is None or y is None or not (x.get("attached_to") or y.get("attached_to")):
+            continue
+        was, now = x.get("attached_to"), y.get("attached_to")
+        if (pairs.get(was) if was is not None else None) != now or (was is None) != (now is None):
+            out.append((a, b))
+    return out
+
+
+def context_label(net, i):
+    """An element named as on the page; when another element on that side has the same name, with its connections
+    ("input variable A [-> block T1.TimerEnable]"). (name, True) when even that does not tell it apart from another
+    element."""
+    by = dict((m["id"], m) for m in net["nodes"])
+
+    def ctx(j):
+        out = []
+        for w in net.get("wires", []):
+            if w["from"][0] == j and w["to"][0] in by:
+                out.append("-> %s.%s" % (element_label(by[w["to"][0]]), gm.pin_label(w["to"][1])))
+            if w["to"][0] == j and w["from"][0] in by:
+                out.append("<- %s.%s" % (element_label(by[w["from"][0]]), gm.pin_label(w["from"][1])))
+        return ", ".join(sorted(out))
+    label = element_label(by[i])
+    same = [m["id"] for m in net["nodes"] if m["kind"] != "comment" and element_label(m) == label]
+    if len(same) < 2 or by[i]["kind"] in RAILS:   # a power rail is one rail, however many pieces it is drawn in
+        return label, False
+    mine = ctx(i)
+    twin = sum(1 for j in same if ctx(j) == mine) > 1
+    return ("%s [%s]" % (label, mine) if mine else "%s [not connected]" % label), twin
+
+
+def anchor_label(net, anchor):
+    """The element a comment is attached to, named as on the page (context_label)."""
+    if anchor is None:
+        return None, False
+    if anchor not in set(m["id"] for m in net["nodes"]):
+        return "an element not in the network (id %s)" % anchor, False
+    return context_label(net, anchor)
+
+
+def connection_detail(o, mine):
+    """The connections removed and added at an element, in words. An end that shares its name with another element
+    is named by its connections before the change ("block ADD [-> output variable X.in, <- input variable A.out]");
+    when even that reads the same, the sentence says that this page cannot tell which of the copies it is."""
+    twins = []
+
+    def named(i, p):
+        label, twin = context_label(o, i)
+        if twin:
+            twins.append(element_label(dict((m["id"], m) for m in o["nodes"])[i]))
+        return "%s.%s" % (label, gm.pin_label(p))
+    text = "; ".join("%s %s -> %s" % (what, named(a, p), named(b, q)) for what, (a, p, b, q) in mine)
+    if twins:
+        text += ("; %s: identical copies, their own connections included, so this page cannot tell which copy it "
+                 "is" % ", ".join(sorted(set(twins))))
+    return text
 
 
 def element_identity(n):
@@ -1433,6 +1508,19 @@ def explain(o, n, pairs, gone, new, limit=12):
     return None
 
 
+def order_as_compared(net):
+    """The network with each element's stored execution order as the page compares it (graph_diff.stored_positions:
+    order 0 on more than one element is the same as none)."""
+    pos = gd.stored_positions(dict((x["id"], x.get("order")) for x in net.get("nodes", [])))
+    nodes = []
+    for x in net.get("nodes", []):
+        y = dict((k, v) for k, v in x.items() if k != "order")
+        if pos[x["id"]] is not None:
+            y["order"] = pos[x["id"]]
+        nodes.append(y)
+    return dict(net, nodes=nodes)
+
+
 def exact_marks(o, n, aliases=None):
     """Marks for both drawings and the change list, from matching the elements of the two sides. "items" holds
     each sentence with the elements it is about ({"text", "old": [ids], "new": [ids]}); "lines" the sentences."""
@@ -1445,6 +1533,9 @@ def exact_marks(o, n, aliases=None):
     if ((o or {}).get("gaps") or (n or {}).get("gaps")) and "text" in (o or n or {}):
         res["unread"] = True   # a rung whose text was not read: nothing of it is compared (its gaps say why)
         return res
+    src_o, src_n = o, n   # as read, for the safety net
+    if o is not None and n is not None and "text" not in o and "text" not in n:
+        o, n = order_as_compared(o), order_as_compared(n)
     if o is None or n is None:
         side, net = ("new", n) if o is None else ("old", o)
         st = "added" if o is None else "removed"
@@ -1462,8 +1553,9 @@ def exact_marks(o, n, aliases=None):
     res["pairs"] = pairs
     back = dict((v, k) for k, v in pairs.items())
     ob, nb = dict((x["id"], x) for x in o["nodes"]), dict((x["id"], x) for x in n["nodes"])
-    removed = [x for x in in_order(o) if x["id"] not in pairs and x["kind"] not in RAILS]
-    added = [x for x in in_order(n) if x["id"] not in back and x["kind"] not in RAILS]
+    # a power rail added or removed is said too, as exactly that (in a changed network the rail is part of it)
+    removed = [x for x in in_order(o) if x["id"] not in pairs]
+    added = [x for x in in_order(n) if x["id"] not in back]
     for x in removed:
         res["old"][x["id"]] = "removed"
         say("removed %s" % element_label(x), [x["id"]])
@@ -1476,18 +1568,33 @@ def exact_marks(o, n, aliases=None):
             res["old"][x["id"]] = res["new"][y["id"]] = "changed"
             la, lb = element_label(x), element_label(y)
             fields = [(a, x.get(a), y.get(a)) for a in sorted(set(x).union(y))
-                      if a not in LAYOUT and a != "pins" and x.get(a) != y.get(a)]
+                      if a not in LAYOUT and a not in ("pins", "attached_to") and x.get(a) != y.get(a)]
+            words = ["%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) if fmt_v(u) != fmt_v(v) else
+                     "%s %r -> %r (the same when written out, stored differently)" % (a, u, v) for a, u, v in fields]
+            if gm.stored_pins(x) != gm.stored_pins(y):
+                if gm.pins_text(x) != gm.pins_text(y):
+                    words.append("pins %s -> %s" % (gm.pins_text(x), gm.pins_text(y)))
+                else:   # the same pin names and directions: say what differs on them (negation, edge, left open)
+                    words += gm.pin_differences(x, y)
             if la != lb:
                 say("changed %s -> %s" % (la, lb), [x["id"]], [y["id"]])
             else:
-                say("changed %s: %s" % (la, "; ".join("%s %s -> %s" % (a, fmt_v(u), fmt_v(v)) for a, u, v in fields)
-                                        or "its pins"), [x["id"]], [y["id"]])
+                say("changed %s: %s" % (la, "; ".join(words) or "its stored form (%s)" % "; ".join(
+                    "%s %r -> %r" % (k, x.get(k), y.get(k)) for k in sorted(set(x).union(y))
+                    if k not in LAYOUT and x.get(k) != y.get(k))), [x["id"]], [y["id"]])
+    anchored = anchor_changes(o, n, pairs)
+    for a, b in anchored:   # a comment attached to another element: said as exactly that
+        res["old"][a] = res["new"][b] = "changed"
+        (was, tw_a), (now, tw_b) = anchor_label(o, ob[a].get("attached_to")), anchor_label(n, nb[b].get("attached_to"))
+        twin = was if (tw_a or tw_b) and was == now else None
+        say(gd.anchor_words("comment %s" % short_text(ob[a]), was, now, twin), [a], [b])
+        res["items"][-1]["own"] = True
     # connections, compared through the matching
     gone, new = link_diff(o, n, pairs, set())
     moved = explain(o, n, pairs, gone, new) if gone or new else set()
     if moved is None:   # no small explanation: every element at either end of a changed connection is marked
         moved = set(x for a, p, b, q in gone | new for x in (a, b) if ob[x]["kind"] not in RAILS)
-    name = lambda i, p: "%s.%s" % (element_label(ob[i]), p)  # noqa: E731
+    name = lambda i, p: "%s.%s" % (element_label(ob[i]), gm.pin_label(p))  # noqa: E731
     # a connection added beside a path that is still there bypasses the elements on that path (an empty branch
     # leg around a contact); one removed un-bypasses them. Those elements are marked, whatever else explains it.
     bypass = {}
@@ -1513,7 +1620,7 @@ def exact_marks(o, n, aliases=None):
                 res[side][nid] = "rewired"
         mine = [("removed", l) for l in sorted(gone, key=tkey) if x in (l[0], l[2])] + \
                [("added", l) for l in sorted(new, key=tkey) if x in (l[0], l[2])]
-        detail = "; ".join("%s %s -> %s" % (what, name(a, p), name(b, q)) for what, (a, p, b, q) in mine)
+        detail = connection_detail(o, mine)
         say("reconnected %s%s" % (element_label(ob[x]), (" (connection %s)" % detail) if detail else
                                   " (it sits in another place among the same elements)"), [x], [pairs[x]])
     # an added or removed Logix element with an identical twin beside it: any of them may be the one
@@ -1549,15 +1656,32 @@ def exact_marks(o, n, aliases=None):
         y = nb.get(pairs.get(x["id"]))
         if y is not None and (x.get("pos"), x.get("size")) != (y.get("pos"), y.get("size")) and x["kind"] != "comment":
             res["moved"].append(element_label(x))
+    # a connection that is still there but is now another kind of wire (a feedback wire, a jump): said as that
+    kinds_o, kinds_n, rekind = {}, {}, []
+    for w in o.get("wires", []):
+        kinds_o.setdefault((w["from"][0], w["from"][1], w["to"][0], w["to"][1]), []).append(gd.wire_kind(w))
+    for w in n.get("wires", []):
+        kinds_n.setdefault((back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1]), []).append(
+            gd.wire_kind(w))
+    for k in sorted(set(kinds_o) & set(kinds_n), key=tkey):
+        if sorted(kinds_o[k]) != sorted(kinds_n[k]):
+            rekind.append(k)
+            res["old"][k[0]] = res["old"].get(k[0]) or "rewired"
+            res["new"][pairs[k[0]]] = res["new"].get(pairs[k[0]]) or "rewired"
+            say("connection %s -> %s: %s -> %s" % (name(k[0], k[1]), name(k[2], k[3]), ", ".join(
+                x or "a plain wire" for x in sorted(kinds_o[k])), ", ".join(x or "a plain wire" for x in sorted(
+                    kinds_n[k]))), [k[0], k[2]], [pairs[k[0]], pairs[k[2]]])
     # wires to draw marked: those of added or removed elements, and those with no counterpart on the other side
-    direct_o = set((w["from"][0], w["from"][1], w["to"][0], w["to"][1]) for w in o.get("wires", []))
-    direct_n = set((back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1]) for w in n.get("wires", []))
+    # (another kind of wire included)
+    direct_o = set((w["from"][0], w["from"][1], w["to"][0], w["to"][1], gd.wire_kind(w)) for w in o.get("wires", []))
+    direct_n = set((back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1], gd.wire_kind(w))
+                   for w in n.get("wires", []))
     for i, w in enumerate(o.get("wires", [])):
-        k = (w["from"][0], w["from"][1], w["to"][0], w["to"][1])
+        k = (w["from"][0], w["from"][1], w["to"][0], w["to"][1], gd.wire_kind(w))
         if w["from"][0] not in pairs or w["to"][0] not in pairs or k not in direct_n:
             res["old_wires"][i] = "removed"
     for i, w in enumerate(n.get("wires", [])):
-        k = (back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1])
+        k = (back.get(w["from"][0]), w["from"][1], back.get(w["to"][0]), w["to"][1], gd.wire_kind(w))
         if k[0] is None or k[2] is None or k not in direct_o:
             res["new_wires"][i] = "added"
     # Logix runs a rung left to right and a branch's legs top to bottom: legs listed in another order, and
@@ -1600,13 +1724,13 @@ def exact_marks(o, n, aliases=None):
     # the safety net, on the page's own matching: facts read from the two texts or bodies by change_invariants
     said = {"elements": {"added": added, "removed": removed,
                          "changed": [{"changes": dict((f, 1) for f in ("order",) if ob[x].get(f) != nb[pairs[x]].get(f))}
-                                     for x in changed]},
-            "wires": {"changed": sorted(gone | new, key=tkey)}, "legs": nlegs, "run_order": ro,
+                                     for x in changed] + [{"changes": {"attached to": 1}} for _ in anchored]},
+            "wires": {"changed": sorted(gone | new, key=tkey) + rekind}, "legs": nlegs, "run_order": ro,
             "moved": sorted(moved, key=tkey) + sorted(bypass, key=tkey)}
     # the element each added, removed or changed sentence is about, once per sentence: every instruction one side
     # holds more often needs a sentence of its own
-    own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed "))]
-    fails = ci.check_pair(o, n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
+    own = [it for it in res["items"] if it["text"].startswith(("added ", "removed ", "changed ")) or it.get("own")]
+    fails = ci.check_pair(src_o, src_n, said, [i for it in own for i in it["old"]], [i for it in own for i in it["new"]])
     if fails:
         res["unexplained"] = fails
         res["counts"]["unexplained"] = 1
