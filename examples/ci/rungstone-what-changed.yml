@@ -1,0 +1,149 @@
+# Rungstone what-changed on every pull request: an example GitHub Actions workflow.
+#
+# Copy this file to .github/workflows/ in the repository that holds your PLC exports, and set EXPORTS below to
+# the folder the exports are in. docs/review-every-commit.md in the Rungstone repository explains each step.
+#
+# What it does: on a pull request it compares the exports where the pull request branched off (the merge base
+# of its base and head commits, as GitHub's own diff does) with those at its head commit, writes the report (.md)
+# and the visual page (.html, with changed ladder rungs drawn before and after), keeps both as artifacts of the
+# run, and writes counts from the report into the run's job summary (fixed text and numbers only: no text from the
+# exports, so an export cannot change what the summary says). It runs the comparison twice, once for the JSON
+# report and the page and once for the Markdown report.
+#
+# What it does not do: it posts no comments, needs no secrets, asks only for read permission, and writes
+# nothing into the repository. The exports and the reports are read and written on the runner of your own CI
+# run and kept as artifacts of that run in your GitHub account; Rungstone itself makes no network calls.
+#
+# Exit codes of `rungstone what-changed`: 0 nothing to flag, 1 something changed, needs attention or could not
+# be read (the usual result for a pull request that changes exports; the job succeeds), 2 usage error,
+# 3 input error, 4 network call refused, 5 internal error. Anything other than 0 or 1 fails the job, and so does
+# an EXPORTS path that holds no file in either commit (otherwise the report would say there is nothing to compare).
+#
+# It runs on pull_request, not pull_request_target: a pull request from a fork runs with a read-only token and
+# no secrets, and can change this file in its own branch. Keep it that way.
+#
+# The report describes the change and asks questions. It does not say whether the change is right: the
+# engineer who owns the change decides. A green job means the report was written, nothing more.
+
+name: Rungstone what-changed
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  what-changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # the folder of exports, relative to the top of the repository
+      EXPORTS: plc
+    steps:
+      - name: Check out the exports (full history, no token kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: exports
+          fetch-depth: 0
+          # Rungstone refuses a repository whose git config pulls in other files; a kept token adds such config
+          persist-credentials: false
+
+      - name: Check out Rungstone at a fixed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: arunvenkatadri/rungstone
+          # a full commit sha you have read; update it on purpose, not automatically
+          ref: 50eb58ca6ee17355a45f2708bfb0d7be36166d69
+          path: rungstone
+          persist-credentials: false
+
+      - name: Compare the base and head commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -u +e
+          out="$RUNNER_TEMP/rungstone-review"
+          mkdir -p "$out"
+          summary() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; }
+          cd "$GITHUB_WORKSPACE/exports" || exit 1
+          # compare from where the pull request branched off, as GitHub's own diff of a pull request does
+          if ! base=$(git merge-base "$BASE" "$HEAD"); then
+            summary "## Rungstone what-changed: not run" "" "The base and head commits have no common ancestor."
+            echo "::error::no common ancestor of $BASE and $HEAD"
+            exit 1
+          fi
+          # a wrong EXPORTS would compare nothing: stop instead
+          found=""
+          for rev in "$base" "$HEAD"; do
+            found="$found$(git ls-tree -r --name-only "$rev" -- "$EXPORTS" | head -n 1)"
+          done
+          if [ -z "$found" ]; then
+            summary "## Rungstone what-changed: not run" "" \
+              "No file is under the EXPORTS path at either commit. Set EXPORTS in the workflow to the folder that holds the exports."
+            echo "::error::EXPORTS=$EXPORTS matches no file at $base or $HEAD"
+            exit 1
+          fi
+          rungstone="$GITHUB_WORKSPACE/rungstone/rungstone"
+          # the JSON report (for the summary's counts) and the visual page, then the Markdown report
+          python3 "$rungstone" what-changed --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
+            --json -o "$out/what-changed.json" --html "$out/what-changed.html"
+          code=$?
+          python3 "$rungstone" what-changed --git "$base" "$HEAD" --repo "$GITHUB_WORKSPACE/exports" --path "$EXPORTS" \
+            -o "$out/what-changed.md"
+          code_md=$?
+          case "$code_md" in 0|1) ;; *) code=$code_md ;; esac
+          # The summary is fixed text and numbers read from the JSON report. It holds no text from the exports
+          # (no names, comments or messages), so nothing in an export can change what it says.
+          python3 -I - "$out/what-changed.json" "$code" "$base" "$HEAD" "$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, re, sys
+          path, code, base, head, pr = sys.argv[1:6]
+          sha = lambda v: v[:12] if re.fullmatch(r"[0-9a-f]{7,64}", v) else "(not shown)"
+          print("## Rungstone what-changed, pull request %s: %s -> %s" % (
+              pr if re.fullmatch(r"[0-9]{1,9}", pr) else "(not shown)", sha(base), sha(head)))
+          print()
+          try:
+              with open(path, encoding="utf-8") as f:
+                  r = json.load(f)
+              s = r["summary"]
+          except (OSError, ValueError, KeyError, TypeError):
+              print("Exit code %d. No report was written: see this step's log." % int(code))
+              sys.exit(0)
+          def n(*keys):
+              v = s
+              for k in keys:
+                  v = v.get(k) if isinstance(v, dict) else None
+              return v if isinstance(v, int) and not isinstance(v, bool) else "?"
+          print("Exit code %d. This summary shows counts only. The attention list, the review questions and "
+                "everything that could not be read or compared are in what-changed.md and what-changed.html in "
+                "this run's artifact. The report describes the change; it does not say whether the change is right." % int(code))
+          print()
+          print("| In the report | Count |")
+          print("|---|---|")
+          for label, keys in (("Needs the engineer's attention", ("attention",)), ("Review questions", ("questions",)),
+                              ("Files not read", ("gaps", "not_read")), ("Files or parts read in part", ("gaps", "partly_read")),
+                              ("Safety-related items excluded", ("gaps", "safety_excluded")),
+                              ("Kinds of content never compared by Rungstone", ("gaps", "never_compared")),
+                              ("Textual POUs / routines changed", ("textual_routines_changed",)),
+                              ("Graphical POUs / routines changed", ("graphical_routines_changed",)),
+                              ("POUs / routines added", ("routines_added",)), ("POUs / routines removed", ("routines_removed",)),
+                              ("Tags added", ("tags_added",)), ("Tags removed", ("tags_removed",)), ("Tags changed", ("tags_changed",)),
+                              ("Data type changes", ("data_types_changed",)), ("Declarations changed", ("declarations_changed",)),
+                              ("Task changes", ("tasks_changed",)), ("I/O mapping changes", ("io_links_changed",))):
+              print("| %s | %s |" % (label, n(*keys)))
+          PY
+          case "$code" in
+            0|1) exit 0 ;;
+            *) echo "rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)"; exit 1 ;;
+          esac
+
+      - name: Keep the report and the page as artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rungstone-what-changed-pr-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/rungstone-review/
+          if-no-files-found: warn
+          retention-days: 30

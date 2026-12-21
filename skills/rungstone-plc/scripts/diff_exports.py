@@ -1291,6 +1291,22 @@ def in_build(scope, name):
     return False, gov[0][1]
 
 
+def check_paths_match(top, rev_old, rev_new, paths):
+    """Stop (an input error) when a --path names no file in either revision (or, with one revision, in the
+    working tree): the comparison would otherwise read as "no differences" for files it never looked at."""
+    for p in paths:
+        listed = _names(git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev_old, "--", p))
+        if not listed and rev_new:
+            listed = _names(git(top, "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev_new, "--", p))
+        if not listed and not rev_new:
+            listed = [n for args in (("--cached",), ("--others", "--exclude-standard"))
+                      for n in _names(git(top, "ls-files", "-z", *(args + ("--", p))))]
+        if not listed:
+            raise SystemExit("--path %s matches no file in %s or %s, so nothing under it was compared. Paths are "
+                             "relative to the top of the repository (%s); check the spelling and letter case"
+                             % (p, rev_old[:12], rev_new[:12] if rev_new else "the working tree", top))
+
+
 def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     """Copies the changed files of each side into tmp (never into the repository) and returns
     (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first."""
@@ -1298,6 +1314,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400):
     top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
     rev_old = resolve_rev(top, rev_old)
     rev_new = resolve_rev(top, rev_new) if rev_new else None
+    check_paths_match(top, rev_old, rev_new, paths)
     changes = git_changes(top, rev_old, rev_new, paths)
     scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
     safe = dict(safety_dirs(top, rev_old))
