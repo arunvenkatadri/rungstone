@@ -66,10 +66,11 @@ instead, and `-o FILE` writes either to a file.
 | `parse FILES` | What an export contains: format, controller, counts of routines, rungs, ST lines, networks, tags and data types, and what was excluded as safety-related. `--json` is the full parse, without tag data values | `parse_project.py` |
 | `check FILES` | Static analysis: likely bugs and risky patterns (timers called conditionally, double writers, unguarded division, latches never cleared...) with where, why and a fix | `lint.py` |
 | `motion FILES` | Motion review of standard control code that commands servo axes: unread motion block errors and hard-coded motion values (Rockwell findings are experimental). Each is a thing to look at with its reasoning, traced by reading, not simulated or hardware-tested; safety motion functions are excluded, and no findings does not mean the code is free of motion problems. `--fail-on` defaults to medium here (the review raises no high findings), so an unread motion error fails a CI step and a hard-coded value alone does not | `motion_check.py` |
-| `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
+| `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, values held in Rockwell tag data (see [Tag data](#tag-data-in-diff-review-and-what-changed)), and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
 | `what-changed BEFORE AFTER` | One review report of a change, for example one an AI assistant made in the vendor editor: what needs the engineer's attention first (interlocks, permissives, stops, guards, safety-related items), textual and graphical logic changes with before/after drawings, tags and data, what else the change can reach, the review questions, and a separate list of everything that could not be read or compared. Files, folders, or `--git REV [REV]`. `--html FILE` adds the visual page (experimental) with changed ladder rungs drawn before and after. See [review-ai-changes.md](review-ai-changes.md) and [exports-in-git.md](exports-in-git.md) | `change_report.py` |
+| `changelog-draft BEFORE AFTER` | A short dated changelog entry in Markdown for the engineer to edit, made from the same comparison as `what-changed` (same inputs, or `--report` with a saved `what-changed --json`): what changed per POU or routine and in tag data in plain words, every attention item as a question, and everything not read or not compared. Writes only to a new file named with `-o` (an existing file or a symbolic link is refused) or the screen; never into an input folder, a repository (except its `.rungstone/` folder) or a `.git` folder, never appends. Text from the exports cannot add structure: it is shown on one line, markup escaped. See [review-every-commit.md](review-every-commit.md) | `changelog_draft.py` |
 | `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files (an Ignition project export, `.zip` or folder, is one HMI/SCADA input; AVEVA InTouch DBDump and Galaxy dump CSV included) | `dependency_map.py` |
 | `simulate run` | Run scenarios against a program on the scan-cycle simulator (simulated, not hardware-tested) | `simulate.py` |
 | `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
@@ -126,6 +127,7 @@ When a command returns 1:
 | `diff` | there are changes, as `diff` itself does |
 | `review` | there are questions |
 | `what-changed` | anything changed, anything needs the engineer's attention, or anything could not be read or compared |
+| `changelog-draft` | as `what-changed` |
 | `experimental-l5x-rungs` | never (0 when written, 3 when refused) |
 | `simulate run` | a scenario did not run |
 | `simulate compare` | a scenario differs or did not run |
@@ -157,6 +159,160 @@ A CI step that fails a merge request when a PLC change adds a high-severity find
 ```
 python3 -m rungstone check plc/ --fail-on high -o check.md
 ```
+
+## Tag data in diff, review and what-changed
+
+A Rockwell export keeps each tag's values next to its declaration: a timer's preset, a counter's preset, a
+setpoint, a recipe, an AOI instance's settings, a module's configuration. A change to one of them, and nothing
+else, changes what the machine does, so `diff`, `review` and `what-changed` compare them, in three layers:
+
+1. **Every form of the data is fingerprinted.** For each tag of an `.L5X` or `.L5K` (controller and program
+   scope, AOI and UDT instances, arrays), each AOI parameter and local tag default, and each module's
+   configuration, input and output tag, every form the export holds the data in (`L5K`, `Decorated`, `String`,
+   `Message`, `Alarm` and the rest) gets a fingerprint of what is written there, exactly as written: a space moved
+   inside a string of the same length changes it (see [what the fingerprint folds](#what-the-fingerprint-folds)).
+   When a form both versions hold
+   differs, the tag's data changed. If the values below do not explain the change, the report lists the tag under
+   **Data changed, values not compared in detail**, with the reason (a form the reader does not take apart, an
+   element it does not know, a change only in the L5K form, a change only in a value's radix, or the two versions
+   holding the data in different forms). It counts as a change (`diff` exits 1), and it is an attention item in
+   `what-changed` when logic that was read uses the tag.
+2. **Values are compared where they can be read.** Decorated data (and the String form of a STRING tag) is read
+   member by member: atomic values (BOOL, SINT, INT, DINT, LINT, REAL ...), TIMER, COUNTER and CONTROL members,
+   strings, array elements, and the members of UDT and AOI instances by path. The report gives each changed value
+   before and after (`Mixer_Timer.PRE` (timer preset): 5000 -> 3000) and where the tag is used (the rungs, ST
+   lines and networks of the logic that was read, with the instruction). A data element the reader does not know
+   in full is not read in part: the whole tag goes to layer 1. A value is never guessed.
+3. **Values that also change while the controller runs are listed apart.** An export taken from a running
+   controller differs in accumulated values and status bits without anyone editing anything. Those changes are
+   reported, under **Values that also change while the controller runs**, so the edits stand out. They are not
+   attention items, unless a preset or setting of the same tag also changed (then the tag is an edit, and its
+   running values are listed with it). A value is put in this group by what holds it, never by the tag's name:
+   - the status and accumulator members of the built-in TIMER (`ACC`, `EN`, `TT`, `DN`), COUNTER (`ACC`, `CU`,
+     `CD`, `DN`, `OV`, `UN`) and CONTROL (`POS`, `EN`, `EU`, `DN`, `EM`, `ER`, `UL`, `IN`, `FD`) structures, and of
+     the ST/FBD timer and counter blocks FBD_TIMER (`EnableIn`, `EnableOut`, `ACC`, `EN`, `TT`, `DN`, `Status`,
+     `InstructFault`, `PresetInv`) and FBD_COUNTER (`EnableIn`, `EnableOut`, `ACC`, `CU`, `CD`, `DN`, `OV`, `UN`),
+     in a tag, a UDT member or an array element, only where the logic that was read runs that exact structure with
+     an instruction that updates them (`TON`, `TOF`, `RTO`, `RES` for a timer; `CTU`, `CTD`, `RES` for a counter;
+     the file and shift instructions for a control; the block's call or a graphical routine for FBD_TIMER and
+     FBD_COUNTER). A timer inside a UDT that no instruction runs is an edit;
+   - `EnableIn` and `EnableOut` of an AOI instance, its Output parameters and its required Input parameters (the
+     call copies the argument in on every scan), as above;
+   - a value the logic that was read writes (a coil, a `MOV` destination, an ST assignment, a bit of a DINT), only
+     where the write names the same tag path, member, array index and bit as the changed value. A write to
+     `Timers[3].ACC` does not cover `Timers[4].ACC`; `OTE(Word.3)` does not cover bit 5 of `Word`; a write through a
+     computed or unknown index (`Rcps[i].Speed`) covers nothing, so the change stays an edit. A whole structure an
+     instruction writes (a TON's timer, a PID's block) does not put its other members in the group, so a changed
+     preset stays an edit. The status members of a TIMER, COUNTER or CONTROL are in the group only when an
+     instruction that runs that structure (`TON`, `TOF`, `RTO`, `RES` for a timer; `CTU`, `CTD`, `RES` for a counter;
+     the file and shift instructions for a control) names that exact tag path in the logic that was read;
+   - for an AOI instance, its fixed members and the members its own logic writes are in the group only when the
+     logic that was read calls that AOI on that exact instance;
+   - consumed tags (`TagType="Consumed"`: the producing controller writes them), and the input and output tags of
+     a module (the I/O image).
+
+   A value an HMI, another controller or logic that was not read writes cannot be told from an edit: it is
+   reported as an edit. A PID block's process value and output, and other members of instruction structures
+   not named above, are reported as edits too. The Decorated form of an AOI instance holds its parameters, not its
+   local tags: a change only in an instance's local values (common in an export from a running controller) shows
+   as data changed, values not compared in detail.
+
+   Where a changed value is used is stated only as far as it was established. "Used by" lists the places in the
+   logic that was read (for an AOI default, the AOI's own logic; for any other tag, also through an alias). When no
+   use was found, the report says so and names how many places of logic were not read or were excluded, since a use
+   there is not ruled out. When the logic that would use it was not read (an AOI whose logic is protected or was not
+   read), the report says "Usage not determined" and the value is an attention item.
+
+Values are shown in Markdown as code spans sized to the value (a value holding backticks gets a longer fence) with
+control characters written as `<U+000A>` and the like, so a value read from the file cannot add headings, links or
+lines to a report.
+
+Safety-rated tag data (a `Class="Safety"` tag, the tags of a program excluded as safety logic, by its class, its
+task or its name, the defaults of an excluded safety AOI, a safety module's tags, every tag of a possible
+GuardLogix `.L5K`) is never read: only its fingerprint is compared, and a change is listed as a safety-related
+change for the safety team, like safety logic. The same holds for every instance of an excluded type: an AOI
+excluded by its class or its name, an AOI that is not read (source-protected) whose name looks safety-related, a
+UDT whose name looks safety-related, and any UDT or AOI that holds one of these. Their instances' values, member
+names and uses are not shown in any output (Markdown, JSON or the page); a change is listed by the tag's name only,
+as "changed, excluded".
+
+In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
+the skill's Rockwell reference), every program is excluded as safety logic and so are the controller tags: each
+program, and the controller tags as one item, is compared by a fingerprint of its text and listed under
+*Safety-related content changed* when it differs. As nothing else is read, such a run says **Nothing was analysed**
+and exits 3, with the safety changes listed.
+
+Not covered: the start values of DBs in a Siemens SimaticML export are not compared (a change only there is not
+seen; *Not compared* says so). `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
+compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
+under *Changed, not read by Rungstone* (below).
+
+### What the fingerprint folds
+
+A fingerprint is a sha256 of the data exactly as the export writes it: element and attribute names, attribute
+values, text and the order of each. It leaves out only what the format defines as carrying no meaning:
+
+- whitespace-only text between elements (the export's indentation; XML element content), and
+- in the L5K form of data, whitespace outside quoted strings (L5K separates its values with it).
+
+Text inside a quoted string, in either form, is kept exactly. Comments and processing instructions in the XML are
+not part of the data and are left out.
+
+## Parts of a Rockwell export Rungstone does not read
+
+An `.L5X` holds more than the readers above take apart: module configuration (`ConfigData`, `ConfigScript`), a
+safety module's `SafetyScript`, connection settings (`RPI` and the rest), a tag's radix, forced values, and
+elements a later Logix version adds. So that a change in any of them is never reported as "no differences", `diff`,
+`review` and `what-changed` account for every element, attribute and piece of text in the file, as one of:
+
+1. **read** by a named reader (tags, tag data, descriptions, routines, graphical logic, data types, AOIs, tasks),
+   which reports its change. A reader may compare a part in a folded form (rung text with runs of spaces folded, a
+   description without its surrounding spaces, `Required="False"` read as false, `Radix="NullType"` or a missing
+   `Dimensions="0"`), so every read part is also fingerprinted exactly, and when it differs while its reader found
+   no change in that routine, tag, AOI, data type or task, it is listed below as "changed, and the reader found no
+   difference in what it compares". A part counts as read only as the readers take it: the first of a container
+   or description (the readers take `Tags`, `Programs`, `Description` and the like as the first child of that
+   name, so a second one is not read), and an attribute by its plain name (a namespaced `x:Name` is not the
+   `Name` the readers look up). An element a reader reads that is in one version only (a tag's `Data` form, a
+   rung, a member) is listed when that reader reported no change in its routine, tag, AOI, data type or task:
+   `Format="L5K"` in one version and `Format="l5k"` in the other is listed, for example;
+2. **left out on purpose**, for the reason given here; only these attributes are:
+
+   | Element | Attribute | Why it is left out |
+   |---|---|---|
+   | `RSLogix5000Content` | `ExportDate` | when the file was exported |
+   | `RSLogix5000Content` | `ExportOptions` | which forms the export was asked to write; data written in another form is compared as tag data, and a part left out is seen as gone |
+   | `RSLogix5000Content` | `Owner` | the person and company the software is registered to |
+   | `RSLogix5000Content` | `TargetLastEdited` | when the project was last edited |
+   | `Controller` | `LastModifiedDate` | when the project was last edited |
+   | `Controller` | `ProjectCreationDate` | when the project was created |
+   | `AddOnInstructionDefinition` | `CreatedDate` | when the AOI was created |
+   | `AddOnInstructionDefinition` | `CreatedBy` | who created the AOI |
+   | `AddOnInstructionDefinition` | `EditedDate` | when the AOI was last edited |
+   | `AddOnInstructionDefinition` | `EditedBy` | who last edited the AOI |
+
+3. **not read**: everything else, including any element or attribute Rungstone does not know. Each is fingerprinted
+   (as above), and when one differs between the versions, or is in one version only, it is listed under **Changed,
+   not read by Rungstone** with its path in the file (for example
+   `Controller/Modules/Module[AI]/Communications/ConfigData`). `diff` and `what-changed` exit 1; `review` asks
+   about it; `what-changed` makes a change in a module an attention item. A part that is safety-related (a safety
+   module, a part with "safety" in its name, a `Class="Safety"` element) is listed as a safety-related change for
+   the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again. Under a
+   safety-related part, a part no reader knows is named by its place (`Odd`, or `Odd[2]` among several), never by
+   its own attributes, and a part with a name is named by its place too (`Member[1]` in the definition of a UDT
+   excluded as safety-related, whose parts are listed as safety-related). The data type comparison still lists the
+   members of such a definition by name when they change, as it does on main: the exclusion hides the values,
+   member names and uses of the type's instances, not the definition's own member list.
+
+The routine comparison folds runs of spaces inside a rung or line (see *Not compared*); the backstop compares rung
+and line text exactly, so a rung that differs only in its spaces is listed here.
+
+The add-on instruction comparison also lists local tags that are in a different order in the definition, and
+`review` asks whether the new order was intended. It says nothing about what the order changes.
+
+In an `.L5K` the same applies as far as its structure allows: attributes and statements the L5K reader does not
+map (message attributes, which an `.L5K` keeps in the tag statement, a module's configuration, components it does
+not read) are kept and compared as parts that are not read.
 
 ## What "no network connections" covers
 

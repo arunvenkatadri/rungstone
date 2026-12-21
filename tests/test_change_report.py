@@ -161,8 +161,8 @@ class MixedChange(Base):
         self.assertEqual(self.r["summary"]["gaps"]["not_read"], 2)
         # every gap is in the Markdown
         section = self.md.split("## Could not read or compare", 1)[1].split("## Textual logic changes", 1)[0]
-        for x in g:
-            self.assertIn(x["why"][:60], section)
+        for x in g:   # as the report shows it: an XML element Rungstone quotes (<Display>) is escaped
+            self.assertIn(cr.inert(x["why"], [0])[:60], section)
         status = dict((x["path"], x["status"]) for x in self.r["inputs"] if x["side"] == "after")
         self.assertEqual(status, {"FB_Lamp_LD.TcPOU": "partly read", "Press_Cell.project": "not read",
                                   "Press_Cell_PLCopen.xml": "read", "Press_HMI_Screen.xml": "not read"})

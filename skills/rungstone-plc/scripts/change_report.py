@@ -33,6 +33,7 @@ Usage:
   python3 change_report.py BEFORE AFTER [--svg-dir DIR] [--md report.md] [-o report.json]
   python3 change_report.py --git REV_BEFORE [REV_AFTER] [--repo DIR] [--path P ...] [--svg-dir DIR] [--md ...] [-o ...]
       (BEFORE and AFTER are files or project folders; REV_AFTER defaults to the working tree)
+      (--path is relative to the repository top; one that matches no file in either side is an input error)
 """
 
 import argparse
@@ -52,6 +53,8 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
 import rung_page  # noqa: E402
+import l5x_parts  # noqa: E402
+import tag_data as td  # noqa: E402
 
 PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
 
@@ -410,6 +413,11 @@ def collect_gaps(seen, others, listing, git_others, res):
     for s in res.get("safety") or []:
         out.append(gap("safety_excluded", "both", s["name"], "%s; %s" % (s.get("reason") or "safety-related",
                                                                           s["change"])))
+    # parts of a Rockwell export that Rungstone does not read, and that differ (l5x_parts.py)
+    for e in (res.get("parts") or {}).get("changed") or []:
+        out.append(gap("changed_not_read", "both", "%s%s" % ("%s: " % e["file"] if e.get("file") else "", e["path"]),
+                       "%s (%s)%s" % (e["change"], e["part"], "; safety-related: %s" % e["safety"] if e.get("safety")
+                                      else "; module configuration or connection" if e.get("module") else "")))
     # diff_exports puts one "Not read (old/new version) ..." line per not-read file or object at the front of
     # not_compared; they are listed above per file, so only the rest is what Rungstone never compares
     per_file = sum(len(v) for v in (res.get("not_read") or {}).values())
@@ -513,6 +521,20 @@ def attention_items(res, questions):
     return out
 
 
+def tag_data_attention(sec):
+    """Tag data changes for the attention list (tag_data.attention): an edited value, or data changed but not
+    compared in detail, in a tag that logic which was read uses; and the same for a tag whose name reads like a stop,
+    interlock, permissive, guard or bypass signal, used or not. Values that also change while the controller runs
+    are not attention items on their own."""
+    out = [dict(a, ref=None) for a in td.attention(sec)]
+    for e in sec.get("changed", []) + sec.get("not_detailed", []):
+        if not e.get("used_by") and attention_name(e["name"]):
+            out.append({"where": "%s (tag data)" % td.code("%s %s" % (e["scope"], e["name"])), "ref": None,
+                        "why": "The data of tag %s changed; its name reads like a stop, interlock, permissive, guard "
+                               "or bypass signal." % td.code(e["name"])})
+    return out
+
+
 def reach(res, after_projects):
     """What else the change can reach: readers of written tags, outputs driven, and removed tags or POUs the
     after version still names."""
@@ -546,7 +568,8 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
     textual, graphical = split_logic(res)
     gaps = collect_gaps(seen, others, listing, git_others, res)
     after_projects = [pr for pr in seen[1] if pr.get("format") not in de.DROP_FORMATS]
-    attention = attention_items(res, questions)
+    attention = attention_items(res, questions) + tag_data_attention(res.get("tag_data") or {}) + [
+        dict(a, ref=None) for a in l5x_parts.module_attention(res.get("parts") or {})]
     sm = res["summary"]
     # not_read counts files and objects that were not read: they are gaps, not changes
     changes = any(v for k, v in sm.items() if k not in ("safety_items", "not_read") and isinstance(v, int)
@@ -554,7 +577,7 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
         or bool(sm.get("graph_changes")) or bool(res.get("third_party")) \
         or any(s["change"] in ("added", "removed") or s["change"].startswith("changed") for s in res.get("safety") or [])
     by_kind = dict((k, sum(1 for g in gaps if g["kind"] == k)) for k in
-                   ("not_read", "partly_read", "safety_excluded", "never_compared"))
+                   ("not_read", "partly_read", "safety_excluded", "changed_not_read", "never_compared"))
     return {
         "tool": TOOL, "version": 1, "mode": mode, "before": before, "after": after, "note": NOTE, "label": LABEL,
         "summary": {"changed": changes, "attention": len(attention), "questions": len(questions),
@@ -564,13 +587,16 @@ def build(res, seen, others, listing, git_others, inputs, before, after, mode, s
                     "tags_changed": sm["tags_changed"], "data_types_changed": sm.get("data_types_changed", 0),
                     "declarations_changed": sm.get("declarations_changed", 0), "tasks_changed": sm["tasks_changed"],
                     "io_links_changed": sm.get("io_links_changed", 0), "graph_changes": sm.get("graph_changes") or {},
+                    "tag_data_changed": sm.get("tag_data_changed", 0),
+                    "tag_data_running_only": sm.get("tag_data_running_only", 0),
                     "gaps": by_kind},
         "attention": attention,
         "logic": {"textual": textual, "graphical": graphical,
                   "added": res["routines"]["added"], "removed": res["routines"]["removed"]},
         "drawings": res.get("drawings") or [], "drawings_written": bool(svg_dir),
         "data": {"tags": res["tags"], "data_types": res["data_types"], "declarations": res.get("declarations") or [],
-                 "tasks": res["tasks"], "io_links": res.get("io_links") or {}, "third_party": res.get("third_party") or []},
+                 "tasks": res["tasks"], "io_links": res.get("io_links") or {}, "third_party": res.get("third_party") or [],
+                 "tag_data": res.get("tag_data") or {}},
         "reach": reach(res, after_projects),
         "questions": questions,
         "gaps": gaps,
@@ -598,6 +624,10 @@ GAP_TITLES = [
     ("not_read", "Not read", "Files Rungstone could not read, so nothing in them was compared."),
     ("partly_read", "Read in part", "Files or parts of the logic that were read only in part; what was not read was "
                                     "not compared."),
+    ("changed_not_read", "Changed, not read by Rungstone",
+     "Parts of the export that differ between before and after and that Rungstone does not read (or reads without "
+     "finding the difference): what changed in them is not shown. Each is named by its place in the file; compare "
+     "them in the vendor tool."),
     ("safety_excluded", "Safety-related logic (excluded on purpose)",
      "Never read, shown or compared. If any of it may have changed, the safety team reviews it in the vendor's "
      "safety tools."),
@@ -605,15 +635,131 @@ GAP_TITLES = [
 ]
 
 
+# Text from the exports in the Markdown report. Every value is shown on one line, so text from an export can never
+# start a line of its own: no heading, list item, quote or fence of its own. Control and direction characters are
+# shown as U+FFFD, and a literal break mark as U+23CE, so neither can imitate anything. Outside code spans and code
+# blocks, the characters Markdown or HTML read as markup (<, ](, &) and the starts of automatic links (http:,
+# www., a@b) are escaped, and a value that starts a list item has a first character that would open a block
+# escaped. This works on finished lines, so it is a hardening, not a proof: emphasis, code-span boundaries,
+# @mentions and emoji from an export can still show. Showing every export value as a sized code span where it is
+# inserted is the planned full fix. The JSON keeps the text as read.
+LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
+LINE_BREAK_MARK = " \u23ce "
+CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# only what can make markup is escaped, so ordinary PLC text (ARRAY[1..20], a < b, [Get]) is shown as before:
+# an HTML tag, comment or angle-bracket link (< then a letter, /, ! or ?), an inline link or image (]( ), an
+# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,
+# mailto: and xmpp:
+MARKUP_RE = re.compile(r"<(?=[A-Za-z/!?])|\](?=\()|&(?=#?[0-9A-Za-z]+;)|(?<=[0-9A-Za-z._+-])@(?=[0-9A-Za-z-]+\.[0-9A-Za-z])"
+                       r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"
+                       r"|(?i:(?<![0-9a-z])www(?=\.))")
+TICKS_RE = re.compile(r"`+")
+
+
+def one_line(o, count):
+    """A copy of O with every line break inside a string value shown as the mark ⏎, every control or direction
+    character as U+FFFD and a literal ⏎ as U+23CE; COUNT[0] counts the strings changed. Strings with none of
+    these are returned as they are; dict keys (Rungstone's own field names) are kept."""
+    if isinstance(o, str):
+        t = o.replace("\u23ce", "U+23CE") if "\u23ce" in o else o
+        t = CONTROLS_RE.sub("\ufffd", LINE_BREAKS_RE.sub(LINE_BREAK_MARK, t))
+        if t != o:
+            count[0] += 1
+        return t
+    if isinstance(o, dict):
+        return dict((k, one_line(v, count)) for k, v in o.items())
+    if isinstance(o, list):
+        return [one_line(v, count) for v in o]
+    return o
+
+
+# backslashes just before a character that is escaped are doubled first, so a backslash from the export cannot
+# cancel the escape (\<h1> would otherwise become \\<h1>: a literal backslash, then a live tag)
+MARKUP_BS_RE = re.compile(r"(\\*)(%s)" % MARKUP_RE.pattern)
+# a value that starts a list item ("- name: added") must not open a heading, quote, nested list or
+# fence there: its first character is escaped (only such characters: a name that starts with a letter, a digit
+# or _ is shown as before). "[" is escaped too, which stops a task box in CommonMark but not on GitHub, whose
+# task-list step ignores the backslash; the planned code-span redesign closes that.
+LEAD_RE = re.compile(r"^(?:[#>\[~]|`{3}|[-+*](?=\s|$)|\d{1,9}(?=[.)](?:\s|$)))")
+
+
+def _escape(m):
+    bs, t = m.group(1), m.group(2)
+    if t in "<]&@":
+        return bs * 2 + "\\" + t
+    return bs + t + "\\"         # www\. and http\:// : no automatic link
+
+
+def lead(v, count):
+    """V placed at the start of a list item, with a first character that would make structure escaped."""
+    v = "" if v is None else str(v)
+    m = LEAD_RE.match(v)
+    if not m:
+        return v
+    count[0] += 1
+    if m.group(0)[0].isdigit():
+        return v[:m.end()] + "\\" + v[m.end():]
+    return "\\" + v
+
+
+def inert(text, count):
+    """TEXT (one line) with markup escaped outside its code spans; COUNT[0] counts the escapes."""
+    out, i = [], 0
+    while i < len(text):
+        m = TICKS_RE.match(text, i)
+        if m:
+            close = re.compile(r"(?<!`)`{%d}(?!`)" % len(m.group(0))).search(text, m.end())
+            end = close.end() if close else m.end()
+            out.append(text[i:end])     # a code span shows its content as written; an unmatched run is literal
+            i = end
+            continue
+        # the next backtick that starts a run: one after an odd number of backslashes is a literal backtick
+        j = i
+        while True:
+            j = text.find("`", j)
+            if j < 0:
+                j = len(text)
+                break
+            k = j
+            while k > i and text[k - 1] == "\\":
+                k -= 1
+            if (j - k) % 2 == 0:
+                break
+            j += 1
+        part, n = MARKUP_BS_RE.subn(_escape, text[i:j])
+        count[0] += n
+        out.append(part)
+        i = j
+    return "".join(out)
+
+
+def inert_lines(lines, count):
+    """The report's lines with markup from the exports escaped, except inside code blocks (shown as written)
+    and the drawing lines, whose alt text is escaped where it is written."""
+    out, fence = [], False
+    for line in lines:
+        if line.startswith("```"):
+            fence = not fence
+            out.append(line)
+        elif fence or line.startswith("!["):
+            out.append(line)
+        else:
+            out.append(inert(line, count))
+    return out
+
+
 def to_markdown(r, link_base=None):
+    count = [0]
+    r = one_line(r, count)
     s = r["summary"]
     out = ["# What changed: %s -> %s" % (r["before"], r["after"]), "", r["note"], ""]
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
             "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
-            "item(s) excluded), listed under *Could not read or compare*" % (
-                g["not_read"] + g["partly_read"] + g["safety_excluded"], g["not_read"], g["partly_read"],
-                g["safety_excluded"]),
+            "item(s) excluded, %d part(s) changed that Rungstone does not read), listed under *Could not read or "
+            "compare*" % (
+                g["not_read"] + g["partly_read"] + g["safety_excluded"] + g.get("changed_not_read", 0), g["not_read"],
+                g["partly_read"], g["safety_excluded"], g.get("changed_not_read", 0)),
             "- Logic: %d textual and %d graphical POU(s)/routine(s) changed, %d added, %d removed" % (
                 s["textual_routines_changed"], s["graphical_routines_changed"], s["routines_added"], s["routines_removed"]),
             "- Data: %d tag(s) added, %d removed, %d changed; %d data type change(s); %d declaration(s) changed; "
@@ -621,6 +767,10 @@ def to_markdown(r, link_base=None):
                 s["tags_added"], s["tags_removed"], s["tags_changed"], s["data_types_changed"],
                 s["declarations_changed"], s["tasks_changed"], s["io_links_changed"]),
             "- Review questions: %d" % s["questions"], ""]
+    if s.get("tag_data_changed") or s.get("tag_data_running_only"):
+        out[-1:-1] = ["- Tag data: %d tag(s) with changed data, %d with only values that also change while the "
+                      "controller runs, listed under *Tag data*" % (s.get("tag_data_changed", 0),
+                                                                    s.get("tag_data_running_only", 0))]
     if not s["changed"]:
         out += ["No differences in what Rungstone compares. That covers only what it read: see *Could not read or "
                 "compare*.", ""]
@@ -646,7 +796,8 @@ def to_markdown(r, link_base=None):
             continue
         out += ["### %s" % title, "", intro, ""]
         for x in items:
-            out.append("- %s%s" % ("`%s` (%s): " % (x["what"], x["side"]) if x["what"] else "", x["why"]))
+            out.append("- %s%s" % ("%s (%s): " % (td.code(x["what"]), x["side"]) if x["what"] else "",
+                                    x["why"] if x["what"] else lead(x["why"], count)))
         out.append("")
 
     lg = r["logic"]
@@ -655,7 +806,7 @@ def to_markdown(r, link_base=None):
         out += ["None.", ""]
     for c in lg["textual"]:
         out += ["### %s%s" % (c["routine"], " (%s)" % c["language"] if c.get("language") else ""), ""]
-        out += routine_body(c)
+        out += routine_body(c, count=count)
     out += ["## Graphical logic changes", ""]
     if not lg["graphical"]:
         out += ["None.", ""]
@@ -667,13 +818,14 @@ def to_markdown(r, link_base=None):
                 if d.get("svg"):
                     w = "%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
                     out += ["Before and after, %s (Rungstone's redrawing, not the vendor editor view):" % w, "",
-                            "![%s %s, before and after](%s)" % (c["routine"], w, rel(d["svg"], link_base)), ""]
+                            "![%s, before and after](%s)" % (inert("%s %s" % (c["routine"], w), count),
+                                                             rel(d["svg"], link_base)), ""]
             if not r["drawings_written"]:
                 out += ["(No drawings: run with --svg-dir DIR for a side-by-side redrawing of each changed network.)", ""]
         if "content_digest" in (c.get("meta") or {}):
             out += ["Changed, but its graphical content is not read (see *Could not read or compare*). Open both "
                     "versions in the vendor editor.", ""]
-        out += routine_body(c, graph=True)
+        out += routine_body(c, graph=True, count=count)
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if lg[key]:
             out += ["## %s POUs / routines" % label, ""]
@@ -681,7 +833,7 @@ def to_markdown(r, link_base=None):
                                                  ": writes " + ", ".join("`%s`" % w for w in x["writes"])
                                                  if x["writes"] else "") for x in lg[key]] + [""]
 
-    out += data_section(r["data"])
+    out += data_section(r["data"], count)
     out += reach_section(r["reach"])
 
     out += ["## Review questions", "",
@@ -708,16 +860,24 @@ def to_markdown(r, link_base=None):
             % LABEL,
             "- Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.",
             "- Safety-rated logic is excluded from every Rungstone workflow."]
+    out = inert_lines(out, count)
+    if count[0]:
+        out[4:4] = ["Text from the exports (or Rungstone's words quoting it) in %d place(s) held line breaks, "
+                    "control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (\u23ce where "
+                    "a break was, \ufffd for a control character) with that markup escaped, so it shows as "
+                    "written and adds nothing to the report: altered for display. The JSON report and the exports "
+                    "have the text as read." % count[0], ""]
     return "\n".join(out) + "\n"
 
 
-def routine_body(c, graph=False):
+def routine_body(c, graph=False, count=None):
+    count = [0] if count is None else count
     out = []
     for g in c.get("graph_gaps") or []:
-        out.append("- %s" % g)
+        out.append("- %s" % lead(g, count))
     for k, v in (c.get("meta") or {}).items():
         if k != "content_digest":
-            out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
+            out.append("- %s: %s -> %s" % (lead(k, count), v["old"], v["new"]))
     for i in c.get("interface") or []:
         out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
     for h in c["hunks"]:
@@ -738,7 +898,8 @@ def routine_body(c, graph=False):
     return out + [""]
 
 
-def data_section(d):
+def data_section(d, count=None):
+    count = [0] if count is None else count
     out = ["## Tags, data types and declarations", ""]
     t = d["tags"]
     empty = True
@@ -766,9 +927,9 @@ def data_section(d):
         out += ["Tasks:", ""]
         for x in d["tasks"]:
             if not x["old"] or not x["new"]:
-                out.append("- %s: %s" % (x["name"], "added" if x["new"] else "removed"))
+                out.append("- %s: %s" % (lead(x["name"], count), "added" if x["new"] else "removed"))
                 continue
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
+            out.append("- %s: %s" % (lead(x["name"], count), "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
                                                           for k in sorted(set(x["old"]).union(x["new"]))
                                                           if x["old"].get(k) != x["new"].get(k))))
         out.append("")
@@ -792,6 +953,10 @@ def data_section(d):
                 if h["new"]:
                     out.append(de.code(h["new"], "+"))
             out += ["```", ""]
+    tdl = td.markdown(d.get("tag_data") or {}, heading="###")
+    if tdl:
+        empty = False
+        out += tdl
     if d["third_party"]:
         empty = False
         out += ["Library / OEM code:", ""] + ["- `%s` %s" % (x["name"], x["change"]) for x in d["third_party"]] + [""]

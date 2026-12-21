@@ -295,7 +295,7 @@ class L5kReaderTests(unittest.TestCase):
         pr = out["projects"][0]
         self.assertFalse(pr.get("routines"))
         self.assertFalse(pr.get("tags"))
-        self.assertEqual([(e["kind"], e["name"]) for e in out["excluded_safety"]], [("program", "Cell")])
+        self.assertEqual([(e["kind"], e["name"]) for e in out["excluded_safety"]], [("program", "Cell"), ("tags", "Controller tags")])
         self.assertIn("GuardLogix", out["excluded_safety"][0]["reason"])
 
     def test_safety_instruction_in_a_rung_is_withheld(self):

@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -35,10 +36,14 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
+import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
+import l5x_parts  # noqa: E402
+import tag_data as td  # noqa: E402
 
 CATEGORIES = [
     ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
+    ("parts", "Parts of the export Rungstone does not read"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
@@ -48,6 +53,7 @@ CATEGORIES = [
     ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
     ("timer", "Timers and time values"),
+    ("data", "Values held in tag data"),
     ("task", "Tasks and cycle times"),
     ("type", "Types, sizes and retained data"),
     ("removed", "Removed items something may still use"),
@@ -176,7 +182,6 @@ def graph_where(r, d):
 
 
 def graph_evidence(d):
-    import graph_diff as gd
     return gd.markdown("", [d])[:12]
 
 
@@ -215,7 +220,6 @@ FLOW_QUESTION = {
 
 
 def control_of(d, key, args=None):
-    import graph_diff as gd
     return gd.control_of(d, key, args)
 
 def rll_operand(d, e, f):
@@ -372,7 +376,6 @@ def review_graph(rv, r, c, outputs):
                    "another order. Does any of them write what another reads or writes in the same scan, and is "
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
         for x in d.get("legs") or []:
-            import graph_diff as gd
             if not x.get("dependent"):
                 continue    # said in the change list; asked about when the legs touch the same tag
             before, after = gd.legs_orders(x)
@@ -408,6 +411,18 @@ def review_graph(rv, r, c, outputs):
             if name in flow_done:
                 continue
             for f, v in e["changes"].items():
+                if f == "attached to":
+                    if gd.anchor_twins(v):
+                        rv.ask("unexplained", w, "%s is now attached to another of the identical copies of %s, their "
+                               "own connections included, numbered here only by their order in the export (%s -> %s). "
+                               "Check in the vendor software which "
+                               "element it is attached to, and that it still explains the right one." % (
+                                   name, gd.anchor_twins(v), v["old"], v["new"]), ev)
+                    else:
+                        rv.ask("output", w, "%s moved: it was attached to %s and is now attached to %s. Does it still "
+                               "explain the element it sits on?" % (name, v["old"] or "nothing", v["new"] or "nothing"),
+                               ev)
+                    continue
                 if f == "negated":
                     rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (
                         name, "normally closed" if v["old"] else "normally open", "normally closed" if v["new"] else "normally open"), ev)
@@ -438,6 +453,12 @@ def review_graph(rv, r, c, outputs):
                            "new value, and does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
                            % (pin, name, "wired, not a constant" if v["old"] is None else v["old"],
                               "wired, not a constant" if v["new"] is None else v["new"]), ev)
+                elif f == "execution order":
+                    rv.ask("flow", w, "The execution order the export stores for %s changed (%s -> %s), so it may now "
+                           "run before or after other elements than it did. Does every block still read the values it "
+                           "needs from this scan, not the previous one?" % (
+                               name, "none" if v["old"] is None else v["old"], "none" if v["new"] is None else v["new"]),
+                           ev)
                 elif f == "order":
                     rv.ask("sequence", w, "The execution order of %s changed (position %s -> %s among the elements both "
                            "versions have). Does every block still read the values it needs from this scan, not the "
@@ -454,6 +475,13 @@ def review_graph(rv, r, c, outputs):
                 else:
                     rv.ask("output", w, "%s changed (%s: %s -> %s). Is the new behaviour intended in every mode?" % (
                         name, f.replace("_", " "), gd_fmt(v["old"]), gd_fmt(v["new"])), ev)
+        # a change at one of several identical copies that nothing in the export's logic tells apart: the comparison
+        # names it by its number (its order in the export), which does not say which copy it is
+        copies = gd.numbered_copies(d)
+        if copies:
+            rv.ask("unexplained", w, "A change here is at one of several identical copies, their own connections "
+                   "included (%s); the number is only their order in the export, so it does not say which copy "
+                   "changed. Check in the vendor software which one it is." % ", ".join(copies), ev)
         # what each output, coil and block now reads: catches rewired pins and bypassed conditions
         for x in d.get("drives") or []:
             gone = sorted(drive_idents(x["old"]) - drive_idents(x["new"]))
@@ -469,6 +497,7 @@ def review_graph(rv, r, c, outputs):
                    % (x["element"], x["pin"], short(x["old"]), short(x["new"]), extra), ev)
 
 
+NO_PIN_NAME = "(pin with no name)"   # as graph_model.pin_label prints it
 DRIVE_ID_RE = re.compile(r'"[^"]+"(?:\.[A-Za-z_]\w*)*|#?[A-Za-z_]\w*(?:#\d+)?(?:\.[A-Za-z_]\w*)*(?:\[[^\]]*\])?')
 DRIVE_WORDS = {"AND", "OR", "XOR", "NOT", "TRUE", "FALSE", "R_EDGE", "F_EDGE"}
 
@@ -477,7 +506,11 @@ def drive_idents(e):
     """Signals an input expression reads (names as written in graph text, e.g. LT#1.OUT, "Tank_Low", #Start)."""
     e = re.sub(r"<[^>]*>|\(previous scan\)", " ", e or "")
     e = TIME_RE.sub(" ", e)
-    return set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
+    # a block's pin the export gives no name (graph_model.NO_PIN_NAME): the block's pin, kept whole
+    unnamed = re.compile(r"(%s)\.%s" % (DRIVE_ID_RE.pattern, re.escape(NO_PIN_NAME)))
+    got = set(m.group(0) for m in unnamed.finditer(e))
+    e = unnamed.sub(" ", e)
+    return got | set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
 
 
 def short(e, n=160):
@@ -487,7 +520,6 @@ def short(e, n=160):
 
 
 def gd_fmt(v):
-    import graph_diff as gd
     return gd.fmt(v)
 
 
@@ -502,7 +534,6 @@ def review_logic(rv, res, outputs):
         if graph_logic_changed(c) and any(d.get("language") != "RLL" for d in c.get("graph") or []):
             # never ask less than the content-digest path did: the targeted questions above come from rules, and a
             # change they don't cover must still reach a person
-            import graph_diff as gd
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed (%s). The questions above come from rules "
                    "over the exported graph and can miss a change. Has someone compared both versions network by "
                    "network in the vendor software?" % (
@@ -523,18 +554,20 @@ def review_logic(rv, res, outputs):
         moved = set()
         if any(d.get("moved_rung") for d in c.get("graph") or []):
             norm = lambda x: " ".join((x.get("text") or "").split())  # noqa: E731
-            gone = set(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
-            came = set(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
+            gone = Counter(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
+            came = Counter(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
             for h in c["hunks"]:
-                for side, other in (("old", came), ("new", gone)):
+                for side, other, mine in (("old", came, gone), ("new", gone, came)):
                     for x in h.get(side) or []:
-                        if norm(x) in other:
+                        # a rung's text found on the other side; a network's (a sheet's statement as text: the
+                        # sheets after a moved one are renumbered) only when every copy of it removed is added back
+                        if norm(x) in other and (h.get("kind") != "network" or other[norm(x)] == mine[norm(x)]):
                             moved.add((side, str(x.get("number"))))
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
-            if moved and h.get("kind") != "network" and h["op"] in ("removed", "added") and all(
+            if moved and h["op"] in ("removed", "added") and all(
                     (side, str(x.get("number"))) in moved for side in ("old", "new") for x in h.get(side) or []):
                 continue
             w = where(r, h)
@@ -839,6 +872,10 @@ def review_declared(rv, res):
             rv.ask("parameter", "AOI %s" % a["name"], "AOI `%s` now runs its routines in these scan modes: %s (was %s). "
                    "What do its outputs do on first scan, after a mode change, and while EnableIn is false?"
                    % (a["name"], modes[0]["new"] or "none", modes[0]["old"] or "none"))
+        order = [c for c in a["changes"] if c["item"] == "local tag order"]
+        if order:
+            rv.ask("parameter", "AOI %s" % a["name"], "The local tags of AOI `%s` are in a different order in its "
+                   "definition (%s -> %s). Was the new order intended?" % (a["name"], order[0]["old"], order[0]["new"]))
         shape = [c["item"] for c in a["changes"] if c["item"] not in ("revision", "description", "scan modes executed")
                  and not c["item"].endswith((" external_access", " visible", " description", " radix"))
                  and not c["item"].startswith("local tag")]
@@ -964,6 +1001,56 @@ def review_removed_and_safety(rv, res):
                "this use?" % (x["name"], x["change"]))
 
 
+def review_tag_data(rv, res):
+    """Questions about values held in Rockwell tag data (tag_data.py): each edited tag, each tag whose data changed
+    but was not compared in detail, and one question for values that also change while the controller runs. Every
+    name and value from the export is a code span (td.code)."""
+    sec = res.get("tag_data") or {}
+    for e in sec.get("changed", []):
+        what = ", ".join("%s %s -> %s" % (td.code(x["member"]), td.fmt(x["old"]), td.fmt(x["new"]))
+                         for x in e["edits"][:4])
+        more = e["counts"]["edits"] - min(4, len(e["edits"]))
+        if e["where"].startswith("AOI"):
+            used = "It is a default of the AOI: an instance created from it starts with this value. %s" % (
+                td.usage_text(e))
+        elif e["where"] == "module configuration tag":
+            used = "It is the module's configuration (how it reads or drives its signals)."
+        elif e.get("usage") == "not determined" or e.get("used_by"):
+            used = td.usage_text(e)
+        else:
+            used = "%s Is it read by an HMI, a recipe, comms or another controller?" % td.usage_text(e)
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "Tag data changed: %s%s. %s Was the new "
+               "value set on purpose, and is it the value the machine should start with after a download?" % (
+                   what, " and %d more" % more if more > 0 else "", used))
+    for e in sec.get("not_detailed", []):
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
+               "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (
+                   td.code(e["name"]), e["why"]))
+    for x in sec.get("only_in_one", []):
+        rv.ask("data", td.code("%s %s" % (x["scope"], x["name"])), "%s %s holds data only in the %s version. "
+               "Was it added or removed on purpose?" % (x["where"].capitalize(), td.code(x["name"]),
+                                                       "before" if x["side"] == "old" else "after"))
+    ro = sec.get("running_only") or []
+    if ro:
+        rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
+               "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
+               "which?" % (len(ro), ", ".join(td.code(e["name"]) for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+
+
+def review_parts(rv, res):
+    """One question per named thing (a module, a tag, a routine, the controller) with parts that Rungstone does not
+    read and that changed (l5x_parts.py). Safety-related ones are asked about as safety items."""
+    by = {}
+    for e in (res.get("parts") or {}).get("changed") or []:
+        if not e.get("safety"):
+            by.setdefault((e.get("file") or "", l5x_parts.group_of(e["path"])), []).append(e)
+    for (f, grp), es in sorted(by.items()):
+        rv.ask("parts", td.code(("%s: %s" % (f, grp)) if f else grp), "%d part(s) of %s that Rungstone does not read "
+               "changed: %s%s. What changed in them, and was it on purpose? Compare them in the vendor tool." % (
+                   len(es), td.code(grp), ", ".join("%s (%s)" % (td.code(e["path"]), e["change"]) for e in es[:6]),
+                   " and %d more" % (len(es) - 6) if len(es) > 6 else ""))
+
+
 def review(res):
     rv = Review()
     outputs = {o["tag"]: o["kind"] for o in res.get("outputs_written") or []}
@@ -974,6 +1061,8 @@ def review(res):
     review_tasks(rv, res)
     review_io(rv, res)
     review_listing(rv, res)
+    review_tag_data(rv, res)
+    review_parts(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):
@@ -1007,7 +1096,6 @@ def change_lines(res):
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
         g = ""
         if c.get("graph"):
-            import graph_diff as gd
             g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
                                                        gd.summary_line(d)) for d in c["graph"])
         out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))
@@ -1017,7 +1105,10 @@ def change_lines(res):
              ("%d data type change(s)", s.get("data_types_changed", 0)),
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0)),
-             ("%d AOI definition change(s)", s.get("aoi_changes", 0))]
+             ("%d AOI definition change(s)", s.get("aoi_changes", 0)),
+             ("%d tag(s) with changed data", s.get("tag_data_changed", 0)),
+             ("%d tag(s) whose data differs only in values that also change while the controller runs",
+              s.get("tag_data_running_only", 0))]
     out += ["- " + f % n for f, n in extra if n]
     if s.get("project_listing_changed"):
         out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])

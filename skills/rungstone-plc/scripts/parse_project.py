@@ -50,6 +50,8 @@ from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when availab
 from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
+import tag_data  # noqa: E402  (Rockwell tag data: fingerprints and values, see tag_data.py)
+import l5x_parts  # noqa: E402  (every part of an L5X export: read, ignored or not read)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
 
@@ -312,26 +314,27 @@ def flag_third_party(project, kind, name, evidence):
         project["third_party"].append({"kind": kind, "name": name, "evidence": "; ".join(evidence)})
 
 
-def safety_fp(content):
+def safety_fp(content, exact=False):
     """A short fingerprint of excluded content (an element, a body of text, a file's bytes): it changes whenever
     the content changes (GUIDs, line ids, timestamps and whitespace aside), and says nothing else about it. The
-    content itself is never kept."""
+    content itself is never kept. exact (the Rockwell readers): text is taken as written, only whitespace between
+    elements (an export's indentation) is left out."""
     if content is None:
         return None
     if ET.iselement(content):
         # the same digest graphical content gets: GUIDs, line-id tables and timestamps change on every save
-        return content_digest(content)
+        return content_digest(content, exact)
     if not isinstance(content, (bytes, str)):
         content = json.dumps(content, sort_keys=True, default=str)
     if isinstance(content, str):
         # whitespace is folded, as in the logic comparison; a file's bytes are taken as they are
-        content = " ".join(content.split()).encode("utf-8", "replace")
+        content = (content if exact else " ".join(content.split())).encode("utf-8", "replace")
     return hashlib.sha256(content).hexdigest()[:16]
 
 
-def exclude(project, kind, name, reason, confidence, program=None, size=None, content=None):
+def exclude(project, kind, name, reason, confidence, program=None, size=None, content=None, exact=False):
     entry = {"kind": kind, "name": name, "reason": reason, "confidence": confidence}
-    fp = safety_fp(content)
+    fp = safety_fp(content, exact)
     if fp:
         entry["fingerprint"] = fp
     if program:
@@ -344,6 +347,12 @@ def exclude(project, kind, name, reason, confidence, program=None, size=None, co
 # --------------------------------------------------------------------------
 # XML helpers
 # --------------------------------------------------------------------------
+
+def cover(project, el, reason):
+    """Mark an element excluded as safety-related (compared by its own fingerprint): l5x_parts does not walk it."""
+    if el is not None:
+        project.setdefault("_covered", {})[id(el)] = reason
+
 
 def lname(el):
     tag = el.tag
@@ -439,12 +448,14 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         return
 
     if safety_program:
-        exclude(project, "routine", rid, safety_program, "vendor-flagged", program=program, content=rt)
+        exclude(project, "routine", rid, safety_program, "vendor-flagged", program=program, content=rt, exact=True)
+        cover(project, rt, safety_program)
         return
     hit = ctx.name_is_suspected(name)
     if hit:
         exclude(project, "routine", rid, "name suggests a safety function (%s)" % hit, "suspected", program=program,
-                content=rt)
+                content=rt, exact=True)
+        cover(project, rt, "name suggests a safety function")
         return
 
     if rtype == "RLL":
@@ -456,7 +467,9 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
             m = ROCKWELL_SAFETY_RE.search(txt)
             if m:
                 exclude(project, "rung", "%s rung %d" % (rid, num),
-                        "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program, content=txt)
+                        "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program, content=txt,
+                        exact=True)
+                cover(project, r, "contains a safety instruction")
                 rungs.append({"number": num, "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True})
                 continue
             rungs.append(compact({"number": num, "text": txt, "comment": text_of(kid(r, "Comment")),
@@ -479,18 +492,23 @@ def l5x_routine(project, rt, program, kind, ctx, safety_program):
         m = ROCKWELL_SAFETY_RE.search(body)
         if m:
             exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=program,
-                    content=body)
+                    content=body, exact=True)
+            cover(project, rt, "contains a safety instruction")
             return
         out["lines"] = lines
     elif rtype == "FBD":
         out["networks"] = graph_networks(project, gm.l5x_fbd_graphs(kid(rt, "FBDContent")), rid, program,
                                          ROCKWELL_SAFETY_INSTR, "sheet")
+        if any(n.get("withheld") for n in out["networks"]):
+            cover(project, kid(rt, "FBDContent"), "contains a safety instruction")
     elif rtype == "SFC":
         chart = gm.l5x_sfc_graph(kid(rt, "SFCContent"))
         out["networks"] = graph_networks(project, [chart], rid, program, ROCKWELL_SAFETY_INSTR, "chart",
                                          safety_re=ROCKWELL_SAFETY_RE)
         if not any(n.get("withheld") for n in out["networks"]):
             sfc_bodies(project, chart, program, name, ROCKWELL_SAFETY_RE, logix=True)
+        else:
+            cover(project, kid(rt, "SFCContent"), "contains a safety instruction")
     else:
         project["warnings"].append("%s: routine type %s not decoded." % (rid, rtype))
         mark_not_read(project, rid, "routine type %s is not decoded, so its logic was not read." % rtype)
@@ -566,13 +584,24 @@ def sfc_bodies(project, chart, program, routine, safety_re, logix=False):
             m = safety_re.search(body)
             if m:
                 exclude(project, "routine", rid, "contains safety instruction %s" % m.group(1), "vendor-flagged", program=prog,
-                        content=body)
+                        content=body, exact=logix)
                 continue
             project["routines"].append({"id": rid, "program": prog, "name": name, "kind": kind, "language": "ST",
                                         "lines": [{"number": i + 1, "text": l.rstrip()} for i, l in enumerate(body.splitlines())]})
 
 
-def l5x_aoi(project, aoi, ctx):
+def l5x_aoi_defaults(project, aoi, name, safety, summaries):
+    """Tag data records of an AOI's parameter and local tag defaults (the values a new instance starts with)."""
+    for group in ("Parameter", "LocalTag"):
+        for p in descendants(aoi, group):
+            rec = tag_data.record(p, summaries, p.attrib.get("Name") or "", "aoi:" + name,
+                                  "AOI default" if group == "Parameter" else "AOI local tag default",
+                                  p.attrib.get("DataType"), safety=safety)
+            if rec:
+                project["_tag_data"].append(rec)
+
+
+def l5x_aoi(project, aoi, ctx, summaries=None):
     name = aoi.attrib.get("Name") or placeholder_name(project, "AOI")
     if kid(aoi, "EncodedData") is not None:
         project["warnings"].append("AOI %s is source-protected; its logic cannot be read." % name)
@@ -598,12 +627,17 @@ def l5x_aoi(project, aoi, ctx):
     entry = compact({"name": name, "revision": aoi.attrib.get("Revision"), "description": l5x_description(aoi),
                      "execute": execute or None, "parameters": params, "local_tags": local})
     if aoi.attrib.get("Class") == "Safety":
-        exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged", content=aoi)
+        l5x_aoi_defaults(project, aoi, name, "safety AOI (Class=Safety)", summaries)
+        exclude(project, "aoi", name, "safety AOI (Class=Safety)", "vendor-flagged", content=aoi, exact=True)
+        cover(project, aoi, "safety AOI (Class=Safety)")
         return
     hit = ctx.name_is_suspected(name)
     if hit:
-        exclude(project, "aoi", name, "name suggests a safety function (%s)" % hit, "suspected", content=aoi)
+        l5x_aoi_defaults(project, aoi, name, "AOI excluded as safety-related by name", summaries)
+        exclude(project, "aoi", name, "name suggests a safety function (%s)" % hit, "suspected", content=aoi, exact=True)
+        cover(project, aoi, "name suggests a safety function")
         return
+    l5x_aoi_defaults(project, aoi, name, None, summaries)
     project["aois"].append(entry)
     ev = []
     if (aoi.attrib.get("Vendor") or "").strip():
@@ -618,8 +652,109 @@ def l5x_aoi(project, aoi, ctx):
         l5x_routine(project, rt, "AOI:" + name, "aoi", ctx, None)
 
 
-def parse_l5x(path_, root, ctx):
+def l5x_tag_data(project, el, t, summaries):
+    """The tag data record of an L5X tag (see tag_data.py), kept in the project's private _tag_data list."""
+    running = "a consumed tag: the producing controller writes it" if t.get("tag_type") == "Consumed" else None
+    rec = tag_data.record(el, summaries, t.get("name") or "", t.get("scope") or "", "tag", t.get("data_type"),
+                          safety=t.get("safety"), running=running, tag_type=t.get("tag_type"))
+    if rec:
+        project["_tag_data"].append(rec)
+        project.setdefault("_tag_els", []).append((el, rec))
+    return rec
+
+
+def l5x_module_data(project, m, summaries):
+    """Tag data records of a module's configuration, input and output tags (Name:C, Name:I, Name:O)."""
+    name = m.attrib.get("Name") or "(no name)"
+    safety = "safety I/O module" if SAFETY_MODULE_RE.search(m.attrib.get("CatalogNumber", "")) else None
+    conns = descendants(m, "Connection")
+    for el in descendants(m, "ConfigTag"):
+        rec = tag_data.record(el, summaries, name + ":C", "controller", "module configuration tag",
+                              el.attrib.get("DataType"), safety=safety)
+        if rec:
+            project["_tag_data"].append(rec)
+    held = [(c, el) for c in conns for el in descendants(c, "InputTag") + descendants(c, "OutputTag")]
+    inside = set(id(el) for _, el in held)
+    # an input or output tag outside any <Connection> is kept too, under the module's name
+    held += [(None, el) for el in descendants(m, "InputTag") + descendants(m, "OutputTag") if id(el) not in inside]
+    for c, el in held:
+        suffix = "" if c is not None and len(conns) == 1 else " (connection %s)" % (
+            (c.attrib.get("Name") or "?") if c is not None else "none")
+        letter, io = ("I", "input") if lname(el) == "InputTag" else ("O", "output")
+        rec = tag_data.record(el, summaries, "%s:%s%s" % (name, letter, suffix), "controller", "module %s tag" % io,
+                              el.attrib.get("DataType"), safety=safety,
+                              running="the module's %s image: it changes while the controller runs" % io)
+        if rec:
+            project["_tag_data"].append(rec)
+
+
+def l5x_safety_types(project, root, ctx):
+    """Data of an AOI or UDT excluded as safety-related is safety-rated wherever it is held: every tag (or AOI
+    default) whose data type is such an AOI or UDT, or holds one in a member, keeps only the fingerprint of its data
+    (tag_data.make_safety). Excluded: an AOI excluded by parse_l5x (Class=Safety or a name suggesting a safety
+    function), and an AOI that is not read (source-protected, or written in a form not read) or a UDT whose name
+    suggests a safety function."""
+    ctrl = kid(root, "Controller")
+    if ctrl is None:
+        return
+    excluded, contains = {}, {}
+    for e in project["excluded_safety"]:
+        if e.get("kind") == "aoi" and e.get("name"):
+            excluded[e["name"].upper()] = "an instance of AOI %s, excluded as safety-related" % e["name"]
+    dts = kid(ctrl, "DataTypes")
+    for dt in kids(dts, "DataType") if dts is not None else []:
+        n = dt.attrib.get("Name") or ""
+        hit = ctx.name_is_suspected(n)
+        if hit:
+            excluded.setdefault(n.upper(), "an instance of data type %s, whose name suggests a safety function (%s)"
+                                % (n, hit))
+        contains[n.upper()] = set(tag_data.base_type(m.attrib.get("DataType")) for m in descendants(dt, "Member"))
+    aois = kid(ctrl, "AddOnInstructionDefinitions")
+    raw = kid(ctrl, "L5KComponents")   # an .L5K's add-on instruction definitions, not read (l5k_source.py)
+    for a in (list(aois) if aois is not None else []) + [c for c in (list(raw) if raw is not None else [])
+                                                           if lname(c) == "ADD_ON_INSTRUCTION_DEFINITION"]:
+        n = a.attrib.get("Name") or ""
+        contains[n.upper()] = set(tag_data.base_type(x.attrib.get("DataType")) for g in ("Parameter", "LocalTag")
+                                  for x in descendants(a, g))
+        hit = ctx.name_is_suspected(n) if lname(a) != "AddOnInstructionDefinition" else None
+        if hit:
+            excluded.setdefault(n.upper(), "an instance of AOI %s, whose name suggests a safety function (%s)" % (n, hit))
+    grew = True
+    while grew:
+        grew = False
+        for t, members in contains.items():
+            inner = sorted(m for m in members if m in excluded)
+            if t not in excluded and inner:
+                excluded[t] = "holds data of %s, excluded as safety-related" % inner[0]
+                grew = True
+    for rec in project["_tag_data"]:
+        why = excluded.get(tag_data.base_type(rec.get("data_type")))
+        if why and not rec.get("safety"):
+            tag_data.make_safety(rec, why)
+    # the definitions of the excluded UDTs: their parts are safety-related, and their members named by place only
+    project["_type_els"] = dict((id(dt), "the definition of data type %s, excluded as safety-related"
+                                 % (dt.attrib.get("Name") or ""))
+                                for dt in (kids(dts, "DataType") if dts is not None else [])
+                                if (dt.attrib.get("Name") or "").upper() in excluded)
+
+
+def parse_l5x(path_, root, ctx, summaries=None, all_safety=None):
+    """summaries: tag data elements summarised while streaming a big file (their content is gone), see tag_data.
+    all_safety: why every part of the export is safety-related (a possible GuardLogix .L5K), else None."""
+    project = _parse_l5x(path_, root, ctx, summaries)
+    l5x_safety_types(project, root, ctx)
+    covered = project.pop("_covered", {})
+    safety_ids = dict((id(el), rec["safety"]) for el, rec in project.pop("_tag_els", []) if rec.get("safety"))
+    safety_ids.update(project.pop("_type_els", {}))
+    project["_parts"] = l5x_parts.walk(root, covered, safety_ids, summaries, SAFETY_MODULE_RE)
+    if all_safety:
+        l5x_parts.mark_all_safety(project["_parts"], all_safety)
+    return project
+
+
+def _parse_l5x(path_, root, ctx, summaries=None):
     project = new_project(path_, "rockwell-l5x")
+    project["_tag_data"] = []
     project["target"] = compact({"name": root.attrib.get("TargetName"), "type": root.attrib.get("TargetType"),
                                  "software_revision": root.attrib.get("SoftwareRevision")})
     ctrl = kid(root, "Controller")
@@ -683,11 +818,12 @@ def parse_l5x(path_, root, ctx):
         if SAFETY_MODULE_RE.search(cat):
             entry["safety"] = "safety I/O module (catalog %s)" % cat
         project["io_modules"].append(entry)
+        l5x_module_data(project, m, summaries)
 
     # AOIs
     aois = kid(ctrl, "AddOnInstructionDefinitions")
     for a in kids(aois, "AddOnInstructionDefinition") if aois is not None else []:
-        l5x_aoi(project, a, ctx)
+        l5x_aoi(project, a, ctx, summaries)
     for a in list(aois) if aois is not None else []:
         if lname(a) == "EncodedData":
             # a source-protected AOI exported without its source key: the definition itself is encrypted
@@ -703,31 +839,52 @@ def parse_l5x(path_, root, ctx):
     tags = kid(ctrl, "Tags")
     for t in kids(tags, "Tag") if tags is not None else []:
         project["tags"].append(l5x_tag(t, "controller"))
+        l5x_tag_data(project, t, project["tags"][-1], summaries)
 
     # Programs
     progs = kid(ctrl, "Programs")
-    for p in kids(progs, "Program") if progs is not None else []:
+    for k, p in enumerate(kids(progs, "Program") if progs is not None else []):
         pname = p.attrib.get("Name")
         reason = None
         if p.attrib.get("Class") == "Safety":
             reason = "safety program (Class=Safety)"
         elif pname in safety_programs:
             reason = "scheduled in a safety task"
+        if not (pname or "").strip():
+            # Logix requires a program name: a damaged or hand-edited file. Nothing of it is read, and it is said
+            label = "Program %d of the controller (it has no Name)" % (k + 1)
+            n_rt = len(descendants(p, "Routine"))
+            if reason:
+                exclude(project, "program", label, reason, "vendor-flagged", size="%d routines" % n_rt, content=p)
+                continue
+            project["warnings"].append("%s: the export gives it no Name, so its tags and %d routine(s) are not read."
+                                       % (label, n_rt))
+            mark_not_read(project, label, "the export gives this program no Name, so its tags and %d routine(s) "
+                          "are not read or compared" % n_rt)
+            continue
         ptags = kid(p, "Tags")
+        hit = None if reason else ctx.name_is_suspected(pname)
         for t in kids(ptags, "Tag") if ptags is not None else []:
             tg = l5x_tag(t, "program:" + pname)
             if reason:
                 tg["safety"] = "in " + reason
             project["tags"].append(tg)
+            rec = l5x_tag_data(project, t, tg, summaries)
+            if rec and hit and not rec.get("safety"):
+                # the program is excluded as safety-related by its name: its tag data is never read either
+                rec.pop("values", None)
+                rec.pop("values_format", None)
+                rec["safety"] = "in a program excluded as safety-related by its name"
         if reason:
             n_rt = len(descendants(p, "Routine"))
-            exclude(project, "program", pname, reason, "vendor-flagged", size="%d routines" % n_rt, content=p)
+            exclude(project, "program", pname, reason, "vendor-flagged", size="%d routines" % n_rt, content=p, exact=True)
+            cover(project, p, reason)
             continue
-        hit = ctx.name_is_suspected(pname)
         if hit:
             n_rt = len(descendants(p, "Routine"))
             exclude(project, "program", pname, "name suggests a safety function (%s)" % hit, "suspected",
-                    size="%d routines" % n_rt, content=p)
+                    size="%d routines" % n_rt, content=p, exact=True)
+            cover(project, p, "name suggests a safety function")
             continue
         routines = kid(p, "Routines")
         if (p.attrib.get("UseAsFolder") or "").strip().lower() in ("1", "true"):
@@ -746,6 +903,8 @@ def parse_l5x(path_, root, ctx):
 
 
 
+STREAM_BYTES = 5 * 1024 * 1024   # XML files larger than this are streamed, their tag data summarised and dropped
+
 FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
                    "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
 
@@ -763,7 +922,8 @@ def parse_l5k(path_, text, ctx):
     except l5k_source.L5KError as e:
         return not_read_project(path_, "rockwell-l5k-unread", "Rockwell .L5K that could not be read (%s), so nothing "
                                 "in it was read or analysed." % e)
-    project = parse_l5x(path_, root, ctx)
+    project = parse_l5x(path_, root, ctx, all_safety="part of a possible GuardLogix (safety) controller: %s"
+                        % notes.get("safety_reason") if notes.get("guardlogix") else None)
     project["format"] = "rockwell-l5k"
     project["target"].pop("type", None)
     for t in project["tags"]:
@@ -796,12 +956,25 @@ def parse_l5k(path_, text, ctx):
     if notes.get("type_note"):
         project["warnings"].append(notes["type_note"])
     if notes.get("guardlogix"):
-        # every program of a (possible) safety controller is excluded, standard ones too: the safe side
+        # every program of a (possible) safety controller is excluded, standard ones too: the safe side. Their tag
+        # data is compared by fingerprint only, like the rest of the controller's.
+        for rec in project.get("_tag_data") or []:
+            if not rec.get("safety"):
+                rec.pop("values", None)
+                rec.pop("values_format", None)
+                rec["safety"] = "possible GuardLogix (safety) controller"
         for prog in notes["programs"]:
+            # the fingerprint of the program's text (whitespace outside strings made one space): it says whether
+            # the program changed, never what
             exclude(project, "program", prog, "Possible GuardLogix (safety) controller: %s. Safety logic is never "
                     "analysed, and this reader excludes every program, routine and tag of such a controller, "
                     "standard ones included, rather than rely on each program's Class attribute (1756-RM014E "
-                    "p.196). Export it as .L5X for the standard programs." % notes.get("safety_reason"), "suspected")
+                    "p.196). Export it as .L5X for the standard programs." % notes.get("safety_reason"), "suspected",
+                    content=notes["program_text"].get(prog), exact=True)
+        if notes.get("tag_text"):
+            exclude(project, "tags", "Controller tags", "Possible GuardLogix (safety) controller: %s. Its controller "
+                    "tags are not read; the fingerprint of their text says whether any of them changed."
+                    % notes.get("safety_reason"), "suspected", content="\n".join(notes["tag_text"]), exact=True)
     return project
 
 
@@ -2480,10 +2653,11 @@ DIGEST_SKIP_ELEMENTS = {"LineIds", "LineId", "ObjectProperties"}
 DIGEST_SKIP_ATTRS = {"Id", "Guid", "GUID", "ObjectId", "creationDateTime", "modificationDateTime"}
 
 
-def content_digest(el):
+def content_digest(el, exact=False):
     """sha256 (first 16 hex) of an XML subtree's real content: element names, attributes and text, in
     document order, without line-id tables, GUIDs and timestamps (they change on every save). Used for
-    implementations Rungstone cannot show as text (LD/FBD/SFC/CFC), so that any change to them is seen."""
+    implementations Rungstone cannot show as text (LD/FBD/SFC/CFC), so that any change to them is seen.
+    exact: text is taken as written (only whitespace-only text between elements is left out), not folded."""
     import hashlib
     h = hashlib.sha256()
 
@@ -2498,10 +2672,18 @@ def content_digest(el):
             if kn in DIGEST_SKIP_ATTRS or GUID_VALUE_RE.match(v or ""):
                 continue
             h.update((" %s=%s" % (kn, v)).encode("utf-8"))
-        h.update((">" + " ".join((e.text or "").split())).encode("utf-8"))
+        if exact:
+            text = e.text or ""
+            h.update((">%d:" % len(text) + (text if text.strip() or not len(e) else "")).encode("utf-8"))
+        else:
+            h.update((">" + " ".join((e.text or "").split())).encode("utf-8"))
         for c in list(e):
             walk(c)
-            h.update(" ".join((c.tail or "").split()).encode("utf-8"))
+            if exact:
+                tail = c.tail or "" if (c.tail or "").strip() else ""
+                h.update(("~%d:" % len(tail) + tail).encode("utf-8"))
+            else:
+                h.update(" ".join((c.tail or "").split()).encode("utf-8"))
         h.update(("</%s>" % n).encode("utf-8"))
     walk(el)
     return h.hexdigest()[:16]
@@ -3117,9 +3299,42 @@ def name_unnamed(pr):
     return pr
 
 
+def project_names(pr):
+    """Every name the project holds so far: blocks and their variables, AOIs and their parameters and local tags,
+    data types and their members, tags, tasks and programs."""
+    out = set()
+
+    def add(items):
+        for x in items or []:
+            if isinstance(x, dict) and isinstance(x.get("name"), str):
+                out.add(x["name"])
+    add(pr.get("routines"))
+    for r in pr.get("routines") or []:
+        if isinstance(r.get("program"), str):
+            out.add(r["program"])
+        for sec in r.get("interface") or []:
+            add(sec.get("members"))
+    add(pr.get("aois"))
+    for a in pr.get("aois") or []:
+        add(a.get("parameters"))
+        add(a.get("local_tags"))
+    add(pr.get("data_types"))
+    for d in pr.get("data_types") or []:
+        add(d.get("members"))
+    add(pr.get("tags"))
+    add(pr.get("tasks"))
+    add(pr.get("programs"))
+    return out
+
+
 def placeholder_name(pr, kind):
-    """The next "(unnamed N)" name for this project, with a warning saying what had no name."""
+    """The next "(unnamed N)" name for this project, with a warning saying what had no name. PLCopen and TIA allow
+    such a name in quotes: a number a real name in the project already uses is skipped, so a placeholder never
+    stands for, or is compared with, a real element of that name."""
     n = 1 + sum(1 for w in pr.get("warnings") or [] if w.startswith("A ") and "has no name; it is listed as" in w)
+    taken = project_names(pr)
+    while "(unnamed %d)" % n in taken:
+        n += 1
     name = "(unnamed %d)" % n
     pr.setdefault("warnings", []).append("A %s in this file has no name; it is listed as %s." % (kind, name))
     return name
@@ -3187,10 +3402,13 @@ def _parse_file(p, ctx):
     head = text.lstrip()[:4000]
     if head.startswith("<"):
         try:
-            if os.path.getsize(p) > 5 * 1024 * 1024:
-                # stream big exports and drop tag data subtrees while parsing
+            summaries = None
+            if os.path.getsize(p) > STREAM_BYTES:
+                # stream big exports and drop tag data subtrees while parsing; what each one held is summarised
+                # (fingerprint and values, see tag_data.py) before it is dropped
+                summaries = {}
                 root = safe_xml.parse_file(p, drop=("Data", "DefaultData", "DataValue", "Structure", "ArrayMember",
-                                                    "StartValue"))
+                                                    "StartValue"), on_drop=tag_data.on_drop(summaries))
             else:
                 root = safe_xml.fromstring(text)
         except safe_xml.UnsafeXMLError as e:
@@ -3199,7 +3417,7 @@ def _parse_file(p, ctx):
             return not_read_project(p, "unknown-xml", "XML parse error: %s" % e)
         rn = lname(root)
         if rn == "RSLogix5000Content":
-            return parse_l5x(p, root, ctx)
+            return parse_l5x(p, root, ctx, summaries)
         if rn == "Document" and any(lname(c).startswith("SW.") for c in root):
             return parse_simaticml(p, root, ctx)
         if rn == "project" and "plcopen" in (root.tag + text[:500]).lower():
@@ -3307,6 +3525,8 @@ def main(argv=None):
         projects.append(parse_file(f, ctx))
     for pr in projects:
         flag_safety_refs(pr)
+        pr.pop("_tag_data", None)   # tag data values stay out of the model (see the note below)
+        pr.pop("_parts", None)   # fingerprints of the parts not read (l5x_parts.py), for diff only
         pr["stats"] = project_stats(pr)
         for k in [k for k, v in pr.items() if v in (None, [], {})]:
             del pr[k]

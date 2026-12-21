@@ -36,12 +36,17 @@ Run these from the repository's top folder. Open the `.html` file in a browser. 
 `.rungstone/`, the one folder inside the repository a report may be written to (Rungstone never reads it as an
 export); add the line `.rungstone/` to `.gitignore` so the reports are not committed. A report can also go
 anywhere outside the repository, for example `--html ../review/HEAD.html`.
+`--path` names folders or files relative to the repository's top folder (no wildcards). A `--path` that matches no
+file in either revision (or in the working tree, with one revision) stops the command with an input error (exit 3)
+rather than a report that would read as "no differences" for files it never looked at.
 `--repo <folder>` points at a repository other than the current folder. Outside a git repository the command
 stops and says so. A repository that is a partial clone, or whose config pulls in other files, is refused (see
 [git-diff-review.md](git-diff-review.md)).
 
-To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`,
-for example from `git log --format=%h main..feature`.
+To review every commit of a branch one by one, run the command once per commit with `<commit>~1 <commit>`.
+[review-every-commit.md](review-every-commit.md) has copy-paste recipes: a loop over a range of commits, an
+example GitHub Actions workflow for pull requests, an optional git hook you install yourself, and
+`changelog-draft`, which drafts the changelog entry for a commit from the same comparison.
 
 ## Reading the page
 

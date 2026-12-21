@@ -172,7 +172,7 @@ class GuardLogixTests(unittest.TestCase):
                       "5069-L320ERS2", "1769-L36ERMS"):
             with self.subTest(ptype):
                 ex, routines = self.excluded(self.text.replace("1756-L61S", ptype))
-                self.assertEqual(ex, ["Cell"])
+                self.assertEqual(ex, ["Cell", "Controller tags"])
                 self.assertEqual(routines, [])
 
     def test_unknown_or_missing_controller_type_without_safety_marking_is_read(self):
@@ -200,18 +200,18 @@ class GuardLogixTests(unittest.TestCase):
             with self.subTest(mark_to):
                 text = self.text.replace(mark_from, mark_to).replace("1756-L61S", "1789-L60")
                 ex, routines = self.excluded(text)
-                self.assertEqual(ex, ["Cell"])
+                self.assertEqual(ex, ["Cell", "Controller tags"])
                 self.assertEqual(routines, [])
 
     def test_an_s_in_an_unknown_type_suffix_is_safety(self):
         ex, routines = self.excluded(self.text.replace("1756-L61S", "1769-L30ERMS-X"))
-        self.assertEqual(ex, ["Cell"])
+        self.assertEqual(ex, ["Cell", "Controller tags"])
 
     def test_safety_marking_in_the_file(self):
         text = self.text.replace("1756-L61S", "1756-L73").replace("PROGRAM Cell (Main := Main)",
                                                                     "PROGRAM Cell (Main := Main, Class := Safety)")
         ex, routines = self.excluded(text)
-        self.assertEqual(ex, ["Cell"])
+        self.assertEqual(ex, ["Cell", "Controller tags"])
 
     def test_standard_controllers_still_read(self):
         for ptype in ("1756-L73", "1756-L73XT", "1769-L33ER", "1756-L83E", "5069-L320ER"):
