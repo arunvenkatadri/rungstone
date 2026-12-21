@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Mixer" TargetType="Controller" ContainsContext="false" ExportDate="Mon Dec 14 10:02:11 2026" ExportOptions="NoRawData L5KData DecoratedData ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Target" Name="Mixer" ProcessorType="1769-L33ER" MajorRev="33" MinorRev="11">
+<Description><![CDATA[Batch mixer - written for Rungstone's tag data tests]]></Description>
+<DataTypes>
+<DataType Name="Recipe" Family="NoFamily" Class="User">
+<Members>
+<Member Name="Mix_Time" DataType="DINT" Dimension="0" Radix="Decimal" Hidden="false" ExternalAccess="Read/Write"/>
+<Member Name="Speed" DataType="REAL" Dimension="0" Radix="Float" Hidden="false" ExternalAccess="Read/Write"/>
+<Member Name="ZZZZZZZZZZRecipe2" DataType="SINT" Dimension="0" Radix="Decimal" Hidden="true" ExternalAccess="Read/Write"/>
+<Member Name="Heat" DataType="BIT" Dimension="0" Radix="Decimal" Hidden="false" Target="ZZZZZZZZZZRecipe2" BitNumber="0" ExternalAccess="Read/Write"/>
+</Members>
+</DataType>
+</DataTypes>
+<Modules>
+<Module Name="Local" CatalogNumber="1769-L33ER" Vendor="1" ProductType="14" ProductCode="155" Major="33" Minor="11" ParentModule="Local" ParentModPortId="1" Inhibited="false" MajorFault="true">
+<Ports><Port Id="1" Address="0" Type="Compact" Upstream="false"><Bus Size="31"/></Port></Ports>
+</Module>
+<Module Name="AI_Card" CatalogNumber="1769-IF4" Vendor="1" ProductType="10" ProductCode="12" Major="1" Minor="1" ParentModule="Local" ParentModPortId="1" Inhibited="false" MajorFault="false">
+<Ports><Port Id="1" Address="1" Type="Compact" Upstream="true"/></Ports>
+<Communications>
+<ConfigTag ConfigSize="40" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[0,3,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="AB:1769_IF4:C:0"><DataValueMember Name="Ch0Filter" DataType="INT" Radix="Decimal" Value="0"/><DataValueMember Name="Ch0Range" DataType="INT" Radix="Decimal" Value="3"/><DataValueMember Name="Ch0Alarm" DataType="BOOL" Value="0"/></Structure></Data>
+</ConfigTag>
+<Connections><Connection Name="InputData" RPI="20000" Type="Input">
+<InputTag ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[0,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="AB:1769_IF4:I:0"><DataValueMember Name="Ch0Data" DataType="INT" Radix="Decimal" Value="0"/><DataValueMember Name="Fault" DataType="DINT" Radix="Binary" Value="2#0000_0000_0000_0000_0000_0000_0000_0000"/></Structure></Data>
+</InputTag>
+</Connection></Connections>
+</Communications>
+</Module>
+</Modules>
+<AddOnInstructionDefinitions>
+<AddOnInstructionDefinition Name="Valve_Ctl" Revision="1.0" ExecutePrescan="false" ExecutePostscan="false" ExecuteEnableInFalse="false" CreatedDate="2026-12-01T09:00:00.000Z" CreatedBy="rungstone" EditedDate="2026-12-01T09:00:00.000Z" EditedBy="rungstone" SoftwareRevision="v33.01">
+<Description><![CDATA[Opens a valve on command and reports it open after Open_Time]]></Description>
+<Parameters>
+<Parameter Name="EnableIn" TagType="Base" DataType="BOOL" Usage="Input" Radix="Decimal" Required="false" Visible="false" ExternalAccess="Read Only">
+<Description><![CDATA[Enable Input - System Defined Parameter]]></Description>
+</Parameter>
+<Parameter Name="EnableOut" TagType="Base" DataType="BOOL" Usage="Output" Radix="Decimal" Required="false" Visible="false" ExternalAccess="Read Only">
+<Description><![CDATA[Enable Output - System Defined Parameter]]></Description>
+</Parameter>
+<Parameter Name="Cmd" TagType="Base" DataType="BOOL" Usage="Input" Radix="Decimal" Required="true" Visible="true" ExternalAccess="Read/Write">
+<DefaultData Format="L5K"><![CDATA[0]]></DefaultData>
+<DefaultData Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></DefaultData>
+</Parameter>
+<Parameter Name="Open_Time" TagType="Base" DataType="DINT" Usage="Input" Radix="Decimal" Required="false" Visible="true" ExternalAccess="Read/Write">
+<DefaultData Format="L5K"><![CDATA[2500]]></DefaultData>
+<DefaultData Format="Decorated"><DataValue DataType="DINT" Radix="Decimal" Value="2500"/></DefaultData>
+</Parameter>
+<Parameter Name="Opened" TagType="Base" DataType="BOOL" Usage="Output" Radix="Decimal" Required="true" Visible="true" ExternalAccess="Read Only">
+<DefaultData Format="L5K"><![CDATA[0]]></DefaultData>
+<DefaultData Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></DefaultData>
+</Parameter>
+</Parameters>
+<LocalTags>
+<LocalTag Name="Elapsed" DataType="DINT" Radix="Decimal" ExternalAccess="None">
+<DefaultData Format="L5K"><![CDATA[0]]></DefaultData>
+<DefaultData Format="Decorated"><DataValue DataType="DINT" Radix="Decimal" Value="0"/></DefaultData>
+</LocalTag>
+</LocalTags>
+<Routines>
+<Routine Name="Logic" Type="ST">
+<STContent>
+<Line Number="0"><![CDATA[IF Cmd THEN Elapsed := Elapsed + 1; ELSE Elapsed := 0; END_IF;]]></Line>
+<Line Number="1"><![CDATA[Opened := Elapsed >= Open_Time;]]></Line>
+</STContent>
+</Routine>
+</Routines>
+</AddOnInstructionDefinition>
+</AddOnInstructionDefinitions>
+<Tags>
+<Tag Name="Start" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Level" TagType="Base" DataType="REAL" Radix="Float" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[0.00000000e+000]]></Data>
+<Data Format="Decorated"><DataValue DataType="REAL" Radix="Float" Value="0.0"/></Data>
+</Tag>
+<Tag Name="Mixer_Run" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Valve_Open" TagType="Base" DataType="BOOL" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[0]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="0"/></Data>
+</Tag>
+<Tag Name="Mixer_Timer" TagType="Base" DataType="TIMER" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[Mixing time]]></Description>
+<Data Format="L5K"><![CDATA[[0,3000,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="TIMER"><DataValueMember Name="PRE" DataType="DINT" Radix="Decimal" Value="3000"/><DataValueMember Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/><DataValueMember Name="EN" DataType="BOOL" Value="0"/><DataValueMember Name="TT" DataType="BOOL" Value="0"/><DataValueMember Name="DN" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Batch_Counter" TagType="Base" DataType="COUNTER" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[0,10,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="COUNTER"><DataValueMember Name="PRE" DataType="DINT" Radix="Decimal" Value="10"/><DataValueMember Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/><DataValueMember Name="CU" DataType="BOOL" Value="0"/><DataValueMember Name="CD" DataType="BOOL" Value="0"/><DataValueMember Name="DN" DataType="BOOL" Value="0"/><DataValueMember Name="OV" DataType="BOOL" Value="0"/><DataValueMember Name="UN" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Speed_SP" TagType="Base" DataType="REAL" Radix="Float" Constant="false" ExternalAccess="Read/Write">
+<Description><![CDATA[Agitator speed setpoint, percent]]></Description>
+<Data Format="L5K"><![CDATA[5.00000000e+001]]></Data>
+<Data Format="Decorated"><DataValue DataType="REAL" Radix="Float" Value="50.0"/></Data>
+</Tag>
+<Tag Name="Mode" TagType="Base" DataType="DINT" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[1]]></Data>
+<Data Format="Decorated"><DataValue DataType="DINT" Radix="Decimal" Value="1"/></Data>
+</Tag>
+<Tag Name="Recipe_1" TagType="Base" DataType="Recipe" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[90000,7.50000000e+001,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="Recipe"><DataValueMember Name="Mix_Time" DataType="DINT" Radix="Decimal" Value="90000"/><DataValueMember Name="Speed" DataType="REAL" Radix="Float" Value="75.0"/><DataValueMember Name="Heat" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Valve_1" TagType="Base" DataType="Valve_Ctl" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[1,2500,0,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="Valve_Ctl"><DataValueMember Name="EnableIn" DataType="BOOL" Value="1"/><DataValueMember Name="EnableOut" DataType="BOOL" Value="0"/><DataValueMember Name="Cmd" DataType="BOOL" Value="0"/><DataValueMember Name="Open_Time" DataType="DINT" Radix="Decimal" Value="2500"/><DataValueMember Name="Opened" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+<Tag Name="Batch_Name" TagType="Base" DataType="STRING" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[7,'Batch B$00$00$00']]]></Data>
+<Data Format="String" Length="7"><![CDATA['Batch B']]></Data>
+</Tag>
+<Tag Name="Levels" TagType="Base" DataType="DINT" Dimensions="4" Radix="Decimal" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[10,20,30,40]]]></Data>
+<Data Format="Decorated"><Array DataType="DINT" Dimensions="4" Radix="Decimal"><Element Index="[0]" Value="10"/><Element Index="[1]" Value="20"/><Element Index="[2]" Value="30"/><Element Index="[3]" Value="40"/></Array></Data>
+</Tag>
+<Tag Name="Report_Msg" TagType="Base" DataType="MESSAGE" ExternalAccess="Read/Write">
+<Data Format="Message"><MessageParameters MessageType="CIP Data Table Write" RequestedLength="1" ConnectedFlag="1" ConnectionPath="1,0,2,192.168.1.20,1,0" CommTypeCode="0" ServiceCode="16#004d" ObjectType="16#0000" TargetObject="0" AttributeNumber="16#0000" LocalTag="Mode" RemoteElement="Line_Mode_2" CacheConnections="TRUE" LargePacketUsage="FALSE"/></Data>
+</Tag>
+<Tag Name="Gate_Closed" TagType="Base" DataType="BOOL" Radix="Decimal" Class="Safety" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[1]]></Data>
+<Data Format="Decorated"><DataValue DataType="BOOL" Radix="Decimal" Value="1"/></Data>
+</Tag>
+</Tags>
+<Programs>
+<Program Name="MainProgram" TestEdits="false" MainRoutineName="MainRoutine" Disabled="false" UseAsFolder="false">
+<Tags>
+<Tag Name="Hold_Timer" TagType="Base" DataType="TIMER" Constant="false" ExternalAccess="Read/Write">
+<Data Format="L5K"><![CDATA[[0,2000,0]]]></Data>
+<Data Format="Decorated"><Structure DataType="TIMER"><DataValueMember Name="PRE" DataType="DINT" Radix="Decimal" Value="2000"/><DataValueMember Name="ACC" DataType="DINT" Radix="Decimal" Value="0"/><DataValueMember Name="EN" DataType="BOOL" Value="0"/><DataValueMember Name="TT" DataType="BOOL" Value="0"/><DataValueMember Name="DN" DataType="BOOL" Value="0"/></Structure></Data>
+</Tag>
+</Tags>
+<Routines>
+<Routine Name="MainRoutine" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N"><Text><![CDATA[XIC(Start)TON(Mixer_Timer,?,?);]]></Text></Rung>
+<Rung Number="1" Type="N"><Text><![CDATA[XIC(Mixer_Timer.DN)CTU(Batch_Counter,?,?);]]></Text></Rung>
+<Rung Number="2" Type="N"><Text><![CDATA[GRT(Level,Speed_SP)OTE(Mixer_Run);]]></Text></Rung>
+<Rung Number="3" Type="N"><Text><![CDATA[XIC(Mixer_Run)MOV(2,Mode);]]></Text></Rung>
+<Rung Number="4" Type="N"><Text><![CDATA[Valve_Ctl(Valve_1,Mixer_Run,Valve_Open);]]></Text></Rung>
+<Rung Number="5" Type="N"><Text><![CDATA[XIC(Batch_Counter.DN)TON(Hold_Timer,?,?);]]></Text></Rung>
+<Rung Number="6" Type="N"><Text><![CDATA[XIC(Recipe_1.Heat)LES(Levels[2],Recipe_1.Mix_Time)OTE(Valve_Open);]]></Text></Rung>
+</RLLContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+<Tasks>
+<Task Name="MainTask" Type="CONTINUOUS" Priority="10" Watchdog="500" DisableUpdateOutputs="false" InhibitTask="false">
+<ScheduledPrograms><ScheduledProgram Name="MainProgram"/></ScheduledPrograms>
+</Task>
+</Tasks>
+</Controller>
+</RSLogix5000Content>

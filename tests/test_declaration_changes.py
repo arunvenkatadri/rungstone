@@ -150,10 +150,13 @@ class AoiAttributes(unittest.TestCase):
         self.assertEqual(items["parameter Mode_Word radix"], ("Decimal", "Hex"))
         self.assertEqual(items["parameter Speeds description"], ("Speed table", "Speed table, rpm"))
 
-    def test_nulltype_radix_is_no_radix(self):
+    def test_nulltype_radix_left_out_is_a_change(self):
+        # Radix="NullType" written in one version and left out in the other is reported: nothing in the export
+        # says the two are the same, so the difference is not ruled out as having no effect
         self.assertEqual(diff_exports.diff_aois(
             [{"aois": [{"name": "A", "local_tags": [{"name": "x", "radix": "NullType"}]}]}],
-            [{"aois": [{"name": "A", "local_tags": [{"name": "x"}]}]}])["changed"], [])
+            [{"aois": [{"name": "A", "local_tags": [{"name": "x"}]}]}])["changed"],
+            [{"name": "A", "changes": [{"item": "local tag x radix", "old": "NullType", "new": None}]}])
 
 
 class PlcopenEnum(unittest.TestCase):

@@ -45,8 +45,8 @@ DRAFT_NOTE = ("**Draft for the engineer to edit.** Rungstone wrote it from the w
               "It says what changed in what Rungstone read and asks the report's questions; it does not say whether "
               "the change is right, and it is not a record that anyone reviewed it. Edit it, answer or remove the "
               "questions, and copy what you keep into the changelog yourself: Rungstone never writes there.")
-GAP_LABELS = {"not_read": "not read", "partly_read": "read in part", "safety_excluded": "safety-related, excluded",
-              "never_compared": "never compared"}
+GAP_LABELS = {"not_read": "not read", "partly_read": "read in part", "changed_not_read": "changed, not read by Rungstone",
+              "safety_excluded": "safety-related, excluded", "never_compared": "never compared"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -288,6 +288,20 @@ def data_lines(D, d):
     out += ["I/O link moved: %s from %s to %s" % (D.code(x["plc"]), D.codes(x.get("old") or []), D.codes(x.get("new") or []))
             for x in io.get("changed") or []]
     out += ["library / OEM code %s %s" % (D.code(x["name"]), D.text(x.get("change"))) for x in d.get("third_party") or []]
+    # Rockwell tag data (tag_data.py): each tag whose data changed, with its values where they were compared
+    tdata = d.get("tag_data") or {}
+    for x in tdata.get("changed") or []:
+        out.append("tag data of %s (%s) changed: %s" % (D.code(x["name"]), D.code(x.get("scope")), "; ".join(
+            "%s %s -> %s" % (D.code(e.get("member")), D.code(e.get("old")), D.code(e.get("new")))
+            for e in (x.get("edits") or []) + (x.get("running") or []))))
+    for x in tdata.get("not_detailed") or []:
+        out.append("tag data of %s (%s) changed, values not compared in detail" % (D.code(x["name"]),
+                                                                                 D.code(x.get("scope"))))
+    for x in tdata.get("running_only") or []:
+        out.append("tag data of %s (%s) changed in values that also change while the controller runs"
+                   % (D.code(x["name"]), D.code(x.get("scope"))))
+    for x in tdata.get("only_in_one") or []:
+        out.append("tag data of %s (%s) held in one version only" % (D.code(x["name"]), D.code(x.get("scope"))))
     return out
 
 
@@ -308,7 +322,7 @@ def draft(r, date=None):
     s = r["summary"]
     lg = r["logic"]
     gaps = r["gaps"]
-    partial = any(g.get("kind") in ("not_read", "partly_read", "safety_excluded") for g in gaps)
+    partial = any(g.get("kind") in ("not_read", "partly_read", "changed_not_read", "safety_excluded") for g in gaps)
     body = ["### What changed", ""]
     if partial:
         body += ["As far as Rungstone read: some files or parts were not read or not compared (see *Could not read "
@@ -330,6 +344,10 @@ def draft(r, date=None):
     data = data_lines(D, r.get("data") or {})
     if data:
         body.append("- **Tags and data**: %s." % "; ".join(data))
+    unread = [g for g in gaps if g.get("kind") == "changed_not_read"]
+    if unread:
+        body.append("- **Parts Rungstone does not read**: %d changed, listed under *Could not read or compare*; what "
+                    "changed in them is not shown." % len(unread))
     rr = r.get("reach") or {}
     if rr.get("outputs_written"):
         body.append("- Outputs the changed logic writes: %s." % "; ".join(

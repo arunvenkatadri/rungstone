@@ -1,5 +1,5 @@
 ---
-description: Draft a short dated changelog entry for one PLC change (before and after exports, folders or git revisions) from the what-changed report - what changed per POU or routine in plain words, every attention item as a question, and everything not read or not compared - for the engineer to edit; never written into the changelog itself
+description: Draft a short dated changelog entry for one PLC change (before and after exports, folders or git revisions) from the what-changed report - what changed per POU or routine and in tag data in plain words, every attention item as a question, and everything not read or not compared - for the engineer to edit; never written into the changelog itself
 argument-hint: "<before export or folder> <after export or folder> | git <before rev> [<after rev>] [folder]"
 ---
 Use the **rungstone-plc** skill, Workflow 7c (Review what changed), step 5 (changelog draft), on: $ARGUMENTS

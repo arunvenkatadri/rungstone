@@ -144,12 +144,14 @@ The draft has:
 - a heading with the date (`--date YYYY-MM-DD`, default today) and the two versions compared, marked draft;
 - **What changed**: per POU or routine in plain words (lines and rungs changed, networks and elements added and
   removed, what each changed part writes, what now drives each changed coil or output), then tags, data types,
-  declarations, tasks and I/O mapping, outputs written and what else reads them. When some of the input was not
-  read, it starts by saying that the list covers only what Rungstone read;
+  declarations, tasks and I/O mapping, Rockwell tag data (each tag whose data changed, with the values compared;
+  safety-rated tag data is never shown), the number of parts of the export Rungstone does not read that changed,
+  outputs written and what else reads them. When some of the input was not read, or changed parts were not read,
+  it starts by saying that the list covers only what Rungstone read;
 - **Questions before this entry is kept**: every item of the report's attention list as a question, then the
   report's other review questions;
-- **Could not read or compare**: everything the report lists as not read, read in part, excluded as
-  safety-related or never compared, word for word.
+- **Could not read or compare**: everything the report lists as not read, read in part, changed but not read by
+  Rungstone, excluded as safety-related or never compared, word for word.
 
 It is made from the what-changed report alone, with no comparison of its own, and drops nothing from the
 attention list or the not-read list (`tests/test_changelog_draft.py` checks every item of each sample change).

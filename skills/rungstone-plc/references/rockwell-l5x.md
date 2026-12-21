@@ -68,11 +68,16 @@ components, each closed by its `END_` keyword; a line starting `REMARK,` is a co
 the same model as an L5X (format `rockwell-l5k`), so every script treats it like an L5X; timer and counter
 presets stay as written in the rung text. Not read, and listed: FBD and SFC routines, ST routines with online
 edits (`LOGIC` blocks), AOI definitions, `CHILD_PROGRAMS` with content, unknown components, tag statements in no
-documented form, module I/O point comments, tag data values. When the programs and routines the file declares
+documented form, module I/O point comments, tag data values (diff, review and what-changed still compare them by
+a fingerprint of the L5K form: a change is reported as "data changed, values not compared in detail"). When the programs and routines the file declares
 do not all reach the model, the whole file is not read. The routines of a program with `UseAsFolder := 1` (in
 `.L5X`, `UseAsFolder="true"`) are not executed by the controller and are listed as not read. Every program of a
 GuardLogix (an S in the catalog suffix, or `Class := Safety` or another safety marking in the file) is excluded
-as safety logic. An unknown or missing controller type with no safety marking is read as standard, and the
+as safety logic, and so are its controller tags: each program, and the controller tags as one item, is compared by
+a fingerprint of its text and reported as a safety-related change. Attributes and components the reader does not
+map (message attributes, which RM014E p.140 places in the tag statement; module configuration; unknown components)
+are kept and compared as parts not read (see docs/no-ai-mode.md, "Parts of a Rockwell export Rungstone does not
+read"). An unknown or missing controller type with no safety marking is read as standard, and the
 output says the type was not recognised: repeat that. Task `Rate` is kept as written (`rate_raw`): the manual
 gives two units. For FBD, SFC or AOI logic, ask for the `.L5X` export.
 

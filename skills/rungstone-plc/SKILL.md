@@ -47,7 +47,8 @@ Scripts live in `${CLAUDE_SKILL_DIR}/scripts/` (when not running as a plugin, us
 | `_shared/export.py FILES` | package approved deliverables + MANIFEST; refuses while high-risk items are open |
 | `_shared/workbench/server.py` / `static.py` | local workbench UI (beta) (Claude Code) or one self-contained HTML page (elsewhere) |
 
-Large exports (tens of MB) are streamed and their tag data dropped while parsing. Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
+Large exports (tens of MB) are streamed and their tag data dropped while parsing (diff, review and what-changed
+keep a fingerprint and the values of each tag's data first, to compare them). Every other part of an `.L5X` no reader takes apart (module configuration, a safety module's `SafetyScript`, elements a later Logix version adds) is fingerprinted too: a change there is listed under "Changed, not read by Rungstone" with its path. Report it as a change whose effect was not read; never say it has no effect. Never `cat` an L5X into the conversation — tag data is most of the file and carries no logic.
 
 ## Start of every job
 
@@ -141,7 +142,7 @@ Goal: the engineer exported the project before and after a change (made by an AI
 2. Present the Markdown report as the script wrote it, in its order: **Needs the engineer's attention** first, then **Could not read or compare** in full (never shorten or drop a gap: a file that was not read is a part of the change nobody reviewed), then the textual and graphical changes (link the before/after drawings, and the HTML page, which draws changed ladder rungs before and after and shows other networks as text with a note), tags and data, reach and the review questions. You may add a plain-English summary of each change and questions from your own reading, marked "from reading the code".
 3. The report describes; it never judges. Never say the change is fine, correct, safe, acceptable or ready, and never rank it pass or fail. If nothing needs attention, say only that the rules found nothing to flag (they work from names and rules and can miss a change), and point at the gaps.
 4. Safety-related items go to the safety team. Offer to put attention items the engineer wants tracked into the review queue (`state.py queue add`), with the engineer's words as the issue.
-5. Changelog draft (when the engineer asks for a changelog entry): `changelog_draft.py --report .rungstone/what-changed.json -o .rungstone/reports/changelog-draft-<after name>.md`. It drafts a dated entry from that report alone: what changed per POU or routine, every attention item as a question, everything not read or not compared. It only creates a new file (an existing one is refused: choose another name). Present it as a draft for the engineer to edit; never write it into their changelog or any existing file.
+5. Changelog draft (when the engineer asks for a changelog entry): `changelog_draft.py --report .rungstone/what-changed.json -o .rungstone/reports/changelog-draft-<after name>.md`. It drafts a dated entry from that report alone: what changed per POU or routine and in tag data, every attention item as a question, everything not read or not compared. It only creates a new file (an existing one is refused: choose another name). Present it as a draft for the engineer to edit; never write it into their changelog or any existing file.
 
 ## Workflow 8 — Unit tests (CfUnit, TcUnit, plain IEC)
 

@@ -46,6 +46,7 @@ import unicodedata
 import change_invariants as ci
 import graph_diff as gd
 import graph_model as gm
+import tag_data as td
 
 CHAR = 6.8          # width of one character of the 11px monospace font (a little over, so text fits)
 FONT = 'font-family="monospace" font-size="11"'
@@ -2147,7 +2148,7 @@ class Page(object):
     def gaps_section(self):
         gaps = self.r.get("gaps") or []
         titles = {"not_read": "Not read", "partly_read": "Read in part", "safety_excluded": "Safety-related (excluded on purpose)",
-                  "never_compared": "Never compared by Rungstone"}
+                  "changed_not_read": "Changed, not read by Rungstone", "never_compared": "Never compared by Rungstone"}
         out = ['<h2 id="not-read">Could not read or compare (%d)</h2>' % len(gaps),
                '<div class="panel gaps"><div class="phead">Nothing in these was compared. A change in them does not '
                'appear anywhere else on this page: review each one in its own tool.</div><div class="pbody">']
@@ -2155,8 +2156,8 @@ class Page(object):
             out.append("<table><tr><th>Kind</th><th>Side</th><th>What</th><th>Why</th><th>Bytes before/after</th></tr>")
             for g in gaps:
                 out.append("<tr><td>%s</td><td>%s</td><td class=\"mono\">%s</td><td>%s</td><td>%s</td></tr>" % (
-                    e(titles.get(g.get("kind"), g.get("kind"))), e(g.get("side")), e(g.get("what") or "(all projects)"),
-                    e(g.get("why")), e(g.get("bytes") or "")))
+                    e(titles.get(g.get("kind"), g.get("kind"))), e(g.get("side")),
+                    e(td.plain(g.get("what") or "(all projects)")), e(td.plain(g.get("why"))), e(g.get("bytes") or "")))
             out.append("</table>")
         else:
             out.append("<p>Every file in both inputs was read.</p>")
@@ -2662,6 +2663,48 @@ class Page(object):
         out.append("</ul>")
         return out
 
+    def tag_data_section(self):
+        """Values changed in Rockwell tag data (tag_data.py): edits first, then data changed but not compared in
+        detail, then values that also change while the controller runs. Nothing when no tag data changed."""
+        sec = (self.r.get("data") or {}).get("tag_data") or {}
+        groups = (("changed", "Values changed", "edits"), ("not_detailed", "Data changed, values not compared in detail", None),
+                  ("running_only", "Values that also change while the controller runs (no preset or setting of these "
+                   "tags changed)", "running"))
+        if not any(sec.get(k) for k, _, _ in groups) and not sec.get("only_in_one"):
+            return []
+        out = ['<h2 id="tag-data">Tag data (values held in the export)</h2>',
+               "<p>Values written in the export's tag data, compared tag by tag. Values that also change while the "
+               "controller runs are listed apart so the edits stand out.</p>"]
+        for key, title, members in groups:
+            if not sec.get(key):
+                continue
+            out.append("<h3>%s</h3><table><tr><th>Tag</th><th>Scope</th><th>Change</th><th>Used by</th></tr>" % e(title))
+            for x in sec[key]:
+                if x.get(members or "") or x.get("running"):
+                    rows = [(m["member"], m.get("what"), m["old"], m["new"], m.get("why_running"))
+                            for m in (x.get(members) or x.get("running") or [])]
+                    change = "<br>".join("<span class=\"mono\">%s</span>%s: %s &rarr; %s%s" % (
+                        e(m), " (%s)" % e(w) if w else "", e("(none)" if o is None else o), e("(none)" if n is None else n),
+                        " <i>%s</i>" % e(td.plain(why)) if why and key != "changed" else "") for m, w, o, n, why in rows)
+                    shown = len(rows)
+                    total = (x.get("counts") or {}).get(members or "running", shown)
+                    if total > shown:
+                        change += "<br>and %d more" % (total - shown)
+                    if key == "changed" and x.get("running"):
+                        change += "<br>also changed while running: %s" % e(", ".join(m["member"] for m in x["running"]))
+                else:
+                    change = e(td.plain(x.get("why") or ""))
+                out.append("<tr><td><b>%s</b>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                    e(x["name"]), " (%s)" % e(x["data_type"]) if x.get("data_type") else "", e(x["scope"]), change,
+                    e(td.plain(td.usage_text(x)))))
+            out.append("</table>")
+        if sec.get("only_in_one"):
+            out.append("<h3>Data in one version only</h3><ul>%s</ul>" % "".join(
+                "<li>%s %s (%s): only in the %s version</li>" % (e(x["where"]), e(x["name"]), e(x["scope"]),
+                                                                 "before" if x["side"] == "old" else "after")
+                for x in sec["only_in_one"]))
+        return out
+
     def textual_section(self):
         tx = self.r["logic"]["textual"]
         out = ['<h2 id="text">Structured Text and other textual logic (%d routine(s) changed)</h2>' % len(tx)]
@@ -2688,9 +2731,9 @@ class Page(object):
         g = sm.get("gaps") or {}
         tiles = [self.tile(sm.get("attention", 0), "need the engineer's attention", "att"),
                  self.tile(len(r.get("gaps") or []), "could not be read or compared: %d not read, %d read in part, %d "
-                           "safety-related excluded, %d never compared" % (
+                           "safety-related excluded, %d changed but not read, %d never compared" % (
                                g.get("not_read", 0), g.get("partly_read", 0), g.get("safety_excluded", 0),
-                               g.get("never_compared", 0)), "gap"),
+                               g.get("changed_not_read", 0), g.get("never_compared", 0)), "gap"),
                  self.tile(self.stats["drawn"], "rungs and ladder networks drawn before and after"),
                  self.tile(self.stats["text"], "changed networks shown as text (not drawn)"),
                  self.tile(len(self.stats["disagree"]), "drawn rungs where the report and the drawing disagree",
@@ -2707,6 +2750,7 @@ class Page(object):
         body += graph
         body += self.routines_section()
         body += textual
+        body += self.tag_data_section()
         body.append('<h2 id="full">Full report</h2><p>The same text as the Markdown report: tags, data types, '
                     'declarations, tasks, I/O mapping, what else the change can reach, review questions and inputs.</p>')
         body.append('<div class="full"><pre>%s</pre></div>' % e(markdown))

@@ -38,9 +38,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
+import l5x_parts  # noqa: E402
+import tag_data as td  # noqa: E402
 
 CATEGORIES = [
     ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
+    ("parts", "Parts of the export Rungstone does not read"),
     ("safety", "Safety-related items and signals"),
     ("graphical", "Graphical logic not shown as text"),
     ("interlock", "Conditions that no longer gate something"),
@@ -50,6 +53,7 @@ CATEGORIES = [
     ("parameter", "Block parameters"),
     ("io", "I/O mapping and addresses"),
     ("timer", "Timers and time values"),
+    ("data", "Values held in tag data"),
     ("task", "Tasks and cycle times"),
     ("type", "Types, sizes and retained data"),
     ("removed", "Removed items something may still use"),
@@ -868,6 +872,10 @@ def review_declared(rv, res):
             rv.ask("parameter", "AOI %s" % a["name"], "AOI `%s` now runs its routines in these scan modes: %s (was %s). "
                    "What do its outputs do on first scan, after a mode change, and while EnableIn is false?"
                    % (a["name"], modes[0]["new"] or "none", modes[0]["old"] or "none"))
+        order = [c for c in a["changes"] if c["item"] == "local tag order"]
+        if order:
+            rv.ask("parameter", "AOI %s" % a["name"], "The local tags of AOI `%s` are in a different order in its "
+                   "definition (%s -> %s). Was the new order intended?" % (a["name"], order[0]["old"], order[0]["new"]))
         shape = [c["item"] for c in a["changes"] if c["item"] not in ("revision", "description", "scan modes executed")
                  and not c["item"].endswith((" external_access", " visible", " description", " radix"))
                  and not c["item"].startswith("local tag")]
@@ -993,6 +1001,56 @@ def review_removed_and_safety(rv, res):
                "this use?" % (x["name"], x["change"]))
 
 
+def review_tag_data(rv, res):
+    """Questions about values held in Rockwell tag data (tag_data.py): each edited tag, each tag whose data changed
+    but was not compared in detail, and one question for values that also change while the controller runs. Every
+    name and value from the export is a code span (td.code)."""
+    sec = res.get("tag_data") or {}
+    for e in sec.get("changed", []):
+        what = ", ".join("%s %s -> %s" % (td.code(x["member"]), td.fmt(x["old"]), td.fmt(x["new"]))
+                         for x in e["edits"][:4])
+        more = e["counts"]["edits"] - min(4, len(e["edits"]))
+        if e["where"].startswith("AOI"):
+            used = "It is a default of the AOI: an instance created from it starts with this value. %s" % (
+                td.usage_text(e))
+        elif e["where"] == "module configuration tag":
+            used = "It is the module's configuration (how it reads or drives its signals)."
+        elif e.get("usage") == "not determined" or e.get("used_by"):
+            used = td.usage_text(e)
+        else:
+            used = "%s Is it read by an HMI, a recipe, comms or another controller?" % td.usage_text(e)
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "Tag data changed: %s%s. %s Was the new "
+               "value set on purpose, and is it the value the machine should start with after a download?" % (
+                   what, " and %d more" % more if more > 0 else "", used))
+    for e in sec.get("not_detailed", []):
+        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
+               "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (
+                   td.code(e["name"]), e["why"]))
+    for x in sec.get("only_in_one", []):
+        rv.ask("data", td.code("%s %s" % (x["scope"], x["name"])), "%s %s holds data only in the %s version. "
+               "Was it added or removed on purpose?" % (x["where"].capitalize(), td.code(x["name"]),
+                                                       "before" if x["side"] == "old" else "after"))
+    ro = sec.get("running_only") or []
+    if ro:
+        rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
+               "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
+               "which?" % (len(ro), ", ".join(td.code(e["name"]) for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+
+
+def review_parts(rv, res):
+    """One question per named thing (a module, a tag, a routine, the controller) with parts that Rungstone does not
+    read and that changed (l5x_parts.py). Safety-related ones are asked about as safety items."""
+    by = {}
+    for e in (res.get("parts") or {}).get("changed") or []:
+        if not e.get("safety"):
+            by.setdefault((e.get("file") or "", l5x_parts.group_of(e["path"])), []).append(e)
+    for (f, grp), es in sorted(by.items()):
+        rv.ask("parts", td.code(("%s: %s" % (f, grp)) if f else grp), "%d part(s) of %s that Rungstone does not read "
+               "changed: %s%s. What changed in them, and was it on purpose? Compare them in the vendor tool." % (
+                   len(es), td.code(grp), ", ".join("%s (%s)" % (td.code(e["path"]), e["change"]) for e in es[:6]),
+                   " and %d more" % (len(es) - 6) if len(es) > 6 else ""))
+
+
 def review(res):
     rv = Review()
     outputs = {o["tag"]: o["kind"] for o in res.get("outputs_written") or []}
@@ -1003,6 +1061,8 @@ def review(res):
     review_tasks(rv, res)
     review_io(rv, res)
     review_listing(rv, res)
+    review_tag_data(rv, res)
+    review_parts(rv, res)
     order = [c for c, _ in CATEGORIES]
     items = sorted(rv.items, key=lambda q: order.index(q["category"]))
     for i, q in enumerate(items, 1):
@@ -1045,7 +1105,10 @@ def change_lines(res):
              ("%d data type change(s)", s.get("data_types_changed", 0)),
              ("%d declaration(s) changed", s.get("declarations_changed", 0)),
              ("%d task change(s)", s.get("tasks_changed", 0)), ("%d I/O mapping change(s)", s.get("io_links_changed", 0)),
-             ("%d AOI definition change(s)", s.get("aoi_changes", 0))]
+             ("%d AOI definition change(s)", s.get("aoi_changes", 0)),
+             ("%d tag(s) with changed data", s.get("tag_data_changed", 0)),
+             ("%d tag(s) whose data differs only in values that also change while the controller runs",
+              s.get("tag_data_running_only", 0))]
     out += ["- " + f % n for f, n in extra if n]
     if s.get("project_listing_changed"):
         out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
