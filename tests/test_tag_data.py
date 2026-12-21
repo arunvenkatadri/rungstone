@@ -55,11 +55,13 @@ class Pair(object):
         return cli_json(cmd, *self.paths)
 
     def everything(self, page=True):
-        """Every output a person sees: diff, review and what-changed in Markdown and JSON, and the page."""
+        """Every output a person sees: diff, review and what-changed in Markdown and JSON, the changelog draft, and
+        the page."""
         out = []
         for cmd in ("diff", "review", "what-changed"):
             out.append(self.run(cmd)[1])
             out.append(self.run(cmd, "--json")[1])
+        out.append(self.run("changelog-draft")[1])
         if page:
             out.append(self.page())
         return "\n".join(out)
@@ -373,6 +375,23 @@ class FallsBackToFingerprint(unittest.TestCase):
                 shutil.rmtree(d)
         finally:
             shutil.rmtree(src_d)
+
+
+class ChangelogDraft(unittest.TestCase):
+    """The changelog draft (#55) lists tag data changes and parts Rungstone does not read in What changed."""
+
+    def test_tag_data_and_parts_in_the_draft(self):
+        rc, out = cli("changelog-draft", V1, V2)
+        self.assertEqual(rc, 1)
+        self.assertIn("tag data of `Mixer_Timer` (`controller`) changed: `Mixer_Timer.PRE` `5000` -> `3000`", out)
+        self.assertIn("tag data of `Report_Msg` (`controller`) changed, values not compared in detail", out)
+        a = g.l5x(tags=g.dint("Count", 5), programs=g.rll("R", ["XIC(a)OTE(b);"]))
+        b = a.replace("<Tags>", '<Tags><Zork V="1"/>', 1)
+        with Pair(a, b) as p:
+            rc, out = p.run("changelog-draft")
+            self.assertEqual(rc, 1)
+            self.assertIn("**Parts Rungstone does not read**: 1 changed", out)
+            self.assertIn("`Controller/Tags/Zork` (changed, not read by Rungstone, both)", out)
 
 
 class Streaming(unittest.TestCase):

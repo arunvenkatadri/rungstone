@@ -88,7 +88,10 @@ def base_key(n):
 
 def normalize(net):
     by_id = dict((n["id"], n) for n in net.get("nodes", []))
-    literal = set(n["id"] for n in net.get("nodes", []) if n["kind"] == "in_var" and n.get("literal"))
+    # a constant is told as the parameter of what it feeds; one that feeds nothing stays an element of its own
+    feeds = set(w["from"][0] for w in net.get("wires", []))
+    literal = set(n["id"] for n in net.get("nodes", []) if n["kind"] == "in_var" and n.get("literal") and
+                  n["id"] in feeds)
     params = {}
     wires = []
     for i, w in enumerate(net.get("wires", [])):
@@ -109,8 +112,8 @@ def normalize(net):
     for i, w in wires:
         a, b = w["from"][0], w["to"][0]
         if a in base and b in base:
-            ctx.setdefault(a, []).append("->%s.%s" % (base[b], w["to"][1]))
-            ctx.setdefault(b, []).append("<-%s.%s" % (base[a], w["from"][1]))
+            ctx.setdefault(a, []).append("->%s.%s" % (base[b], gm.pin_label(w["to"][1])))
+            ctx.setdefault(b, []).append("<-%s.%s" % (base[a], gm.pin_label(w["from"][1])))
     key = {}
     for n in nodes:
         k = base[n["id"]]
@@ -146,17 +149,52 @@ def normalize(net):
                             for a in n.get("actions", [])]
         if n["kind"] == "comment":
             v["text"] = " ".join((n.get("text") or "").split())
+            if n.get("attached_to"):   # its anchor: the element it is attached to, by what that element is
+                t = by_id.get(n["attached_to"])
+                v["attached to"] = key.get(n["attached_to"]) or (base_key(t) if t is not None else
+                                                                 "an element not in the network")
+        pins = gm.pins_text(n)
+        if pins and n["kind"] not in ("comment",):
+            v["pins"] = pins   # as the export stores them with the element (a pin made from a wire is the wire's)
         views[key[n["id"]]] = v
         if n.get("pos"):
             pos[key[n["id"]]] = n["pos"]
     wire_keys = {}
     for i, w in wires:
         if w["from"][0] in key and w["to"][0] in key:
-            wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1])
+            wire_keys[i] = (key[w["from"][0]], w["from"][1], key[w["to"][0]], w["to"][1], wire_kind(w))
+    stored = dict((key[n["id"]], n.get("order")) for n in nodes)   # as the export stores it (partial_order_changes)
     if net.get("order") != "export":
         for v in views.values():
             v.pop("order", None)
-    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params}
+    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params, "stored_order": stored}
+
+
+def stored_positions(stored):
+    """{key: execution order position, or None} from {key: stored executionOrderId}: an element with none has no
+    order of its own, and order 0 on more than one element is the same as none (Beremiz writes 0 on every element
+    that has no order of its own); every other stored value, a single 0 included, is a position (the safety net
+    reads the order the same way, change_invariants.stored_orders)."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    zeros = sum(1 for v in stored.values() if num(v) and v == 0)
+    return dict((k, v if num(v) and not (v == 0 and zeros > 1) else None) for k, v in stored.items())
+
+
+def partial_order_changes(a, b):
+    """{element key: (old, new)} for a pair of networks that do not both store a full execution order: the elements
+    both versions have whose stored order position (stored_positions; None for none) now stands elsewhere relative
+    to the others. Nothing when neither side stores an order, or when the relative order of those elements is the
+    same (every value renumbered alike)."""
+    sa, sb = stored_positions(a.get("stored_order") or {}), stored_positions(b.get("stored_order") or {})
+    if all(v is None for v in sa.values()) and all(v is None for v in sb.values()):
+        return {}
+    common = sorted(set(sa) & set(sb))
+
+    def ranks(st):
+        vals = sorted(set(st[k] for k in common if st[k] is not None))
+        return dict((k, None if st[k] is None else vals.index(st[k])) for k in common)
+    ra, rb = ranks(sa), ranks(sb)
+    return dict((k, (sa[k], sb[k])) for k in common if ra[k] != rb[k])
 
 
 def rank_orders(a, b):
@@ -199,8 +237,17 @@ def sink_inputs(nets, net):
     return out
 
 
+WIRE_KINDS = (("feedback", "feedback wire"), ("jump", "jump"))
+
+
+def wire_kind(w):
+    """What kind of wire it is, in words ("" for a plain wire): a Logix feedback wire, a GRAPH jump."""
+    return ", ".join(words for f, words in WIRE_KINDS if w.get(f))
+
+
 def wire_text(t):
-    return "%s.%s -> %s.%s" % t
+    return "%s.%s -> %s.%s%s" % (t[0], gm.pin_label(t[1]), t[2], gm.pin_label(t[3]),
+                                 " (%s)" % t[4] if len(t) > 4 and t[4] else "")
 
 
 def base_of(k):
@@ -232,7 +279,8 @@ def rename(b, pairs):
         b["key"][i] = pairs.get(k, k)
     b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
     b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
-    b["wires"] = dict((i, (pairs.get(f, f), p, pairs.get(t, t), q)) for i, (f, p, t, q) in b["wires"].items())
+    b["wires"] = dict((i, (pairs.get(w[0], w[0]), w[1], pairs.get(w[2], w[2])) + tuple(w[3:]))
+                      for i, w in b["wires"].items())
 
 
 def same_twins(a, b):
@@ -363,6 +411,8 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
             final = set(renamed.values())
             renamed.update((k, v) for k, v in perm.items() if k not in renamed and k not in final)
     rank_orders(a, b)
+    partial = {} if (old and new and old.get("order") == "export" and new.get("order") == "export") else \
+        partial_order_changes(a, b)
     ka, kb = set(a["views"]), set(b["views"])
     res = {"elements": {"added": [], "removed": [], "changed": []}, "wires": {"added": [], "removed": []}, "moved": []}
     for k in sorted(kb - ka):
@@ -382,8 +432,15 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
                 elif va.get(f) != vb.get(f):
                     ch[f] = {"old": va.get(f), "new": vb.get(f)}
             res["elements"]["changed"].append({"element": k, "kind": vb["kind"], "changes": ch})
+        elif k in partial:
+            res["elements"]["changed"].append({"element": k, "kind": vb["kind"], "changes": {}})
         elif k in a["pos"] and k in b["pos"] and a["pos"][k] != b["pos"][k]:
             res["moved"].append(k)
+    for e in res["elements"]["changed"]:   # a stored execution order that now stands elsewhere (partial orders)
+        if e["element"] in partial and "order" not in e["changes"]:
+            x, y = partial[e["element"]]
+            e["changes"]["execution order"] = {"old": x, "new": y}
+    res["elements"]["changed"] = [e for e in res["elements"]["changed"] if e["changes"]]
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
     res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa, key=gm.tkey)]
     res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb, key=gm.tkey)]
@@ -824,6 +881,62 @@ def summary_line(d):
     return ", ".join(parts) or "no element or wire changes"
 
 
+def anchor_twins(v):
+    """For a comment's anchor change {"old", "new"}: the element both anchors are copies of when they are identical
+    copies told apart only by their number ("block ADD #1" -> "block ADD #2"), else None."""
+    o, n = v.get("old"), v.get("new")
+    if not o or not n:
+        return None
+    bo, bn = re.sub(r" #\d+$", "", o), re.sub(r" #\d+$", "", n)
+    return bo if bo == bn and (bo != o or bn != n) else None
+
+
+def numbered_copies(d):
+    """The elements a network's entry names by a copy number (" #2": identical copies, wiring included, told apart
+    only by their order in the export) where a connection, a drive or the element itself changed. A comment's anchor
+    is not counted here (anchor_twins), nor an added or removed copy (its connections went with it, and it is told
+    as itself), nor a power rail, nor a Logix rung (its text, shown with it, tells which copy it is)."""
+    if (d.get("language") or "").upper() == "RLL":
+        return []
+    went = set(e["element"] for k in ("added", "removed") for e in (d.get("elements") or {}).get(k, []))
+    out = set()
+    for w in (d.get("wires") or {}).get("added", []) + (d.get("wires") or {}).get("removed", []):
+        for end in re.sub(r" \([^()]*\)$", "", w).split(" -> "):
+            m = re.match(r"(.* #\d+)\.[^.]*$", end)
+            if m:
+                out.add(m.group(1))
+    for x in d.get("drives") or []:
+        if re.search(r" #\d+$", x["element"]):
+            out.add(x["element"])
+    for e in (d.get("elements") or {}).get("changed", []):
+        if re.search(r" #\d+$", e["element"]) and set(e.get("changes") or {}) - set(["attached to"]):
+            out.add(e["element"])
+    # a power rail is one rail however many pieces the export draws it in: which piece a wire meets is no copy to
+    # tell apart (the wire itself is still listed, and still asked about where it matters)
+    rails = set(k for k in out if re.match(r"(left|right) rail\b", k))
+    return sorted(out - went - rails, key=gm.tkey)
+
+
+def anchor_words(comment, old, new, twin=None):
+    """A comment attached to another element, in words (old, new: the elements as named; None for none)."""
+    if old and new:
+        text = "%s moved from %s to %s" % (comment, old, new)
+    elif new:
+        text = "%s is now attached to %s (it was attached to nothing)" % (comment, new)
+    else:
+        text = "%s is no longer attached to anything (it was attached to %s)" % (comment, old)
+    if twin:
+        text += ("; the two are identical copies of %s, their own connections included, so which one it is attached "
+                 "to is told here only by their order in the export" % twin)
+    return text
+
+
+def anchor_sentence(e):
+    """A comment now attached to another element, in words."""
+    v = e["changes"]["attached to"]
+    return anchor_words(e["element"], v["old"], v["new"], anchor_twins(v))
+
+
 def describe_change(e):
     ch = e.get("changes") or {}
     return "; ".join("%s %s -> %s" % (f, fmt(v["old"]), fmt(v["new"])) for f, v in ch.items())
@@ -863,6 +976,12 @@ def markdown(routine, diffs):
                            t["element"], t["count"], "after" if t["side"] == "new" else "before",
                            "added" if t["side"] == "new" else "removed"))
         for e in d["elements"]["changed"]:
+            if "attached to" in e["changes"]:
+                out.append("  - %s" % anchor_sentence(e))
+                rest = dict(e, changes=dict((f, v) for f, v in e["changes"].items() if f != "attached to"))
+                if not rest["changes"]:
+                    continue
+                e = rest
             out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
         for w in d["wires"]["added"]:
             out.append("  - wire added: %s" % w)

@@ -843,13 +843,25 @@ def _parse_l5x(path_, root, ctx, summaries=None):
 
     # Programs
     progs = kid(ctrl, "Programs")
-    for p in kids(progs, "Program") if progs is not None else []:
+    for k, p in enumerate(kids(progs, "Program") if progs is not None else []):
         pname = p.attrib.get("Name")
         reason = None
         if p.attrib.get("Class") == "Safety":
             reason = "safety program (Class=Safety)"
         elif pname in safety_programs:
             reason = "scheduled in a safety task"
+        if not (pname or "").strip():
+            # Logix requires a program name: a damaged or hand-edited file. Nothing of it is read, and it is said
+            label = "Program %d of the controller (it has no Name)" % (k + 1)
+            n_rt = len(descendants(p, "Routine"))
+            if reason:
+                exclude(project, "program", label, reason, "vendor-flagged", size="%d routines" % n_rt, content=p)
+                continue
+            project["warnings"].append("%s: the export gives it no Name, so its tags and %d routine(s) are not read."
+                                       % (label, n_rt))
+            mark_not_read(project, label, "the export gives this program no Name, so its tags and %d routine(s) "
+                          "are not read or compared" % n_rt)
+            continue
         ptags = kid(p, "Tags")
         hit = None if reason else ctx.name_is_suspected(pname)
         for t in kids(ptags, "Tag") if ptags is not None else []:
@@ -3287,9 +3299,42 @@ def name_unnamed(pr):
     return pr
 
 
+def project_names(pr):
+    """Every name the project holds so far: blocks and their variables, AOIs and their parameters and local tags,
+    data types and their members, tags, tasks and programs."""
+    out = set()
+
+    def add(items):
+        for x in items or []:
+            if isinstance(x, dict) and isinstance(x.get("name"), str):
+                out.add(x["name"])
+    add(pr.get("routines"))
+    for r in pr.get("routines") or []:
+        if isinstance(r.get("program"), str):
+            out.add(r["program"])
+        for sec in r.get("interface") or []:
+            add(sec.get("members"))
+    add(pr.get("aois"))
+    for a in pr.get("aois") or []:
+        add(a.get("parameters"))
+        add(a.get("local_tags"))
+    add(pr.get("data_types"))
+    for d in pr.get("data_types") or []:
+        add(d.get("members"))
+    add(pr.get("tags"))
+    add(pr.get("tasks"))
+    add(pr.get("programs"))
+    return out
+
+
 def placeholder_name(pr, kind):
-    """The next "(unnamed N)" name for this project, with a warning saying what had no name."""
+    """The next "(unnamed N)" name for this project, with a warning saying what had no name. PLCopen and TIA allow
+    such a name in quotes: a number a real name in the project already uses is skipped, so a placeholder never
+    stands for, or is compared with, a real element of that name."""
     n = 1 + sum(1 for w in pr.get("warnings") or [] if w.startswith("A ") and "has no name; it is listed as" in w)
+    taken = project_names(pr)
+    while "(unnamed %d)" % n in taken:
+        n += 1
     name = "(unnamed %d)" % n
     pr.setdefault("warnings", []).append("A %s in this file has no name; it is listed as %s." % (kind, name))
     return name

@@ -33,6 +33,7 @@ Usage:
   python3 change_report.py BEFORE AFTER [--svg-dir DIR] [--md report.md] [-o report.json]
   python3 change_report.py --git REV_BEFORE [REV_AFTER] [--repo DIR] [--path P ...] [--svg-dir DIR] [--md ...] [-o ...]
       (BEFORE and AFTER are files or project folders; REV_AFTER defaults to the working tree)
+      (--path is relative to the repository top; one that matches no file in either side is an input error)
 """
 
 import argparse
@@ -634,7 +635,122 @@ GAP_TITLES = [
 ]
 
 
+# Text from the exports in the Markdown report. Every value is shown on one line, so text from an export can never
+# start a line of its own: no heading, list item, quote or fence of its own. Control and direction characters are
+# shown as U+FFFD, and a literal break mark as U+23CE, so neither can imitate anything. Outside code spans and code
+# blocks, the characters Markdown or HTML read as markup (<, ](, &) and the starts of automatic links (http:,
+# www., a@b) are escaped, and a value that starts a list item has a first character that would open a block
+# escaped. This works on finished lines, so it is a hardening, not a proof: emphasis, code-span boundaries,
+# @mentions and emoji from an export can still show. Showing every export value as a sized code span where it is
+# inserted is the planned full fix. The JSON keeps the text as read.
+LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
+LINE_BREAK_MARK = " \u23ce "
+CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# only what can make markup is escaped, so ordinary PLC text (ARRAY[1..20], a < b, [Get]) is shown as before:
+# an HTML tag, comment or angle-bracket link (< then a letter, /, ! or ?), an inline link or image (]( ), an
+# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,
+# mailto: and xmpp:
+MARKUP_RE = re.compile(r"<(?=[A-Za-z/!?])|\](?=\()|&(?=#?[0-9A-Za-z]+;)|(?<=[0-9A-Za-z._+-])@(?=[0-9A-Za-z-]+\.[0-9A-Za-z])"
+                       r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"
+                       r"|(?i:(?<![0-9a-z])www(?=\.))")
+TICKS_RE = re.compile(r"`+")
+
+
+def one_line(o, count):
+    """A copy of O with every line break inside a string value shown as the mark ⏎, every control or direction
+    character as U+FFFD and a literal ⏎ as U+23CE; COUNT[0] counts the strings changed. Strings with none of
+    these are returned as they are; dict keys (Rungstone's own field names) are kept."""
+    if isinstance(o, str):
+        t = o.replace("\u23ce", "U+23CE") if "\u23ce" in o else o
+        t = CONTROLS_RE.sub("\ufffd", LINE_BREAKS_RE.sub(LINE_BREAK_MARK, t))
+        if t != o:
+            count[0] += 1
+        return t
+    if isinstance(o, dict):
+        return dict((k, one_line(v, count)) for k, v in o.items())
+    if isinstance(o, list):
+        return [one_line(v, count) for v in o]
+    return o
+
+
+# backslashes just before a character that is escaped are doubled first, so a backslash from the export cannot
+# cancel the escape (\<h1> would otherwise become \\<h1>: a literal backslash, then a live tag)
+MARKUP_BS_RE = re.compile(r"(\\*)(%s)" % MARKUP_RE.pattern)
+# a value that starts a list item ("- name: added") must not open a heading, quote, nested list or
+# fence there: its first character is escaped (only such characters: a name that starts with a letter, a digit
+# or _ is shown as before). "[" is escaped too, which stops a task box in CommonMark but not on GitHub, whose
+# task-list step ignores the backslash; the planned code-span redesign closes that.
+LEAD_RE = re.compile(r"^(?:[#>\[~]|`{3}|[-+*](?=\s|$)|\d{1,9}(?=[.)](?:\s|$)))")
+
+
+def _escape(m):
+    bs, t = m.group(1), m.group(2)
+    if t in "<]&@":
+        return bs * 2 + "\\" + t
+    return bs + t + "\\"         # www\. and http\:// : no automatic link
+
+
+def lead(v, count):
+    """V placed at the start of a list item, with a first character that would make structure escaped."""
+    v = "" if v is None else str(v)
+    m = LEAD_RE.match(v)
+    if not m:
+        return v
+    count[0] += 1
+    if m.group(0)[0].isdigit():
+        return v[:m.end()] + "\\" + v[m.end():]
+    return "\\" + v
+
+
+def inert(text, count):
+    """TEXT (one line) with markup escaped outside its code spans; COUNT[0] counts the escapes."""
+    out, i = [], 0
+    while i < len(text):
+        m = TICKS_RE.match(text, i)
+        if m:
+            close = re.compile(r"(?<!`)`{%d}(?!`)" % len(m.group(0))).search(text, m.end())
+            end = close.end() if close else m.end()
+            out.append(text[i:end])     # a code span shows its content as written; an unmatched run is literal
+            i = end
+            continue
+        # the next backtick that starts a run: one after an odd number of backslashes is a literal backtick
+        j = i
+        while True:
+            j = text.find("`", j)
+            if j < 0:
+                j = len(text)
+                break
+            k = j
+            while k > i and text[k - 1] == "\\":
+                k -= 1
+            if (j - k) % 2 == 0:
+                break
+            j += 1
+        part, n = MARKUP_BS_RE.subn(_escape, text[i:j])
+        count[0] += n
+        out.append(part)
+        i = j
+    return "".join(out)
+
+
+def inert_lines(lines, count):
+    """The report's lines with markup from the exports escaped, except inside code blocks (shown as written)
+    and the drawing lines, whose alt text is escaped where it is written."""
+    out, fence = [], False
+    for line in lines:
+        if line.startswith("```"):
+            fence = not fence
+            out.append(line)
+        elif fence or line.startswith("!["):
+            out.append(line)
+        else:
+            out.append(inert(line, count))
+    return out
+
+
 def to_markdown(r, link_base=None):
+    count = [0]
+    r = one_line(r, count)
     s = r["summary"]
     out = ["# What changed: %s -> %s" % (r["before"], r["after"]), "", r["note"], ""]
     g = s["gaps"]
@@ -680,7 +796,8 @@ def to_markdown(r, link_base=None):
             continue
         out += ["### %s" % title, "", intro, ""]
         for x in items:
-            out.append("- %s%s" % ("%s (%s): " % (td.code(x["what"]), x["side"]) if x["what"] else "", x["why"]))
+            out.append("- %s%s" % ("%s (%s): " % (td.code(x["what"]), x["side"]) if x["what"] else "",
+                                    x["why"] if x["what"] else lead(x["why"], count)))
         out.append("")
 
     lg = r["logic"]
@@ -689,7 +806,7 @@ def to_markdown(r, link_base=None):
         out += ["None.", ""]
     for c in lg["textual"]:
         out += ["### %s%s" % (c["routine"], " (%s)" % c["language"] if c.get("language") else ""), ""]
-        out += routine_body(c)
+        out += routine_body(c, count=count)
     out += ["## Graphical logic changes", ""]
     if not lg["graphical"]:
         out += ["None.", ""]
@@ -701,13 +818,14 @@ def to_markdown(r, link_base=None):
                 if d.get("svg"):
                     w = "%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
                     out += ["Before and after, %s (Rungstone's redrawing, not the vendor editor view):" % w, "",
-                            "![%s %s, before and after](%s)" % (c["routine"], w, rel(d["svg"], link_base)), ""]
+                            "![%s, before and after](%s)" % (inert("%s %s" % (c["routine"], w), count),
+                                                             rel(d["svg"], link_base)), ""]
             if not r["drawings_written"]:
                 out += ["(No drawings: run with --svg-dir DIR for a side-by-side redrawing of each changed network.)", ""]
         if "content_digest" in (c.get("meta") or {}):
             out += ["Changed, but its graphical content is not read (see *Could not read or compare*). Open both "
                     "versions in the vendor editor.", ""]
-        out += routine_body(c, graph=True)
+        out += routine_body(c, graph=True, count=count)
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if lg[key]:
             out += ["## %s POUs / routines" % label, ""]
@@ -715,7 +833,7 @@ def to_markdown(r, link_base=None):
                                                  ": writes " + ", ".join("`%s`" % w for w in x["writes"])
                                                  if x["writes"] else "") for x in lg[key]] + [""]
 
-    out += data_section(r["data"])
+    out += data_section(r["data"], count)
     out += reach_section(r["reach"])
 
     out += ["## Review questions", "",
@@ -742,16 +860,24 @@ def to_markdown(r, link_base=None):
             % LABEL,
             "- Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.",
             "- Safety-rated logic is excluded from every Rungstone workflow."]
+    out = inert_lines(out, count)
+    if count[0]:
+        out[4:4] = ["Text from the exports (or Rungstone's words quoting it) in %d place(s) held line breaks, "
+                    "control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (\u23ce where "
+                    "a break was, \ufffd for a control character) with that markup escaped, so it shows as "
+                    "written and adds nothing to the report: altered for display. The JSON report and the exports "
+                    "have the text as read." % count[0], ""]
     return "\n".join(out) + "\n"
 
 
-def routine_body(c, graph=False):
+def routine_body(c, graph=False, count=None):
+    count = [0] if count is None else count
     out = []
     for g in c.get("graph_gaps") or []:
-        out.append("- %s" % g)
+        out.append("- %s" % lead(g, count))
     for k, v in (c.get("meta") or {}).items():
         if k != "content_digest":
-            out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
+            out.append("- %s: %s -> %s" % (lead(k, count), v["old"], v["new"]))
     for i in c.get("interface") or []:
         out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
     for h in c["hunks"]:
@@ -772,7 +898,8 @@ def routine_body(c, graph=False):
     return out + [""]
 
 
-def data_section(d):
+def data_section(d, count=None):
+    count = [0] if count is None else count
     out = ["## Tags, data types and declarations", ""]
     t = d["tags"]
     empty = True
@@ -800,9 +927,9 @@ def data_section(d):
         out += ["Tasks:", ""]
         for x in d["tasks"]:
             if not x["old"] or not x["new"]:
-                out.append("- %s: %s" % (x["name"], "added" if x["new"] else "removed"))
+                out.append("- %s: %s" % (lead(x["name"], count), "added" if x["new"] else "removed"))
                 continue
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
+            out.append("- %s: %s" % (lead(x["name"], count), "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
                                                           for k in sorted(set(x["old"]).union(x["new"]))
                                                           if x["old"].get(k) != x["new"].get(k))))
         out.append("")

@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -35,6 +36,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
+import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
@@ -180,7 +182,6 @@ def graph_where(r, d):
 
 
 def graph_evidence(d):
-    import graph_diff as gd
     return gd.markdown("", [d])[:12]
 
 
@@ -219,7 +220,6 @@ FLOW_QUESTION = {
 
 
 def control_of(d, key, args=None):
-    import graph_diff as gd
     return gd.control_of(d, key, args)
 
 def rll_operand(d, e, f):
@@ -376,7 +376,6 @@ def review_graph(rv, r, c, outputs):
                    "another order. Does any of them write what another reads or writes in the same scan, and is "
                    "the new order intended?" % (d.get("kind") or "network", ", ".join(d["moved"])), ev)
         for x in d.get("legs") or []:
-            import graph_diff as gd
             if not x.get("dependent"):
                 continue    # said in the change list; asked about when the legs touch the same tag
             before, after = gd.legs_orders(x)
@@ -412,6 +411,18 @@ def review_graph(rv, r, c, outputs):
             if name in flow_done:
                 continue
             for f, v in e["changes"].items():
+                if f == "attached to":
+                    if gd.anchor_twins(v):
+                        rv.ask("unexplained", w, "%s is now attached to another of the identical copies of %s, their "
+                               "own connections included, numbered here only by their order in the export (%s -> %s). "
+                               "Check in the vendor software which "
+                               "element it is attached to, and that it still explains the right one." % (
+                                   name, gd.anchor_twins(v), v["old"], v["new"]), ev)
+                    else:
+                        rv.ask("output", w, "%s moved: it was attached to %s and is now attached to %s. Does it still "
+                               "explain the element it sits on?" % (name, v["old"] or "nothing", v["new"] or "nothing"),
+                               ev)
+                    continue
                 if f == "negated":
                     rv.ask("interlock", w, "%s changed from %s to %s. Is the inverted condition intended?" % (
                         name, "normally closed" if v["old"] else "normally open", "normally closed" if v["new"] else "normally open"), ev)
@@ -442,6 +453,12 @@ def review_graph(rv, r, c, outputs):
                            "new value, and does anything downstream (alarm delays, HMI text, other logic) assume the old one?"
                            % (pin, name, "wired, not a constant" if v["old"] is None else v["old"],
                               "wired, not a constant" if v["new"] is None else v["new"]), ev)
+                elif f == "execution order":
+                    rv.ask("flow", w, "The execution order the export stores for %s changed (%s -> %s), so it may now "
+                           "run before or after other elements than it did. Does every block still read the values it "
+                           "needs from this scan, not the previous one?" % (
+                               name, "none" if v["old"] is None else v["old"], "none" if v["new"] is None else v["new"]),
+                           ev)
                 elif f == "order":
                     rv.ask("sequence", w, "The execution order of %s changed (position %s -> %s among the elements both "
                            "versions have). Does every block still read the values it needs from this scan, not the "
@@ -458,6 +475,13 @@ def review_graph(rv, r, c, outputs):
                 else:
                     rv.ask("output", w, "%s changed (%s: %s -> %s). Is the new behaviour intended in every mode?" % (
                         name, f.replace("_", " "), gd_fmt(v["old"]), gd_fmt(v["new"])), ev)
+        # a change at one of several identical copies that nothing in the export's logic tells apart: the comparison
+        # names it by its number (its order in the export), which does not say which copy it is
+        copies = gd.numbered_copies(d)
+        if copies:
+            rv.ask("unexplained", w, "A change here is at one of several identical copies, their own connections "
+                   "included (%s); the number is only their order in the export, so it does not say which copy "
+                   "changed. Check in the vendor software which one it is." % ", ".join(copies), ev)
         # what each output, coil and block now reads: catches rewired pins and bypassed conditions
         for x in d.get("drives") or []:
             gone = sorted(drive_idents(x["old"]) - drive_idents(x["new"]))
@@ -473,6 +497,7 @@ def review_graph(rv, r, c, outputs):
                    % (x["element"], x["pin"], short(x["old"]), short(x["new"]), extra), ev)
 
 
+NO_PIN_NAME = "(pin with no name)"   # as graph_model.pin_label prints it
 DRIVE_ID_RE = re.compile(r'"[^"]+"(?:\.[A-Za-z_]\w*)*|#?[A-Za-z_]\w*(?:#\d+)?(?:\.[A-Za-z_]\w*)*(?:\[[^\]]*\])?')
 DRIVE_WORDS = {"AND", "OR", "XOR", "NOT", "TRUE", "FALSE", "R_EDGE", "F_EDGE"}
 
@@ -481,7 +506,11 @@ def drive_idents(e):
     """Signals an input expression reads (names as written in graph text, e.g. LT#1.OUT, "Tank_Low", #Start)."""
     e = re.sub(r"<[^>]*>|\(previous scan\)", " ", e or "")
     e = TIME_RE.sub(" ", e)
-    return set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
+    # a block's pin the export gives no name (graph_model.NO_PIN_NAME): the block's pin, kept whole
+    unnamed = re.compile(r"(%s)\.%s" % (DRIVE_ID_RE.pattern, re.escape(NO_PIN_NAME)))
+    got = set(m.group(0) for m in unnamed.finditer(e))
+    e = unnamed.sub(" ", e)
+    return got | set(m.group(0) for m in DRIVE_ID_RE.finditer(e) if m.group(0).upper() not in DRIVE_WORDS)
 
 
 def short(e, n=160):
@@ -491,7 +520,6 @@ def short(e, n=160):
 
 
 def gd_fmt(v):
-    import graph_diff as gd
     return gd.fmt(v)
 
 
@@ -506,7 +534,6 @@ def review_logic(rv, res, outputs):
         if graph_logic_changed(c) and any(d.get("language") != "RLL" for d in c.get("graph") or []):
             # never ask less than the content-digest path did: the targeted questions above come from rules, and a
             # change they don't cover must still reach a person
-            import graph_diff as gd
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed (%s). The questions above come from rules "
                    "over the exported graph and can miss a change. Has someone compared both versions network by "
                    "network in the vendor software?" % (
@@ -527,18 +554,20 @@ def review_logic(rv, res, outputs):
         moved = set()
         if any(d.get("moved_rung") for d in c.get("graph") or []):
             norm = lambda x: " ".join((x.get("text") or "").split())  # noqa: E731
-            gone = set(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
-            came = set(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
+            gone = Counter(norm(x) for h in c["hunks"] if h["op"] in ("removed", "changed") for x in h.get("old") or [])
+            came = Counter(norm(x) for h in c["hunks"] if h["op"] in ("added", "changed") for x in h.get("new") or [])
             for h in c["hunks"]:
-                for side, other in (("old", came), ("new", gone)):
+                for side, other, mine in (("old", came, gone), ("new", gone, came)):
                     for x in h.get(side) or []:
-                        if norm(x) in other:
+                        # a rung's text found on the other side; a network's (a sheet's statement as text: the
+                        # sheets after a moved one are renumbered) only when every copy of it removed is added back
+                        if norm(x) in other and (h.get("kind") != "network" or other[norm(x)] == mine[norm(x)]):
                             moved.add((side, str(x.get("number"))))
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
                 continue
-            if moved and h.get("kind") != "network" and h["op"] in ("removed", "added") and all(
+            if moved and h["op"] in ("removed", "added") and all(
                     (side, str(x.get("number"))) in moved for side in ("old", "new") for x in h.get(side) or []):
                 continue
             w = where(r, h)
@@ -1067,7 +1096,6 @@ def change_lines(res):
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
         g = ""
         if c.get("graph"):
-            import graph_diff as gd
             g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
                                                        gd.summary_line(d)) for d in c["graph"])
         out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))
