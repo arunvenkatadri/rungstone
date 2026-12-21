@@ -139,7 +139,7 @@ Output (exit code 0; the JSON is trimmed after the first network's references):
          "tag": "#Motor",
          "access": "write",
          "instr": "coil"
-[... 372 lines trimmed ...]
+[... 391 lines trimmed ...]
 ````
 
 ## In Claude Code or Codex

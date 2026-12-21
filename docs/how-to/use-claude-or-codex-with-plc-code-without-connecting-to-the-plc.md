@@ -34,6 +34,7 @@ Python are trimmed, and `<repo>` stands for the folder of the copy):
 | Self-test: diff (graphical, SVG) | ok | exit 0 |
 | Self-test: review | ok | exit 0 |
 | Self-test: what-changed (mixed, with gaps) | ok | exit 0 |
+| Self-test: changelog-draft | ok | exit 0 |
 | Self-test: deps | ok | exit 0 |
 | Self-test: simulate run | ok | exit 0 |
 | Self-test: simulate compare | ok | exit 0 |

@@ -17,7 +17,7 @@ python3 -m rungstone what-changed fixtures/plc/graphical/rockwell/Mixer_v1.L5X f
 ```
 
 Output (exit code 1: something changed, needs attention or could not be read; 0 would mean no differences in
-what Rungstone reads, and tag data values are not compared):
+what Rungstone reads and compares):
 
 ````text
 wrote .rungstone/examples/Mixer.md
@@ -46,8 +46,9 @@ Mixer_v2.L5X, with the rung page".
 - The page is **experimental**. Rockwell `.L5X` rungs and PLCopen/OpenPLC ladder are drawn; other networks
   are shown as text with a note.
 - Drawings are Rungstone's redrawings, not the editor's view; the export holds no positions.
-- Tag data values are not compared: a ladder timer preset (shown as `?` in rung text) can change and no rung
-  is drawn as changed. See the README's [Limits](../../README.md#limits).
+- Tag data is not drawn on the rungs: a ladder timer preset shows as `?` in rung text. A change to it is
+  listed in the *Tag data* section of the page and the report, and among the attention items when logic that
+  was read uses the tag. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
 - Safety-rated logic is excluded (here `Mixer/Guarding`, listed on the page as not compared). See
   [The visual page](../review-ai-changes.md#the-visual-page---html) and
   [exports-in-git.md](../exports-in-git.md#reading-the-page).

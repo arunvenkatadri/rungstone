@@ -161,7 +161,9 @@ command line gives no explanations: those come from the assistant.
 - `.ACD` project files are binary and cannot be read: save the project as `.L5X` in the vendor software first.
   `.L5K` exports are read too (FBD, SFC and add-on instruction definitions only from `.L5X`); see
   [STL source and L5K](../../README.md#stl-source-and-l5k).
-- Tag data values are left out, as the output says (timer presets held in tag data show as `?`).
+- `parse` leaves tag data values out, as the output says (timer presets held in tag data show as `?` in rung
+  text). `diff`, `review` and `what-changed` compare them; see
+  [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
 - Safety-rated logic (GuardLogix safety programs, safety tags and instructions) is excluded and listed by name.
 - It never connects to the controller, so nothing here says what is running in the PLC. Graphical routines are
   read as graphs; drawings are redrawings by Rungstone, not the editor's view. See the README's

@@ -14,8 +14,8 @@ Run from the top folder of a Rungstone copy. The two folders are fixtures writte
 python3 -m rungstone diff fixtures/plc/twincat_diff/v1 fixtures/plc/twincat_diff/v2
 ```
 
-Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads, and values
-held outside declarations, such as L5X tag data, are not compared; the "Not compared" list at the end is trimmed here):
+Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads and compares; the "Not
+compared" list at the end is trimmed here):
 
 ````text
 # Changes: v1 -> v2
@@ -208,8 +208,9 @@ example "Use Rungstone to show what changed between twincat_diff/v1 and twincat_
   they changed. Export those POUs as PLCopen XML for an element-by-element comparison.
 - Safety-related content (here `FB_EStopMonitor`) is never read or compared; the report says only that its
   bytes changed.
-- Tag values held outside declarations (L5X tag data, DB start values in a SimaticML export) are not compared:
-  a change there gives no difference and exit code 0. Initial values written in declarations are compared.
+- Initial values written in declarations are compared. Of the values held outside declarations, Rockwell tag
+  data is compared and the start values of data blocks in a SimaticML export are not: a change only there gives
+  no difference and exit code 0.
 - HMI/SCADA files, device configuration other than TwinCAT I/O mapping links, and values written by the HMI,
   comms or other controllers are not compared.
 - The review asks questions; it never says a change is right. See [git-diff-review.md](../git-diff-review.md),

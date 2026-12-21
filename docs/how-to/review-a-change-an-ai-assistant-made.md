@@ -17,7 +17,7 @@ python3 -m rungstone what-changed fixtures/plc/ai_change/before fixtures/plc/ai_
 ```
 
 Output (exit code 1: something changed, needs attention or could not be read; 0 would mean no differences in
-what Rungstone reads, and tag data values are not compared; trimmed after the first part of *Could not
+what Rungstone reads and compares; trimmed after the first part of *Could not
 read or compare*, and the closing section kept):
 
 ````text
@@ -25,8 +25,10 @@ read or compare*, and the closing section kept):
 
 This report describes what changed between the two exports. It does not say whether the change is right: the engineer who owns the change reviews it and decides. Everything in it is traced by reading, not simulated or hardware-tested.
 
+Text from the exports (or Rungstone's words quoting it) in 1 place(s) held line breaks, control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (⏎ where a break was, � for a control character) with that markup escaped, so it shows as written and adds nothing to the report: altered for display. The JSON report and the exports have the text as read.
+
 - Needs the engineer's attention: **12**
-- Could not read or compare: **4** item(s) (2 file(s) not read, 2 read in part, 0 safety-related item(s) excluded), listed under *Could not read or compare*
+- Could not read or compare: **4** item(s) (2 file(s) not read, 2 read in part, 0 safety-related item(s) excluded, 0 part(s) changed that Rungstone does not read), listed under *Could not read or compare*
 - Logic: 1 textual and 2 graphical POU(s)/routine(s) changed, 0 added, 0 removed
 - Data: 2 tag(s) added, 0 removed, 0 changed; 1 data type change(s); 2 declaration(s) changed; 0 task change(s); 0 I/O mapping change(s)
 - Review questions: 14
@@ -54,7 +56,7 @@ Changes that touch interlocks, permissives, stops, guards, bypasses, safety-rela
 
 Files Rungstone could not read, so nothing in them was compared.
 
-- `Press_HMI_Screen.xml` (both): Unrecognised XML root <Display>, so nothing in Press_HMI_Screen.xml was read. If this is an HMI/SCADA file, give it to dependency_map.py --hmi instead. The file's bytes differ between before and after, so it changed: review it in its own tool.
+- `Press_HMI_Screen.xml` (both): Unrecognised XML root \<Display>, so nothing in Press_HMI_Screen.xml was read. If this is an HMI/SCADA file, give it to dependency_map.py --hmi instead. The file's bytes differ between before and after, so it changed: review it in its own tool.
 - `Press_Cell.project` (both): Press_Cell.project is a binary/native project archive and cannot be read directly. Export it from the vendor IDE (Studio 5000: Save As .L5X; TIA Portal: Openness XML export or 'Generate source' to .scl; CODESYS/TwinCAT: Export PLCopenXML; RSLogix 500: Save As .SLC/ASCII or print to text). The file's bytes differ between before and after, so it changed: review it in its own tool.
 
 ### Read in part
@@ -64,8 +66,7 @@ Files or parts of the logic that were read only in part; what was not read was n
 - `FB_Lamp_LD.TcPOU` (both): FB_Lamp_LD: TwinCAT stores this LD/FBD/IL network implementation as a serialized object archive (XmlArchive) whose element meaning is not published; no contacts, coils, boxes or wires are read from it, so reads and writes in it are missing from this analysis. Export the POU as PLCopen XML from TwinCAT to get its graph. The file's bytes differ between before and after, so it changed: review it in its own tool.
 - `FB_Lamp_LD` (both): graphical (LD/FBD/IL) content changed (fingerprint fba0917c29c05b95 -> 0d08a19082194c08) but is not read: open both versions in the vendor editor, or export the POU as PLCopen XML for an element-by-element comparison
 
-[... 133 lines trimmed ...]
-
+[... 134 lines trimmed ...]
 ## How this report was made
 
 - Rungstone read the two exports (files and folders) and compared what it read. Nothing was written to a PLC, and the input files were not changed.
@@ -94,9 +95,9 @@ what changed between ai_change/before and ai_change/after".
 ## What Rungstone does not read or do here
 
 - The attention list comes from names and rules, so it can miss a change; read every change in the report.
-- Tag values held outside declarations (L5X tag data such as ladder timer presets, DB start values in a
-  SimaticML export) are not compared, so a change held only there is not in the report. See the README's
-  [Limits](../../README.md#limits).
+- Rockwell tag data (presets, setpoints, UDT and AOI members, module configuration) is compared, value by
+  value or by a fingerprint; the start values of data blocks in a SimaticML export are not, so a change held
+  only there is not in the report. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed) and the README's [Limits](../../README.md#limits).
 - Binary project archives (here `Press_Cell.project`), native TwinCAT graphical bodies and files in formats it
   does not read are listed with whether their bytes changed, and not compared.
 - It is not a simulation, a test, a sign-off or a safety review: safety-rated logic is excluded and goes to the
