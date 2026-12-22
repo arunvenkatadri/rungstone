@@ -252,13 +252,22 @@ What is withheld:
   `SF_` block, a Siemens safety instruction, a type or block withheld or excluded in any file read in the same run
   (one TwinCAT `.TcDUT` per type is covered), or a type defined in no file read whose name suggests a safety
   function. Names inside array bounds, string lengths and initial values are not types and are not followed.
+- In `--git` mode (`diff`, `review`, `what-changed`, `changelog-draft`), where only the changed files are compared,
+  this is decided on the whole project at each revision: every other PLC file of the tree is read too, for this
+  decision only (`--path` narrows what is compared and reported, not what is read for it). So a type that holds a
+  safety type of an unchanged file is withheld. When part of the tree cannot be read (a blob a partial clone does
+  not have, a file over the size cap, a link leading out of the repository), the output says so under *Not
+  compared*, and a type that names a type nothing read defines (other than the standard IEC types and function
+  blocks) is withheld. On a repository of 368 files (295 PLC files on each side) this added 1.7 s to a 12.6 s run.
 
 **What is listed.** The type is listed under the safety-related items as "data type". It is compared by a
 fingerprint of everything the definition owns, and one fingerprint of each member by its place. Everything it
 owns is:
 
-- its whole text: initial values, comments, an SCL `TITLE`, and the pragma and comment lines just above its
-  `TYPE`, which belong to it and not to the type before it;
+- its whole text: initial values, comments, an SCL `TITLE`, and everything between the end of the definition
+  before it and its `TYPE`, blank lines or not (an `{attribute}` pragma applies to the next declaration, however far
+  below it is). A comment there has no certain owner, so it also counts for the definition before it: a change in
+  it is listed on whichever of the two is withheld or excluded;
 - or, in an XML export, its whole element.
 
 **When it changes.** Any change in it is listed as a safety-related change and exits 1, for example
@@ -276,8 +285,9 @@ definition. Both versions of a comparison are read in one run. Two `parse --json
 cannot be compared for these types, and `diff` says "changed or not, not known" for each of them, which counts as a
 change. The text view `git-setup` installs runs once per version, so it needs a value that stays the same across
 runs: for a TwinCAT DUT or a PLCopen `dataType` it fingerprints the whole element exactly, and the element's object
-GUID, which the view never prints, is part of it. A PLCopen export without object ids has no such value, and there
-the fingerprint shown can be matched against a guess of the whole definition.
+GUID, which the view never prints, is part of it. A PLCopen export without object ids has no such value, so the view
+prints no fingerprint for such a type (a guess of a small type could otherwise be confirmed); `diff`, which reads
+both versions in one run, says whether it changed.
 
 **Checks still run.** Checks that need the member names run with keys of the run instead of the names. The HMI
 binding check resolves or rejects a member of such a tag as for any other tag, and `deps` still takes a withheld
