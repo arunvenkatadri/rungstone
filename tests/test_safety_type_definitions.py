@@ -700,6 +700,10 @@ class GapBetweenDefinitions(unittest.TestCase):
                          ("(* Qq_LeadBlock *)", "(* Qq_LeadBlock2 *)"), ("// Qq_AfterEnd", "// Qq_AfterEnd2")):
             self.check(self.SPAN, old, new, "EStop_Span", ("Okm_Before", "Okm_After"))
 
+    def test_comment_of_several_lines(self):
+        base = self.BLANK.replace("{attribute 'qq_blank_pragma'}", "(* Qq first line\n   Qq_Second line *)")
+        self.check(base, "Qq_Second line", "Qq_Second line2", "EStop_Blank", ("Okm_Before",))
+
     def test_comment_after_a_withheld_type(self):
         self.check(self.AFTER, "// QqGapComment", "// QqGapComment2", "EStop_Prev")
 
