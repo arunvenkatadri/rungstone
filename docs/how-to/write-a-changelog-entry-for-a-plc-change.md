@@ -56,8 +56,10 @@ The trimmed part holds the rest of the attention questions, the report's other r
 *Could not read or compare* list. The draft is
 built from the same comparison as `what-changed`, so `--report FILE` can also make it from a saved
 `what-changed --json` report, and `--git REV [REV]` reads two revisions of exports kept in git. `-o FILE`
-writes it to a new file only: never over an existing file, never into an input folder or a repository (except
-its `.rungstone/` folder), and never appended to a changelog.
+writes it to a new file only: never over an existing file or through a symbolic link, never inside an input
+folder (with `--git`, inside the repository's working tree) except that folder's top-level `.rungstone/`, never
+inside a `.git` folder or a bare repository, and never appended to a changelog. With file or folder inputs, a
+path elsewhere in a repository is not refused: choose where the draft goes.
 
 ## In Claude Code or Codex
 

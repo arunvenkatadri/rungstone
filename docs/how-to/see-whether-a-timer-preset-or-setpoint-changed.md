@@ -4,7 +4,8 @@
 
 A Rockwell export keeps each tag's values next to its declaration (a timer preset, a setpoint, a recipe member,
 an AOI setting, a module's configuration), and `diff`, `review` and `what-changed` compare them under *Tag data*,
-with the old and new value and the logic that uses the tag. Values that also change while the controller runs
+with the logic that uses the tag and, where Rungstone can read the values, the old and new value (otherwise it
+says only that the data changed). Values that also change while the controller runs
 (accumulators, status bits, values the logic writes, input images) are listed in a group of their own, so an
 edit stands out from an export taken from a running controller.
 
@@ -106,9 +107,10 @@ Values that also change while the controller runs (no preset or setting of these
 ````
 
 Each value in that group says why it is there: an accumulated value or status bit of a timer or counter that
-the logic runs, a value the logic writes, an AOI output, or a module's input image. They become attention items
-in `what-changed` only when a preset or setting of the same tag also changed; otherwise `what-changed` asks one
-question, whether one of the exports was taken from a running controller.
+the logic runs, a value the logic writes, an AOI output, or a module's input image. When a preset or setting
+of the same tag also changed, the tag is an edit: the preset change is the attention item in `what-changed`, and
+the tag's running values are listed with it under *Tag data*. Otherwise `what-changed` raises no attention item
+for them and asks one question, whether one of the exports was taken from a running controller.
 
 ## In Claude Code or Codex
 

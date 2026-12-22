@@ -978,8 +978,9 @@ def build_parser():
                  "POU / routine and in tags and data in plain words, every attention item as a question, and "
                  "everything that was not read or not compared. It is a draft: the engineer edits it and copies what "
                  "they keep into the changelog. It writes only to a new file named with -o (or standard output): "
-                 "never over an existing file or through a symbolic link, never into an input folder, a repository "
-                 "(except its .rungstone/ folder) or a .git folder, and never appends. Text from the exports is "
+                 "never over an existing file or through a symbolic link, never inside an input folder (with --git, "
+                 "the repository's working tree) except its top-level .rungstone/ folder, never inside a .git folder "
+                 "or a bare repository, and never appends. Text from the exports is "
                  "shown on one line with its Markdown and HTML characters escaped. Exit 1 when anything changed, needs "
                  "attention or could not be read or compared.")
     _diff_inputs(p)
