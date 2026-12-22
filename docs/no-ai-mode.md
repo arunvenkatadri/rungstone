@@ -237,21 +237,59 @@ names and uses are not shown in any output (Markdown, JSON or the page); a chang
 as "changed, excluded".
 
 The definition of such a data type is withheld the same way, in every format and every command (`parse`, `diff`,
-`review`, `what-changed`, `changelog-draft`, the page, `migrate` and the text view `git-setup` installs). Its name
-stays, as an excluded AOI's or program's does; its members' names, types, values and descriptions are never shown.
-Withheld are: in a Rockwell export, the UDTs whose instances are excluded (above); in other formats, a data type
-(struct, union, enum, alias) whose name suggests a safety function (an `F_` name in Siemens only, as for blocks), one
-with a member of a safety type or block (`SAFEBOOL` and the other `SAFE` types, PLCopen `SF_` blocks, Siemens safety
-instructions), and one holding either of these or an excluded block in the same file. The type is listed under the
-safety-related items as "data type", and compared by a fingerprint of its whole definition and one of each member by
-its place. A change is listed as a safety-related change and exits 1, for example
+`review`, `what-changed`, `changelog-draft`, the page, `deps`, `migrate` and the text view `git-setup` installs).
+Its name stays, as an excluded AOI's or program's does; its members' names, types, values and descriptions are never
+shown.
+
+What is withheld:
+
+- In a Rockwell export: the UDTs whose instances are excluded (above).
+- In other formats: a data type (struct, union, enum, alias) whose name suggests a safety function (an `F_` name in
+  Siemens only, as for blocks).
+- A data type that names a safety type or block anywhere in its definition: a member's type through `ARRAY .. OF`
+  (nested too), `REF_TO`, `POINTER TO` or `REFERENCE TO`, a nested `STRUCT`, what it `EXTENDS`, or the type an
+  alias stands for (alias chains followed). A safety type here is `SAFEBOOL` or another `SAFE` type, a PLCopen
+  `SF_` block, a Siemens safety instruction, a type or block withheld or excluded in any file read in the same run
+  (one TwinCAT `.TcDUT` per type is covered), or a type defined in no file read whose name suggests a safety
+  function. Names inside array bounds, string lengths and initial values are not types and are not followed.
+
+**What is listed.** The type is listed under the safety-related items as "data type". It is compared by a
+fingerprint of everything the definition owns, and one fingerprint of each member by its place. Everything it
+owns is:
+
+- its whole text: initial values, comments, an SCL `TITLE`, and the pragma and comment lines just above its
+  `TYPE`, which belong to it and not to the type before it;
+- or, in an XML export, its whole element.
+
+**When it changes.** Any change in it is listed as a safety-related change and exits 1, for example
 `EStop_Data: changed (content not compared): the definition changed; 1 member place(s) differ: Member[1] (2 before,
 2 after). Member names, types, values and descriptions are withheld because the data type is excluded as
 safety-related`, and `review` asks whether the safety team reviewed it. In a Rockwell export the places count every
 `Member` element, hidden ones included; in other formats they count the members as read (`Value[2]` for an
-enumeration). Not covered: standard logic that uses a member of such a type in its code (`Stops.Trip_Limit` in a
-rung or an ST line) still shows that code, and a holder type in another file of a multi-file project (one TwinCAT
-`.TcDUT` per type) is not withheld unless its own name or members mark it.
+enumeration). A change no member place shows (a start value in a TIA export, a comment line, a pragma) is said as
+"no member place differs, so the change is elsewhere in the definition". A type withheld in one version only is
+listed as changed, with its definition withheld from both.
+
+**The fingerprints.** They are keyed with a random value made for each run and never printed (`parse --json` and
+`deps --json` show them with the run's `run` id). So a printed fingerprint cannot confirm a guessed member name or
+definition. Both versions of a comparison are read in one run. Two `parse --json` results saved by different runs
+cannot be compared for these types, and `diff` says "changed or not, not known" for each of them, which counts as a
+change. The text view `git-setup` installs runs once per version, so it needs a value that stays the same across
+runs: for a TwinCAT DUT or a PLCopen `dataType` it fingerprints the whole element exactly, and the element's object
+GUID, which the view never prints, is part of it. A PLCopen export without object ids has no such value, and there
+the fingerprint shown can be matched against a guess of the whole definition.
+
+**Checks still run.** Checks that need the member names run with keys of the run instead of the names. The HMI
+binding check resolves or rejects a member of such a tag as for any other tag, and `deps` still takes a withheld
+enumeration's values for constants. Where the keys are not available (a saved parse result of another run), the HMI
+check says `not_checked`, never `resolved`.
+
+**Not covered:**
+
+- Standard logic that uses a member of such a type in its code (`Stops.Trip_Limit` in a rung or an ST line) still
+  shows that code.
+- A Siemens F-compliant data type is recognised by its name only: no F-marking in a TIA export is read.
+- A type defined in a file that is not part of the run is judged by its name only.
 
 In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
 the skill's Rockwell reference), every program is excluded as safety logic and so are the controller tags: each

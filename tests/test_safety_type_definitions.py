@@ -521,6 +521,8 @@ TYPE Plain_Ordinary :
 STRUCT
     PlainA : INT;
     PlainB : ARRAY[0..1] OF Plain_Recipe;
+    PlainC : ARRAY[0..cEStopCount] OF INT;   (* a bound is not a type: not a holder *)
+    PlainD : STRING(cEStopLen) := 'EStop';
 END_STRUCT
 END_TYPE
 
