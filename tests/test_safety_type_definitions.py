@@ -214,8 +214,8 @@ class Changes(unittest.TestCase):
     def test_description_of_the_type_only(self):
         rc, s, _res, text = self.change(L5X, L5X.replace("Press stop chain settings", "Press stop chain"))
         self.assertEqual(rc, 1)
-        self.assertIn("no member place differs, so the change is elsewhere in the definition (3 before, 3 after)",
-                      s["EStop_Data"])
+        self.assertIn("no member place differs, so the change is elsewhere in the definition", s["EStop_Data"])
+        self.assertIn("(3 before, 3 after)", s["EStop_Data"])
         self.assertNotIn("Press stop chain", text)
 
     def test_member_added(self):
@@ -271,6 +271,392 @@ class EveryFixture(unittest.TestCase):
                 excluded = set(e["name"].upper() for e in pr["excluded_safety"] if e["kind"] == "data type")
                 self.assertEqual(held - excluded, set(), f)
         self.assertGreaterEqual(n, 12)
+
+
+ST_BASE = """TYPE Plain_Recipe :
+STRUCT
+    PlainSpeed : DINT := 5;
+END_STRUCT
+END_TYPE
+
+{attribute 'qq_safety_pragma'}
+// Qq lead comment of the stop settings
+TYPE EStop_Cfg :
+STRUCT
+    // QqFreeComment
+    QqTrip : DINT := 1234; (* QqDesc *)
+    QqArr : ARRAY[0..3] OF INT := [1, 2, 3, 4];
+    QqStr : STRING(20) := 'QqInit';
+END_STRUCT
+END_TYPE
+
+TYPE E_EStopMode : (QqIdle := 0, QqRunning := 1) INT := QqIdle;
+END_TYPE
+
+TYPE EStop_Alias : ARRAY[0..7] OF INT;
+END_TYPE
+"""
+
+SCL_BASE = """TYPE "EStop_Scl"
+TITLE = QqTitle
+VERSION : 0.1
+   STRUCT
+      QqSclTrip : Int := 7;
+   END_STRUCT;
+END_TYPE
+"""
+
+TC_BASE = """<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <DUT Name="ST_EStopCfg" Id="{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d802}">
+    <Declaration><![CDATA[TYPE ST_EStopCfg :
+STRUCT
+	nQqTrip : DINT := 100;
+	bQqOther : BOOL;
+END_STRUCT
+END_TYPE]]></Declaration>
+  </DUT>
+</TcPlcObject>
+"""
+
+PO_BASE = """<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="Rungstone tests" productName="CODESYS" productVersion="3.5" creationDateTime="2026-12-22T09:00:00"/>
+  <contentHeader name="Filler"><coordinateInfo><fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>
+  <types>
+    <dataTypes>
+      <dataType name="EStop_Po"><baseType><struct>
+        <variable name="QqPoTrip"><type><DINT/></type><initialValue><simpleValue value="555"/></initialValue></variable>
+      </struct></baseType></dataType>
+      <dataType name="EStop_PoAlias"><baseType><derived name="Plain_Base"/></baseType></dataType>
+      <dataType name="Plain_Base"><baseType><INT/></baseType></dataType>
+    </dataTypes>
+    <pous/>
+  </types>
+  <instances><configurations/></instances>
+</project>
+"""
+
+TIA_BASE = """<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V17" />
+  <SW.Types.PlcStruct ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="None">
+    <Member Name="QqTiaTrip" Datatype="Int">
+      <StartValue>12</StartValue>
+    </Member>
+  </Section>
+</Sections></Interface>
+      <Name>EStop_Tia</Name>
+    </AttributeList>
+  </SW.Types.PlcStruct>
+</Document>
+"""
+
+
+def safety_change(before, after, name, type_name):
+    """(diff exit, review exit, the safety item's change, every output) for one changed file."""
+    with Pair(before, after, name=name) as p:
+        rc, res = cli_json("diff", *p.paths)
+        rr = cli("review", *p.paths)[0]
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        return rc, rr, s.get(type_name), p.everything(page=False)
+
+
+class NeverSilent(unittest.TestCase):
+    """Rule 1: a change anywhere in a withheld definition, including what the parser does not keep (an initial or
+    start value, an alias's type, a free comment, an SCL TITLE), is a change: never "unchanged", never exit 0."""
+
+    def check(self, base, old, new, name, type_name):
+        self.assertIn(old, base)
+        rc, rr, change, text = safety_change(base, base.replace(old, new), name, type_name)
+        self.assertEqual((rc, rr), (1, 1), (old, new))
+        self.assertTrue(change and change.startswith("changed (content not compared)"), (old, change))
+        self.assertNotRegex(text, r"Qq[A-Za-z]")
+
+    def test_st(self):
+        for old, new, t in ((":= 1234", ":= 1235", "EStop_Cfg"), ("'QqInit'", "'QqInit2'", "EStop_Cfg"),
+                            ("INT := QqIdle", "INT := QqRunning", "E_EStopMode"),
+                            ("ARRAY[0..7] OF INT", "ARRAY[0..7] OF DINT", "EStop_Alias"),
+                            ("ARRAY[0..7]", "ARRAY[0..9]", "EStop_Alias"),
+                            ("// QqFreeComment", "// QqFreeComment2", "EStop_Cfg"),
+                            ("[1, 2, 3, 4]", "[1, 2, 3, 5]", "EStop_Cfg"),
+                            ("{attribute 'qq_safety_pragma'}", "{attribute 'qq_safety_pragma2'}", "EStop_Cfg"),
+                            ("// Qq lead comment", "// Qq lead comment2", "EStop_Cfg")):
+            self.check(ST_BASE, old, new, "Cell_Types.st", t)
+
+    def test_st_multi_type_block(self):
+        base = ("TYPE\n  Plain_A : STRUCT x : INT; END_STRUCT;\n  EStop_M : STRUCT QqM : INT := 1; END_STRUCT;\n"
+                "END_TYPE\n")
+        self.check(base, "QqM : INT := 1", "QqM : INT := 2", "Types.st", "EStop_M")
+
+    def test_scl(self):
+        self.check(SCL_BASE, "Int := 7", "Int := 8", "Stop_Types.udt", "EStop_Scl")
+        self.check(SCL_BASE, "TITLE = QqTitle", "TITLE = QqTitle2", "Stop_Types.udt", "EStop_Scl")
+
+    def test_twincat(self):
+        self.check(TC_BASE, "DINT := 100", "DINT := 101", "ST_EStopCfg.TcDUT", "ST_EStopCfg")
+        self.check(TC_BASE, "\tbQqOther : BOOL;", "\t// QqNote\n\tbQqOther : BOOL;", "ST_EStopCfg.TcDUT",
+                   "ST_EStopCfg")
+
+    def test_plcopen(self):
+        self.check(PO_BASE, 'value="555"', 'value="556"', "Filler_PLCopen.xml", "EStop_Po")
+        self.check(PO_BASE, '<derived name="Plain_Base"/></baseType></dataType>\n      <dataType name="Plain_Base">',
+                   '<INT/></baseType></dataType>\n      <dataType name="Plain_Base">', "Filler_PLCopen.xml",
+                   "EStop_PoAlias")
+
+    def test_tia_start_value(self):   # silent on main too
+        self.check(TIA_BASE, "<StartValue>12<", "<StartValue>13<", "EStop_Tia.xml", "EStop_Tia")
+
+    def test_saved_results_of_two_runs_are_not_called_unchanged(self):
+        d = tempfile.mkdtemp()
+        try:
+            paths = []
+            for side in ("a", "b"):
+                f = os.path.join(d, side + ".st")
+                with open(f, "w", encoding="utf-8") as fh:
+                    fh.write(ST_BASE)
+                j = os.path.join(d, side + ".json")
+                cli("parse", f, "--json", "-o", j)
+                paths.append(j)
+            rc, res = cli_json("diff", *paths)
+        finally:
+            shutil.rmtree(d)
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        self.assertEqual(rc, 1)
+        self.assertTrue(s["EStop_Cfg"].startswith("changed or not, not known"), s)
+
+
+class WholeSpan(unittest.TestCase):
+    """Rule 4: a pragma or comment written just above a TYPE belongs to it, not to the type before it."""
+
+    def test_pragma_above_a_safety_type(self):
+        d = tempfile.mkdtemp()
+        try:
+            f = os.path.join(d, "Cell_Types.st")
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(ST_BASE)
+            pr = pp.parse_file(f, pp.Ctx())
+        finally:
+            shutil.rmtree(d)
+        plain = [t for t in pr["data_types"] if t["name"] == "Plain_Recipe"][0]
+        self.assertNotIn("pragmas", plain)
+        self.assertNotIn("qq_safety_pragma", json.dumps(pr))
+
+
+HOLDERS = """TYPE EStop_Base :
+STRUCT
+    QqNb : INT;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_RefTo :
+STRUCT
+    QqR1 : REF_TO EStop_Base;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Arr2 :
+STRUCT
+    QqR2 : ARRAY[0..1, 0..2] OF EStop_Base;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Ptr :
+STRUCT
+    QqR3 : POINTER TO EStop_Base;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Ref :
+STRUCT
+    QqR4 : REFERENCE TO EStop_Base;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_ArrArr :
+STRUCT
+    QqR5 : ARRAY [0..1] OF ARRAY [0..1] OF EStop_Base;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Alias : EStop_Base;
+END_TYPE
+
+TYPE Plain_AliasArr : ARRAY[0..3] OF EStop_Base;
+END_TYPE
+
+TYPE Plain_AliasChain : Plain_Alias;
+END_TYPE
+
+TYPE Plain_Ext EXTENDS EStop_Base :
+STRUCT
+    QqR7 : INT;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Nested :
+STRUCT
+    QqOuter : STRUCT
+        QqInner : Plain_RefTo;
+    END_STRUCT;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Init :
+STRUCT
+    QqR6 : EStop_Base := (QqNb := 3);
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Library :
+STRUCT
+    QqLib : Lib.ST_EStopInfo;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Ordinary :
+STRUCT
+    PlainA : INT;
+    PlainB : ARRAY[0..1] OF Plain_Recipe;
+END_STRUCT
+END_TYPE
+
+TYPE Plain_Recipe :
+STRUCT
+    PlainSpeed : INT;
+END_STRUCT
+END_TYPE
+"""
+
+
+class Holders(unittest.TestCase):
+    """Rule 3: a type that reaches a safety type in any way is withheld; one that does not is not."""
+
+    def test_every_way_of_holding(self):
+        d = tempfile.mkdtemp()
+        try:
+            f = os.path.join(d, "Cell.st")
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(HOLDERS)
+            rc, out = cli_json("parse", f)
+        finally:
+            shutil.rmtree(d)
+        types = dict((t["name"], t) for t in out["projects"][0]["data_types"])
+        for n in ("EStop_Base", "Plain_RefTo", "Plain_Arr2", "Plain_Ptr", "Plain_Ref", "Plain_ArrArr", "Plain_Alias",
+                  "Plain_AliasArr", "Plain_AliasChain", "Plain_Ext", "Plain_Nested", "Plain_Init", "Plain_Library"):
+            self.assertIn("safety", types[n], n)
+        self.assertNotIn("safety", types["Plain_Ordinary"])
+        self.assertNotIn("safety", types["Plain_Recipe"])
+        self.assertNotRegex(json.dumps(out), r"Qq[A-Za-z]")
+
+    def test_holder_in_another_file(self):
+        """One TwinCAT .TcDUT per type: the holder is in one file and the safety type in another; the holder of a
+        SAFEBOOL type is withheld through two files."""
+        d = tempfile.mkdtemp()
+        try:
+            def dut(name, body):
+                return TC_BASE.replace("ST_EStopCfg", name).replace(
+                    "\tnQqTrip : DINT := 100;\n\tbQqOther : BOOL;", body)
+            for side, extra in (("a", ""), ("b", "2")):
+                os.mkdir(os.path.join(d, side))
+                for name, body in (("ST_Zone", "\tbQqZone : SAFEBOOL;"),
+                                   ("ST_Holder", "\tstQqHeld%s : ST_Zone;" % extra),
+                                   ("ST_Outer", "\tstQqOuter : ARRAY[0..1] OF ST_Holder;"),
+                                   ("ST_Plain", "\tnPlainCount%s : INT;" % extra)):
+                    with open(os.path.join(d, side, name + ".TcDUT"), "w", encoding="utf-8") as fh:
+                        fh.write(dut(name, body))
+            rc, res = cli_json("diff", os.path.join(d, "a"), os.path.join(d, "b"))
+            text = "\n".join(cli(c, os.path.join(d, "a"), os.path.join(d, "b"), *x)[1]
+                              for c in ("diff", "review", "what-changed") for x in ([], ["--json"]))
+            parsed = cli("parse", os.path.join(d, "b"), "--json")[1]
+        finally:
+            shutil.rmtree(d)
+        self.assertEqual(rc, 1)
+        s = dict((x["name"], x) for x in res["safety"])
+        self.assertTrue(s["ST_Holder"]["change"].startswith("changed (content not compared)"), s)
+        self.assertEqual(s["ST_Holder"]["reason"], "holds data of ST_Zone, excluded as safety-related")
+        self.assertEqual(s["ST_Outer"]["reason"], "holds data of ST_Holder, excluded as safety-related")
+        self.assertIn("ST_Plain", [x["name"] for x in res["data_types"]["changed"]])
+        self.assertNotRegex(text + parsed, r"Qq[A-Za-z]")
+
+
+class OneVersionOnly(unittest.TestCase):
+    """A data type withheld in one version only is a change, and its members are shown in neither."""
+
+    def test_declassified_and_classified(self):
+        before = ("TYPE Plain_Zone :\nSTRUCT\n    QqSb : SAFEBOOL;\n    QqZoneB : INT;\nEND_STRUCT\nEND_TYPE\n")
+        after = before.replace("SAFEBOOL", "BOOL")
+        for a, b, side in ((before, after, "before"), (after, before, "after")):
+            rc, rr, change, text = safety_change(a, b, "Zone.st", "Plain_Zone")
+            self.assertEqual((rc, rr), (1, 1))
+            self.assertEqual(change, "changed (content not compared): the data type is in both versions and excluded "
+                                     "as safety-related in the %s version only, so its definition is withheld from "
+                                     "both" % side)
+            self.assertNotRegex(text, r"Qq[A-Za-z]")
+
+
+class Fingerprints(unittest.TestCase):
+    """A printed fingerprint of a withheld type is keyed per run: it is not the plain sha256 of anything a guess
+    could rebuild, and two runs on the same file print different values."""
+
+    def test_keyed_per_run(self):
+        f = os.path.join(V1, "Cell_Types.st")
+        runs = [cli_json("parse", f)[1] for _ in range(2)]
+        ex = [dict((e["name"], e) for e in r["projects"][0]["excluded_safety"]) for r in runs]
+        a, b = ex[0]["LightCurtain_Cfg"], ex[1]["LightCurtain_Cfg"]
+        self.assertNotEqual(a["fingerprint"], b["fingerprint"])
+        self.assertNotEqual(a["places"], b["places"])
+        self.assertNotEqual(a["run"], b["run"])
+        import hashlib
+        guess = json.dumps({"data_type": "DINT", "description": "Window before a trip Kd", "name": "MuteWindowKv"},
+                           sort_keys=True)
+        self.assertNotIn(hashlib.sha256(guess.encode()).hexdigest()[:16], json.dumps(runs))
+
+
+class HmiBindings(unittest.TestCase):
+    """Rule 2: withholding a type's members never turns a failed check into a pass. A binding to a member of a tag
+    of a withheld type is checked without the member names (keys of this run), and is never resolved when it
+    cannot be checked."""
+
+    def run_vb(self, plc, rows):
+        d = tempfile.mkdtemp()
+        try:
+            hmi = os.path.join(d, "HMITags.csv")
+            with open(hmi, "w", encoding="utf-8") as fh:
+                fh.write("Name,PLC Tag\n" + "".join("%s,%s\n" % r for r in rows))
+            out = os.path.join(d, "vb.json")
+            run(os.path.join(ROOT, "skills", "rungstone-hmi-scada", "scripts", "verify_bindings.py"), "--hmi", hmi,
+                "--plc", plc, "-o", out)
+            with open(out, encoding="utf-8") as fh:
+                res = json.load(fh)
+            return dict((b["path"], b) for b in res["bindings"]), json.dumps(res)
+        finally:
+            shutil.rmtree(d)
+
+    def test_safety_type_members_checked(self):
+        rows = [("Good", "Stops.Trip_Limit_Kx"), ("Bad", "Stops.NoSuchMemberQx"), ("Plain", "Batch.Speed"),
+                ("PlainBad", "Batch.NoSuchMemberQx")]
+        b, text = self.run_vb(os.path.join(V1, "Press_Cell.L5X"), rows)
+        self.assertEqual(b["Stops.Trip_Limit_Kx"]["status"], "resolved")
+        self.assertEqual(b["Stops.NoSuchMemberQx"]["status"], "member_invalid")
+        self.assertEqual(b["Batch.Speed"]["status"], "resolved")
+        self.assertEqual(b["Batch.NoSuchMemberQx"]["status"], "member_invalid")
+        for w in ("Chain_B_Armed", "ZZZZZZZZZZEStop_Data2", "Press stop chain"):   # PLC members not bound
+            self.assertNotIn(w, text)
+
+    def test_not_checked_from_another_run(self):
+        d = tempfile.mkdtemp()
+        try:
+            j = os.path.join(d, "plc.json")
+            cli("parse", os.path.join(V1, "Press_Cell.L5X"), "--json", "-o", j)
+            b, _text = self.run_vb(j, [("Bad", "Stops.NoSuchMemberQx"), ("Good", "Stops.Trip_Limit_Kx")])
+        finally:
+            shutil.rmtree(d)
+        self.assertEqual(b["Stops.NoSuchMemberQx"]["status"], "not_checked")
+        self.assertEqual(b["Stops.Trip_Limit_Kx"]["status"], "not_checked")
 
 
 if __name__ == "__main__":

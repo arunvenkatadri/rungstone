@@ -192,7 +192,8 @@ def withheld_places(a, b):
     fa, fb = [x[1] for x in a], [x[1] for x in b]
     changed = [p for i, p in enumerate(places) if (fa[i] if i < len(fa) else None) != (fb[i] if i < len(fb) else None)]
     what = ("%d member place(s) differ: %s" % (len(changed), ", ".join(td.code(p) for p in changed))
-            if changed else "no member place differs, so the change is elsewhere in the definition")
+            if changed else "no member place differs, so the change is elsewhere in the definition (for example an "
+            "initial or start value, a comment, a pragma, an attribute or the type's own declaration)")
     return ("the definition changed; %s (%d before, %d after). Member names, types, values and descriptions are "
             "withheld because the data type is excluded as safety-related" % (what, len(a), len(b)))
 
