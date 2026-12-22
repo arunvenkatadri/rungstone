@@ -19,20 +19,20 @@ python3 -m rungstone check fixtures/plc/twincat_patterns/v2
 Output (exit code 1: there is a finding at or above `--fail-on`, which is `high` by default):
 
 ````text
-# Static analysis: v2
+# Static analysis: `v2`
 
 > Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.
 
-**Not assessed (safety logic, excluded):** CellSafety\CellSafety.splcProj, CellSafety/CellSafety.splcProj
+**Not assessed (safety logic, excluded):** `CellSafety\CellSafety.splcProj`, `CellSafety/CellSafety.splcProj`
 
 1 high, 1 medium, 2 low.
 
 | # | Severity | Finding | Where | Detail | Fix |
 |---|---|---|---|---|---|
-| 1 | high | Assignment overwritten later in the same scan | FB_Comm.M_Close line 6 | M_Close is assigned on line 5 and again on line 6. | Combine them into one assignment, or make one conditional. |
-| 2 | medium | Set to TRUE and never cleared | FB_Comm.M_Send line 5 | bLatch is only ever assigned TRUE. | Add the reset condition, e.g. on a reset button with the cause gone. |
-| 3 | low | Read but never written by the code supplied | MAIN line 4 | rRaw | Confirm who writes it. |
-| 4 | low | Local variable never used | FB_Comm.M_Send | i : INT | Remove it, or use it where intended. |
+| 1 | high | Assignment overwritten later in the same scan | `FB_Comm.M_Close line 6` | `M_Close is assigned on line 5 and again on line 6.` | `Combine them into one assignment, or make one conditional.` |
+| 2 | medium | Set to TRUE and never cleared | `FB_Comm.M_Send line 5` | `bLatch is only ever assigned TRUE.` | `Add the reset condition, e.g. on a reset button with the cause gone.` |
+| 3 | low | Read but never written by the code supplied | `MAIN line 4` | `rRaw` | `Confirm who writes it.` |
+| 4 | low | Local variable never used | `FB_Comm.M_Send` | `i : INT` | `Remove it, or use it where intended.` |
 
 ## Why these matter
 

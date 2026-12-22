@@ -70,7 +70,7 @@ instead, and `-o FILE` writes either to a file.
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
 | `what-changed BEFORE AFTER` | One review report of a change, for example one an AI assistant made in the vendor editor: what needs the engineer's attention first (interlocks, permissives, stops, guards, safety-related items), textual and graphical logic changes with before/after drawings, tags and data, what else the change can reach, the review questions, and a separate list of everything that could not be read or compared. Files, folders, or `--git REV [REV]`. `--html FILE` adds the visual page (experimental) with changed ladder rungs drawn before and after. See [review-ai-changes.md](review-ai-changes.md) and [exports-in-git.md](exports-in-git.md) | `change_report.py` |
-| `changelog-draft BEFORE AFTER` | A short dated changelog entry in Markdown for the engineer to edit, made from the same comparison as `what-changed` (same inputs, or `--report` with a saved `what-changed --json`): what changed per POU or routine and in tag data in plain words, every attention item as a question, and everything not read or not compared. Writes only to a new file named with `-o` (an existing file or a symbolic link is refused) or the screen; never inside an input folder (with `--git`, the repository's working tree) except its top-level `.rungstone/` folder, never inside a `.git` folder or a bare repository, never appends. Text from the exports cannot add structure: it is shown on one line, markup escaped. See [review-every-commit.md](review-every-commit.md) | `changelog_draft.py` |
+| `changelog-draft BEFORE AFTER` | A short dated changelog entry in Markdown for the engineer to edit, made from the same comparison as `what-changed` (same inputs, or `--report` with a saved `what-changed --json`): what changed per POU or routine and in tag data in plain words, every attention item as a question, and everything not read or not compared. Writes only to a new file named with `-o` (an existing file or a symbolic link is refused) or the screen; never inside an input folder (with `--git`, the repository's working tree) except its top-level `.rungstone/` folder, never inside a `.git` folder or a bare repository, never appends. Text from the exports is shown as code spans, line breaks escaped (see *Text from the exports in the Markdown reports* below). See [review-every-commit.md](review-every-commit.md) | `changelog_draft.py` |
 | `deps --plc FILES [--hmi FILES]` | Dependency map: readers, writers and conflicts for every tag across PLC code and HMI/SCADA files (an Ignition project export, `.zip` or folder, is one HMI/SCADA input; AVEVA InTouch DBDump and Galaxy dump CSV included) | `dependency_map.py` |
 | `simulate run` | Run scenarios against a program on the scan-cycle simulator (simulated, not hardware-tested) | `simulate.py` |
 | `simulate compare` | Run the same scenarios on a source and its translation and compare outputs | `simulate.py` |
@@ -223,9 +223,9 @@ else, changes what the machine does, so `diff`, `review` and `what-changed` comp
    there is not ruled out. When the logic that would use it was not read (an AOI whose logic is protected or was not
    read), the report says "Usage not determined" and the value is an attention item.
 
-Values are shown in Markdown as code spans sized to the value (a value holding backticks gets a longer fence) with
-control characters written as `<U+000A>` and the like, so a value read from the file cannot add headings, links or
-lines to a report.
+Values are shown in Markdown as code spans sized to the value, with line breaks and control characters written as
+escapes (see *Text from the exports in the Markdown reports*), so a value read from the file cannot add headings,
+links or lines to a report.
 
 Safety-rated tag data (a `Class="Safety"` tag, the tags of a program excluded as safety logic, by its class, its
 task or its name, the defaults of an excluded safety AOI, a safety module's tags, every tag of a possible
@@ -313,6 +313,61 @@ The add-on instruction comparison also lists local tags that are in a different 
 In an `.L5K` the same applies as far as its structure allows: attributes and statements the L5K reader does not
 map (message attributes, which an `.L5K` keeps in the tag statement, a module's configuration, components it does
 not read) are kept and compared as parts that are not read.
+
+## Text from the exports in the Markdown reports
+
+Names, comments, descriptions, values, rung and code lines, file paths and the reasons a reader gives are text
+from the exports, and a report cannot trust them. Every Markdown report puts each such value in as a code span,
+at the one place it is inserted, through one helper (`shared/py/mdtext.py`, copied into each skill as
+`_shared/mdtext.py`). Headings, lists, tables, links and emphasis are written only by Rungstone's own code.
+
+- The span's backtick fence is one longer than the longest run of backticks in the value, with a space of padding
+  where CommonMark needs it, so nothing in the value is read as markup, and a backtick in it shows as a backtick.
+- A value with a line break, a tab, a control, format or private-use character, a space other than the plain
+  one, or a space at its start or end is shown with escapes: `\n`, `\r`, `\t`, `\xHH`, `\uHHHH`, a leading
+  or trailing space as `\x20`, and a backslash as `\\`. The words "(escaped)" follow the span. A line break
+  from an export never reaches the Markdown, and two values that differ are shown differently.
+- In a table cell a `|` in the value is written `\|`, because GitHub splits table rows at a pipe even inside a
+  code span; GitHub shows it as `|` again.
+- A value longer than 2,000 characters is cut, and the words after it give its full length and the first 12 hex
+  digits of its SHA-256: "(cut: first 2000 of 5120 characters shown; SHA-256 ...)". Code lines in a diff block
+  are cut at 4,000 characters, with the same note at the start of the line.
+- No value is reworded, merged or left out to make it fit. An absent value is shown as Rungstone's word
+  "(none)" and an empty one as "(empty)", outside any span, so neither reads as a value written in the export.
+- Rungstone's own sentences that quote export text (review questions, the reasons on the attention list, notes
+  on parts not read) are shown whole as one code span. They read less smoothly than prose, and they show
+  exactly what the export held.
+- Lines of code and rung text in a diff go in a fenced code block whose fence is longer than any run of
+  backticks in them, one line of the block per line of the export.
+
+This covers the Markdown of `parse`, `check`, `lockin`, `motion`, `diff`, `review`, `what-changed`,
+`changelog-draft`, `deps`, `tests`, `simulate`, `migrate` (and its `PORTABILITY.md`), `git-setup`,
+`experimental-l5x-rungs`, `experimental-plcopen`, the drawing index of `graphics.py`, and the HMI and operations
+reports (`alarm_analysis.py`, `verify_bindings.py`, `retarget.py`, `migrate_tags.py`, `pid_loop.py`). The JSON
+output is unchanged: it carries the text as read.
+
+How it is tested (`tests/test_markdown_sweep.py`): a payload of Markdown and HTML markup, backtick runs, pipes,
+line breaks, a tab, control, direction and zero-width characters, automatic links, mentions and emoji
+shortcodes, with a marker between every two pieces, is put around every string the readers return, for every
+fixture format, and every command above is run on it. A small reader of CommonMark's and GitHub's rules
+(`tests/md_structure.py`) then finds every place in each report where a renderer would read markup, and the test
+fails if the marker is in any of them. It runs twice: once keeping the fields that hold Rungstone's own words for
+a kind of thing (a format, a language, a kind) as read, so the reports take their usual paths, and once changing
+those too. For the commands that write code or XML drafts, and for `check`, `motion`, `lockin` and the HMI and
+operations reports, the payload also goes into every string of the result the report is written from, because
+their readers refuse such names or cut names out of a rung's text. The test also fails when a command's reports
+show no marker at all. The visual page of `what-changed --html` keeps its own HTML escaping; the same payloads
+are run through it, and an HTML parser finds none of them in a tag, an attribute name, a link, a style, a class,
+an id, a script or a comment.
+
+What this does not cover:
+
+- Letters that look alike (Latin and Cyrillic, or a letter and the same letter built from a combining mark) and
+  runs of spaces inside a value are shown as they are. How they look depends on the viewer.
+- The sweep reaches what the readers return and the results named above. A value the code takes out of an
+  export in another way, and puts in a report without the helper, is found only if it carries the marker in one
+  of those runs.
+- A Markdown viewer that does not follow CommonMark or GitHub's rules can read the same text differently.
 
 ## What "no network connections" covers
 

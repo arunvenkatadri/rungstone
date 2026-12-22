@@ -41,6 +41,8 @@ import hashlib
 import os
 import re
 
+from _shared import mdtext as mt
+
 DATA_ELEMENTS = ("Data", "DefaultData")
 # elements a big export is streamed past (parse_project): each is summarised, by its fingerprint, before it is dropped
 DROPPED = ("Data", "DefaultData", "DataValue", "Structure", "ArrayMember", "StartValue")
@@ -948,9 +950,27 @@ def counts(sec):
             "tag_data_running_only": len(sec.get("running_only", []))}
 
 
+ONLY_WHERE = ("tag", "module input tag", "module output tag", "module configuration tag", "AOI default",
+              "AOI local tag default")
+
+
+def usage_md(e):
+    """usage_text for Markdown: the same sentence, every use and note from the export as code."""
+    C = mt.code
+    u = e.get("usage") or ("used" if e.get("used_by") else "none found")
+    if u == "used":
+        ub = e.get("used_by") or []
+        more = e.get("uses_more") or 0
+        return "Used by: %s." % ("; ".join(C(x) for x in ub) + (" and %d more" % more if more > 0 else ""))
+    if u == "not determined":
+        return "Usage not determined%s." % (": %s" % C(e["usage_note"]) if e.get("usage_note") else "")
+    return "No use found in the logic that was read%s." % ("; %s" % C(e["usage_note"]) if e.get("usage_note") else "")
+
+
 def markdown(sec, heading="##"):
-    """Markdown lines of the tag data section (empty when nothing changed). Every name and value from the export is
-    a code span (code())."""
+    """Markdown lines of the tag data section (empty when nothing changed). Every name, value and sentence from the
+    export is inserted through _shared/mdtext.py."""
+    C = mt.code
     if not (sec.get("changed") or sec.get("not_detailed") or sec.get("running_only") or sec.get("only_in_one")):
         return []
     out = ["%s Tag data (values held in the export)" % heading, "",
@@ -959,14 +979,14 @@ def markdown(sec, heading="##"):
            "docs/no-ai-mode.md.", ""]
 
     def head(e):
-        return "%s (%s%s)" % (code(e["name"]), code(e["scope"]), ", " + code(e["data_type"]) if e.get("data_type") else "")
+        return "%s (%s%s)" % (C(e["name"]), C(e["scope"]), ", " + C(e["data_type"]) if e.get("data_type") else "")
 
     def items(e, key, cap):
         lines = []
         for x in e[key][:cap]:
-            lines.append("  - %s%s: %s -> %s%s" % (code(x["member"]), " (%s)" % x["what"] if x.get("what") else "",
-                                                  fmt(x["old"]), fmt(x["new"]),
-                                                  "; %s" % x["why_running"] if key == "running" else ""))
+            lines.append("  - %s%s: %s -> %s%s" % (C(x["member"]), " (%s)" % C(x["what"]) if x.get("what") else "",
+                                                  C(x["old"]), C(x["new"]),
+                                                  "; %s" % C(x["why_running"]) if key == "running" else ""))
         more = e["counts"][key] - len(e[key][:cap])
         if more > 0:
             lines.append("  - and %d more" % more)
@@ -974,7 +994,7 @@ def markdown(sec, heading="##"):
     if sec.get("changed"):
         out += ["Values changed:", ""]
         for e in sec["changed"]:
-            out.append("- %s. %s" % (head(e), usage_text(e)))
+            out.append("- %s. %s" % (head(e), usage_md(e)))
             out += items(e, "edits", MD_MEMBER_CAP)
             if e.get("running"):
                 out.append("  - also changed, values that change while the controller runs:")
@@ -983,21 +1003,22 @@ def markdown(sec, heading="##"):
     if sec.get("not_detailed"):
         out += ["Data changed, values not compared in detail:", ""]
         for e in sec["not_detailed"]:
-            out.append("- %s: %s. %s" % (head(e), e["why"], usage_text(e)))
+            out.append("- %s: %s. %s" % (head(e), C(e["why"]), usage_md(e)))
         out.append("")
     if sec.get("running_only"):
         out += ["Values that also change while the controller runs (no preset or setting of these tags changed):", ""]
         for e in sec["running_only"]:
             if e.get("running"):
-                out.append("- %s. %s" % (head(e), usage_text(e)))
+                out.append("- %s. %s" % (head(e), usage_md(e)))
                 out += items(e, "running", MD_MEMBER_CAP)
             else:
                 out.append("- %s: data changed, values not compared in detail (%s); %s. %s" % (
-                    head(e), e["why"], e.get("running_reason") or "", usage_text(e)))
+                    head(e), C(e["why"]), C(e.get("running_reason")) if e.get("running_reason") else "", usage_md(e)))
         out.append("")
     if sec.get("only_in_one"):
         out += ["Data in one version only (its values are not compared):", ""]
-        out += ["- %s %s (%s): only in the %s version" % (x["where"], code(x["name"]), code(x["scope"]),
-                                                          "before" if x["side"] == "old" else "after")
+        out += ["- %s %s (%s): only in the %s version" % (x["where"].capitalize() if x["where"] in ONLY_WHERE
+                                                          else C(x["where"]), C(x["name"]),
+                                                          C(x["scope"]), "before" if x["side"] == "old" else "after")
                 for x in sec["only_in_one"]] + [""]
     return out

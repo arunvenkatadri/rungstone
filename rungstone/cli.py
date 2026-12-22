@@ -210,8 +210,17 @@ def suspected(args):
     return out
 
 
-def md_cell(v):
-    return str(v).replace("|", "\\|").replace("\n", " ")
+def _mt():
+    """_shared/mdtext.py: every value from an export or a user's file goes into Markdown through it."""
+    if SCRIPTS not in sys.path:
+        sys.path.insert(0, SCRIPTS)
+    return importlib.import_module("_shared.mdtext")
+
+
+def label(k, table=False):
+    """A field name of Rungstone's own data as words (data_type -> data type); anything else as code."""
+    mt = _mt()
+    return k.replace("_", " ") if isinstance(k, str) and mt.KEY_RE.match(k) else mt.code(k, table=table)
 
 
 # ---------------------------------------------------------------- commands
@@ -221,50 +230,54 @@ def cmd_parse(a):
     with Scratch() as s:
         call("parse_project", a.files + ["-o", s.path("parse.json")] + suspected(a))
         res = s.read("parse.json", True)
+    mt = _mt()
+    C, T = mt.code, mt.cell
     lines = ["# Parse summary", ""] + _module("parse_project").coverage_md(res.get("coverage"))
     for pr in res.get("projects", []):
         st = pr.get("stats", {})
-        lines += ["## %s" % pr.get("file"), "", "- Format: %s" % pr.get("format", "?")]
+        lines += ["## %s" % C(pr.get("file")), "", "- Format: %s" % mt.key(pr.get("format", "?"))]
         for key in ("target", "controller"):
             v = pr.get(key)
             if isinstance(v, dict):
-                v = ", ".join("%s %s" % (k.replace("_", " "), x) for k, x in v.items() if x not in (None, ""))
+                v = ", ".join("%s %s" % (label(k), C(x)) for k, x in v.items() if x not in (None, ""))
+            elif v:
+                v = C(v)
             if v:
-                lines.append("- %s: %s" % (key.capitalize(), md_cell(v)))
+                lines.append("- %s: %s" % (key.capitalize(), v))
         lines.append("")
         if st:
-            lines += ["| Item | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in st.items()] + [""]
+            lines += ["| Item | Count |", "|---|---|"] + ["| %s | %s |" % (label(k, True), T(v)) for k, v in st.items()] + [""]
         if pr.get("language_support"):
             lines += ["| Language in this file | Read |", "|---|---|"] + \
-                     ["| %s | %s |" % (k, md_cell(v)) for k, v in pr["language_support"].items()] + [""]
+                     ["| %s | %s |" % (T(k), T(v)) for k, v in pr["language_support"].items()] + [""]
         pl = pr.get("project_listing") or {}
         if pl.get("files"):
             lines += ["| Listed file | Status |", "|---|---|"] + \
-                     ["| %s | %s |" % (md_cell(f["path"]), md_cell(f.get("status"))) for f in pl["files"]] + [""]
+                     ["| %s | %s |" % (T(f["path"]), T(f.get("status"))) for f in pl["files"]] + [""]
         if pl.get("libraries"):
             lines += ["| Library | Kind | Resolution |", "|---|---|---|"] + \
-                     ["| %s | %s | %s |" % (md_cell(x["name"]), x.get("kind"),
-                                           md_cell(x.get("resolution_set") or x.get("resolution") or "")) for x in pl["libraries"]] + [""]
+                     ["| %s | %s | %s |" % (T(x["name"]), T(x.get("kind")),
+                                           T(x.get("resolution_set") or x.get("resolution") or "")) for x in pl["libraries"]] + [""]
         for w in pr.get("warnings", []) or []:
-            lines.append("- Warning: %s" % md_cell(w if isinstance(w, str) else json.dumps(w)))
+            lines.append("- Warning: %s" % C(w if isinstance(w, str) else json.dumps(w)))
         if pr.get("warnings"):
             lines.append("")
     if res.get("excluded_safety"):
         lines += ["## Safety-related logic excluded", "",
                   "These items were not read, shown or analysed. Review safety logic in the vendor's safety tools.", "",
                   "| Item | Kind | Why | Confidence |", "|---|---|---|---|"]
-        lines += ["| %s | %s | %s | %s |" % (md_cell(e.get("name")), e.get("kind"), md_cell(e.get("reason")),
-                                             e.get("confidence")) for e in res["excluded_safety"]]
+        lines += ["| %s | %s | %s | %s |" % (T(e.get("name")), T(e.get("kind")), T(e.get("reason")),
+                                             T(e.get("confidence"))) for e in res["excluded_safety"]]
         lines.append("")
     if res.get("not_read"):
         lines += ["## Not read", "", "These were not read or analysed.", "",
                   "| File | Item | Why |", "|---|---|---|"]
-        lines += ["| %s | %s | %s |" % (md_cell(e.get("file")), md_cell(e.get("item")), md_cell(e.get("reason")))
+        lines += ["| %s | %s | %s |" % (T(e.get("file")), T(e.get("item")), T(e.get("reason")))
                   for e in res["not_read"]]
         lines.append("")
     if res.get("third_party"):
         lines += ["## Looks like library, vendor or OEM code", ""]
-        lines += ["- %s (%s)" % (e.get("name"), e.get("file")) for e in res["third_party"]] + [""]
+        lines += ["- %s (%s)" % (C(e.get("name")), C(e.get("file"))) for e in res["third_party"]] + [""]
     lines += ["Tag data values are intentionally left out. `--json` gives the full parse."]
     emit(a, "\n".join(lines), res)
     return covered(OK, res)
@@ -466,31 +479,37 @@ def cmd_deps(a):
 
 
 def _sim_md_run(res):
-    lines = ["# Simulation: %s" % res.get("program"), ""] + _module("parse_project").coverage_md(res.get("coverage")) + [
+    mt = _mt()
+    C, T = mt.code, mt.cell
+    lines = ["# Simulation: %s" % C(res.get("program")), ""] + _module("parse_project").coverage_md(res.get("coverage")) + [
              "Results are %s." % LABEL, "",
              "| Scenario | Name | Result | Final values |", "|---|---|---|---|"]
     for sc in res.get("scenarios", []):
         fin = ", ".join("%s=%s" % (k, json.dumps(v)) for k, v in (sc.get("final") or {}).items())
-        lines.append("| %s | %s | %s | %s |" % (sc.get("id"), md_cell(sc.get("name", "")),
-                                                md_cell(sc.get("verdict")) + (": " + md_cell(sc["reason"]) if sc.get("reason") else ""),
-                                                md_cell(fin)))
-    lines += ["", "## Approximations", ""] + ["- %s" % x for x in res.get("approximations", [])]
+        lines.append("| %s | %s | %s | %s |" % (T(sc.get("id")), T(sc.get("name", "")),
+                                                mt.word(sc.get("verdict"), ("ran", "error", "match", "differs"), True)
+                                                + (": " + T(sc["reason"]) if sc.get("reason") else ""),
+                                                T(fin) if fin else ""))
+    lines += ["", "## Approximations", ""] + ["- %s" % C(x) for x in res.get("approximations", [])]
     return "\n".join(lines)
 
 
 def _sim_md_compare(res):
+    mt = _mt()
+    C, T = mt.code, mt.cell
     sm = res.get("summary", {})
-    lines = ["# Simulation compare: %s vs %s" % (res.get("source"), res.get("target")), ""] + \
+    lines = ["# Simulation compare: %s vs %s" % (C(res.get("source")), C(res.get("target"))), ""] + \
         _module("parse_project").coverage_md(res.get("coverage")) + ["Results are %s." % LABEL, "",
-             "Summary: %s" % ", ".join("%s %s" % (v, k) for k, v in sm.items()), "",
+             "Summary: %s" % ", ".join("%s %s" % (v, label(k)) for k, v in sm.items()), "",
              "| Scenario | Name | Result | Detail |", "|---|---|---|---|"]
     for r in res.get("runs", []):
         detail = r.get("reason") or ""
         if r.get("differences"):
             detail = "; ".join(json.dumps(d, ensure_ascii=False) for d in r["differences"][:5])
-        lines.append("| %s | %s | %s | %s |" % (r.get("id"), md_cell(r.get("name") or ""), r.get("verdict"),
-                                                md_cell(detail)))
-    lines += ["", "## Approximations", ""] + ["- %s" % x for x in res.get("approximations", [])]
+        lines.append("| %s | %s | %s | %s |" % (T(r.get("id")), T(r.get("name") or ""),
+                                                mt.word(r.get("verdict"), ("match", "differs", "error", "ran"), True),
+                                                T(detail) if detail else ""))
+    lines += ["", "## Approximations", ""] + ["- %s" % C(x) for x in res.get("approximations", [])]
     return "\n".join(lines)
 
 
@@ -532,12 +551,14 @@ def cmd_tests(a):
         argv.append("--with-source")
     _, out, _ = call("make_tests", argv)
     res = json.loads(out)
-    lines = ["# Unit tests for %s (%s)" % (res.get("fb"), a.framework), "",
+    mt = _mt()
+    lines = ["# Unit tests for %s (%s)" % (mt.code(res.get("fb")), a.framework), "",
              "Expected values come from the scan-cycle simulator: %s." % LABEL, "", "Files written:", ""]
-    lines += ["- %s" % p for p in res.get("written", [])] + ["", "| Test | Cycles | Asserts |", "|---|---|---|"]
-    lines += ["| %s | %s | %s |" % (t["id"], t["cycles"], t["asserts"]) for t in res.get("tests", [])]
+    lines += ["- %s" % mt.code(p) for p in res.get("written", [])] + ["", "| Test | Cycles | Asserts |", "|---|---|---|"]
+    lines += ["| %s | %s | %s |" % (mt.cell(t["id"]), mt.cell(t["cycles"]), mt.cell(t["asserts"]))
+              for t in res.get("tests", [])]
     if res.get("notes"):
-        lines += ["", "Notes:", ""] + ["- %s" % md_cell(n) for n in res["notes"]]
+        lines += ["", "Notes:", ""] + ["- %s" % mt.code(n) for n in res["notes"]]
     emit(a, "\n".join(lines), res)
     return OK
 
@@ -568,17 +589,19 @@ def cmd_migrate(a):
     _, out, _ = call("migrate_codesys", argv + suspected(a))
     res = json.loads(out)
     c = res.get("counts", {})
+    mt = _mt()
+    C, T = mt.code, mt.cell
     lines = ["# CODESYS migration draft", ""] + _module("parse_project").coverage_md(res.get("coverage")) + [
-             "Output folder: `%s`. Full report: `%s`." % (res.get("written"), res.get("report")),
+             "Output folder: %s. Full report: %s." % (C(res.get("written")), C(res.get("report"))),
              "", "This is a draft for an engineer to review. Harness results are %s." % LABEL, "",
-             "| Result | Count |", "|---|---|"] + ["| %s | %s |" % (k.replace("_", " "), v) for k, v in c.items()]
-    lines += ["", "- TODO markers left for an engineer: %s" % res.get("todo_markers"),
-              "- OpenPLC check errors: %s" % res.get("openplc_check"), "",
+             "| Result | Count |", "|---|---|"] + ["| %s | %s |" % (label(k, True), T(v)) for k, v in c.items()]
+    lines += ["", "- TODO markers left for an engineer: %s" % C(res.get("todo_markers")),
+              "- OpenPLC check errors: %s" % C(res.get("openplc_check")), "",
               "| POU | Kind | Result |", "|---|---|---|"]
-    lines += ["| %s | %s | %s |" % (p.get("name"), p.get("kind"), md_cell(p.get("result"))) for p in res.get("pous", [])]
+    lines += ["| %s | %s | %s |" % (T(p.get("name")), T(p.get("kind")), T(p.get("result"))) for p in res.get("pous", [])]
     if res.get("harness"):
         lines += ["", "| Harness block | Status | Compare |", "|---|---|---|"]
-        lines += ["| %s | %s | %s |" % (h.get("fb"), h.get("status"), md_cell(json.dumps(h.get("compare"))))
+        lines += ["| %s | %s | %s |" % (T(h.get("fb")), T(h.get("status")), T(json.dumps(h.get("compare"))))
                   for h in res["harness"]]
     if res.get("not_read"):
         lines += [""] + _module("parse_project").not_read_md(res["not_read"], "## Not read: not migrated, interface only")
@@ -600,14 +623,19 @@ def cmd_git_setup(a):
     _, out, _ = call("git_setup", argv)
     res = json.loads(out)
     title = "check" if a.check else ("remove" if a.remove else "setup")
-    lines = ["# git textconv %s: %s" % (title, res.get("repo")), ""]
+    mt = _mt()
+    gs = _module("git_setup")
+    notes = (gs.NOTE_REMOVE, gs.NOTE_SETUP)
+    lines = ["# git textconv %s: %s" % (title, mt.code(res.get("repo"))), ""]
     for k, v in res.items():
         if k == "repo":
             continue
         if isinstance(v, list):
-            lines += ["- %s:" % k.replace("_", " ")] + ["  - `%s`" % x for x in v] if v else ["- %s: none" % k.replace("_", " ")]
+            lines += ["- %s:" % label(k)] + ["  - %s" % mt.code(x) for x in v] if v else ["- %s: none" % label(k)]
+        elif isinstance(v, bool) or v is None or (isinstance(v, int)):
+            lines.append("- %s: %s" % (label(k), v))
         else:
-            lines.append("- %s: %s" % (k.replace("_", " "), "`%s`" % v if isinstance(v, str) and k != "note" else v))
+            lines.append("- %s: %s" % (label(k), v if k == "note" and v in notes else mt.code(v)))
     emit(a, "\n".join(lines), res)
     if a.check and not res.get("ready"):
         return ATTENTION
@@ -655,11 +683,13 @@ def cmd_l5x_rungs(a):
     need_files([a.export], dirs_ok=False)
     _, out, _ = call_experimental("l5x_rungs", [a.export, "--routine", a.routine, "--out", a.out])
     res = json.loads(out)
+    mt = _mt()
+    C = mt.code
     lines = ["# Ladder rungs as a rung-level .L5X draft (experimental)", "", "**%s**" % DRAFT_WARNING, "",
-             "- Written: `%s` (a new file; the input was only read)" % res["written"],
-             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
-             % res.get("sha256"),
-             "- Routine: `%s`, %d rungs" % (res["routine"], res["rungs"]),
+             "- Written: %s (a new file; the input was only read)" % C(res["written"]),
+             "- Draft file sha256 %s (the file as checked; compare it with the file in hand before review)"
+             % C(res.get("sha256")),
+             "- Routine: %s, %d rungs" % (C(res["routine"]), res["rungs"]),
              "- Each rung's graph, re-read from the written file, is identical to the graph written: %s"
              % ("yes" if res.get("graphs_identical") else "no"),
              "- Rung text identical to the export's, ignoring spaces: %d of %d"
@@ -667,24 +697,24 @@ def cmd_l5x_rungs(a):
     if res.get("rungs_with_placeholder_operands"):
         lines.append("- Rungs with a ? operand (an unset value; real Studio 5000 exports carry these, the "
                      "import/export manual does not describe them), written as the export had them: %s"
-                     % ", ".join(map(str, res["rungs_with_placeholder_operands"])))
-    lines += ["", res["notice"]]
+                     % ", ".join(mt.num(x) for x in res["rungs_with_placeholder_operands"]))
+    lines += ["", C(res["notice"])]
     ctx = res.get("context") or {}
     if any(ctx.values()):
         lines.append("Copied from the source export: %s." % "; ".join(
-            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in ctx.items() if v))
+            "%s: %s" % (label(k), mt.codes(v)) for k, v in ctx.items() if v))
     if res.get("tags_not_in_source"):
         lines.append("Names the rungs use that the source export does not define as tags, data types, add-on "
                      "instructions, routines or programs, so nothing was copied for them (they must already exist in "
-                     "the project): %s." % ", ".join(res["tags_not_in_source"]))
+                     "the project): %s." % mt.codes(res["tags_not_in_source"]))
     for x in res.get("not_established") or []:
-        lines.append("Not established: `%s`: %s." % (x["reference"], x["why"]))
+        lines.append("Not established: %s: %s." % (C(x["reference"]), C(x["why"])))
     if res.get("safety_check"):
-        lines += ["", res["safety_check"]]
+        lines += ["", C(res["safety_check"])]
     if res.get("draft_marker"):
-        lines.append("Every rung comment opens with the draft marker line \"%s\", so that the draft stays marked "
+        lines.append("Every rung comment opens with the draft marker line %s, so that the draft stays marked "
                      "after import; the rung logic is unchanged. Delete the line once the rung has been reviewed."
-                     % res["draft_marker"])
+                     % C(res["draft_marker"]))
     emit(a, printable("\n".join(lines)), dict(res, warning=DRAFT_WARNING))
     return OK
 
@@ -715,24 +745,26 @@ def cmd_plcopen(a):
         argv += ["--schema", a.schema]
     _, out, _ = call_experimental(name, argv)
     res = json.loads(out)
-    lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % res["language"], "",
+    mt = _mt()
+    C = mt.code
+    lines = ["# %s POU as a PLCopen TC6 2.01 XML draft (experimental)" % mt.word(res["language"], ("LD", "FBD")), "",
              "**%s**" % PLCOPEN_WARNING, "",
-             "- Written: `%s` (a new file; the input was only read)" % res["written"],
-             "- Draft file sha256 `%s` (the file as checked; compare it with the file in hand before review)"
-             % res.get("sha256"),
-             "- POU: `%s`, %d elements, %d wires" % (res["pou"], res["elements"], res["wires"]),
+             "- Written: %s (a new file; the input was only read)" % C(res["written"]),
+             "- Draft file sha256 %s (the file as checked; compare it with the file in hand before review)"
+             % C(res.get("sha256")),
+             "- POU: %s, %d elements, %d wires" % (C(res["pou"]), res["elements"], res["wires"]),
              "- Re-read from the written file, the body gives the same graph: %s"
              % ("yes" if res.get("graph_identical") else "no"),
-             "- Schema check: %s" % res["schema_check"]]
+             "- Schema check: %s" % C(res["schema_check"])]
     copied = res.get("copied") or {}
     if any(copied.values()):
         lines.append("- Copied unchanged from the source export: %s" % "; ".join(
-            "%s: %s" % (k.replace("_", " "), ", ".join(v)) for k, v in copied.items() if v))
-    lines += ["", res["notice"]]
+            "%s: %s" % (label(k), mt.codes(v)) for k, v in copied.items() if v))
+    lines += ["", C(res["notice"])]
     if res.get("draft_marker"):
-        lines.append("The POU's documentation opens with the draft marker line \"%s\", so that the draft stays marked "
+        lines.append("The POU's documentation opens with the draft marker line %s, so that the draft stays marked "
                      "after import; the logic is unchanged. Copied data types and POUs carry no marker. Delete the "
-                     "line once the POU has been reviewed." % res["draft_marker"])
+                     "line once the POU has been reviewed." % C(res["draft_marker"]))
     emit(a, _printable("\n".join(lines)), dict(res, warning=PLCOPEN_WARNING))
     return OK
 
@@ -829,7 +861,8 @@ def cmd_doctor(a):
             "checks": [{"check": r[0], "result": r[1], "detail": r[2]} for r in rows],
             "network_attempts": refused, "ok": worst == OK}
     md = ["# rungstone doctor (version %s)" % version(), "", "| Check | Result | Detail |", "|---|---|---|"]
-    md += ["| %s | %s | %s |" % (md_cell(r[0]), r[1], md_cell(r[2])) for r in rows]
+    # the doctor's own checks on the repository's fixtures: no text from a user's export is in this table
+    md += ["| %s | %s | %s |" % (r[0], r[1], str(r[2]).replace("|", "\\|").replace("\n", " ")) for r in rows]
     md += ["", "No AI model is used. Each command ran in this Python process with its socket calls refused; "
            "git children are covered by git_safe.py, not by this check (see docs/no-ai-mode.md)."]
     emit(a, "\n".join(md), data)

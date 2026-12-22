@@ -45,6 +45,7 @@ import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
 from _shared import ignition, safe_xml  # noqa: E402
 from _shared import aveva  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Instruction knowledge (Logix 5000 and SLC/PLC-5)
@@ -1327,12 +1328,12 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     # mark as not read themselves (each listed once)
     seen = {(x["file"], x["item"]) for x in not_read}
     not_read += [x for x in not_read_parts(projects) if (x["file"], x["item"]) not in seen]
-    notes = ["Access is derived statically from instruction semantics; indirect addressing, pointers and "
-             "communications instructions can hide additional readers/writers.",
-             "Safety-flagged tags are listed but not analysed; excluded safety logic was not read."]
+    notes = [mt.Own("Access is derived statically from instruction semantics; indirect addressing, pointers and "
+                    "communications instructions can hide additional readers/writers."),
+             mt.Own("Safety-flagged tags are listed but not analysed; excluded safety logic was not read.")]
     if not_read:
-        notes.append("%d file(s) or object(s) were not read (listed under not_read); their readers and writers are "
-                     "missing from this map, so a tag they use can look unused, never written or never read." % len(not_read))
+        notes.append(mt.Own("%d file(s) or object(s) were not read (listed under not_read); their readers and writers are "
+                     "missing from this map, so a tag they use can look unused, never written or never read." % len(not_read)))
     return {
         "tool": "rungstone/dependency_map",
         "target": target,
@@ -1374,39 +1375,39 @@ def not_read_parts(projects):
 # Markdown
 # --------------------------------------------------------------------------
 
-def md_cell(s):
-    return (s or "").replace("|", "\\|").replace("\n", " ")
-
-
 def to_markdown(res):
+    """The dependency map as Markdown: every tag, place and sentence from the exports through _shared/mdtext.py."""
+    C, T, Ts = mt.code, mt.cell, mt.cells
+    sev = ("high", "medium", "low", "info")
     L = ["# Dependency map", ""] + pp.coverage_md(res.get("coverage"))
     s = res["summary"]
     L.append("%d tags, %d references, %d conflicts (%s), %d open questions. Target: %s." % (
-        s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % kv for kv in s["by_type"].items()) or "none",
-        s["open_questions"], res.get("target") or "not specified"))
+        s["tags"], s["references"], s["conflicts"], ", ".join("%s %d" % (mt.key(k), v) for k, v in s["by_type"].items())
+        or "none", s["open_questions"], C(res.get("target")) if res.get("target") else "not specified"))
     if res.get("not_read"):
         L += [""] + pp.not_read_md(res["not_read"])[:-1]
     if res.get("warnings"):
         # what was not read or not found: without it the tables below look complete when they are not
-        L += ["", "## Warnings", ""] + ["- %s" % md_cell(w) for w in res["warnings"]]
+        L += ["", "## Warnings", ""] + ["- %s" % C(w) for w in res["warnings"]]
     if res["excluded_safety"]:
         L += ["", "## Excluded safety logic (not analysed)", "", "| Item | Kind | Reason | Confidence | File |", "|---|---|---|---|---|"]
         for e in res["excluded_safety"]:
-            L.append("| %s | %s | %s | %s | %s |" % (md_cell(e["name"]), e["kind"], md_cell(e["reason"]), e["confidence"], e["file"]))
+            L.append("| %s | %s | %s | %s | %s |" % (T(e["name"]), T(e["kind"]), T(e["reason"]), T(e["confidence"]),
+                                                    T(e["file"])))
     if res.get("not_read"):
         L += ["", "## Not read (readers and writers in these are missing from this map)", "",
               "| Item | File | Why |", "|---|---|---|"]
         for e in res["not_read"]:
-            L.append("| %s | %s | %s |" % (md_cell(e["item"]), md_cell(e["file"]), md_cell(e["reason"])))
+            L.append("| %s | %s | %s |" % (T(e["item"]), T(e["file"]), T(e["reason"])))
     L += ["", "## Conflicts", "", "| Severity | Type | Tag | Detail | Evidence |", "|---|---|---|---|---|"]
     for c in res["conflicts"]:
-        L.append("| %s | %s | %s | %s | %s |" % (c["severity"], c["type"], md_cell(c["tag"]), md_cell(c["detail"]),
-                                              md_cell("; ".join(c["evidence"]))))
+        L.append("| %s | %s | %s | %s | %s |" % (mt.word(c["severity"], sev, True), mt.key(c["type"], True), T(c["tag"]),
+                                                T(c["detail"]), Ts(c["evidence"], "; ")))
     if not res["conflicts"]:
         L.append("| - | - | - | none found | - |")
     L += ["", "## Open questions", ""]
     for i, q in enumerate(res["open_questions"], 1):
-        L.append("%d. %s" % (i, q["question"]))
+        L.append("%d. %s" % (i, C(q["question"])))
     if not res["open_questions"]:
         L.append("None.")
     L += ["", "## Cross-reference", "", "| Tag | Type | Address/alias | Descriptions | Readers | Writers | Notes |",
@@ -1418,14 +1419,15 @@ def to_markdown(res):
         if t.get("physical_input"):
             notes.append("physical/block input")
         if t.get("may_write"):
-            notes.append("HMI may write: " + "; ".join(t["may_write"]))
+            notes.append("HMI may write: " + Ts(t["may_write"], "; "))
         if t.get("unknown_access"):
-            notes.append("unknown access: " + "; ".join(t["unknown_access"]))
+            notes.append("unknown access: " + Ts(t["unknown_access"], "; "))
         L.append("| %s | %s | %s | %s | %s | %s | %s |" % (
-            md_cell(t["tag"]), md_cell(t.get("data_type")), md_cell(t.get("address")),
-            md_cell("; ".join("%s (%s)" % (d["text"], d["source"]) for d in t.get("descriptions", []))),
-            md_cell("; ".join(t.get("readers", []))), md_cell("; ".join(t.get("writers", []))), md_cell("; ".join(notes))))
-    L += ["", "_Static analysis of supplied files only. %s_" % " ".join(res["notes"])]
+            T(t["tag"]), T(t.get("data_type")) if t.get("data_type") else "",
+            T(t.get("address")) if t.get("address") else "",
+            "; ".join("%s (%s)" % (T(d["text"]), T(d["source"])) for d in t.get("descriptions", [])),
+            Ts(t.get("readers", []), "; "), Ts(t.get("writers", []), "; "), "; ".join(notes)))
+    L += ["", "_Static analysis of supplied files only. %s_" % " ".join(mt.text(n) for n in res["notes"])]
     return "\n".join(L) + "\n"
 
 

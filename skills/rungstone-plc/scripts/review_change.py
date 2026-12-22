@@ -40,6 +40,7 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 CATEGORIES = [
     ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
@@ -1075,9 +1076,9 @@ def review(res):
             "coverage": res.get("coverage"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
-            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [
+            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [mt.Own(
                 "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
-                "or a test on the machine under the site's procedure."]}
+                "or a test on the machine under the site's procedure.")]}
 
 
 def stl_not_looked(res):
@@ -1090,16 +1091,18 @@ def stl_not_looked(res):
 
 
 def change_lines(res):
+    """The change in a few lines, for Markdown: every name and sentence from the export as code
+    (_shared/mdtext.py)."""
+    C = mt.code
     out = []
     r = res["routines"]
     for c in r["changed"]:
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
         g = ""
         if c.get("graph"):
-            g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
-                                                       gd.summary_line(d)) for d in c["graph"])
-        out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))
-    out += ["- `%s` added" % x["routine"] for x in r["added"]] + ["- `%s` removed" % x["routine"] for x in r["removed"]]
+            g = "; graph: " + "; ".join("%s: %s" % (gd.where_md(d), C(gd.summary_line(d))) for d in c["graph"])
+        out.append("- %s: %d change(s)%s%s" % (C(c["routine"]), n, " and its declarations" if c.get("interface") else "", g))
+    out += ["- %s added" % C(x["routine"]) for x in r["added"]] + ["- %s removed" % C(x["routine"]) for x in r["removed"]]
     s = res.get("summary") or {}
     extra = [("%d tag(s) changed", s.get("tags_added", 0) + s.get("tags_removed", 0) + s.get("tags_changed", 0)),
              ("%d data type change(s)", s.get("data_types_changed", 0)),
@@ -1109,20 +1112,40 @@ def change_lines(res):
              ("%d tag(s) with changed data", s.get("tag_data_changed", 0)),
              ("%d tag(s) whose data differs only in values that also change while the controller runs",
               s.get("tag_data_running_only", 0))]
-    out += ["- " + f % n for f, n in extra if n]
-    if s.get("project_listing_changed"):
+    out += ["- " + f % n for f, n in extra if isinstance(n, int) and n]
+    if isinstance(s.get("project_listing_changed"), int) and s["project_listing_changed"]:
         out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
     for x in res.get("safety") or []:
         if x["change"] in ("added", "removed") or x["change"].startswith("changed"):
             files = [f["path"] for f in x.get("files") or [] if f["change"] != "same bytes"]
-            out.append("- safety-related content changed: `%s` %s%s (not read; its bytes differ)" % (
-                x["name"], x["change"], " (%s)" % ", ".join("`%s`" % f for f in files) if files else ""))
+            out.append("- safety-related content changed: %s %s%s (not read; its bytes differ)" % (
+                C(x["name"]), mt.word(x["change"], de.SAFETY_CHANGES), " (%s)" % mt.codes(files) if files else ""))
     return out or ["- no differences in what Rungstone compares"]
 
 
+def qid_md(qid):
+    """A question's number (Q1, Q2, ...: Rungstone's own) as it is; anything else as code."""
+    return qid if isinstance(qid, str) and re.match(r"^Q[0-9]+$", qid) else mt.code(qid)
+
+
+def evidence_md(lines):
+    """A question's evidence lines (a sign, then text from the export) as the lines of a fenced block."""
+    out = []
+    for ln in lines:
+        ln = ln if isinstance(ln, str) else str(ln)
+        sign = ln[:2] if ln[:2] in ("- ", "+ ", "  ") else ""
+        t, note = mt.fenced_line(ln[len(sign):])
+        out.append(sign + note + t)
+    return mt.fence(out, "diff")
+
+
 def to_markdown(rv, res):
+    """The review as Markdown. Every name, place, question and line from the exports is inserted through
+    _shared/mdtext.py: a question is Rungstone's sentence with names from the export in it, so it is shown whole as
+    code."""
+    C = mt.code
     cov = rv.get("coverage") or {}
-    out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
+    out = ["# Review questions: %s -> %s" % (C(rv.get("old")), C(rv.get("new"))), ""] + pp.coverage_md(cov) + [
            (("Rungstone could not read the logic in this change; the questions below come only from what it "
              "could compare (file fingerprints and project file entries)." if rv.get("questions") else
              "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
@@ -1132,7 +1155,7 @@ def to_markdown(rv, res):
     out += change_lines(res) + [""]
     nr = rv.get("not_read") or {}
     if nr.get("old") or nr.get("new"):
-        items = [dict(x, file="%s (%s)" % (x["file"], side), item=None if x["item"] == x["file"] else x["item"])
+        items = [dict(x, side=side, item=None if x["item"] == x["file"] else x["item"])
                  for side in ("old", "new") for x in nr.get(side) or []]
         out += pp.not_read_md(items, "## Not read: changes in these are not shown")
     if not rv["questions"] and cov.get("status") == "none":
@@ -1146,11 +1169,12 @@ def to_markdown(rv, res):
             continue
         out += ["## %s" % title, ""]
         for q in qs:
-            out.append("**%s** (%s): %s" % (q["id"], q["where"], q["question"]))
+            out.append("**%s** (%s): %s" % (qid_md(q["id"]),
+                                            C(q["where"]), C(q["question"])))
             if q["evidence"]:
-                out += ["```diff"] + q["evidence"] + ["```"]
+                out += evidence_md(q["evidence"])
             out.append("")
-    out += ["## Not looked at", ""] + ["- " + x for x in rv["not_looked_at"]]
+    out += ["## Not looked at", ""] + ["- " + mt.text(x) for x in rv["not_looked_at"]]
     return "\n".join(out) + "\n"
 
 

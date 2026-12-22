@@ -55,6 +55,7 @@ import review_change as rc  # noqa: E402
 import rung_page  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 PAGE_FAILED = 5    # exit code when the page could not be built (the text report is still written in full)
 
@@ -616,10 +617,6 @@ def rel(path, link_base):
         return path
 
 
-def cell(v):
-    return str(v if v is not None else "").replace("|", "\\|").replace("\n", " ")
-
-
 GAP_TITLES = [
     ("not_read", "Not read", "Files Rungstone could not read, so nothing in them was compared."),
     ("partly_read", "Read in part", "Files or parts of the logic that were read only in part; what was not read was "
@@ -635,124 +632,27 @@ GAP_TITLES = [
 ]
 
 
-# Text from the exports in the Markdown report. Every value is shown on one line, so text from an export can never
-# start a line of its own: no heading, list item, quote or fence of its own. Control and direction characters are
-# shown as U+FFFD, and a literal break mark as U+23CE, so neither can imitate anything. Outside code spans and code
-# blocks, the characters Markdown or HTML read as markup (<, ](, &) and the starts of automatic links (http:,
-# www., a@b) are escaped, and a value that starts a list item has a first character that would open a block
-# escaped. This works on finished lines, so it is a hardening, not a proof: emphasis, code-span boundaries,
-# @mentions and emoji from an export can still show. Showing every export value as a sized code span where it is
-# inserted is the planned full fix. The JSON keeps the text as read.
-LINE_BREAKS_RE = re.compile("\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
-LINE_BREAK_MARK = " \u23ce "
-CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
-# only what can make markup is escaped, so ordinary PLC text (ARRAY[1..20], a < b, [Get]) is shown as before:
-# an HTML tag, comment or angle-bracket link (< then a letter, /, ! or ?), an inline link or image (]( ), an
-# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,
-# mailto: and xmpp:
-MARKUP_RE = re.compile(r"<(?=[A-Za-z/!?])|\](?=\()|&(?=#?[0-9A-Za-z]+;)|(?<=[0-9A-Za-z._+-])@(?=[0-9A-Za-z-]+\.[0-9A-Za-z])"
-                       r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"
-                       r"|(?i:(?<![0-9a-z])www(?=\.))")
-TICKS_RE = re.compile(r"`+")
-
-
-def one_line(o, count):
-    """A copy of O with every line break inside a string value shown as the mark ⏎, every control or direction
-    character as U+FFFD and a literal ⏎ as U+23CE; COUNT[0] counts the strings changed. Strings with none of
-    these are returned as they are; dict keys (Rungstone's own field names) are kept."""
-    if isinstance(o, str):
-        t = o.replace("\u23ce", "U+23CE") if "\u23ce" in o else o
-        t = CONTROLS_RE.sub("\ufffd", LINE_BREAKS_RE.sub(LINE_BREAK_MARK, t))
-        if t != o:
-            count[0] += 1
-        return t
-    if isinstance(o, dict):
-        return dict((k, one_line(v, count)) for k, v in o.items())
-    if isinstance(o, list):
-        return [one_line(v, count) for v in o]
-    return o
-
-
-# backslashes just before a character that is escaped are doubled first, so a backslash from the export cannot
-# cancel the escape (\<h1> would otherwise become \\<h1>: a literal backslash, then a live tag)
-MARKUP_BS_RE = re.compile(r"(\\*)(%s)" % MARKUP_RE.pattern)
-# a value that starts a list item ("- name: added") must not open a heading, quote, nested list or
-# fence there: its first character is escaped (only such characters: a name that starts with a letter, a digit
-# or _ is shown as before). "[" is escaped too, which stops a task box in CommonMark but not on GitHub, whose
-# task-list step ignores the backslash; the planned code-span redesign closes that.
-LEAD_RE = re.compile(r"^(?:[#>\[~]|`{3}|[-+*](?=\s|$)|\d{1,9}(?=[.)](?:\s|$)))")
-
-
-def _escape(m):
-    bs, t = m.group(1), m.group(2)
-    if t in "<]&@":
-        return bs * 2 + "\\" + t
-    return bs + t + "\\"         # www\. and http\:// : no automatic link
-
-
-def lead(v, count):
-    """V placed at the start of a list item, with a first character that would make structure escaped."""
-    v = "" if v is None else str(v)
-    m = LEAD_RE.match(v)
-    if not m:
-        return v
-    count[0] += 1
-    if m.group(0)[0].isdigit():
-        return v[:m.end()] + "\\" + v[m.end():]
-    return "\\" + v
-
-
-def inert(text, count):
-    """TEXT (one line) with markup escaped outside its code spans; COUNT[0] counts the escapes."""
-    out, i = [], 0
-    while i < len(text):
-        m = TICKS_RE.match(text, i)
-        if m:
-            close = re.compile(r"(?<!`)`{%d}(?!`)" % len(m.group(0))).search(text, m.end())
-            end = close.end() if close else m.end()
-            out.append(text[i:end])     # a code span shows its content as written; an unmatched run is literal
-            i = end
-            continue
-        # the next backtick that starts a run: one after an odd number of backslashes is a literal backtick
-        j = i
-        while True:
-            j = text.find("`", j)
-            if j < 0:
-                j = len(text)
-                break
-            k = j
-            while k > i and text[k - 1] == "\\":
-                k -= 1
-            if (j - k) % 2 == 0:
-                break
-            j += 1
-        part, n = MARKUP_BS_RE.subn(_escape, text[i:j])
-        count[0] += n
-        out.append(part)
-        i = j
-    return "".join(out)
-
-
-def inert_lines(lines, count):
-    """The report's lines with markup from the exports escaped, except inside code blocks (shown as written)
-    and the drawing lines, whose alt text is escaped where it is written."""
-    out, fence = [], False
-    for line in lines:
-        if line.startswith("```"):
-            fence = not fence
-            out.append(line)
-        elif fence or line.startswith("!["):
-            out.append(line)
-        else:
-            out.append(inert(line, count))
-    return out
+# Text from the exports in the Markdown report: every name, value, path, line and sentence that holds text from an
+# export is inserted through _shared/mdtext.py at the point where it is inserted (a sized code span, a table cell, a
+# fenced line or a link destination); headings, lists, tables, links and emphasis are written only here. The JSON
+# keeps the text as read.
+LANGUAGES = ("ST", "SCL", "STL", "IL", "LD", "LAD", "FBD", "RLL", "SFC", "CFC", "AWL", "GRAPH")
+SIDES = ("before", "after", "both")
+INPUT_STATUS = ("not read", "safety (excluded)", "partly read", "read")
+SHOWN_RE = re.compile(r"` \(escaped\)|` \(cut: ")
+SHOWN_NOTE = ("Some text from the exports is shown with escapes and marked (escaped): `\\n` for a line break, `\\r` "
+              "for a carriage return, `\\t` for a tab, `\\xHH`, `\\uHHHH` or `\\UHHHHHHHH` for another control, "
+              "format or space character, `\\x20` for a space at the start or end, and `\\\\` for a backslash in such "
+              "text. Text longer than %d characters is cut and marked with its length and the start of its SHA-256. "
+              "The JSON report has the text as read." % mt.LIMIT)
 
 
 def to_markdown(r, link_base=None):
-    count = [0]
-    r = one_line(r, count)
+    """The report as Markdown (see _shared/mdtext.py for how text from the exports is shown)."""
+    C, T, Ts = mt.code, mt.cell, mt.cells
     s = r["summary"]
-    out = ["# What changed: %s -> %s" % (r["before"], r["after"]), "", r["note"], ""]
+    out = ["# What changed: %s -> %s" % (C(r["before"]), C(r["after"])), "", NOTE if r["note"] == NOTE else C(r["note"]),
+           ""]
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
             "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
@@ -782,7 +682,8 @@ def to_markdown(r, link_base=None):
                 "signal with an unusual name, or a change written in a way the rules do not recognise, does not "
                 "appear here, so it does not replace reading every change below.", ""]
         for i, a in enumerate(r["attention"], 1):
-            out.append("%d. **%s**: %s%s" % (i, a["where"], a["why"], " (%s)" % a["ref"] if a.get("ref") else ""))
+            out.append("%d. **%s**: %s%s" % (i, mt.word(a["where"], ("files not compared",)), C(a["why"]),
+                                            " (%s)" % rc.qid_md(a["ref"]) if a.get("ref") else ""))
         out.append("")
     else:
         out += ["The rules found no change touching interlocks, permissives, stops, guards, bypasses, "
@@ -796,8 +697,10 @@ def to_markdown(r, link_base=None):
             continue
         out += ["### %s" % title, "", intro, ""]
         for x in items:
-            out.append("- %s%s" % ("%s (%s): " % (td.code(x["what"]), x["side"]) if x["what"] else "",
-                                    x["why"] if x["what"] else lead(x["why"], count)))
+            if x["what"]:
+                out.append("- %s (%s): %s" % (C(x["what"]), mt.word(x["side"], SIDES), C(x["why"])))
+            else:
+                out.append("- %s" % mt.text(x["why"]))
         out.append("")
 
     lg = r["logic"]
@@ -805,35 +708,36 @@ def to_markdown(r, link_base=None):
     if not lg["textual"]:
         out += ["None.", ""]
     for c in lg["textual"]:
-        out += ["### %s%s" % (c["routine"], " (%s)" % c["language"] if c.get("language") else ""), ""]
-        out += routine_body(c, count=count)
+        out += ["### %s%s" % (C(c["routine"]), " (%s)" % mt.word(c["language"], LANGUAGES) if c.get("language")
+                              else ""), ""]
+        out += routine_body(c)
     out += ["## Graphical logic changes", ""]
     if not lg["graphical"]:
         out += ["None.", ""]
     for c in lg["graphical"]:
-        out += ["### %s (%s)" % (c["routine"], de.graphical_label(c.get("language"))), ""]
+        out += ["### %s (%s)" % (C(c["routine"]), de.graphical_label_md(c.get("language"))), ""]
         if c.get("graph"):
-            out += ["Element by element and wire by wire:", ""] + gd.markdown(c["routine"], c["graph"]) + [""]
+            out += ["Element by element and wire by wire:", ""] + gd.markdown_md(c["graph"]) + [""]
             for d in c["graph"]:
                 if d.get("svg"):
-                    w = "%s %s" % (d.get("kind") or "network", d["new"] if d.get("new") is not None else d.get("old"))
+                    w = gd.where_md(d)
                     out += ["Before and after, %s (Rungstone's redrawing, not the vendor editor view):" % w, "",
-                            "![%s, before and after](%s)" % (inert("%s %s" % (c["routine"], w), count),
-                                                             rel(d["svg"], link_base)), ""]
+                            "![%s %s, before and after](%s)" % (C(c["routine"]), w, mt.link(rel(d["svg"], link_base))),
+                            ""]
             if not r["drawings_written"]:
                 out += ["(No drawings: run with --svg-dir DIR for a side-by-side redrawing of each changed network.)", ""]
         if "content_digest" in (c.get("meta") or {}):
             out += ["Changed, but its graphical content is not read (see *Could not read or compare*). Open both "
                     "versions in the vendor editor.", ""]
-        out += routine_body(c, graph=True, count=count)
+        out += routine_body(c, graph=True)
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if lg[key]:
             out += ["## %s POUs / routines" % label, ""]
-            out += ["- `%s` (%s, %d items)%s" % (x["routine"], x.get("kind") or "", x["items"],
-                                                 ": writes " + ", ".join("`%s`" % w for w in x["writes"])
-                                                 if x["writes"] else "") for x in lg[key]] + [""]
+            out += ["- %s (%s, %d items)%s" % (C(x["routine"]), C(x.get("kind") or ""), x["items"],
+                                               ": writes " + mt.codes(x["writes"]) if x["writes"] else "")
+                    for x in lg[key]] + [""]
 
-    out += data_section(r["data"], count)
+    out += data_section(r["data"])
     out += reach_section(r["reach"])
 
     out += ["## Review questions", "",
@@ -842,7 +746,8 @@ def to_markdown(r, link_base=None):
     if not r["questions"]:
         out += ["None came up from the rules. That says nothing about whether the change does what it should.", ""]
     for q in r["questions"]:
-        out.append("- **%s** (%s, %s): %s" % (q["id"], q["category"], q["where"], q["question"]))
+        out.append("- **%s** (%s, %s): %s" % (rc.qid_md(q["id"]), mt.word(q["category"], [c for c, _ in rc.CATEGORIES]),
+                                              C(q["where"]), C(q["question"])))
     out.append("")
 
     out += ["## Inputs", "", "Each input was read only; its sha256 was taken before and after the report.", "",
@@ -850,8 +755,8 @@ def to_markdown(r, link_base=None):
     if not r["inputs"]:
         out.append("| | (no PLC file differs) | | | |")
     for x in r["inputs"]:
-        out.append("| %s | %s | %s | %s | `%s` |" % (x["side"], cell(x["path"]), cell(x.get("format") or ""),
-                                                    x["status"], (x.get("sha256") or "")[:16]))
+        out.append("| %s | %s | %s | %s | %s |" % (mt.word(x["side"], SIDES, True), T(x["path"]), T(x.get("format") or ""),
+                                                 mt.word(x["status"], INPUT_STATUS, True), T((x.get("sha256") or "")[:16])))
     out += ["", "## How this report was made", "",
             "- Rungstone read the two exports (%s) and compared what it read. Nothing was written to a PLC, and the "
             "input files were not changed." % ("git revisions, read through git_safe.py" if r["mode"] == "git"
@@ -860,46 +765,40 @@ def to_markdown(r, link_base=None):
             % LABEL,
             "- Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.",
             "- Safety-rated logic is excluded from every Rungstone workflow."]
-    out = inert_lines(out, count)
-    if count[0]:
-        out[4:4] = ["Text from the exports (or Rungstone's words quoting it) in %d place(s) held line breaks, "
-                    "control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (\u23ce where "
-                    "a break was, \ufffd for a control character) with that markup escaped, so it shows as "
-                    "written and adds nothing to the report: altered for display. The JSON report and the exports "
-                    "have the text as read." % count[0], ""]
+    if any(SHOWN_RE.search(x) for x in out):
+        out[4:4] = [SHOWN_NOTE, ""]
     return "\n".join(out) + "\n"
 
 
-def routine_body(c, graph=False, count=None):
-    count = [0] if count is None else count
+def routine_body(c, graph=False):
+    C = mt.code
     out = []
     for g in c.get("graph_gaps") or []:
-        out.append("- %s" % lead(g, count))
+        out.append("- %s" % C(g))
     for k, v in (c.get("meta") or {}).items():
         if k != "content_digest":
-            out.append("- %s: %s -> %s" % (lead(k, count), v["old"], v["new"]))
+            out.append("- %s: %s -> %s" % (mt.key(k), C(v["old"]), C(v["new"])))
     for i in c.get("interface") or []:
-        out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
+        out.append("- Declaration %s: %s -> %s" % (C(i["name"]), de.or_word(i["old"], "(none)"),
+                                                   de.or_word(i["new"], "(removed)")))
     for h in c["hunks"]:
         nums = [x["number"] for x in (h["new"] or h["old"])]
-        where = "%s %s" % (h["kind"], nums[0] if len(nums) == 1 else "%s-%s" % (nums[0], nums[-1])) if nums else h["kind"]
+        kind = mt.word(h["kind"], de.HUNK_KINDS)
+        where = "%s %s" % (kind, mt.num(nums[0]) if len(nums) == 1 else "%s-%s" % (mt.num(nums[0]), mt.num(nums[-1]))) \
+            if nums else kind
         if h["op"] == "comment":
-            out.append("- %s comment: \"%s\" -> \"%s\"" % (where, h["old"][0]["comment"] or "", h["new"][0]["comment"] or ""))
+            out.append("- %s comment: %s -> %s" % (where, C(h["old"][0]["comment"] or ""), C(h["new"][0]["comment"] or "")))
             continue
-        out += ["", "**%s %s**%s%s" % (h["op"].capitalize(), where,
+        out += ["", "**%s %s**%s%s" % (mt.word(h["op"].capitalize(), ("Changed", "Added", "Removed")), where,
                                       " (the graph above, as text)" if graph and h["kind"] == "network" else "",
-                                      " (writes: %s)" % ", ".join(h["writes"]) if h.get("writes") else ""),
-                "```diff"]
-        if h["old"]:
-            out.append(de.code(h["old"], "-"))
-        if h["new"]:
-            out.append(de.code(h["new"], "+"))
-        out.append("```")
+                                      " (writes: %s)" % mt.codes(h["writes"]) if h.get("writes") else "")]
+        out += mt.fence((de.code(h["old"], "-") if h["old"] else []) + (de.code(h["new"], "+") if h["new"] else []),
+                        "diff")
     return out + [""]
 
 
-def data_section(d, count=None):
-    count = [0] if count is None else count
+def data_section(d):
+    C, T, Ts = mt.code, mt.cell, mt.cells
     out = ["## Tags, data types and declarations", ""]
     t = d["tags"]
     empty = True
@@ -907,81 +806,85 @@ def data_section(d, count=None):
         empty = False
         out += ["| Change | Tag | Scope | Detail |", "|---|---|---|---|"]
         for x in t["added"]:
-            out.append("| added | %s | %s | %s |" % (cell(x["name"]), cell(x.get("scope")), cell(de.tag_detail(x))))
+            out.append("| added | %s | %s | %s |" % (T(x["name"]), T(x.get("scope")), de.tag_detail_md(x)))
         for x in t["removed"]:
-            out.append("| removed | %s | %s | %s |" % (cell(x["name"]), cell(x.get("scope")), cell(de.tag_detail(x))))
+            out.append("| removed | %s | %s | %s |" % (T(x["name"]), T(x.get("scope")), de.tag_detail_md(x)))
         for x in t["changed"]:
-            out.append("| changed | %s | %s | %s |" % (cell(x["name"]), cell(x.get("scope")), cell("; ".join(
-                "%s: %s -> %s" % (k, v["old"], v["new"]) for k, v in sorted(x["changes"].items())))))
+            out.append("| changed | %s | %s | %s |" % (T(x["name"]), T(x.get("scope")), "; ".join(
+                "%s: %s -> %s" % (mt.key(k, True), T(v["old"]), T(v["new"])) for k, v in sorted(x["changes"].items()))))
         out.append("")
     dt = d["data_types"]
     if dt["added"] or dt["removed"] or dt["changed"]:
         empty = False
-        out += ["Data types:", ""] + ["- added: `%s`" % x for x in dt["added"]] + ["- removed: `%s`" % x for x in dt["removed"]]
+        out += ["Data types:", ""] + ["- added: %s" % C(x) for x in dt["added"]] + \
+            ["- removed: %s" % C(x) for x in dt["removed"]]
         for x in dt["changed"]:
-            out.append("- `%s`: %s" % (x["name"], "; ".join("%s %s -> %s" % (m["name"], m["old"] or "(none)",
-                                                                            m["new"] or "(removed)") for m in x["members"])))
+            out.append("- %s: %s" % (C(x["name"]), "; ".join("%s %s -> %s" % (
+                C(m["name"]), de.or_word(m["old"], "(none)"), de.or_word(m["new"], "(removed)")) for m in x["members"])))
         out.append("")
     if d["tasks"]:
         empty = False
         out += ["Tasks:", ""]
         for x in d["tasks"]:
             if not x["old"] or not x["new"]:
-                out.append("- %s: %s" % (lead(x["name"], count), "added" if x["new"] else "removed"))
+                out.append("- %s: %s" % (C(x["name"]), "added" if x["new"] else "removed"))
                 continue
-            out.append("- %s: %s" % (lead(x["name"], count), "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
-                                                          for k in sorted(set(x["old"]).union(x["new"]))
-                                                          if x["old"].get(k) != x["new"].get(k))))
+            out.append("- %s: %s" % (C(x["name"]), "; ".join("%s %s -> %s" % (mt.key(k), C(x["old"].get(k)),
+                                                                             C(x["new"].get(k)))
+                                                             for k in sorted(set(x["old"]).union(x["new"]))
+                                                             if x["old"].get(k) != x["new"].get(k))))
         out.append("")
     io = d["io_links"]
     if any(io.values()):
         empty = False
         out += ["I/O mapping:", "", "| Change | PLC variable | Device channel |", "|---|---|---|"]
-        out += ["| linked | %s | %s |" % (cell(x["plc"]), cell("; ".join(x["device"]))) for x in io.get("added", [])]
-        out += ["| unlinked | %s | %s |" % (cell(x["plc"]), cell("; ".join(x["device"]))) for x in io.get("removed", [])]
-        out += ["| moved | %s | %s -> %s |" % (cell(x["plc"]), cell("; ".join(x["old"])), cell("; ".join(x["new"])))
+        out += ["| linked | %s | %s |" % (T(x["plc"]), Ts(x["device"], "; ")) for x in io.get("added", [])]
+        out += ["| unlinked | %s | %s |" % (T(x["plc"]), Ts(x["device"], "; ")) for x in io.get("removed", [])]
+        out += ["| moved | %s | %s -> %s |" % (T(x["plc"]), Ts(x["old"], "; "), Ts(x["new"], "; "))
                 for x in io.get("changed", [])]
         out.append("")
     if d["declarations"]:
         empty = False
         out += ["Declarations (initial values, comments and pragmas included):", ""]
         for x in d["declarations"]:
-            out += ["**%s %s**" % (x["kind"], x["object"]), "```diff"]
+            lines = []
             for h in x["hunks"]:
                 if h["old"]:
-                    out.append(de.code(h["old"], "-"))
+                    lines += de.code(h["old"], "-")
                 if h["new"]:
-                    out.append(de.code(h["new"], "+"))
-            out += ["```", ""]
+                    lines += de.code(h["new"], "+")
+            out += ["**%s %s**" % (C(x["kind"]), C(x["object"]))] + mt.fence(lines, "diff") + [""]
     tdl = td.markdown(d.get("tag_data") or {}, heading="###")
     if tdl:
         empty = False
         out += tdl
     if d["third_party"]:
         empty = False
-        out += ["Library / OEM code:", ""] + ["- `%s` %s" % (x["name"], x["change"]) for x in d["third_party"]] + [""]
+        out += ["Library / OEM code:", ""] + ["- %s %s" % (C(x["name"]), mt.word(x["change"], de.FILE_STATUS))
+                                             for x in d["third_party"]] + [""]
     if empty:
         out += ["None.", ""]
     return out
 
 
 def reach_section(rr):
+    C, T, Ts = mt.code, mt.cell, mt.cells
     out = ["## What else the change can reach", "",
            "Found by reading the after version: where else each tag written by changed logic is read, and what "
            "still names a removed tag or POU. Communications, HMI files, indirect addressing and other projects "
            "are not seen.", ""]
     if rr["outputs_written"]:
-        out += ["Outputs the changed logic writes: " + "; ".join("`%s` (%s)" % (o["tag"], o["kind"])
-                                                                for o in rr["outputs_written"]), ""]
+        out += ["Outputs the changed logic writes: " + "; ".join("%s (%s)" % (
+            C(o["tag"]), mt.word(o["kind"], ("physical output", "function block output"))) for o in rr["outputs_written"]), ""]
     if rr["affects"]:
         out += ["| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
-        out += ["| %s | %s | %s |" % (cell(a["tag"]), cell("; ".join(a["changed_in"])),
-                                      cell("; ".join(a["read_by"]) or "nothing else Rungstone read"))
+        out += ["| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "),
+                                      Ts(a["read_by"], "; ") or "nothing else Rungstone read")
                 for a in rr["affects"]]
         out.append("")
     if rr["removed_still_used"]:
         out += ["Removed, but the after version still names it:", ""]
-        out += ["- `%s`: %s" % (x["name"], "; ".join(x["still_used_by"])) for x in rr["removed_still_used"]] + [""]
+        out += ["- %s: %s" % (C(x["name"]), mt.codes(x["still_used_by"], "; ")) for x in rr["removed_still_used"]] + [""]
     if not (rr["outputs_written"] or rr["affects"] or rr["removed_still_used"]):
         out += ["Nothing found.", ""]
     return out

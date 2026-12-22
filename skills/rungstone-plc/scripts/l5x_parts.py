@@ -25,6 +25,7 @@ compared by its own fingerprint in parse_project and is not walked here.
 import re
 
 import tag_data as td
+from _shared import mdtext as mt
 
 R_TAG = "the tag comparison (diff_exports: data type, alias, usage, dimensions, constant, external access, description)"
 R_DATA = "tag data (tag_data.py)"
@@ -403,6 +404,18 @@ def describe(e):
                                e["change"], "; %s" % "; ".join(flags) if flags else "")
 
 
+def describe_md(e):
+    """describe() for Markdown: file, path and the reader's words as code (_shared/mdtext.py)."""
+    C = mt.code
+    flags = []
+    if e.get("safety"):
+        flags.append("safety-related: %s" % C(e["safety"]))
+    if e.get("module") and not e.get("safety"):
+        flags.append("module configuration or connection")
+    return "%s%s (%s): %s%s" % ("%s: " % C(e["file"]) if e.get("file") else "", C(e["path"]), C(e["part"]),
+                               C(e["change"]), "; %s" % "; ".join(flags) if flags else "")
+
+
 MD_CAP = 200
 
 
@@ -414,7 +427,7 @@ def markdown(sec, heading="##"):
            "These parts of the export differ between the two versions, and Rungstone does not read them (or reads "
            "them without finding the difference), so what changed in them is not shown here. Open both versions in "
            "the vendor tool to see the change. Each path is the part's place in the file.", ""]
-    out += ["- " + describe(e) for e in ch[:MD_CAP]]
+    out += ["- " + describe_md(e) for e in ch[:MD_CAP]]
     if len(ch) > MD_CAP:
         out.append("- and %d more (all are in the JSON output)" % (len(ch) - MD_CAP))
     return out + [""]

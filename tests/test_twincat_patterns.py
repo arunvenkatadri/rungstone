@@ -15,6 +15,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from md_structure import plain  # noqa: E402  (a report's words with code spans shown as their content)
 
 import dependency_map as dm  # noqa: E402
 import diff_exports as de  # noqa: E402
@@ -81,8 +83,8 @@ class LibraryParameterTests(unittest.TestCase):
         self.assertIn("project_settings_changed", pl)
         self.assertGreater(res["summary"]["project_listing_changed"], 0)
         md = de.to_markdown(res, "v1", "v2")
-        self.assertIn("MaxSuites 500 -> (removed)", md)
-        self.assertIn("Compiler defines added: HAS_ROBOT", md)
+        self.assertIn("`Param.MaxSuites` `500` -> (removed)", md)
+        self.assertIn("Compiler defines added: HAS_ROBOT", plain(md))
         self.assertIn("Other project settings changed", md)
         qs = rc.review(res)["questions"]
         text = " ".join(q["question"] for q in qs)

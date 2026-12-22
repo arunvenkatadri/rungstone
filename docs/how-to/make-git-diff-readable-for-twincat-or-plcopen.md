@@ -18,7 +18,7 @@ Output (exit code 0; `<repo>` stands for the repository's folder, and the line n
 Python is trimmed):
 
 ````text
-# git textconv setup: <repo>
+# git textconv setup: `<repo>`
 
 - gitattributes: `<repo>/.gitattributes`
 - add lines:
@@ -46,7 +46,7 @@ python3 -m rungstone git-setup --check
 Output (exit code 1: not set up yet):
 
 ````text
-# git textconv check: <repo>
+# git textconv check: `<repo>`
 
 - patterns: none
 - textconv: None

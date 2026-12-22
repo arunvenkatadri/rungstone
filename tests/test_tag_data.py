@@ -136,9 +136,9 @@ class Edited(unittest.TestCase):
         rc, md = cli("diff", V1, V2)
         self.assertEqual(rc, 1)
         self.assertIn("## Tag data (values held in the export)", md)
-        self.assertIn("`Mixer_Timer.PRE` (timer preset): `5000` -> `3000`", md)
+        self.assertIn("`Mixer_Timer.PRE` (`timer preset`): `5000` -> `3000`", md)
         self.assertIn("Used by: `MainProgram/MainRoutine rung 0 (TON)`", md)
-        self.assertIn("`Report_Msg` (`controller`, `MESSAGE`): only the `Message` form of the data changed", md)
+        self.assertIn("`Report_Msg` (`controller`, `MESSAGE`): ``only the `Message` form of the data changed", md)
 
     def test_what_changed(self):
         rc, md = cli("what-changed", V1, V2)
@@ -815,7 +815,7 @@ class ReportingGuards(unittest.TestCase):
         """M13."""
         rc, md = cli("diff", V1, RUN)
         self.assertIn("Values that also change while the controller runs (no preset", md)
-        self.assertIn("`Mixer_Timer.ACC` (timer accumulated time): `0` -> `1234`", md)
+        self.assertIn("`Mixer_Timer.ACC` (`timer accumulated time`): `0` -> `1234`", md)
 
     def test_second_copy_of_a_form(self):
         """M22: the second copy of the same form is compared too."""

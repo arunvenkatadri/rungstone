@@ -21,6 +21,8 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from md_structure import plain  # noqa: E402  (a report's words with code spans shown as their content)
 
 import change_invariants as ci  # noqa: E402
 import graph_diff as gd  # noqa: E402
@@ -297,7 +299,9 @@ class ThreeWays(unittest.TestCase):
         said = [html.unescape(x) for x in re.findall(r'<span class="say">(.*?)</span>', text)]
         self.assertNotIn(VAGUE, p.stdout)
         self.assertNotIn(VAGUE, text)
-        return p.stdout, said, ci.check_pair(before.graph(), after.graph(), None)
+        # the report's words as a reader sees them (code spans shown as their content): these tests check what is
+        # said; how export text is marked up is tests/test_markdown_sweep.py's
+        return plain(p.stdout), said, ci.check_pair(before.graph(), after.graph(), None)
 
     def real(self, before, after, md_line, page_line, net_reason):
         md, said, net = self.run_pair(before, after)

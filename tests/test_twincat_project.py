@@ -343,9 +343,9 @@ class CommandTests(unittest.TestCase):
                 fh.write(s)
             res = lint.analyse(load(f, os.path.join(CELL1, "POUs", "FB_StackLamp.TcPOU")))
             md = lint.to_markdown(res, "x")
-            self.assertIn("**Not assessed (safety logic, excluded):** FB_EStopLatch", md)
+            self.assertIn("**Not assessed (safety logic, excluded):** `FB_EStopLatch`", md)
             # the unread LD body is listed once, under Not read (not also under Not assessed)
-            self.assertIn("- **FB_StackLamp.TcPOU: FB_StackLamp**: TwinCAT stores this LD/FBD/IL", md)
+            self.assertIn("- **`FB_StackLamp.TcPOU`: `FB_StackLamp`**: `TwinCAT stores this LD/FBD/IL", md)
             self.assertEqual(md.count("TwinCAT stores this LD/FBD/IL"), 1)
         finally:
             shutil.rmtree(d, ignore_errors=True)
@@ -369,7 +369,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(res["tasks"][0]["name"], "PlcTask (PLC task object)")
         md = de.to_markdown(res, "v1", "v2")
         self.assertIn("## TwinCAT project file", md)
-        self.assertIn("- Library Tc2_MC2: resolution set", md)
+        self.assertIn("- Library `Tc2_MC2`: resolution set", md)
         self.assertIn("Graphical (LD/FBD/IL) content changed", md)
         self.assertNotIn("FB_Spare", json.dumps(res["routines"]))   # not in the project: not compared
 
@@ -514,9 +514,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("not everything was analysed", err)
         self.assertIn("| Language in this file | Read |", out)
-        self.assertIn("| NWL | not read |", out)
-        self.assertIn("| VISUs/Visu_Cell.TcVIS | not read: visualization |", out)
-        self.assertIn("| Tc2_MC2 | placeholder | Tc2_MC2, 3.3.48.0 (Beckhoff Automation GmbH) |", out)
+        self.assertIn("| `NWL` | `not read` |", out)
+        self.assertIn("| `VISUs/Visu_Cell.TcVIS` | `not read: visualization` |", out)
+        self.assertIn("| `Tc2_MC2` | `placeholder` | `Tc2_MC2, 3.3.48.0 (Beckhoff Automation GmbH)` |", out)
         self.assertNotIn("FB_Spare.TcPOU\n", out.split("Warning")[0])
 
     def test_folder_commands(self):

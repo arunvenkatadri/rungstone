@@ -20,24 +20,24 @@ Output (exit code 0):
 ````text
 # Parse summary
 
-## fixtures/plc/timers_hmi/Fill_Station.L5X
+## `fixtures/plc/timers_hmi/Fill_Station.L5X`
 
-- Format: rockwell-l5x
-- Target: name Fill_Station, type Controller, software revision 33.01
-- Controller: name Fill_Station, processor 1769-L33ER, revision 33.11, description Bottle fill station - line 3
+- Format: `rockwell-l5x`
+- Target: name `Fill_Station`, type `Controller`, software revision `33.01`
+- Controller: name `Fill_Station`, processor `1769-L33ER`, revision `33.11`, description `Bottle fill station - line 3`
 
 | Item | Count |
 |---|---|
-| routines | 1 |
-| rungs | 7 |
-| st lines | 0 |
-| networks | 0 |
-| tags | 10 |
-| data types | 0 |
-| aois | 0 |
-| code chars | 476 |
-| declaration chars | 1792 |
-| excluded safety items | 0 |
+| routines | `1` |
+| rungs | `7` |
+| st lines | `0` |
+| networks | `0` |
+| tags | `10` |
+| data types | `0` |
+| aois | `0` |
+| code chars | `476` |
+| declaration chars | `1792` |
+| excluded safety items | `0` |
 
 Tag data values are intentionally left out. `--json` gives the full parse.
 ````

@@ -41,6 +41,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
 import parse_project as pp  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 from portability import strip_code  # noqa: E402
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -1321,9 +1322,10 @@ def analyse(projects):
             "read_coverage": read_cov,
             "not_assessed": [{"name": e.get("name"), "reason": e.get("reason"), "why": "safety"} for e in excluded] +
                             [dict(g, why="not read") for g in graph_gaps + gaps],
-            "limits": ["Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
-                       "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
-                       "Findings are things to check, not proof of a bug. Nothing was run."] + stl_limit(projects)}
+            "limits": [mt.Own("Static analysis of the files supplied: values written by the HMI, SCADA, comms or other "
+                              "controllers are invisible, and indirect addressing or pointers can hide readers and "
+                              "writers."),
+                       mt.Own("Findings are things to check, not proof of a bug. Nothing was run.")] + stl_limit(projects)}
 
 
 def stl_blocks(projects):
@@ -1352,18 +1354,16 @@ def stl_limit(projects):
             + ", ".join(stl) + ". Their references are in the dependency map."]
 
 
-def cell(s):
-    return str(s).replace("|", "\\|").replace("\n", " ")
-
-
 def to_markdown(res, title):
+    """The findings as Markdown: every name, place and sentence from the export through _shared/mdtext.py."""
+    C, T = mt.code, mt.cell
     s = res["summary"]
-    out = ["# Static analysis: %s" % title, "",
+    out = ["# Static analysis: %s" % C(title), "",
            "> Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.", ""]
     cov = res.get("coverage") or {}
     if cov.get("not_checked"):
         out += ["**check does not run on STEP 7 STL.** %d STL block(s) were read but no rule checked them: %s. %s"
-                % (len(cov["not_checked"]), ", ".join(cov["not_checked"]),
+                % (len(cov["not_checked"]), mt.codes(cov["not_checked"]),
                    "Nothing else was checked, so this report covers nothing: no finding here does not mean there "
                    "is nothing to find." if cov["status"] == "none" else
                    "No finding about them means nothing was checked."), ""]
@@ -1376,21 +1376,23 @@ def to_markdown(res, title):
     unread = [x for x in res["not_assessed"] if x.get("why") == "not read" and
               (x.get("name") or "").replace("/", ".") not in listed]
     if safety:
-        out += ["**Not assessed (safety logic, excluded):** " + ", ".join(x["name"] for x in safety), ""]
+        out += ["**Not assessed (safety logic, excluded):** " + mt.codes(x["name"] for x in safety), ""]
     if unread:
         out += ["**Not assessed (not read, so no rule ran on it):**", ""] + \
-               ["- %s: %s" % (cell(x["name"]), cell(x["reason"])) for x in unread] + [""]
+               ["- %s: %s" % (C(x["name"]), C(x["reason"])) for x in unread] + [""]
     out += dm.pp.not_read_md(res.get("not_read"))
     out += ["No rule ran on any of this input." if cov.get("status") == "none" else
             "%d high, %d medium, %d low." % (s["high"], s["medium"], s["low"]), "",
             "| # | Severity | Finding | Where | Detail | Fix |", "|---|---|---|---|---|---|"]
+    titles = set(TITLES.values())
     for i, f in enumerate(res["findings"], 1):
-        out.append("| %d | %s | %s | %s | %s | %s |" % (i, f["severity"], cell(f["title"]), cell(f["where"]),
-                                                       cell(f["detail"]), cell(f["fix"])))
+        out.append("| %d | %s | %s | %s | %s | %s |" % (i, mt.word(f["severity"], ("high", "medium", "low"), True),
+                                                       f["title"] if f["title"] in titles else T(f["title"]),
+                                                       T(f["where"]), T(f["detail"]), T(f["fix"])))
     out += ["", "## Why these matter", ""]
     for rule in sorted({f["rule"] for f in res["findings"]}, key=lambda r: list(TITLES).index(r)):
         out.append("- **%s.** %s" % (TITLES[rule], WHY[rule][0]))
-    out += ["", "## Limits", ""] + ["- " + l for l in res["limits"]]
+    out += ["", "## Limits", ""] + ["- " + mt.text(l) for l in res["limits"]]
     return "\n".join(out) + "\n"
 
 
