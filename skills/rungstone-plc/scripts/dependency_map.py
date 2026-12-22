@@ -1435,7 +1435,10 @@ def to_markdown(res):
     return "\n".join(L) + "\n"
 
 
-def load_projects(files, allow, listing_only=False):
+def load_projects(files, allow, listing_only=False, consult=None, unknown=False):
+    """The projects of files (exports, or parse_project JSON). consult: more files, read only to decide which
+    data types are withheld as safety-related across the whole project (git mode reads only changed files) and
+    never returned; unknown: part of the project could not be read (pp.withhold_across)."""
     ctx = pp.Ctx(allow, listing_only)
     projects, parsed = [], []
     for f in files:
@@ -1450,7 +1453,13 @@ def load_projects(files, allow, listing_only=False):
         pr = pp.parse_file(f, ctx)
         parsed.append(pr)
         projects.append(pr)
-    pp.withhold_across(parsed)   # data types holding a withheld type of another file of this run
+    others = []
+    for f in consult or []:
+        try:
+            others.append(pp.parse_file(f, ctx))
+        except Exception:   # a file that cannot be parsed: its types are not known (unknown)
+            unknown = True
+    pp.withhold_across(parsed + others, unknown=unknown)   # data types holding a withheld type of another file
     for pr in parsed:
         pp.flag_safety_refs(pr)
     for pr in projects:

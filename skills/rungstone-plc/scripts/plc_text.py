@@ -330,14 +330,32 @@ def plcopen_objects(root):
 # Entry points
 # --------------------------------------------------------------------------
 
+def object_id(el):
+    """The object GUID an XML element carries (a TwinCAT Id attribute, a PLCopen ObjectId or globalId), or None."""
+    for e in el.iter():
+        if not isinstance(e.tag, str):
+            continue
+        if pp.lname(e) == "ObjectId" and (e.text or "").strip():
+            return e.text.strip()
+        for k, v in e.attrib.items():
+            if k.split("}")[-1].lower() in ("id", "objectid", "globalid", "guid") and len(v.strip("{} ")) >= 16:
+                return v
+    return None
+
+
 def fingerprint(o):
-    """The fingerprint shown for an excluded object. A data type read from XML (a TwinCAT DUT, a PLCopen dataType)
-    is fingerprinted from its whole element exactly, so every change in it shows; the element's object GUID, which
+    """The fingerprint of an excluded object. A data type read from XML (a TwinCAT DUT, a PLCopen dataType) is
+    fingerprinted from its whole element exactly, so every change in it shows; the element's object GUID, which
     this view never prints, is part of it, so a printed fingerprint cannot be matched against a guessed definition.
-    A PLCopen export without object ids has no such value (see docs/no-ai-mode.md)."""
+    An element without an object id (a PLCopen export written without them) is keyed with the run's key instead
+    (pp.keyed), and so is the data type of a text file: such a value compares only within one run and is never
+    printed (o["fingerprint_run"]; render)."""
     el = o.get("_el")
-    if el is not None:
+    if el is not None and object_id(el):
         return hashlib.sha256(pp._exact_fp(el).encode("utf-8")).hexdigest()[:16]
+    if el is not None or o.get("kind") == "DUT":
+        o["fingerprint_run"] = True
+        return pp.keyed(el if el is not None else "\n".join(o["declaration"] + o["body"]))
     h = hashlib.sha256("\n".join(o["declaration"] + o["body"]).encode("utf-8")).hexdigest()
     return h[:16]
 
@@ -515,7 +533,11 @@ def render(objs):
     out = []
     for o in objs:
         out.append("==== %s %s ====" % (o["kind"], o["name"]))
-        if o.get("excluded"):
+        if o.get("excluded") and o.get("fingerprint_run"):
+            out.append("(safety-related, not shown: %s. No fingerprint is shown: the export holds no object id to "
+                       "key one with, so a printed one could be matched against a guessed definition; rungstone diff "
+                       "says whether it changed; the safety team reviews it in the vendor tool.)" % o["excluded"])
+        elif o.get("excluded"):
             out.append("(safety-related, not shown: %s. Fingerprint %s changes whenever its content changes; "
                        "the safety team reviews it in the vendor tool.)" % (o["excluded"], o["fingerprint"]))
         out += o["declaration"]

@@ -974,6 +974,9 @@ def review_removed_and_safety(rv, res):
         if s["change"] in ("added", "removed"):
             rv.ask("safety", s["name"], "Safety-related item `%s` was %s (%s). Rungstone does not read it. Has the safety "
                    "team reviewed this change in the vendor tool?" % (s["name"], s["change"], s.get("reason") or ""))
+        elif s["change"].startswith("changed or not"):   # saved results of two runs: not comparable
+            rv.ask("safety", s["name"], "Whether safety-related `%s` changed in this commit is not known: %s. Did it "
+                   "change? If so, the safety team reviews it in the vendor tool." % (s["name"], s["change"]))
         elif s["change"].startswith("changed"):
             files = [f for f in s.get("files") or [] if f["change"] != "same bytes"]
             which = (" Files: %s." % ", ".join("`%s` (%s)" % (f["path"], f["change"]) for f in files)) if files else ""
@@ -1177,8 +1180,10 @@ def main(argv=None):
             ap.error("--git takes one or two revisions and no OLD/NEW files")
         tmp = tempfile.mkdtemp(prefix="rungstone-review-")
         try:
-            of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp)
-            res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True)
+            consult = {}
+            of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp,
+                                               consult=consult)
+            res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True, consult=consult)
             de.add_git_safety(res, listing)
             res = de.scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
                                        for side in ("old", "new")])

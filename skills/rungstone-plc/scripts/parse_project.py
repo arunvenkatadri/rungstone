@@ -2013,11 +2013,11 @@ def text_safety_match(body):
     return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
 
 
-def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None):
+def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None, tail=""):
     """Return True if this textual block must be excluded.  f_prefix: an F_ name counts (Siemens only). The
     fingerprint is taken from element when given (an XML object, digested without its GUIDs and line ids), else
-    from body."""
-    fp_of = body if element is None else element
+    from body and tail (text after the block it may own: iec_text_chunks)."""
+    fp_of = body + tail if element is None else element
     m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged", content=fp_of)
@@ -2113,9 +2113,10 @@ def block_starts(text):
     return list(BLOCK_START_RE.finditer(st_reader.blank_comments(text).replace("\ufeff", " ")))
 
 
-def iec_text_chunks(text, starts=None):
+def iec_text_chunks(text, starts=None, leads_out=None):
     """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header.
-    starts: block_starts(text), when the caller has it already."""
+    starts: block_starts(text), when the caller has it already. leads_out: a list, given the length of the text
+    each chunk has from above its header line (see below), chunk by chunk."""
     if starts is None:
         starts = block_starts(text)
     if not starts:
@@ -2123,18 +2124,35 @@ def iec_text_chunks(text, starts=None):
     out = []
     # each block starts at the start of its header's line (the match can begin at blank lines above it)
     line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
-    # {attribute ...} pragma lines and // or (* *) comment lines just above a TYPE belong to it, and not to the
-    # block before it
+    # everything between the end of the definition before a TYPE (the line of its last END_ keyword) and the TYPE
+    # belongs to the TYPE, blank lines or not: an {attribute} pragma applies to the next declaration however far
+    # below it is, and a comment there has no certain owner, so it goes with the type, which is withheld when
+    # either neighbour is (withhold_safety_types). Nothing of the block before is moved: its own END_ line and any
+    # text after the keyword on that line stay with it.
+    masked = st_reader.blank_comments(text)
     leads = []
     for i, m in enumerate(starts):
-        lead = re.search(r"(?:^[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))[ \t]*\r?\n)+\Z",
-                         text[:line_starts[i]], re.M) if m.group(1).upper() == "TYPE" else None
-        leads.append(len(lead.group(0)) if lead else 0)
+        lead = 0
+        if m.group(1).upper() == "TYPE":
+            floor = line_starts[i - 1] if i else 0
+            ends = list(re.finditer(r"\bEND_[A-Z_]+\b", masked[floor:line_starts[i]], re.I))
+            if ends:
+                nl = masked.find("\n", floor + ends[-1].end(), line_starts[i])
+                lead = line_starts[i] - (nl + 1) if nl >= 0 else 0
+            elif i:   # the block before has no end keyword: the pragma, comment and blank lines just above
+                g = re.search(r"(?:^[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))?[ \t]*\r?\n)+\Z",
+                              text[:line_starts[i]], re.M)
+                lead = len(g.group(0)) if g else 0
+            else:     # the first block: all text above it that is not a declaration (VAR_GLOBAL ... END_VAR)
+                lead = line_starts[i]
+        leads.append(lead)
     for i, m in enumerate(starts):
         begin = line_starts[i]
         end = line_starts[i + 1] - leads[i + 1] if i + 1 < len(starts) else len(text)
         chunk = text[begin - leads[i]:max(end, begin)]
         out.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, begin) + 1))
+    if leads_out is not None:
+        leads_out[:] = leads
     return out
 
 
@@ -2155,15 +2173,25 @@ def parse_iec_text(path_, text, ctx, fmt):
         project["tags"].append(t)
     if not starts and globals_:
         return project
-    starts_text = iec_text_chunks(text, starts)
+    leads = []
+    starts_text = iec_text_chunks(text, starts, leads)
     if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
     interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
-    for kind, name, chunk, first_line in starts_text:
+    for k, (kind, name, chunk, first_line) in enumerate(starts_text):
+        # the comment lines between this block's end and the TYPE after it have no certain owner: the TYPE has
+        # them (iec_text_chunks), and this block's fingerprint covers them too, so a change there is found when
+        # either is withheld or excluded ({pragmas} belong to the TYPE and are left out)
+        nxt = starts_text[k + 1][2][:leads[k + 1]] if k + 1 < len(leads) else ""
+        tail = re.sub(r"(?m)^[ \t]*(\{[^{}\n]*\}[ \t]*)+$", "", nxt).strip()
+        tail = ("\0" + tail) if tail else ""
         decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
-            project["data_types"] += type_entries(name, chunk)
+            entries = type_entries(name, chunk)
+            if entries and tail:
+                entries[-1]["_source"] = entries[-1]["_source"] + tail
+            project["data_types"] += entries
             for sec, d in decls:
                 if sec.startswith("VAR_GLOBAL"):
                     # globals declared after the type, before the next block header
@@ -2180,7 +2208,7 @@ def parse_iec_text(path_, text, ctx, fmt):
                 t["scope"] = "db:" + name
                 project["tags"].append(t)
             continue
-        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens")):
+        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"), tail=tail):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
@@ -3343,6 +3371,9 @@ def parse_file(p, ctx):
     name_unnamed), every routine body that no reader read is marked not read, and a warning is added when the
     file's encoding had to be guessed (see _shared/textdecode.py)."""
     pr = withhold_safety_types(name_unnamed(_parse_file(p, ctx)), ctx)
+    for d in (pr.get("data_types") or []) if isinstance(pr, dict) else []:
+        if isinstance(d, dict):
+            _strip_private(d)   # the one place private keys are removed: every format, every entry
     # a declaration read only in part (parse_decls "gap") is said where the user looks
     for g in decl_gaps(pr):
         pr.setdefault("warnings", []).append(g)
@@ -3383,11 +3414,15 @@ def keyed(content):
 
 
 def _strip_private(d):
-    for k in ("_source", "_refs"):
+    """Remove every private key (one starting with _: _source, _refs, members' _text) from a data type entry and its
+    members. parse_file does it for every entry of every file, so none reaches an output (an XML element in
+    _source would also stop JSON output)."""
+    for k in [k for k in d if str(k).startswith("_")]:
         d.pop(k, None)
     for m in d.get("members") or []:
         if isinstance(m, dict):
-            m.pop("_text", None)
+            for k in [k for k in m if str(k).startswith("_")]:
+                m.pop(k, None)
 
 
 def _type_info(d):
@@ -3442,14 +3477,14 @@ def withhold_safety_types(pr, ctx):
     only, as for blocks); one that names a safety type or block (SAFEBOOL and the other SAFE types, PLCopen SF_
     blocks, Siemens safety instructions) or any type whose name suggests a safety function, wherever it is defined;
     and one that names a type or block withheld or excluded in this file. withhold_across does the same across the
-    files of one run. The private keys the readers add (_source, _refs, members' _text) are removed here."""
+    files of one run. The private keys the readers add (_source, _refs, members' _text) are removed by parse_file
+    after this."""
     if not isinstance(pr, dict):
         return pr
     dts = pr.get("data_types") or []
     held = pr.pop("_withheld_types", None)
     if held is not None:   # Rockwell: decided and fingerprinted by l5x_safety_types
         for i, d in enumerate(dts):
-            _strip_private(d)
             w = held.get(d.get("name"))
             if w is not None:
                 _withhold(pr, i, w["reason"], w["confidence"],
@@ -3458,8 +3493,6 @@ def withhold_safety_types(pr, ctx):
         return pr
     f_prefix = _f_prefix(pr)
     infos = [_type_info(d) for d in dts]
-    for d in dts:
-        _strip_private(d)
     why, here = {}, set((d.get("name") or "").upper() for d in dts)
     for d, info in zip(dts, infos):
         n = d.get("name") or ""
@@ -3482,12 +3515,22 @@ def withhold_safety_types(pr, ctx):
     return pr
 
 
-def withhold_across(projects, why=None, final=True):
+# Types and function blocks every IEC 61131-3 / CODESYS / TIA runtime has, so naming one says nothing about safety
+# (withhold_across, unknown=True)
+BUILTIN_TYPES = frozenset("""BOOL BIT BYTE WORD DWORD LWORD SINT INT DINT LINT USINT UINT UDINT ULINT REAL LREAL TIME LTIME
+DATE LDATE TIME_OF_DAY TOD LTOD LTIME_OF_DAY DATE_AND_TIME DT LDT LDATE_AND_TIME STRING WSTRING CHAR WCHAR XWORD UXINT XINT
+PVOID ANY ANY_INT ANY_NUM ANY_REAL ANY_BIT ANY_STRING ANY_DATE S5TIME DTL VARIANT STRUCT ARRAY POINTER IEC_TIMER
+IEC_COUNTER IEC_LTIMER TON TOF TP TONR LTON LTOF LTP R_TRIG F_TRIG CTU CTD CTUD SR RS""".split())
+
+
+def withhold_across(projects, why=None, final=True, unknown=False):
     """The holder rule across the files of one run, and the end of withholding: a data type that names a type or
     block withheld or excluded in any of the files (one TwinCAT .TcDUT per type) is withheld too, until nothing
     more is. why: {NAME: (reason, confidence)} already decided (withhold_safety_types). Rockwell exports are
     self-contained and decided by l5x_safety_types. final: remove the private _type_info (the run's last pass;
-    parse_project.main and dependency_map.load_projects make it)."""
+    parse_project.main and dependency_map.load_projects make it). unknown: part of the project could not be read
+    (diff_exports.consult_tree), so a type naming a type nothing read defines (other than BUILTIN_TYPES) may hold
+    safety-related data: it is withheld."""
     why = dict(why or {})
     spelled = {}
     for pr in projects:
@@ -3498,6 +3541,17 @@ def withhold_across(projects, why=None, final=True):
                 why.setdefault(n.upper(), None)
         for n, (i, _info) in (pr.get("_type_info") or {}).items():
             spelled.setdefault(n, pr["data_types"][i].get("name"))
+    if unknown:
+        known = set(BUILTIN_TYPES) | set(spelled)
+        for pr in projects:
+            for k in ("data_types", "routines", "aois"):
+                known |= set((x.get("name") or "").upper() for x in pr.get(k) or [] if isinstance(x, dict))
+        for pr in projects:
+            for n, (i, info) in (pr.get("_type_info") or {}).items():
+                gone = sorted(info["refs"][r] for r in info["refs"] if r not in known and r.split(".")[-1] not in known)
+                if n not in why and gone:
+                    why[n] = ("names %s, which nothing that could be read defines (part of the project could not be "
+                              "read), so whether it holds safety-related data is not known" % gone[0], "suspected")
     grew = True
     while grew:
         grew = False

@@ -661,5 +661,269 @@ class HmiBindings(unittest.TestCase):
         self.assertEqual(b["Stops.Trip_Limit_Kx"]["status"], "not_checked")
 
 
+class GapBetweenDefinitions(unittest.TestCase):
+    """Rule 4, across blank lines: everything between the end of one definition and a TYPE belongs to the TYPE,
+    and a comment there, whose owner is not certain, also counts for the block before it. A change there is found
+    on the withheld one and is never printed under an ordinary type."""
+
+    BLANK = ("TYPE Okm_Before :\nSTRUCT\n    OkmB : INT;\nEND_STRUCT\nEND_TYPE\n\n{attribute 'qq_blank_pragma'}\n\n"
+             "TYPE EStop_Blank :\nSTRUCT\n    Qq_X : INT;\nEND_STRUCT\nEND_TYPE\n")
+    SPAN = ("TYPE Okm_Before :\nSTRUCT\n    OkmB : INT;\nEND_STRUCT\nEND_TYPE\n// Qq_LeadComment\n\n"
+            "{attribute 'qq_sep_pragma'}\n\n(* Qq_LeadBlock *)\nTYPE EStop_Span :\nSTRUCT\n    Qq_S1 : INT;\n"
+            "END_STRUCT\nEND_TYPE // Qq_AfterEnd\nTYPE Okm_After :\nSTRUCT\n    OkmA : INT;\nEND_STRUCT\nEND_TYPE\n")
+    AFTER = ("TYPE EStop_Prev :\nSTRUCT\n    Qq_A : INT;\nEND_STRUCT\nEND_TYPE\n\n// QqGapComment\n\n"
+             "{attribute 'okm_next_pragma'}\nTYPE Okm_Next :\nSTRUCT\n    OkmN : INT;\nEND_STRUCT\nEND_TYPE\n")
+    AFTER_FB = ("FUNCTION_BLOCK FB_EStopQ\nVAR\n    qqLocal : INT;\nEND_VAR\nqqLocal := 1;\nEND_FUNCTION_BLOCK\n\n"
+                "(* QqGapBlock *)\n\nTYPE Okm_Next :\nSTRUCT\n    OkmN : INT;\nEND_STRUCT\nEND_TYPE\n")
+
+    def check(self, base, old, new, type_name, ordinary=()):
+        self.assertIn(old, base)
+        with Pair(base, base.replace(old, new), name="Cell.st") as p:
+            rc, res = cli_json("diff", *p.paths)
+            text = p.everything(page=False)
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        self.assertEqual(rc, 1, (old, s))
+        self.assertTrue(s.get(type_name, "").startswith("changed"), (old, s))
+        changed = [x["name"] for x in res["data_types"]["changed"]]
+        for n in ordinary:
+            self.assertNotIn(n, changed, old)
+        self.assertNotRegex(text, r"Qq[A-Za-z_]")
+
+    def test_pragma_after_a_blank_line(self):
+        self.check(self.BLANK, "'qq_blank_pragma'", "'qq_blank_pragma2'", "EStop_Blank", ("Okm_Before",))
+        rc, out = cli_json("parse", *[self._file(self.BLANK)])
+        before = [t for t in out["projects"][0]["data_types"] if t["name"] == "Okm_Before"][0]
+        self.assertNotIn("pragmas", before)
+
+    def test_separated_pragma_and_comments(self):
+        for old, new in (("'qq_sep_pragma'", "'qq_sep_pragma2'"), ("// Qq_LeadComment", "// Qq_LeadComment2"),
+                         ("(* Qq_LeadBlock *)", "(* Qq_LeadBlock2 *)"), ("// Qq_AfterEnd", "// Qq_AfterEnd2")):
+            self.check(self.SPAN, old, new, "EStop_Span", ("Okm_Before", "Okm_After"))
+
+    def test_comment_after_a_withheld_type(self):
+        self.check(self.AFTER, "// QqGapComment", "// QqGapComment2", "EStop_Prev")
+
+    def test_comment_after_an_excluded_block(self):
+        self.check(self.AFTER_FB, "(* QqGapBlock *)", "(* QqGapBlock2 *)", "FB_EStopQ")
+
+    def _file(self, text):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        f = os.path.join(d, "Cell.st")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return f
+
+
+class CrossFileFixpoint(unittest.TestCase):
+    """The holder rule across files runs until nothing more is withheld: a chain read top first (the holder before
+    what it holds) is withheld to the top."""
+
+    def test_chain_in_reverse_order(self):
+        files = (("a_top.st", "TYPE Plain_Top :\nSTRUCT\n    QqTop : Plain_Mid;\nEND_STRUCT\nEND_TYPE\n"),
+                 ("b_mid.st", "TYPE Plain_Mid : ARRAY[0..1] OF REF_TO Plain_Low;\nEND_TYPE\n"),
+                 ("c_low.st", "TYPE Plain_Low : Plain_Base;\nEND_TYPE\n"),
+                 ("d_base.st", "TYPE Plain_Base :\nSTRUCT\n    QqBase : SAFEBOOL;\nEND_STRUCT\nEND_TYPE\n"))
+        d = tempfile.mkdtemp()
+        try:
+            for n, t in files:
+                with open(os.path.join(d, n), "w", encoding="utf-8") as fh:
+                    fh.write(t)
+            paths = [os.path.join(d, n) for n, _t in files]
+            rc, out = cli_json("parse", *paths)
+            deps = cli("deps", "--plc", *paths)[1]
+        finally:
+            shutil.rmtree(d)
+        types = dict((t["name"], t) for pr in out["projects"] for t in pr["data_types"])
+        for n in ("Plain_Top", "Plain_Mid", "Plain_Low", "Plain_Base"):
+            self.assertIn("safety", types[n], n)
+        self.assertNotRegex(json.dumps(out) + deps, r"Qq[A-Za-z]")
+
+
+class DepsEnumValues(unittest.TestCase):
+    """deps checks the values of a withheld enumeration by their keys: they are constants, never tags."""
+
+    PROG = ("TYPE E_EStopMode : (QqIdle := 0, QqRun := 1) INT;\nEND_TYPE\n\nTYPE E_OkmMode : (OkmIdle := 0, "
+            "OkmRun := 1) INT;\nEND_TYPE\n\nPROGRAM Main\nVAR\n    mode : E_EStopMode;\n    omode : E_OkmMode;\n"
+            "    out1 : INT;\nEND_VAR\nIF mode = QqRun THEN out1 := 1; END_IF;\nIF omode = OkmRun THEN out1 := 2; "
+            "END_IF;\nIF mode = E_EStopMode.QqIdle THEN out1 := 3; END_IF;\nEND_PROGRAM\n")
+
+    def test_withheld_enum_values_are_not_tags(self):
+        d = tempfile.mkdtemp()
+        try:
+            f = os.path.join(d, "prog.st")
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(self.PROG)
+            rc, out = cli("deps", "--plc", f)
+        finally:
+            shutil.rmtree(d)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("OkmRun", out)   # the ordinary enumeration's values: constants, as main
+        self.assertNotRegex(out, r"Qq[A-Za-z]")
+
+
+class TextViewFingerprint(unittest.TestCase):
+    """The text view (git textconv) of a withheld data type: salted with the element's object id, never an unsalted
+    hash a guess could confirm; with no object id (a PLCopen export written without them) no fingerprint is
+    printed, and diff still says whether it changed."""
+
+    def test_twincat_salted_with_the_guid(self):
+        d = tempfile.mkdtemp()
+        try:
+            outs = []
+            for guid in ("{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d802}", "{11111111-2222-3333-4444-555555555555}"):
+                f = os.path.join(d, guid[1:9] + ".TcDUT")
+                with open(f, "w", encoding="utf-8") as fh:
+                    fh.write(TC_BASE.replace("{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d802}", guid))
+                outs.append(run(os.path.join(SCRIPTS, "plc_text.py"), f)[1])
+        finally:
+            shutil.rmtree(d)
+        fps = [re.search(r"Fingerprint (\w+)", o).group(1) for o in outs]
+        self.assertNotEqual(fps[0], fps[1])   # the same definition, another object id
+        import hashlib
+        view = "\n".join(TC_BASE.split("<![CDATA[")[1].split("]]>")[0].splitlines())
+        self.assertNotIn(hashlib.sha256(view.encode()).hexdigest()[:16], outs[0])
+        self.assertNotRegex("".join(outs), r"Qq[A-Za-z]")
+
+    def test_plcopen_without_object_ids(self):
+        self.assertNotIn("ObjectId", PO_BASE)
+        with Pair(PO_BASE, PO_BASE.replace('value="555"', 'value="556"'), name="Filler_PLCopen.xml") as p:
+            views = [run(os.path.join(SCRIPTS, "plc_text.py"), f)[1] for f in p.paths]
+            rc, res = cli_json("diff", *p.paths)
+        self.assertEqual(views[0].count("No fingerprint is shown"), 2)   # EStop_Po and EStop_PoAlias
+        self.assertNotRegex(views[0], r"Fingerprint \w+")
+        self.assertEqual(views[0], views[1])   # the git diff of the view shows nothing to guess from
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        self.assertEqual(rc, 1)
+        self.assertTrue(s["EStop_Po"].startswith("changed (content not compared)"), s)
+        self.assertTrue(s["EStop_PoAlias"].startswith("unchanged"), s)
+
+
+class NoPrivateKeys(unittest.TestCase):
+    """The readers' private keys (_source, which can be an XML element, _refs, members' _text) never reach an
+    output: parse --json works on every format with withheld types, and no output key starts with _."""
+
+    def keys(self, o, path=""):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).startswith("_"):
+                    yield path + "/" + str(k)
+                for x in self.keys(v, path + "/" + str(k)):
+                    yield x
+        elif isinstance(o, list):
+            for v in o:
+                for x in self.keys(v, path):
+                    yield x
+
+    def test_parse_json_every_format(self):
+        for name, text in (("Filler_PLCopen.xml", PO_BASE), ("EStop_Tia.xml", TIA_BASE), ("Cell_Types.st", ST_BASE),
+                           ("Stop_Types.udt", SCL_BASE), ("ST_EStopCfg.TcDUT", TC_BASE)):
+            d = tempfile.mkdtemp()
+            try:
+                f = os.path.join(d, name)
+                with open(f, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                rc, out = cli("parse", f, "--json")
+            finally:
+                shutil.rmtree(d)
+            self.assertEqual(rc, 0, (name, out[-300:]))
+            res = json.loads(out)
+            self.assertTrue(res["projects"][0]["excluded_safety"], name)
+            self.assertEqual(list(self.keys(res["projects"][0].get("data_types"))), [], name)
+
+    def test_every_fixture(self):
+        ctx = pp.Ctx()
+        for top, _dirs, files in os.walk(os.path.join(ROOT, "fixtures", "plc")):
+            for n in files:
+                f = os.path.join(top, n)
+                if n.endswith((".md", ".csv", ".json")):
+                    continue
+                try:
+                    pr = pp.parse_file(f, ctx)
+                except Exception:
+                    continue   # files no reader takes are tested elsewhere
+                if isinstance(pr, dict):
+                    self.assertEqual(list(self.keys(pr.get("data_types"))), [], f)
+                    json.dumps(pr.get("data_types"))
+
+
+HAVE_GIT = shutil.which("git") is not None
+
+
+@unittest.skipUnless(HAVE_GIT, "git not installed")
+class GitWholeProject(unittest.TestCase):
+    """In --git mode only the changed files are compared, but whether a data type is withheld is decided on the
+    whole project at each side: a holder of a safety type whose file did not change is withheld, with --path too.
+    When part of the tree cannot be read, that is said and a type naming a type nothing read defines is withheld."""
+
+    CELLIO = TC_BASE.replace("ST_EStopCfg", "ST_CellIo").replace(
+        "\tnQqTrip : DINT := 100;\n\tbQqOther : BOOL;", "\tbQqIo : SAFEBOOL;")
+    ZONE = TC_BASE.replace("ST_EStopCfg", "ST_Zone2").replace("{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d802}",
+                                                              "{5a7b1d53-8e6f-429a-bdc3-f4a5b6c7d803}").replace(
+        "\tnQqTrip : DINT := 100;\n\tbQqOther : BOOL;", "\tnQqZ2 : INT;\n\tstQqIo : ST_CellIo;")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.repo, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                               "-c", "commit.gpgsign=false"] + list(args), capture_output=True, check=True).stdout
+
+    def setUp(self):
+        self.repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.repo)
+        self.git("init", "-q")
+        os.mkdir(os.path.join(self.repo, "plc"))
+        for n, t in (("ST_CellIo", self.CELLIO), ("ST_Zone2", self.ZONE)):
+            with open(os.path.join(self.repo, "plc", n + ".TcDUT"), "w", encoding="utf-8") as fh:
+                fh.write(t)
+        with open(os.path.join(self.repo, "plc", "b_io.st"), "w", encoding="utf-8") as fh:
+            fh.write("TYPE Okm_Io :\nSTRUCT\n    QqIoBit : SAFEBOOL;\nEND_STRUCT\nEND_TYPE\n")
+        with open(os.path.join(self.repo, "plc", "a_use.st"), "w", encoding="utf-8") as fh:
+            fh.write("TYPE Okm_Use :\nSTRUCT\n    QqUseV : INT;\n    QqUseIo : Okm_Io;\nEND_STRUCT\nEND_TYPE\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "one")
+        for n, old, new in (("ST_Zone2.TcDUT", "nQqZ2 : INT", "nQqZ2R : INT"), ("a_use.st", "QqUseV", "QqUseVR")):
+            f = os.path.join(self.repo, "plc", n)
+            with open(f, encoding="utf-8") as fh:
+                t = fh.read()
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(t.replace(old, new))
+        self.git("commit", "-qam", "two")
+
+    def outputs(self, *extra):
+        out = {}
+        for cmd in ("diff", "review", "what-changed", "changelog-draft"):
+            for j in ([], ["--json"]):
+                rc, text = cli(cmd, "--git", "HEAD~1", "HEAD", "--repo", self.repo, *(list(extra) + j))
+                out["%s %s" % (cmd, j)] = (rc, text)
+        return out
+
+    def test_holder_in_an_unchanged_file(self):
+        for extra in ([], ["--path", "plc/ST_Zone2.TcDUT"]):
+            out = self.outputs(*extra)
+            for k, (rc, text) in out.items():
+                self.assertEqual(rc, 1, (extra, k))
+                self.assertNotRegex(text, r"Qq[A-Za-z]", (extra, k))
+            res = json.loads(out["diff ['--json']"][1])
+            s = dict((x["name"], x) for x in res["safety"])
+            self.assertEqual(s["ST_Zone2"]["reason"], "holds data of ST_CellIo, excluded as safety-related")
+            self.assertTrue(s["ST_Zone2"]["change"].startswith("changed (content not compared)"))
+            self.assertFalse(res["withholding_consulted"]["unread"])
+            if not extra:
+                self.assertEqual(s["Okm_Use"]["reason"], "holds data of Okm_Io, excluded as safety-related")
+
+    def test_part_of_the_tree_not_readable(self):
+        oid = self.git("rev-parse", "HEAD:plc/ST_CellIo.TcDUT").decode().strip()
+        loose = os.path.join(self.repo, ".git", "objects", oid[:2], oid[2:])
+        self.assertTrue(os.path.exists(loose))
+        os.remove(loose)   # as a partial clone without that blob
+        rc, text = cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--json")
+        self.assertEqual(rc, 1, text[-500:])
+        res = json.loads(text)
+        s = dict((x["name"], x) for x in res["safety"])
+        self.assertIn("nothing that could be read defines", s["ST_Zone2"]["reason"])
+        self.assertEqual(sorted(u["side"] for u in res["withholding_consulted"]["unread"]), ["new", "old"])
+        self.assertTrue(any("could not be read to decide" in x for x in res["not_compared"]))
+        self.assertNotRegex(text + cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo)[1], r"Qq[A-Za-z]")
+
+
 if __name__ == "__main__":
     unittest.main()

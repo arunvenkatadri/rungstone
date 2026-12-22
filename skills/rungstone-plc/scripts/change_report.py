@@ -1142,7 +1142,8 @@ def run_git(a):
         raise SystemExit("refused: the temporary folder (%s) is inside the repository; set TMPDIR to a folder outside "
                          "it, so nothing is written into the repository" % tmp)
     try:
-        of, nf, cf, listing = de.git_sides(a.repo, rev_b, rev_a, a.path, tmp)
+        consult = {}
+        of, nf, cf, listing = de.git_sides(a.repo, rev_b, rev_a, a.path, tmp, consult=consult)
         top = de.git(a.repo, "rev-parse", "--show-toplevel").decode().strip()
         sb = de.resolve_rev(top, rev_b)
         sa = de.resolve_rev(top, rev_a) if rev_a else None
@@ -1152,7 +1153,7 @@ def run_git(a):
         seen = ([], [])
         res = de.run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_b, rev_a or "working tree"), seen=seen,
                      roots=(os.path.join(tmp, "old"), os.path.join(tmp, "new")), listing_only=True,
-                     keep=a.keep)
+                     keep=a.keep, consult=consult)
         de.add_git_safety(res, listing)   # changed files in a TwinSAFE folder: named, bytes compared, never read
         if not rev_a:
             res.setdefault("not_compared", []).append(
