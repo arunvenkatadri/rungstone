@@ -697,10 +697,11 @@ def l5x_safety_types(project, root, ctx):
     ctrl = kid(root, "Controller")
     if ctrl is None:
         return
-    excluded, contains = {}, {}
+    excluded, contains, defs, conf = {}, {}, {}, {}
     for e in project["excluded_safety"]:
         if e.get("kind") == "aoi" and e.get("name"):
             excluded[e["name"].upper()] = "an instance of AOI %s, excluded as safety-related" % e["name"]
+            conf[e["name"].upper()] = e.get("confidence")
     dts = kid(ctrl, "DataTypes")
     for dt in kids(dts, "DataType") if dts is not None else []:
         n = dt.attrib.get("Name") or ""
@@ -708,6 +709,8 @@ def l5x_safety_types(project, root, ctx):
         if hit:
             excluded.setdefault(n.upper(), "an instance of data type %s, whose name suggests a safety function (%s)"
                                 % (n, hit))
+            defs.setdefault(n.upper(), "name suggests a safety function (%s)" % hit)
+            conf.setdefault(n.upper(), "suspected")
         contains[n.upper()] = set(tag_data.base_type(m.attrib.get("DataType")) for m in descendants(dt, "Member"))
     aois = kid(ctrl, "AddOnInstructionDefinitions")
     raw = kid(ctrl, "L5KComponents")   # an .L5K's add-on instruction definitions, not read (l5k_source.py)
@@ -719,6 +722,9 @@ def l5x_safety_types(project, root, ctx):
         hit = ctx.name_is_suspected(n) if lname(a) != "AddOnInstructionDefinition" else None
         if hit:
             excluded.setdefault(n.upper(), "an instance of AOI %s, whose name suggests a safety function (%s)" % (n, hit))
+            conf.setdefault(n.upper(), "suspected")
+    spelled = dict((n.upper(), n) for n in [e.get("name") for e in project["excluded_safety"]] +
+                   [dt.attrib.get("Name") for dt in (kids(dts, "DataType") if dts is not None else [])] if n)
     grew = True
     while grew:
         grew = False
@@ -726,16 +732,33 @@ def l5x_safety_types(project, root, ctx):
             inner = sorted(m for m in members if m in excluded)
             if t not in excluded and inner:
                 excluded[t] = "holds data of %s, excluded as safety-related" % inner[0]
+                defs[t] = "holds data of %s, excluded as safety-related" % spelled.get(inner[0], inner[0])
+                conf[t] = conf.get(inner[0]) or "suspected"
                 grew = True
     for rec in project["_tag_data"]:
         why = excluded.get(tag_data.base_type(rec.get("data_type")))
         if why and not rec.get("safety"):
             tag_data.make_safety(rec, why)
-    # the definitions of the excluded UDTs: their parts are safety-related, and their members named by place only
-    project["_type_els"] = dict((id(dt), "the definition of data type %s, excluded as safety-related"
-                                 % (dt.attrib.get("Name") or ""))
-                                for dt in (kids(dts, "DataType") if dts is not None else [])
-                                if (dt.attrib.get("Name") or "").upper() in excluded)
+    # the definitions of the excluded UDTs are withheld whole (withhold_safety_types): compared by an exact
+    # fingerprint of the definition and of each member by its place, never read into the result
+    withheld = {}
+    for dt in kids(dts, "DataType") if dts is not None else []:
+        n = dt.attrib.get("Name") or ""
+        if n.upper() in defs:
+            ms = kid(dt, "Members")
+            withheld[n] = {"reason": defs[n.upper()], "confidence": conf.get(n.upper()) or "suspected",
+                           "fingerprint": _exact_fp(dt),
+                           "places": [["Member[%d]" % i, _exact_fp(m)]
+                                      for i, m in enumerate(kids(ms, "Member") if ms is not None else [], 1)]}
+            cover(project, dt, defs[n.upper()])
+    project["_withheld_types"] = withheld
+
+
+def _exact_fp(el):
+    """The exact fingerprint of an XML element as the parts walk takes it (tag_data.fingerprint), with the full
+    names of its attributes, namespaced ones included, so no change the walk would list is lost."""
+    keys = [k for e in el.iter() if isinstance(e.tag, str) for k in e.attrib]
+    return safety_fp(tag_data.fingerprint(el) + "\0".join(keys), exact=True)
 
 
 def parse_l5x(path_, root, ctx, summaries=None, all_safety=None):
@@ -3247,7 +3270,7 @@ def parse_file(p, ctx):
     """_parse_file, then: every block, AOI and data type the export gives no name gets a placeholder name (see
     name_unnamed), every routine body that no reader read is marked not read, and a warning is added when the
     file's encoding had to be guessed (see _shared/textdecode.py)."""
-    pr = name_unnamed(_parse_file(p, ctx))
+    pr = withhold_safety_types(name_unnamed(_parse_file(p, ctx)), ctx)
     # a declaration read only in part (parse_decls "gap") is said where the user looks
     for g in decl_gaps(pr):
         pr.setdefault("warnings", []).append(g)
@@ -3266,6 +3289,77 @@ def parse_file(p, ctx):
     w = textdecode.not_utf8_warning(p)
     if w and isinstance(pr, dict) and w not in pr.setdefault("warnings", []):
         pr["warnings"].append(w)
+    return pr
+
+
+def _base_type(t):
+    """The type a member's declared type names, upper-cased: ARRAY [..] OF, POINTER TO, REFERENCE TO, quotes, a
+    length or an initial value left out ("EStop_UDT", ARRAY[0..3] OF EStop_Data, STRING[20] -> STRING)."""
+    t = re.sub(r"(?i)^\s*(?:ARRAY\s*\[[^\]]*\]\s*OF\s+|POINTER\s+TO\s+|REFERENCE\s+TO\s+)+", "", str(t or ""))
+    return re.split(r"[\[(:;]|\s", t.strip().strip('"'), 1)[0].strip('"').upper()
+
+
+def withhold_safety_types(pr, ctx):
+    """The one rule for the definition of a data type excluded as safety-related, in every format: its name stays
+    (as an excluded AOI's, block's or program's does), and nothing else of it is emitted. Its data_types entry
+    keeps only the name and why ({"name", "safety"}), and an excluded_safety entry ("data type") carries a
+    fingerprint of the whole definition and one per member by its place (Member[1], ...), so a change is still
+    found and said by place (diff_exports), never by member name, type, value or description.
+
+    Rockwell (.L5X and .L5K): the UDTs whose instances are excluded (l5x_safety_types: a name suggesting a safety
+    function, or a member holding an excluded UDT or AOI), fingerprinted exactly from the export. Other formats: a
+    type whose name suggests a safety function (an F_ name in Siemens only, as for blocks), a type with a member
+    of a safety type or block (SAFEBOOL and the other SAFE types, PLCopen SF_ blocks, Siemens safety
+    instructions), and a type holding one of these or an excluded block in the same file."""
+    if not isinstance(pr, dict):
+        return pr
+    dts = pr.get("data_types") or []
+    held = pr.pop("_withheld_types", None)
+    if held is None and dts:
+        fmt = pr.get("format") or ""
+        f_prefix = not fmt.startswith(("beckhoff", "plcopen", "iec-"))
+        held, conf = {}, {}
+        for d in dts:
+            n = d.get("name") or ""
+            hit = ctx.name_is_suspected(n, f_prefix=f_prefix)
+            m = next((x for x in [text_safety_match(" ".join(str(mm.get("data_type") or "")
+                                                             for mm in d.get("members") or []))] if x), None)
+            if hit:
+                held[n.upper()] = ("name suggests a safety function (%s)" % hit, "suspected")
+            elif m:
+                held[n.upper()] = ("a member uses safety function/type %s" % m.group(0), "vendor-flagged")
+        blocks = dict(((e.get("name") or "").split("/")[-1].upper(), e.get("confidence"))
+                      for e in pr.get("excluded_safety") or [] if e.get("name"))
+        spelled = dict(((e.get("name") or "").split("/")[-1].upper(), (e.get("name") or "").split("/")[-1])
+                       for e in pr.get("excluded_safety") or [] if e.get("name"))
+        spelled.update(((d.get("name") or "").upper(), d.get("name")) for d in dts if d.get("name"))
+        grew = True
+        while grew:
+            grew = False
+            for d in dts:
+                n = (d.get("name") or "").upper()
+                inner = sorted(t for t in (_base_type(mm.get("data_type")) for mm in d.get("members") or [])
+                               if t in held or t in blocks)
+                if n not in held and inner:
+                    held[n] = ("holds data of %s, excluded as safety-related" % spelled.get(inner[0], inner[0]),
+                               (held[inner[0]][1] if inner[0] in held else blocks[inner[0]]) or "suspected")
+                    grew = True
+        held = dict((d.get("name"), {"reason": held[(d.get("name") or "").upper()][0],
+                                     "confidence": held[(d.get("name") or "").upper()][1],
+                                     "fingerprint": safety_fp(d, exact=True),
+                                     "places": [["%s[%d]" % (lab, i), safety_fp(x, exact=True)]
+                                                for lab, xs in (("Member", d.get("members") or []),
+                                                                ("Value", d.get("values") or []))
+                                                for i, x in enumerate(xs, 1)]})
+                    for d in dts if (d.get("name") or "").upper() in held)
+    for i, d in enumerate(dts):
+        w = (held or {}).get(d.get("name"))
+        if w is None:
+            continue
+        dts[i] = {"name": d.get("name"), "safety": w["reason"]}
+        entry = {"kind": "data type", "name": d.get("name"), "reason": w["reason"], "confidence": w["confidence"],
+                 "fingerprint": w["fingerprint"], "places": w["places"]}
+        pr.setdefault("excluded_safety", []).append(entry)
     return pr
 
 

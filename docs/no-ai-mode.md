@@ -236,6 +236,23 @@ UDT whose name looks safety-related, and any UDT or AOI that holds one of these.
 names and uses are not shown in any output (Markdown, JSON or the page); a change is listed by the tag's name only,
 as "changed, excluded".
 
+The definition of such a data type is withheld the same way, in every format and every command (`parse`, `diff`,
+`review`, `what-changed`, `changelog-draft`, the page, `migrate` and the text view `git-setup` installs). Its name
+stays, as an excluded AOI's or program's does; its members' names, types, values and descriptions are never shown.
+Withheld are: in a Rockwell export, the UDTs whose instances are excluded (above); in other formats, a data type
+(struct, union, enum, alias) whose name suggests a safety function (an `F_` name in Siemens only, as for blocks), one
+with a member of a safety type or block (`SAFEBOOL` and the other `SAFE` types, PLCopen `SF_` blocks, Siemens safety
+instructions), and one holding either of these or an excluded block in the same file. The type is listed under the
+safety-related items as "data type", and compared by a fingerprint of its whole definition and one of each member by
+its place. A change is listed as a safety-related change and exits 1, for example
+`EStop_Data: changed (content not compared): the definition changed; 1 member place(s) differ: Member[1] (2 before,
+2 after). Member names, types, values and descriptions are withheld because the data type is excluded as
+safety-related`, and `review` asks whether the safety team reviewed it. In a Rockwell export the places count every
+`Member` element, hidden ones included; in other formats they count the members as read (`Value[2]` for an
+enumeration). Not covered: standard logic that uses a member of such a type in its code (`Stops.Trip_Limit` in a
+rung or an ST line) still shows that code, and a holder type in another file of a multi-file project (one TwinCAT
+`.TcDUT` per type) is not withheld unless its own name or members mark it.
+
 In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
 the skill's Rockwell reference), every program is excluded as safety logic and so are the controller tags: each
 program, and the controller tags as one item, is compared by a fingerprint of its text and listed under
@@ -299,10 +316,10 @@ elements a later Logix version adds. So that a change in any of them is never re
    module, a part with "safety" in its name, a `Class="Safety"` element) is listed as a safety-related change for
    the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again. Under a
    safety-related part, a part no reader knows is named by its place (`Odd`, or `Odd[2]` among several), never by
-   its own attributes, and a part with a name is named by its place too (`Member[1]` in the definition of a UDT
-   excluded as safety-related, whose parts are listed as safety-related). The data type comparison still lists the
-   members of such a definition by name when they change, as it does on main: the exclusion hides the values,
-   member names and uses of the type's instances, not the definition's own member list.
+   its own attributes, and a part with a name is named by its place too. The definition of a UDT excluded as
+   safety-related is excluded whole, as an excluded AOI is: it is compared by its own fingerprints, and a change
+   is listed once, under the safety-related items, by member place (`Member[1]`), never by member name (see
+   [Tag data](#tag-data-in-diff-review-and-what-changed)).
 
 The routine comparison folds runs of spaces inside a rung or line (see *Not compared*); the backstop compares rung
 and line text exactly, so a rung that differs only in its spaces is listed here.

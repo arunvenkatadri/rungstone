@@ -977,6 +977,7 @@ def review_removed_and_safety(rv, res):
         elif s["change"].startswith("changed"):
             files = [f for f in s.get("files") or [] if f["change"] != "same bytes"]
             which = (" Files: %s." % ", ".join("`%s` (%s)" % (f["path"], f["change"]) for f in files)) if files else ""
+            which += (" In it, %s." % s["detail"]) if s.get("detail") else ""   # a withheld data type, by place
             rv.ask("safety", s["name"], "Safety-related `%s` changed in this commit (its fingerprint differs; Rungstone does "
                    "not read its content).%s Has the safety team reviewed the change in the vendor tool?"
                    % (s["name"], which))

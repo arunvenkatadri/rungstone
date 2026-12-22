@@ -185,6 +185,18 @@ def type_text(t):
     return re.sub(r"\s+\]", "]", t)
 
 
+def withheld_places(a, b):
+    """What changed in the definition of a data type withheld as safety-related, said by place only: a and b are
+    its [place, fingerprint] lists before and after (parse_project.withhold_safety_types)."""
+    places = [x[0] for x in (b if len(b) >= len(a) else a)]
+    fa, fb = [x[1] for x in a], [x[1] for x in b]
+    changed = [p for i, p in enumerate(places) if (fa[i] if i < len(fa) else None) != (fb[i] if i < len(fb) else None)]
+    what = ("%d member place(s) differ: %s" % (len(changed), ", ".join(td.code(p) for p in changed))
+            if changed else "no member place differs, so the change is elsewhere in the definition")
+    return ("the definition changed; %s (%d before, %d after). Member names, types, values and descriptions are "
+            "withheld because the data type is excluded as safety-related" % (what, len(a), len(b)))
+
+
 def enum_map(d):
     """Enum value -> its value, in declaration order. A value with none written takes the one before it plus one
     (the first takes 0), so reordering implicit values shows as renumbering; after a value that is not a plain
@@ -535,6 +547,10 @@ def diff_listing(old_projects, new_projects):
 def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None, context_projects=None):
     ro, to, dto, tko, eo, tpo = index(old_projects)
     rn, tn, dtn, tkn, en, tpn = index(new_projects)
+    # a data type withheld as safety-related (parse_project.withhold_safety_types) is compared under safety, by its
+    # fingerprints only: its name in a version where it is not withheld still marks it, so no member of it is listed
+    withheld = set(k for d in (dto, dtn) for k, v in d.items() if v.get("safety"))
+    dto, dtn = [dict((k, v) for k, v in d.items() if k not in withheld) for d in (dto, dtn)]
     known_types = {n.upper() for n in list(dto) + list(dtn) if n}
     res = {"tool": "rungstone/diff", "routines": {"added": [], "removed": [], "changed": []},
            "tags": {"added": [], "removed": [], "changed": []}, "data_types": {"added": [], "removed": [], "changed": []},
@@ -654,6 +670,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             elif fa and fb:
                 # the parser keeps a fingerprint of excluded content (never the content): it says whether it changed
                 entry["change"] = "changed (content not compared)" if fa != fb else "unchanged (content not compared)"
+                if fa != fb and eo[k].get("places") is not None and en[k].get("places") is not None:
+                    entry["detail"] = withheld_places(eo[k]["places"], en[k]["places"])
+                    entry["change"] += ": " + entry["detail"]
             res["safety"].append(entry)
     for k in sorted(set(tpo).union(tpn), key=str):
         if (k in tpo) != (k in tpn):

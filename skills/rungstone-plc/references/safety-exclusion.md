@@ -34,6 +34,9 @@ emitting the logic. You still have to apply judgement to anything the user paste
 **Suspected (excluded by default; releasable only after the engineer confirms):**
 - Program/routine/POU/block/AOI names holding an established safety term, in English or German
   (see [Names](#names) below).
+- Data types (UDT, DUT, struct, enum) named so, or with a member of a safety type (`SAFEBOOL`,
+  `SF_*`) or of such a type. The parser keeps only the name and why; a changed definition is
+  reported by member place (`Member[1]`), never by member name, type, value or description.
 - In Siemens code, block names starting `F_` or `F-` (fail-safe blocks). In TwinCAT, CODESYS
   (PLCopen XML) and IEC text, `F_` is the ordinary prefix for functions and is not taken as a
   safety name; the other names above still apply there.

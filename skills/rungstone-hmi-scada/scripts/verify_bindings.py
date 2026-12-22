@@ -142,6 +142,8 @@ class PlcModel(object):
             self.sym = self.idx.sym
             for pr in self.projects:
                 for dt in pr.get("data_types", []):
+                    if dt.get("safety"):
+                        continue   # a definition withheld as safety-related: its members are not known here
                     self.udts[dt["name"].upper()] = set(m["name"].lower().split(".")[0] for m in dt.get("members", []))
             self.source = "plc project via rungstone-plc"
         elif plc_files and not hc.dm:

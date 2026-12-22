@@ -1,0 +1,14 @@
+IE_VER := 2.25;
+
+CONTROLLER Stamp_Cell (ProcessorType := "1756-L83E",
+                 Major := 33)
+	DATATYPE GuardDoor_Set (FamilyType := NoFamily)
+		INT Door_Open_Ms_Kq (Radix := Decimal);
+		DINT Lock_Retry_Kq (Radix := Decimal);
+	END_DATATYPE
+
+	TAG
+		Count : DINT (RADIX := Decimal) := 5;
+	END_TAG
+
+END_CONTROLLER
