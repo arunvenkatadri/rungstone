@@ -15,7 +15,9 @@ produces files for the vendor IDE; the engineer reviews them, approves every fla
 > **Not for use on a production system without review and testing by a qualified engineer.** Provided as is, without warranty. See [Intended use and responsibility](#intended-use-and-responsibility).
 
 Looking for one task, such as diffing two L5X files or finding what writes a tag? The [how-to pages](docs/how-to/README.md)
-answer one question each, with the command and its output.
+answer one question each, with the command and its output, for example
+[how do I write a changelog entry for a PLC change?](docs/how-to/write-a-changelog-entry-for-a-plc-change.md) and
+[how do I see whether a timer preset or setpoint changed?](docs/how-to/see-whether-a-timer-preset-or-setpoint-changed.md).
 
 ```mermaid
 flowchart LR
