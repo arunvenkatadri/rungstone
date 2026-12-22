@@ -550,8 +550,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     # a data type withheld as safety-related (parse_project.withhold_safety_types) is compared under safety, by its
     # fingerprints only: its name in a version where it is not withheld still marks it, so no member of it is listed
     withheld = set(k for d in (dto, dtn) for k, v in d.items() if v.get("safety"))
+    in_old, in_new = set(dto), set(dtn)   # a type withheld in one version only is still a type of both
     dto, dtn = [dict((k, v) for k, v in d.items() if k not in withheld) for d in (dto, dtn)]
-    known_types = {n.upper() for n in list(dto) + list(dtn) if n}
+    known_types = {n.upper() for n in list(dto) + list(dtn) + list(withheld) if n}
     res = {"tool": "rungstone/diff", "routines": {"added": [], "removed": [], "changed": []},
            "tags": {"added": [], "removed": [], "changed": []}, "data_types": {"added": [], "removed": [], "changed": []},
            "tasks": [], "io_links": {"added": [], "removed": [], "changed": []}, "declarations": [],
@@ -655,7 +656,14 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["declarations"] = diff_declarations(old_objs, new_objs, context)
     res["project_listing"] = diff_listing(old_projects, new_projects)
     for k in sorted(set(eo).union(en), key=str):
-        if k not in eo:
+        if (k not in eo or k not in en) and k in in_old and k in in_new:
+            # a data type in both versions, withheld in one only: its definition is not compared (that would show
+            # it), and it is a change
+            side = "after" if k in en else "before"
+            res["safety"].append({"name": k, "reason": (en.get(k) or eo.get(k)).get("reason"), "change": (
+                "changed (content not compared): the data type is in both versions and excluded as safety-related "
+                "in the %s version only, so its definition is withheld from both" % side)})
+        elif k not in eo:
             res["safety"].append({"name": k, "change": "added", "reason": en[k].get("reason")})
         elif k not in en:
             res["safety"].append({"name": k, "change": "removed", "reason": eo[k].get("reason")})
@@ -667,6 +675,12 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                 entry["files"] = safety_file_changes(eo[k], en[k])
                 entry["change"] = "changed (content not compared)" if any(
                     f["change"] != "same bytes" for f in entry["files"]) else "unchanged (content not compared)"
+            elif fa and fb and eo[k].get("run") != en[k].get("run"):
+                # a withheld data type's fingerprints are keyed per run (parse_project.keyed): two saved results of
+                # different runs cannot be compared, so this is said as a change, never as no change
+                entry["change"] = ("changed or not, not known (content not compared): the two versions were read in "
+                                   "different runs, and a withheld data type is fingerprinted per run; give both "
+                                   "exports to one run to compare it")
             elif fa and fb:
                 # the parser keeps a fingerprint of excluded content (never the content): it says whether it changed
                 entry["change"] = "changed (content not compared)" if fa != fb else "unchanged (content not compared)"
@@ -1032,6 +1046,15 @@ def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=Fa
             objs += got
         except Exception:  # the declaration view is extra detail; the main comparison does not depend on it
             pass
+    # a data type withheld because it holds a type of another file (parse_project.withhold_across): the text view
+    # read its file alone, so it is withheld here too
+    held = set((e.get("name") or "").upper() for pr in loaded for e in pr.get("excluded_safety") or []
+               if e.get("kind") == "data type")
+    for o in objs:
+        if o.get("kind") == "DUT" and not o.get("excluded") and (o.get("name") or "").upper() in held:
+            o["fingerprint"] = plc_text.fingerprint(o)
+            o["excluded"] = "a data type excluded as safety-related"
+            o["declaration"], o["body"] = [], []
     return projects, objs
 
 

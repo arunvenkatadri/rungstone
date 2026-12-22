@@ -152,6 +152,8 @@ def tc_objects(root):
         label = TWINCAT_KINDS.get(kind, kind.upper())
         lang, body = tc_impl(o)
         out.append(obj(label, name, clean(pp.text_of(pp.kid(o, "Declaration"))), body, lang))
+        if label == "DUT":
+            out[-1]["_el"] = o
         for sub in list(o):
             sk = pp.lname(sub)
             if sk in ("Method", "Action", "Transition"):
@@ -293,6 +295,7 @@ def plcopen_objects(root):
             lines.append(pp.po_type_from(bt) or kind)
         lines.append("END_TYPE")
         out.append(obj("DUT", dt.attrib.get("name"), lines))
+        out[-1]["_el"] = dt
     for pou in pp.descendants(root, "pou"):
         name = pou.attrib.get("name")
         iface = pp.kid(pou, "interface")
@@ -328,8 +331,21 @@ def plcopen_objects(root):
 # --------------------------------------------------------------------------
 
 def fingerprint(o):
+    """The fingerprint shown for an excluded object. A data type read from XML (a TwinCAT DUT, a PLCopen dataType)
+    is fingerprinted from its whole element exactly, so every change in it shows; the element's object GUID, which
+    this view never prints, is part of it, so a printed fingerprint cannot be matched against a guessed definition.
+    A PLCopen export without object ids has no such value (see docs/no-ai-mode.md)."""
+    el = o.get("_el")
+    if el is not None:
+        return hashlib.sha256(pp._exact_fp(el).encode("utf-8")).hexdigest()[:16]
     h = hashlib.sha256("\n".join(o["declaration"] + o["body"]).encode("utf-8")).hexdigest()
     return h[:16]
+
+
+def _done(objs):
+    for o in objs:
+        o.pop("_el", None)
+    return objs
 
 
 def objects(path_, ctx=None):
@@ -365,7 +381,7 @@ def objects(path_, ctx=None):
             o["fingerprint"] = fingerprint(o)
             o["excluded"] = reason
             o["declaration"], o["body"] = [], []
-    return fmt, objs
+    return fmt, _done(objs)
 
 
 TEXT_KINDS = {"PROGRAM": "POU", "FUNCTION_BLOCK": "POU", "FUNCTION": "POU", "ORGANIZATION_BLOCK": "POU",

@@ -6,6 +6,8 @@ Checks per binding:
   resolved            base tag exists and the member (if any) is valid
   broken              tag not found in the PLC project
   member_invalid      base exists but the member does not (e.g. Timer1.ACCUM)
+  not_checked         the member of a tag whose data type is excluded as safety-related, when its member
+                      names are not available to this run (a saved parse result of another run): never resolved
   not_plc             HMI-internal / memory tag (no PLC reference) - informational
 Conflicts (consistency check across PLC + HMI + SCADA):
   label_mismatch      HMI caption/description contradicts or disagrees with the
@@ -141,9 +143,16 @@ class PlcModel(object):
             self.idx = hc.dm.build_index(self.projects)
             self.sym = self.idx.sym
             for pr in self.projects:
+                keys = dict(((e.get("name") or "").upper(), e) for e in pr.get("excluded_safety") or []
+                            if e.get("kind") == "data type")
                 for dt in pr.get("data_types", []):
                     if dt.get("safety"):
-                        continue   # a definition withheld as safety-related: its members are not known here
+                        # a definition withheld as safety-related: its member names are not kept, only keys this run
+                        # can match (parse_project.member_key); from another run, the member cannot be checked
+                        e = keys.get(dt["name"].upper()) or {}
+                        self.udts[dt["name"].upper()] = Withheld(
+                            e.get("member_keys") if e.get("run") == hc.pp.RUN_ID else None)
+                        continue
                     self.udts[dt["name"].upper()] = set(m["name"].lower().split(".")[0] for m in dt.get("members", []))
             self.source = "plc project via rungstone-plc"
         elif plc_files and not hc.dm:
@@ -179,6 +188,16 @@ class PlcModel(object):
         return None, None
 
 
+class Withheld(object):
+    """The members of a data type excluded as safety-related: keys, or None when this run cannot check them."""
+
+    def __init__(self, keys):
+        self.keys = set(keys) if keys is not None else None
+
+    def check(self, m0):
+        return None if self.keys is None else hc.pp.member_key(m0) in self.keys
+
+
 def member_ok(info, base, member, udts):
     if not member:
         return True, None
@@ -190,6 +209,9 @@ def member_ok(info, base, member, udts):
     sets = {"timer": TIMER_M, "counter": COUNTER_M, "control": CONTROL_M, "iec_timer": IEC_TIMER_M, "iec_counter": IEC_COUNTER_M}
     if kind in sets:
         return (m0 in sets[kind]), kind
+    if dt in udts and isinstance(udts[dt], Withheld):
+        # None: not checked (never "resolved" because the member names were withheld)
+        return udts[dt].check(m0), "udt %s, excluded as safety-related (checked without its member names)" % dt
     if dt in udts:
         return (m0 in udts[dt]), "udt " + dt
     return True, None  # unknown type: cannot judge
@@ -233,7 +255,11 @@ def verify(inv, model, target=None):
         rec["plc_tag"] = info.get("display") or base
         if member:
             rec["member"] = member
-        if not ok:
+        if ok is None:
+            rec["status"] = "not_checked"
+            rec["why"] = ("the data type of %s is excluded as safety-related and its member names are withheld; this "
+                          "run has no way to check '%s' (read the PLC export in the same run)" % (rec["plc_tag"], member))
+        elif not ok:
             rec["status"] = "member_invalid"
             rec["why"] = "'%s' is not a member of %s (%s)" % (member, rec["plc_tag"], kind)
         else:

@@ -198,6 +198,7 @@ class Index(object):
         self.sym = {}
         self.gvls = set()     # global variable list names: GVL_IO.bStart is the global bStart
         self.enums = set()    # enumeration type names and their values: constants, never tags
+        self.enum_keys = set()   # the values of a withheld enumeration, as keys (parse_project.member_key)
 
     def add(self, key, **info):
         key = key.lower()
@@ -246,6 +247,10 @@ def build_index(projects):
                 io_labels[key] = c.get("comment")
                 idx.add(key, label=c.get("comment"), label_source="io module comment", physical_input=c["direction"] == "input",
                         safety=m.get("safety"))
+        for e in pr.get("excluded_safety") or []:
+            if e.get("value_keys") and e.get("run") == pp.RUN_ID:
+                idx.enums.add((e.get("name") or "").lower())
+                idx.enum_keys.update(e["value_keys"])
         for dt in pr.get("data_types", []):
             if dt.get("kind") == "enum":
                 idx.enums.add(dt["name"].lower())
@@ -1123,7 +1128,8 @@ def analyse(projects, hmi_refs, target=None, mapping=None, new_addresses=None):
     for c in code_refs(projects):
         path_, prefixes = code_token_path(c["token"], c["siemens"], c["prefixes"])
         base, member = idx.resolve(path_, prefixes)
-        if base not in idx.sym and base.rsplit(".", 1)[-1] in idx.enums:
+        if base not in idx.sym and (base.rsplit(".", 1)[-1] in idx.enums or
+                                    (idx.enum_keys and pp.member_key(base.rsplit(".", 1)[-1]) in idx.enum_keys)):
             continue   # an enumeration value (E_State.IDLE or IDLE): a constant, not a tag
         refs.append({"base": base, "member": member, "path": base + ("." + member if member else ""),
                      "display": c["token"], "access": c["access"], "instr": c["instr"], "system": "plc",
@@ -1431,7 +1437,7 @@ def to_markdown(res):
 
 def load_projects(files, allow, listing_only=False):
     ctx = pp.Ctx(allow, listing_only)
-    projects = []
+    projects, parsed = [], []
     for f in files:
         if f.lower().endswith(".json"):
             try:
@@ -1442,8 +1448,11 @@ def load_projects(files, allow, listing_only=False):
             except ValueError:
                 pass
         pr = pp.parse_file(f, ctx)
-        pp.flag_safety_refs(pr)
+        parsed.append(pr)
         projects.append(pr)
+    pp.withhold_across(parsed)   # data types holding a withheld type of another file of this run
+    for pr in parsed:
+        pp.flag_safety_refs(pr)
     for pr in projects:
         for k in ("tags", "routines", "aois", "io_modules", "excluded_safety", "data_types"):
             pr.setdefault(k, [])
