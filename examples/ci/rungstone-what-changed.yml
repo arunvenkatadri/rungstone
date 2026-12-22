@@ -54,7 +54,7 @@ jobs:
         with:
           repository: arunvenkatadri/rungstone
           # a full commit sha you have read; update it on purpose, not automatically
-          ref: 50eb58ca6ee17355a45f2708bfb0d7be36166d69
+          ref: 24779c017951991102cd0e90d8b97bdd4720a7e9
           path: rungstone
           persist-credentials: false
 
