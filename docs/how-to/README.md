@@ -16,6 +16,8 @@ page to read.
 | [How do I find what writes a tag across PLC and HMI?](find-what-writes-a-tag-across-plc-and-hmi.md) | `deps` | `/rungstone:dependencies` |
 | [How do I check structured text for common mistakes?](check-structured-text-for-common-mistakes.md) | `check` | `/rungstone:check` |
 | [How do I review a change an AI assistant made to PLC code?](review-a-change-an-ai-assistant-made.md) | `what-changed` | `/rungstone:what-changed` |
+| [How do I write a changelog entry for a PLC change?](write-a-changelog-entry-for-a-plc-change.md) | `changelog-draft` | `/rungstone:changelog-draft` |
+| [How do I see whether a timer preset or setpoint changed?](see-whether-a-timer-preset-or-setpoint-changed.md) | `diff` | `/rungstone:diff` |
 | [How do I see a ladder rung change drawn before and after?](see-a-ladder-rung-change-drawn-before-and-after.md) (experimental) | `what-changed --html` | `/rungstone:what-changed` |
 | [How do I migrate a CODESYS project to plain IEC 61131-3?](migrate-a-codesys-project-to-plain-iec-61131-3.md) | `migrate` | `/rungstone:migrate` |
 | [How do I write unit tests for a CODESYS or TwinCAT function block?](write-unit-tests-for-a-function-block.md) | `tests` | `/rungstone:tests` |
