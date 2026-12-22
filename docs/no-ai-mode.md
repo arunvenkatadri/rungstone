@@ -288,7 +288,7 @@ check says `not_checked`, never `resolved`.
 
 - Standard logic that uses a member of such a type in its code (`Stops.Trip_Limit` in a rung or an ST line) still
   shows that code.
-- A Siemens F-compliant data type is recognised by its name only: no F-marking in a TIA export is read.
+- A Siemens fail-safe (F-) data type is recognised by its name only: no F-marking in a TIA export is read.
 - A type defined in a file that is not part of the run is judged by its name only.
 
 In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
