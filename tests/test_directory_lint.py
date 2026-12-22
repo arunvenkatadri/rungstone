@@ -127,6 +127,14 @@ ALLOWED_LINES = {
         "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
         "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
         "docs/ is not in the directory edition",
+    ("docs/use-your-own-bedrock.md",
+     '1. **Sign in to AWS** the way your company does it. Claude Code "uses the default AWS SDK credential chain"'):
+        "a verbatim quote from Claude Code's Amazon Bedrock page, telling the reader how Claude Code (not Rungstone) "
+        "signs in to AWS; nothing in Rungstone reads a credential; docs/ is not in the directory edition",
+    ("docs/use-your-own-bedrock.md",
+     '- "the `/logout` command is unavailable since authentication is handled through AWS credentials"'):
+        "a verbatim quote from Claude Code's Amazon Bedrock page on a feature that differs there; nothing in "
+        "Rungstone reads a credential; docs/ is not in the directory edition",
     ("docs/review-ai-changes.md",
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
