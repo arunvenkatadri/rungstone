@@ -1423,6 +1423,8 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
     old_files, new_files, listing = [], [], []
     comp = {"old": {}, "new": {}}   # compared files: repository path -> the copy, None when not read
+    kinds_old = dict((e[0], e[1]) for e in tree_entries(top, rev_old))
+    kinds_new = dict((e[0], e[1]) for e in tree_entries(top, rev_new))
     for st, a, b in in_safe:
         sd = in_safety(safe, a) or in_safety(safe, b)
         differs = git_bytes_differ(top, rev_old, rev_new, a, b)
@@ -1441,8 +1443,14 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             st, a = "added to the build (now listed in %s)" % pa, None
         elif not ib:
             st, b = "removed from the build (no longer listed in %s)" % pb, None
-        fa = git_write(top, rev_old, a, old_root) if a else None
-        fb = git_write(top, rev_new, b, new_root) if b else None
+        # a compared path is copied only when it is a plain file on that side: a link (its blob is the target's
+        # path), a gitlink or an entry of any other kind is never followed or read (consult_tree names it)
+        kind_a = kinds_old.get(a, "file") if a else "file"
+        kind_b = kinds_new.get(b, "file") if b else "file"
+        fa = git_write(top, rev_old, a, old_root) if a and kind_a == "file" else None
+        fb = git_write(top, rev_new, b, new_root) if b and kind_b == "file" else None
+        if (a and not fa) or (b and not fb):
+            fa = fb = None   # neither side is compared, so neither side is read
         if a:
             comp["old"][a] = fa
         if b:
@@ -1450,7 +1458,9 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
         if (a and not fa) or (b and not fb):
             # not read: a link or path that leads outside the repository, a file over the size cap, or a file
             # gone meanwhile
-            why = ((readable(top, b) if not rev_new else blob_too_big(top, rev_new, b)) if b and not fb else None) or \
+            why = ("skipped (a %s, not followed)" % (kind_a if kind_a != "file" else kind_b)
+                   if "file" != kind_a or "file" != kind_b else None) or \
+                ((readable(top, b) if not rev_new else blob_too_big(top, rev_new, b)) if b and not fb else None) or \
                 (blob_too_big(top, rev_old, a) if a and not fa else None) or "skipped (link or path outside the repository)"
             listing.append({"status": why, "path": b or a})
             continue
@@ -1669,6 +1679,8 @@ def consult_projects(consult, allow, listing_only):
                 try:
                     pr = dm.pp.parse_file(f, ctx)
                     cache[key] = pr if isinstance(pr, dict) else None
+                    if isinstance(pr, dict) and dm.pp.file_not_read(pr):
+                        cache[key] = "not read by its reader (%s)" % dm.pp.file_not_read(pr)[:200]
                 except Exception as e:   # noqa: BLE001 - any reader failure: the file's types are not known
                     cache[key] = "could not be parsed (%s)" % type(e).__name__
                 if isinstance(cache[key], dict):
@@ -1693,6 +1705,15 @@ def consult_projects(consult, allow, listing_only):
     return sides
 
 
+def file_label(pr, roots, k):
+    """A parsed file's name for a report: its path inside the side's input folder, else its file name."""
+    f = pr.get("file") or ""
+    root = (roots or (None, None))[k]
+    if root and os.path.isdir(root) and inside(f, root):
+        return os.path.relpath(f, root).replace("\\", "/")
+    return os.path.basename(f)
+
+
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
         roots=None, listing_only=False, keep=None, consult=None):
     """The comparison of two sides. seen, when given, is a pair of lists that receive every parsed file of
@@ -1705,10 +1726,15 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     consult = consult or {}
     others = consult_projects(consult, allow, listing_only) if consult else {}
     unread = consult.get("unread") or []
-    po, oo = load_side(old_files, allow, nr_old, covs, seen[0] if seen else None, listing_only,
+    seen = seen or ([], [])
+    po, oo = load_side(old_files, allow, nr_old, covs, seen[0], listing_only,
                        others.get("old"), any(u[0] == "old" for u in unread) if consult else False)
-    pn, on = load_side(new_files, allow, nr_new, covs, seen[1] if seen else None, listing_only,
+    pn, on = load_side(new_files, allow, nr_new, covs, seen[1], listing_only,
                        others.get("new"), any(u[0] == "new" for u in unread) if consult else False)
+    # a compared (or given) file its reader could not read is part of the project not read too (dm.load_projects
+    # withholds as for consult_tree's entries)
+    unread = list(unread) + [(side, file_label(pr, roots, k), "not read by its reader (%s)" % dm.pp.file_not_read(pr)[:200])
+                             for k, side in enumerate(("old", "new")) for pr in seen[k] if dm.pp.file_not_read(pr)]
     for projects, root in zip((po, pn), roots or (None, None)):
         for pr in projects:
             f = pr.get("file") or ""
@@ -1722,18 +1748,28 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     cp = [pr for pr in dm.load_projects(ctx_files, allow, listing_only) if pr.get("format") not in DROP_FORMATS] \
         if ctx_files else None
     res = compare(po, pn, context, oo, on, cp)
+    # a changed file git mode did not copy (a link, gitlink or other entry, a file over the cap) is a change whose
+    # content is not shown: named under Not read, so the run never reads as "no differences"
+    skipped = [(s_, n) for s_, n, w in consult.get("unread") or [] if w == "a compared file that was not read"]
+    for s_, n in skipped:
+        (nr_old if s_ == "old" else nr_new).append({"file": n, "item": None, "reason": (
+            "a changed entry that was not copied or read (the file list says why: a link, gitlink or other "
+            "entry is never followed, a file over the size cap is not read).")})
     add_not_read(res, nr_old, nr_new)
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
                                         "unread": [{"side": s_, "path": n, "why": w} for s_, n, w in unread]}
-        if unread:
-            res.setdefault("not_compared", []).append(
-                "Part of the project could not be read to decide which data types are withheld as safety-related "
-                "(%s). A data type that names a type nothing read defines is withheld." % "; ".join(
-                    "%s side: %s, %s" % (s_, n, w) for s_, n, w in unread[:20]) + (" and %d more" % (len(unread) - 20)
-                                                                              if len(unread) > 20 else ""))
+    if unread:
+        res.setdefault("not_compared", []).append(
+            "Part of the project could not be read to decide which data types are withheld as safety-related (%s). "
+            "A data type that names a type nothing read defines is withheld; one is judged by the definitions that "
+            "could be read." % "; ".join("%s side: %s, %s" % (s_, n, w) for s_, n, w in unread[:20])
+            + (" and %d more" % (len(unread) - 20) if len(unread) > 20 else ""))
     res["coverage"] = dm.pp.merge_coverage(*covs) or {"status": "complete", "files": 0, "files_not_read": 0,
                                                      "items_not_read": 0}
+    if skipped and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + len(skipped))
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])

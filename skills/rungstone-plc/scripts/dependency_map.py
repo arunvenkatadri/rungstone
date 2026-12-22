@@ -1454,6 +1454,9 @@ def load_projects(files, allow, listing_only=False, consult=None, unknown=False)
         pr = pp.parse_file(f, ctx)
         parsed.append(pr)
         projects.append(pr)
+    # a given file its reader could not read (a parse error, a format not recognised) is part of the project not
+    # read: types naming a type nothing read defines are withheld (diff_exports names the file under Not compared)
+    unknown = unknown or any(pp.file_not_read(pr) for pr in parsed)
     pp.withhold_across(parsed + list(consult or []), unknown=unknown)   # data types holding a withheld type of another file
     for pr in parsed:
         pp.flag_safety_refs(pr)

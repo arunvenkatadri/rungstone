@@ -252,15 +252,24 @@ What is withheld:
   `SF_` block, a Siemens safety instruction, a type or block withheld or excluded in any file read in the same run
   (one TwinCAT `.TcDUT` per type is covered), or a type defined in no file read whose name suggests a safety
   function. Names inside array bounds, string lengths and initial values are not types and are not followed.
+- Every definition of a name that is defined more than once in what was read, when any of those definitions is
+  withheld or excluded: a name defined twice, once as a safety type, is ambiguous, and ambiguity resolves to
+  withheld.
+- In folder and file mode too, a file given that its reader reports as not read (a parse error such as a cut-short
+  `.TcDUT`, a format not recognised, a binary project archive) is part of the project not read: it is named under
+  *Not compared*, and a type that names a type nothing read defines is withheld, as below.
 - In `--git` mode (`diff`, `review`, `what-changed`, `changelog-draft`), where only the changed files are compared,
   this is decided on the whole project at each revision: every other PLC file of the tree is read too, for this
   decision only (`--path` narrows what is compared and reported, not what is read for it). So a type that holds a
-  safety type of an unchanged file is withheld. Only plain files are read: no link is followed, no submodule
-  entered and no Git LFS content fetched. Every tree entry git lists that is not a plain readable file with PLC
-  content counts as part of the tree not read: a link (inside or out of the repository), a submodule, an LFS
-  pointer, an entry of any other kind, a file the repository does not have (a partial clone), a file that cannot be
-  parsed, and a file over the caps of this read. The output names each under *Not compared*, and a type that names
-  a type nothing read defines (other than the standard IEC types and function blocks) is withheld.
+  safety type of an unchanged file is withheld. Only plain files are read: no link is followed or resolved, no
+  submodule entered and no Git LFS content fetched, whether the entry is one of the changed files or not. Every
+  tree entry git lists that is not a plain readable file with PLC content counts as part of the tree not read: a
+  link (inside or out of the repository), a submodule, an LFS pointer, an entry of any other kind, a file the
+  repository does not have (a partial clone), a file that cannot be parsed or that its reader reports as not read,
+  and a file over the caps of this read. A changed file that is a link, a submodule or another such entry on
+  either side (a link retargeted, a file replaced by a link or back) is compared on neither side: it is listed as
+  skipped and named under *Not read*, and the run exits 1. The output names each under *Not compared*, and a type
+  that names a type nothing read defines (other than the standard IEC types and function blocks) is withheld.
 - The read is bounded: text sources are read for their declarations only (about 1.1 MB/s), each content once for
   both revisions, sizes are checked before anything is read, and a file over 16 MiB, or past 64 MiB or 5000 files
   in all, is not read (and so named, as above). At that rate the caps hold the added time near a minute at worst,
@@ -311,6 +320,13 @@ check says `not_checked`, never `resolved`.
   shows that code.
 - A Siemens fail-safe (F-) data type is recognised by its name only: no F-marking in a TIA export is read.
 - A type defined in a file that is not part of the run is judged by its name only.
+- When part of the tree is not read, Rungstone says so under *Not compared*, and a type is judged by the
+  definitions it could read. A type that names a type defined in what was read is judged by that definition: if
+  the safety definition is in what was not read (a link, a file over the caps, a file past the budget) and an
+  ordinary definition of the same name was read, the type is not withheld and its members can show.
+- In `--git` mode, a link to a folder whose name has an extension (`plc/lib.d`), and PLC content in a file with an
+  extension that is not a PLC file's (`defs/io.txt`), are not counted as part of the tree not read: they behave as
+  in folder mode, where such a link or file is not read either.
 
 In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
 the skill's Rockwell reference), every program is excluded as safety logic and so are the controller tags: each

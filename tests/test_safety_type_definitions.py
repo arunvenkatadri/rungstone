@@ -1022,6 +1022,14 @@ class GitEntriesNotRead(unittest.TestCase):
             self.write("plc/b_io.st", "version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 80\n" % 0)
         elif how == "big":
             self.write("plc/b_io.st", self.IO + "(* %s *)\n" % ("x" * 4096))
+        elif how == "link_dir":   # an extensionless link to a folder outside the repository
+            os.makedirs(os.path.join(self.top, "outside", "lib"))
+            with open(os.path.join(self.top, "outside", "lib", "b_io.st"), "w", encoding="utf-8") as fh:
+                fh.write(self.IO)
+            os.makedirs(os.path.join(self.repo, "plc"))
+            os.symlink("../../outside/lib", os.path.join(self.repo, "plc", "lib"))
+        elif how == "broken":   # a TwinCAT DUT cut short: its reader reports it as not read
+            self.write("plc/Okm_Io.TcDUT", self.TCDUT[:self.TCDUT.index("END_STRUCT")])
         if not holder_in_b_only:
             self.write("plc/a_use.st", self.USE)
         self.git("add", "-A")
@@ -1034,6 +1042,18 @@ class GitEntriesNotRead(unittest.TestCase):
             self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVX "))
         self.git("add", "-A")
         self.git("commit", "-qm", "b")
+
+    TCDUT = ('<?xml version="1.0" encoding="utf-8"?>\n<TcPlcObject Version="1.1.0.1">\n'
+             '  <DUT Name="Okm_Io" Id="{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d899}">\n    <Declaration><![CDATA['
+             + IO + ']]></Declaration>\n  </DUT>\n</TcPlcObject>\n')
+
+    def commit_b(self, change, add=True):
+        """Amend commit b: change(self) edits the work tree (or, add=False, the index); the result is committed
+        as b."""
+        change(self)
+        if add:
+            self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "-m", "b")
 
     def check(self, how, why, extra=(), rev_new=("HEAD",)):
         texts = []
@@ -1150,6 +1170,193 @@ class GitEntriesNotRead(unittest.TestCase):
         self.assertTrue(any("could not be parsed" in w for w in whys), whys)
         self.assertNotRegex(json.dumps(res), r"Qq[A-Za-z]")
 
+    def link(self, target, rel="plc/b_io.st"):
+        p = os.path.join(self.repo, rel)
+        if os.path.lexists(p):
+            os.remove(p)
+        os.symlink(target, p)
+
+    def test_a_changed_link_is_not_followed(self):
+        # the link itself is the changed file: its blob is the target's path, never copied as the file's content
+        self.make("link_in")
+        self.write("defs/b_io2.txt", self.IO)
+        self.commit_b(lambda t: t.link("../defs/b_io2.txt"))
+        self.check("retarget", "a compared file that was not read")
+        res = json.loads(cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--json")[1])
+        self.assertIn("plc/b_io.st", [x["file"] for x in res["not_read"]["new"] + res["not_read"]["old"]])
+        self.assertIn("skipped (a link, not followed)", [f.get("status") for f in res["files"]])
+        self.link("../defs/b_io2.txt", "plc/c_io.st")   # a link added: not copied either
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        res = json.loads(cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--json")[1])
+        self.assertEqual([("plc/c_io.st", "skipped (a link, not followed)")],
+                         [(f["path"], f.get("status")) for f in res["files"]])
+
+    def test_a_link_replacing_a_file_is_the_only_change(self):
+        self.make("big")
+        self.write("defs/b_io.txt", self.IO)
+        self.link("../defs/b_io.txt")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        for cmd in ("diff", "what-changed", "changelog-draft", "review"):
+            rc, text = cli(cmd, "--git", "HEAD~1", "HEAD", "--repo", self.repo)
+            self.assertEqual(rc, 1, (cmd, text[-300:]))
+            self.assertIn("plc/b_io.st", text, cmd)
+            self.assertNotRegex(text, r"Qq[A-Za-z]", cmd)
+
+    def test_a_file_that_becomes_a_link_and_back(self):
+        self.make("big")
+        self.write("defs/b_io.txt", self.IO)
+        self.commit_b(lambda t: t.link("../defs/b_io.txt"))
+        self.check("blob to link", "a compared file that was not read")
+        res = json.loads(cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--json")[1])
+        sides = [s_ for s_ in ("old", "new") for x in res["not_read"][s_] if x["file"] == "plc/b_io.st"]
+        self.assertEqual(sides, ["old", "new"])   # neither side of the pair is compared, so neither is read
+        os.remove(os.path.join(self.repo, "plc", "b_io.st"))
+        self.write("plc/b_io.st", self.IO)
+        self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVL "))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        self.check("link to blob", "a compared file that was not read")
+
+    def test_a_changed_lfs_pointer(self):
+        self.make("lfs")
+        self.commit_b(lambda t: t.write("plc/b_io.st", "version https://git-lfs.github.com/spec/v1\\noid sha256:%064d\\n"
+                                                      "size 81\\n" % 1))
+        self.check("changed lfs", "a Git LFS pointer")
+
+    def test_a_changed_submodule_named_like_a_plc_file(self):
+        self.make("submodule")   # plc/b_io.st is a gitlink in a and in b, at another commit in each
+        self.git("tag", "a", "HEAD~1")
+        self.git("tag", "b", "HEAD")
+        for rev, oid in (("a", "1"), ("b", "2")):
+            self.git("checkout", "-q", rev)
+            self.git("rm", "-q", "--cached", "--ignore-unmatch", "plc/lib")
+            self.git("update-index", "--add", "--cacheinfo", "160000,%s,plc/b_io.st" % (oid * 40))
+            self.git("commit", "-q", "--amend", "-m", rev)
+            self.git("tag", "x" + oid)
+        self.git("checkout", "-q", "x2")
+        rc, text = cli("diff", "--git", "x1", "x2", "--repo", self.repo, "--json")
+        res = json.loads(text)
+        self.assertEqual(rc, 1, text[-300:])
+        self.assertIn("skipped (a gitlink, not followed)", [f.get("status") for f in res["files"]])
+        self.assertIn(("new", "plc/b_io.st", "a compared file that was not read"),
+                      [(u["side"], u["path"], u["why"]) for u in res["withholding_consulted"]["unread"]])
+
+    def test_extensionless_link_to_a_folder(self):
+        self.make("link_dir")
+        self.check("link_dir", "a link, not followed")
+
+    def test_working_tree_submodule(self):
+        self.make("submodule")
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,plc/lib" % ("1" * 40))   # staged, no folder
+        self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVW "))
+        self.check("working tree submodule", "a submodule (gitlink), not entered", rev_new=())
+        res = json.loads(cli("diff", "--git", "HEAD", "--repo", self.repo, "--json")[1])
+        self.assertIn(("new", "plc/lib", "a submodule (gitlink), not entered"),
+                      [(u["side"], u["path"], u["why"]) for u in res["withholding_consulted"]["unread"]])
+
+    def test_a_consult_file_its_reader_cannot_read(self):
+        self.make("broken")
+        self.check("broken", "not read by its reader")
+
+
+class Folders(Pair):
+    """Two versions of a project folder: before/ and after/, each written from {file name: text}."""
+
+    def __init__(self, before, after):
+        self.d = tempfile.mkdtemp()
+        self.paths = []
+        for side, files in (("before", before), ("after", after)):
+            os.mkdir(os.path.join(self.d, side))
+            for name, text in files.items():
+                with open(os.path.join(self.d, side, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.paths.append(os.path.join(self.d, side))
+
+
+class GivenFileNotRead(unittest.TestCase):
+    """Folder mode agrees with git mode: a given file its reader reports as not read is named under Not compared,
+    and a data type naming a type nothing read defines is withheld."""
+
+    def test_truncated_dut(self):
+        files = {"Okm_Io.TcDUT": GitEntriesNotRead.TCDUT[:GitEntriesNotRead.TCDUT.index("END_STRUCT")],
+                 "a_use.st": GitEntriesNotRead.USE}
+        with Folders(files, dict(files, **{"a_use.st": GitEntriesNotRead.USE.replace("QqV ", "QqVX ")})) as p:
+            texts = []
+            for cmd in ("diff", "what-changed", "changelog-draft", "review"):
+                rc, text = cli(cmd, *p.paths)
+                self.assertEqual(rc, 1, (cmd, text[-300:]))
+                texts.append(text)
+            rc, res = cli_json("diff", *p.paths)
+        self.assertIn("Okm_Use", [x["name"] for x in res["safety"]])
+        self.assertTrue(any("could not be read to decide" in x and "Okm_Io.TcDUT" in x for x in res["not_compared"]))
+        self.assertNotRegex("".join(texts) + json.dumps(res), r"Qq[A-Za-z]")
+
+
+class DuplicateDefinitions(unittest.TestCase):
+    """A name defined more than once in what was read, one of the definitions withheld: the name is withheld
+    (ambiguity resolves to withheld), and so is every type that holds it."""
+
+    SAFE = "TYPE Okm_Io :\nSTRUCT\n    QqSb : SAFEBOOL;\nEND_STRUCT\nEND_TYPE\n"
+    PLAIN = "TYPE Okm_Io :\nSTRUCT\n    QqPl : INT;\nEND_STRUCT\nEND_TYPE\n"
+
+    def check(self, files):
+        with Folders(files, dict(files, **{"a_use.st": GitEntriesNotRead.USE.replace("QqV ", "QqVX ")})) as p:
+            rc, res = cli_json("diff", *p.paths)
+            text = p.everything(page=False) + cli("parse", "--json", p.paths[1])[1] + cli("deps", "--plc", p.paths[1])[1]
+        self.assertEqual(rc, 1)
+        self.assertIn("Okm_Use", [x["name"] for x in res["safety"]])
+        self.assertNotRegex(text + json.dumps(res), r"Qq[A-Za-z]")
+
+    def test_in_two_files(self):
+        for order in (("a_io.st", "b_io.st"), ("b_io.st", "a_io.st")):
+            self.check({order[0]: self.SAFE, order[1]: self.PLAIN, "a_use.st": GitEntriesNotRead.USE})
+
+    def test_in_one_file(self):
+        for body in (self.SAFE + self.PLAIN, self.PLAIN + self.SAFE):
+            self.check({"io.st": body, "a_use.st": GitEntriesNotRead.USE})
+
+    def test_a_holder_defined_twice_in_one_file(self):
+        plain = "TYPE Okm_Use :\nSTRUCT\n    QqPu : INT;\nEND_STRUCT\nEND_TYPE\n"
+        for body in (GitEntriesNotRead.USE + plain, plain + GitEntriesNotRead.USE):
+            self.check({"io.st": self.SAFE, "a_use.st": body})
+
+
+class LineNumbers(unittest.TestCase):
+    """The line numbers of a later block's lines are its own, counted once from the top of the file."""
+
+    def test_third_block(self):
+        text = "".join("FUNCTION_BLOCK FB_%s\nVAR\n  %s : INT;\nEND_VAR\n%s := 1;\nEND_FUNCTION_BLOCK\n%s"
+                       % (n, n.lower(), n.lower(), "\n" * k) for k, n in enumerate("ABC", 1))
+        d = tempfile.mkdtemp()
+        try:
+            f = os.path.join(d, "Cell.st")
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            pr = pp.parse_file(f, pp.Ctx([]))
+        finally:
+            shutil.rmtree(d)
+        lines = text.splitlines()
+        for r in pr["routines"]:
+            for ln in r["lines"]:
+                self.assertEqual(lines[ln["number"] - 1], ln["text"], r["name"])
+        self.assertEqual(sorted(len(r["lines"]) for r in pr["routines"]), [1, 1, 1])
+
+
+class TextViewPragmas(unittest.TestCase):
+    """The text view (git textconv) keeps a pragma above an ordinary FUNCTION_BLOCK, also after a blank line, so
+    a change to it shows in git diff."""
+
+    def test_pragma_above_an_ordinary_function_block(self):
+        base = ("TYPE Okm_T1 :\nSTRUCT\n    Okm1 : INT;\nEND_STRUCT\nEND_TYPE\n\n{attribute 'okm_p1'}\n\n"
+                "FUNCTION_BLOCK FB_Okm\nVAR\n    okmA : INT;\nEND_VAR\nokmA := 1;\nEND_FUNCTION_BLOCK\n")
+        with Pair(base, base.replace("okm_p1", "okm_p2"), name="Cell.st") as p:
+            views = [run(os.path.join(SCRIPTS, "plc_text.py"), f)[1] for f in p.paths]
+            rc, res = cli_json("diff", *p.paths)
+        self.assertIn("okm_p1", views[0])
+        self.assertIn("okm_p2", views[1])
+        self.assertEqual(rc, 1)
 
 if __name__ == "__main__":
     unittest.main()

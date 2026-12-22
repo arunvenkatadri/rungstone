@@ -201,6 +201,15 @@ def not_read_project(path_, fmt, reason):
     return mark_not_read(pr, os.path.basename(path_), reason)
 
 
+def file_not_read(pr):
+    """Why a parsed file as a whole was not read (a parse error, a format not recognised), or None."""
+    base = os.path.basename((pr or {}).get("file") or "")
+    for n in (pr or {}).get("not_read") or []:
+        if n.get("item") in (None, base):
+            return n.get("reason") or "not read"
+    return None
+
+
 def not_read_items(projects):
     """Every file or object the readers left out, as [{file, item, reason}] (for each command's report)."""
     out = []
@@ -3533,9 +3542,9 @@ def withhold_safety_types(pr, ctx):
             why[n.upper()] = ("a member uses safety function/type %s" % m.group(0), "vendor-flagged")
         elif named:
             why[n.upper()] = ("holds data of %s, whose name suggests a safety function" % named[0], "suspected")
-    pr["_type_info"] = {}
+    pr["_type_info"] = {}   # by entry: a name defined twice in a file keeps both definitions
     for i, (d, info) in enumerate(zip(dts, infos)):
-        pr["_type_info"][(d.get("name") or "").upper()] = (i, info)
+        pr["_type_info"][i] = ((d.get("name") or "").upper(), info)
     withhold_across([pr], why, final=False)
     return pr
 
@@ -3564,7 +3573,7 @@ def withhold_across(projects, why=None, final=True, unknown=False):
             if n:
                 spelled.setdefault(n.upper(), n)
                 why.setdefault(n.upper(), None)
-        for n, (i, _info) in (pr.get("_type_info") or {}).items():
+        for i, (n, _info) in (pr.get("_type_info") or {}).items():
             spelled.setdefault(n, pr["data_types"][i].get("name"))
     if unknown:
         known = set(BUILTIN_TYPES) | set(spelled)
@@ -3572,7 +3581,7 @@ def withhold_across(projects, why=None, final=True, unknown=False):
             for k in ("data_types", "routines", "aois"):
                 known |= set((x.get("name") or "").upper() for x in pr.get(k) or [] if isinstance(x, dict))
         for pr in projects:
-            for n, (i, info) in (pr.get("_type_info") or {}).items():
+            for i, (n, info) in (pr.get("_type_info") or {}).items():
                 gone = sorted(info["refs"][r] for r in info["refs"] if r not in known and r.split(".")[-1] not in known)
                 if n not in why and gone:
                     why[n] = ("names %s, which nothing that could be read defines (part of the project could not be "
@@ -3581,7 +3590,7 @@ def withhold_across(projects, why=None, final=True, unknown=False):
     while grew:
         grew = False
         for pr in projects:
-            for n, (i, info) in (pr.get("_type_info") or {}).items():
+            for i, (n, info) in (pr.get("_type_info") or {}).items():
                 if n in why:
                     continue
                 inner = sorted(r for r in info["refs"] if r in why)
@@ -3591,11 +3600,16 @@ def withhold_across(projects, why=None, final=True, unknown=False):
                     grew = True
     for pr in projects:
         left = {}
-        for n, (i, info) in (pr.pop("_type_info", None) or {}).items():
-            if why.get(n) and "safety" not in pr["data_types"][i]:
-                _withhold(pr, i, why[n][0], why[n][1], info)
+        for i, (n, info) in (pr.pop("_type_info", None) or {}).items():
+            # every definition of a name withheld or excluded anywhere is withheld: a name defined twice, once as
+            # a safety type, is ambiguous, and ambiguity resolves to withheld
+            if n in why and "safety" not in pr["data_types"][i]:
+                reason, confidence = why[n] or (
+                    "another definition of %s that was read is withheld or excluded as safety-related (a name "
+                    "defined more than once is withheld)" % spelled.get(n, n), "suspected")
+                _withhold(pr, i, reason, confidence, info)
             elif not final:
-                left[n] = (i, info)
+                left[i] = (n, info)
         if left:
             pr["_type_info"] = left
     return projects
