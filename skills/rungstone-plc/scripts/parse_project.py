@@ -136,8 +136,11 @@ SAFETY_MODULE_RE = re.compile(
 class Ctx(object):
     """Per-run options shared by the format parsers."""
 
-    def __init__(self, allow_suspected=None, listing_only=False):
+    def __init__(self, allow_suspected=None, listing_only=False, declarations_only=False):
         self.allow_suspected = set(n.lower() for n in (allow_suspected or []))
+        # True when a file is read only to decide which data types are withheld (diff_exports.consult_tree): the
+        # code of IEC / SCL text blocks is not read, only their names, data types and whether they are excluded
+        self.declarations_only = declarations_only
         # True when a file is read away from its project folder (git mode copies only changed files; the git
         # text view gets a temporary file): a .plcproj is then read as a listing only, with no folder checks
         self.listing_only = listing_only
@@ -300,6 +303,9 @@ BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have n
                            "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
                         "put its header at the start of a line.")
+TEXT_BEFORE_NOT_READ_UNQUOTED = ("Text before the first block header was not read (%d characters, not quoted: they "
+                                 "belong to the first block, whose definition may be withheld as safety-related). If "
+                                 "it holds a block, put its header at the start of a line.")
 UNIT_RE = re.compile(r"^[ \t]*UNIT\s+(\w+)\s*;", re.I | re.M)
 UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
                  "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
@@ -2013,11 +2019,11 @@ def text_safety_match(body):
     return PLCOPEN_SAFETY_RE.search(body) or SAFE_TYPE_RE.search(body) or SIEMENS_SAFETY_RE.search(body)
 
 
-def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None, tail=""):
+def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=None, tail="", lead=""):
     """Return True if this textual block must be excluded.  f_prefix: an F_ name counts (Siemens only). The
     fingerprint is taken from element when given (an XML object, digested without its GUIDs and line ids), else
-    from body and tail (text after the block it may own: iec_text_chunks)."""
-    fp_of = body + tail if element is None else element
+    from lead, body and tail (the text above and below the block it may own: iec_text_chunks)."""
+    fp_of = (lead + "\0" if lead else "") + body + tail if element is None else element
     m = text_safety_match(body)
     if m:
         exclude(project, kind, name, "uses safety function/type %s" % m.group(0), "vendor-flagged", content=fp_of)
@@ -2113,10 +2119,11 @@ def block_starts(text):
     return list(BLOCK_START_RE.finditer(st_reader.blank_comments(text).replace("\ufeff", " ")))
 
 
-def iec_text_chunks(text, starts=None, leads_out=None):
+def iec_text_chunks(text, starts=None, gaps_out=None, masked=None):
     """[(KIND, name, text, first line)] for each block of IEC / SCL source text; None when it has no block header.
-    starts: block_starts(text), when the caller has it already. leads_out: a list, given the length of the text
-    each chunk has from above its header line (see below), chunk by chunk."""
+    starts: block_starts(text), when the caller has it already. gaps_out: a list, given each block's gap (below),
+    block by block, as (the gap's text, whether the block's text starts with it). masked: st_reader.blank_comments
+    (text), when the caller has it already."""
     if starts is None:
         starts = block_starts(text)
     if not starts:
@@ -2124,35 +2131,40 @@ def iec_text_chunks(text, starts=None, leads_out=None):
     out = []
     # each block starts at the start of its header's line (the match can begin at blank lines above it)
     line_starts = [text.rfind("\n", 0, m.start(1)) + 1 for m in starts]
-    # everything between the end of the definition before a TYPE (the line of its last END_ keyword) and the TYPE
-    # belongs to the TYPE, blank lines or not: an {attribute} pragma applies to the next declaration however far
-    # below it is, and a comment there has no certain owner, so it goes with the type, which is withheld when
-    # either neighbour is (withhold_safety_types). Nothing of the block before is moved: its own END_ line and any
-    # text after the keyword on that line stay with it.
-    masked = st_reader.blank_comments(text)
+    # A block's gap: everything between the end of the definition before it (its last END_ keyword) and its
+    # header, blank lines or not, text after that keyword on its line included. An {attribute} pragma there applies
+    # to the block below, however far below it is, and a comment there has no certain owner, so the gap is never
+    # part of the block above. A TYPE's text starts with its gap; any
+    # other block keeps its text from its header line (line numbers of its code count from there) and is given
+    # the gap beside it. Both neighbours count the gap's comments (parse_iec_text), so a change there is found
+    # when either is withheld or excluded.
+    if masked is None:
+        masked = st_reader.blank_comments(text)
     leads = []
     for i, m in enumerate(starts):
-        lead = 0
-        if m.group(1).upper() == "TYPE":
-            floor = line_starts[i - 1] if i else 0
-            ends = list(re.finditer(r"\bEND_[A-Z_]+\b", masked[floor:line_starts[i]], re.I))
-            if ends:
-                nl = masked.find("\n", floor + ends[-1].end(), line_starts[i])
-                lead = line_starts[i] - (nl + 1) if nl >= 0 else 0
-            elif i:   # the block before has no end keyword: the pragma, comment and blank lines just above
-                g = re.search(r"(?:^[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))?[ \t]*\r?\n)+\Z",
-                              text[:line_starts[i]], re.M)
-                lead = len(g.group(0)) if g else 0
-            else:     # the first block: all text above it that is not a declaration (VAR_GLOBAL ... END_VAR)
-                lead = line_starts[i]
+        floor = line_starts[i - 1] if i else 0
+        ends = list(re.finditer(r"\bEND_[A-Z_]+\b", masked[floor:line_starts[i]], re.I))
+        if ends:
+            lead = line_starts[i] - (floor + ends[-1].end())
+        elif i:   # the block before has no end keyword: the pragma, comment and blank lines just above
+            g = re.search(r"(?:^[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))?[ \t\r]*\n)+\Z",
+                          text[:line_starts[i]], re.M)
+            lead = len(g.group(0)) if g else 0
+        else:     # the first block: all text above it that is not a declaration (VAR_GLOBAL ... END_VAR)
+            lead = line_starts[i]
         leads.append(lead)
+    gaps, line_no, counted = [], 1, 0
     for i, m in enumerate(starts):
         begin = line_starts[i]
+        line_no += text.count("\n", counted, begin)   # counted from the last block on: linear in the text
+        counted = begin
+        typ = m.group(1).upper() == "TYPE"
         end = line_starts[i + 1] - leads[i + 1] if i + 1 < len(starts) else len(text)
-        chunk = text[begin - leads[i]:max(end, begin)]
-        out.append((m.group(1).upper(), m.group(2).strip('"'), chunk, text.count("\n", 0, begin) + 1))
-    if leads_out is not None:
-        leads_out[:] = leads
+        chunk = text[begin - (leads[i] if typ else 0):max(end, begin)]
+        gaps.append((text[begin - leads[i]:begin], typ))
+        out.append((m.group(1).upper(), m.group(2).strip('"'), chunk, line_no))
+    if gaps_out is not None:
+        gaps_out[:] = gaps
     return out
 
 
@@ -2173,19 +2185,26 @@ def parse_iec_text(path_, text, ctx, fmt):
         project["tags"].append(t)
     if not starts and globals_:
         return project
-    leads = []
-    starts_text = iec_text_chunks(text, starts, leads)
+    gaps = []
+    starts_text = iec_text_chunks(text, starts, gaps, search)
     if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
     interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
     for k, (kind, name, chunk, first_line) in enumerate(starts_text):
-        # the comment lines between this block's end and the TYPE after it have no certain owner: the TYPE has
-        # them (iec_text_chunks), and this block's fingerprint covers them too, so a change there is found when
-        # either is withheld or excluded ({pragmas} belong to the TYPE and are left out)
-        nxt = starts_text[k + 1][2][:leads[k + 1]] if k + 1 < len(leads) else ""
-        tail = re.sub(r"(?m)^[ \t]*(\{[^{}\n]*\}[ \t]*)+$", "", nxt).strip()
+        # the comment lines between this block's end and the block after it have no certain owner: the block
+        # after has them (iec_text_chunks), and this block's fingerprint covers them too, so a change there is
+        # found when either is withheld or excluded ({pragmas} belong to the block after and are left out)
+        nxt = gaps[k + 1][0] if k + 1 < len(gaps) else ""
+        tail = re.sub(r"(?m)^[ \t]*(\{[^{}\n]*\}[ \t]*)+\r?$", "", nxt).strip()
         tail = ("\0" + tail) if tail else ""
+        # a block other than a TYPE: its gap is beside its text (its fingerprint and its pragmas take it)
+        lead = gaps[k][0] if gaps and not gaps[k][1] else ""
+        if getattr(ctx, "declarations_only", False) and kind not in ("TYPE", "DATA_BLOCK"):
+            if not text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"),
+                                     tail=tail, lead=lead):
+                project["routines"].append({"id": name, "name": name, "kind": kind.lower()})
+            continue
         decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
             entries = type_entries(name, chunk)
@@ -2208,7 +2227,8 @@ def parse_iec_text(path_, text, ctx, fmt):
                 t["scope"] = "db:" + name
                 project["tags"].append(t)
             continue
-        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"), tail=tail):
+        if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"), tail=tail,
+                             lead=lead):
             continue
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
@@ -2240,7 +2260,7 @@ def parse_iec_text(path_, text, ctx, fmt):
                  "language": "SCL" if fmt in ("siemens-scl", "siemens-stl") else "ST",
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()],
                  "lines": body}
-        entry.update(decl_meta("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0]))
+        entry.update(decl_meta(lead + ("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0])))
         if kind == "INTERFACE":
             entry.pop("lines", None)
         elif fmt == "siemens-stl" and kind in STL_LOGIC_KINDS:
@@ -2305,7 +2325,12 @@ def parse_iec_text(path_, text, ctx, fmt):
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
     elif lead:
-        mark_not_read(project, os.path.basename(path_), TEXT_BEFORE_NOT_READ % re.sub(r"\s+", " ", lead)[:60])
+        first = starts[0].group(2).strip('"')
+        if starts[0].group(1).upper() == "TYPE" or any(e.get("name") == first for e in project.get("excluded_safety") or []):
+            # the text belongs to the first block (iec_text_chunks), which may be withheld: not quoted
+            mark_not_read(project, os.path.basename(path_), TEXT_BEFORE_NOT_READ_UNQUOTED % len(lead))
+        else:
+            mark_not_read(project, os.path.basename(path_), TEXT_BEFORE_NOT_READ % re.sub(r"\s+", " ", lead)[:60])
     return project
 
 

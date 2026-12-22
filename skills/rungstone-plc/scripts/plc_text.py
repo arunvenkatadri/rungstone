@@ -430,11 +430,12 @@ def text_objects(path_, ctx=None):
         text = pp.STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     objs, stack, globals_n = [], [], 0
     in_var = False
-    lead = []   # {attribute ...} lines just above a TYPE belong to it
+    lead = []   # {attribute ...} lines between two blocks belong to the block below (parse_project's gap rule)
     for line in clean(text):
         m = TEXT_START_RE.match(line)
-        if not stack and not in_var and not m and TEXT_PRAGMA_LINE_RE.match(line):
-            lead.append(line)
+        if not stack and not in_var and not m and (TEXT_PRAGMA_LINE_RE.match(line) or not line.strip()):
+            if line.strip():
+                lead.append(line)
             continue
         lead, held = [], lead
         if m and not in_var:
@@ -451,7 +452,7 @@ def text_objects(path_, ctx=None):
             # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
             # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
             o["_head"] = None if o["_all_decl"] else []
-            o["declaration"] += (held if kw == "TYPE" and not stack else []) + [line]
+            o["declaration"] += (held if not stack else []) + [line]
             objs.append(o)
             stack.append(o)
             continue
@@ -517,6 +518,16 @@ def text_objects(path_, ctx=None):
     excluded = {}
     for e in parsed.get("excluded_safety", []):
         excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
+    # text after the END_ keyword that closes a block, on its line, has no certain owner (parse_project's gap
+    # rule): when the next block is excluded, it is not shown under the block it follows
+    tops = [o for o in objs if not o.get("parent")]
+    for prev, nxt in zip(tops, tops[1:]):
+        if excluded.get(nxt["name"]):
+            for k in range(len(prev["declaration"]) - 1, -1, -1):
+                e = re.match(r"^\s*END_[A-Z_]+\b", prev["declaration"][k], re.I)
+                if e:
+                    prev["declaration"][k] = e.group(0)
+                    break
     for o in objs:
         o.pop("_end", None)
         o.pop("_all_decl", None)

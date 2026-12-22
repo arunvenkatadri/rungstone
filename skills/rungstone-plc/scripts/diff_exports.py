@@ -1027,8 +1027,8 @@ def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=Fa
     comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
     side's coverage (parse_project.coverage) when the side has files. seen, when given, receives every parsed
     file, including the ones left out of the comparison (for a report of what was not read). listing_only:
-    see pp.Ctx. consult: the side's other files (git mode, consult_tree), read only for which data types are
-    withheld; unknown: part of the side's tree could not be read (pp.withhold_across)."""
+    see pp.Ctx. consult: the side's other files, parsed (git mode: consult_tree, consult_projects), read only for
+    which data types are withheld; unknown: part of the side's tree could not be read (pp.withhold_across)."""
     loaded = dm.load_projects(files, allow, listing_only, consult=consult, unknown=unknown)
     if seen is not None:
         seen.extend(loaded)
@@ -1422,6 +1422,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             changes.append(("changed", n, n))
     old_root, new_root, ctx_root = (os.path.join(tmp, x) for x in ("old", "new", "context"))
     old_files, new_files, listing = [], [], []
+    comp = {"old": {}, "new": {}}   # compared files: repository path -> the copy, None when not read
     for st, a, b in in_safe:
         sd = in_safety(safe, a) or in_safety(safe, b)
         differs = git_bytes_differ(top, rev_old, rev_new, a, b)
@@ -1442,6 +1443,10 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             st, b = "removed from the build (no longer listed in %s)" % pb, None
         fa = git_write(top, rev_old, a, old_root) if a else None
         fb = git_write(top, rev_new, b, new_root) if b else None
+        if a:
+            comp["old"][a] = fa
+        if b:
+            comp["new"][b] = fb
         if (a and not fa) or (b and not fb):
             # not read: a link or path that leads outside the repository, a file over the size cap, or a file
             # gone meanwhile
@@ -1463,58 +1468,169 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             if f:
                 ctx_files.append(f)
     if consult is not None:
-        consult.update(consult_tree(top, rev_old, rev_new, changes, safe, tmp))
+        consult.update(consult_tree(top, rev_old, rev_new, comp, safe, tmp))
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
 
-def consult_tree(top, rev_old, rev_new, changes, safe, tmp):
-    """{"old": files, "new": files, "unread": [(side, path, why)]}: each side's PLC files of the whole tree that
-    are not among the compared ones (git mode reads only the changed files), in its build and outside TwinSAFE
-    folders, copied into tmp. They are never compared or reported: whether a data type is withheld as
-    safety-related is decided on the whole project at each side (a type holding a safety type of an unchanged
-    file), not on the changed files only. A file that cannot be read (over the size cap, a link leading out, a blob
-    a partial clone does not have) is named in unread; the types its side then names but nothing defines are
-    withheld (pp.withhold_across, unknown=True)."""
+# The whole-tree read for withholding (consult_tree) is bounded: a file over CONSULT_FILE_CAP, and every file past
+# CONSULT_BYTES or CONSULT_FILES (distinct contents, both sides together), is not read and counts as part of the tree
+# not read. Text sources are read declarations only (pp.Ctx), at about 1.1 MB/s (a 16 MiB ST file: 14 s, 210 MB peak
+# memory, measured 2026-12-22), so the caps hold the added time near a minute and the memory near that of one cap-size
+# file, at worst; a typical project is far below them.
+CONSULT_FILE_CAP = 16 * 1024 * 1024
+CONSULT_BYTES = 64 * 1024 * 1024
+CONSULT_FILES = 5000
+LFS_POINTER = b"version https://git-lfs."
+
+
+def tree_entries(top, rev):
+    """[(name, kind, mode, object id or None)] for every entry of a revision's tree as git lists it (rev None: the
+    index and the untracked files, as the working tree has them). kind: "file" (a plain blob, 100644 or 100755),
+    "link" (120000), "gitlink" (160000: a submodule, whose content is not here), or git's own word for any other
+    kind, so a kind git adds later is never taken for a file."""
+    out = []
+    if rev:
+        for entry in _names(git(top, "ls-tree", "-r", "-z", "--full-tree", rev)):
+            meta, _, name = entry.partition("\t")
+            mode, kind, oid = (meta.split() + ["", "", ""])[:3]
+            k = "file" if kind == "blob" and mode in ("100644", "100755") else \
+                "link" if mode == "120000" else "gitlink" if mode == "160000" else "%s (mode %s)" % (kind, mode)
+            out.append((name, k, mode, oid))
+        return out
+    staged = {}
+    for entry in _names(git(top, "ls-files", "-s", "-z")):
+        meta, _, name = entry.partition("\t")
+        staged[name] = meta.split()[0] if meta.split() else ""
+    others = _names(git(top, "ls-files", "-z", "--others", "--exclude-standard"))
+    for name in sorted(set(staged) | set(others)):
+        p = os.path.join(top, name)
+        if os.path.islink(p):
+            out.append((name, "link", "120000", None))
+        elif staged.get(name) == "160000" or os.path.isdir(p):
+            out.append((name, "gitlink", staged.get(name) or "", None))
+        elif os.path.isfile(p):
+            out.append((name, "file", staged.get(name) or "", None))
+    return out
+
+
+def may_hold_plc(name, kind):
+    """Whether a tree entry that is not read may hold PLC content: a gitlink or an entry of an unknown kind always;
+    a link when its name is a PLC file's or has no extension (it may lead to a folder)."""
+    if kind == "file":
+        return wanted(name)
+    if kind == "link":
+        return wanted(name) or not os.path.splitext(name)[1]
+    return True
+
+
+def consult_tree(top, rev_old, rev_new, comp, safe, tmp):
+    """{"old": [(file, key)], "new": [(file, key)], "unread": [(side, path, why)]}: each side's PLC files of the whole
+    tree that are not among the compared ones (git mode reads only the changed files), in its build and outside
+    TwinSAFE folders, copied into tmp; key names the content (one parse serves both sides). They are never compared
+    or reported: whether a data type is withheld as safety-related is decided on the whole project at each side (a
+    type holding a safety type of an unchanged file), not on the changed files only.
+
+    Only a plain blob is read. No link is followed, no submodule entered and no Git LFS content fetched: a link, a
+    gitlink, an LFS pointer, an entry of any other kind, a blob the repository does not have (a partial clone), a
+    file over CONSULT_FILE_CAP or past the CONSULT_BYTES / CONSULT_FILES budget, and a compared file that was not
+    read, is named in unread; a type its side then names but nothing read defines is withheld (pp.withhold_across,
+    unknown=True). comp: {"old"/"new": {compared path: its copy, or None when not read}}."""
     out = {"old": [], "new": [], "unread": []}
-    want = {}   # side -> [(path, object id or None for a working-tree file)]
-    for side, rev, idx in (("old", rev_old, 1), ("new", rev_new, 2)):
-        compared = set(c[idx] for c in changes if c[idx])
+    want = {}
+    for side, rev in (("old", rev_old), ("new", rev_new)):
         scope = git_scope(top, rev)
-        blobs = tree_blobs(top, rev, []) if rev else {}
-        want[side] = [(n, blobs[n][1] if rev else None) for n in git_files(top, rev, [])
-                      if n not in compared and not in_safety(safe, n) and in_build(scope, n)[0]]
-    # every blob read once, in one git call (a file the same on both sides is written once)
-    oids = sorted(set(o for side in want for _n, o in want[side] if o))
-    data, written = blobs_batch(top, oids), {}
-    for side in ("old", "new"):
-        for n, oid in want[side]:
-            key = oid or ("worktree", n)
-            if key not in written:
-                dest = os.path.join(tmp, "tree", oid or "worktree", n)
-                if oid:
-                    got = data.get(oid)
-                    why = got if isinstance(got, str) else None
+        want[side] = []
+        for name, kind, mode, oid in tree_entries(top, rev):
+            if in_safety(safe, name) or not may_hold_plc(name, kind) or not in_build(scope, name)[0]:
+                continue
+            if name in comp[side]:
+                f = comp[side][name]
+                if f is None:   # git_write copies no link and nothing over its cap
+                    out["unread"].append((side, name, "a compared file that was not read"))
                 else:
-                    why = readable(top, n)
-                    got = None if why else read_worktree(top, n)
+                    with open(f, "rb") as fh:
+                        if fh.read(len(LFS_POINTER)) == LFS_POINTER:
+                            out["unread"].append((side, name, "a Git LFS pointer: its content is not fetched"))
+                continue
+            if kind == "file":
+                want[side].append((name, oid))
+            elif kind == "link":
+                out["unread"].append((side, name, "a link, not followed"))
+            elif kind == "gitlink":
+                out["unread"].append((side, name, "a submodule (gitlink), not entered"))
+            else:
+                out["unread"].append((side, name, "a tree entry of a kind Rungstone does not read: %s" % kind))
+    # sizes first (git cat-file --batch-check; the working tree's from the file system), then the caps, then one read
+    oids = sorted(set(o for side in want for _n, o in want[side] if o))
+    sizes = blob_sizes(top, oids)
+    size_of = {}
+    for side in want:
+        for n, o in want[side]:
+            key = o or ("worktree", n)
+            if key not in size_of:
+                size_of[key] = sizes.get(o) if o else (None if readable(top, n) else os.path.getsize(os.path.join(top, n)))
+    chosen, used, why_not = set(), 0, {}
+    for side in ("new", "old"):
+        for n, o in sorted(want[side]):
+            key = o or ("worktree", n)
+            if key in chosen or key in why_not:
+                continue
+            size = size_of.get(key)
+            if size is None:
+                why_not[key] = (readable(top, n) if not o else None) or "not readable (git: missing)"
+            elif size > CONSULT_FILE_CAP:
+                why_not[key] = "over the %d MiB cap for this read" % (CONSULT_FILE_CAP // 1048576)
+            elif used + size > CONSULT_BYTES or len(chosen) >= CONSULT_FILES:
+                why_not[key] = "past the budget of this read (%d MiB, %d files)" % (CONSULT_BYTES // 1048576,
+                                                                                  CONSULT_FILES)
+            else:
+                chosen.add(key)
+                used += size
+    data = blobs_batch(top, sorted(k for k in chosen if isinstance(k, str)))
+    written = {}
+    for side in ("old", "new"):
+        for n, o in want[side]:
+            key = o or ("worktree", n)
+            if key not in written:
+                why, got = why_not.get(key), None
+                if why is None:
+                    got = data.get(key) if o else read_worktree(top, n)
+                    if isinstance(got, str):
+                        why = got
+                    elif got[:len(LFS_POINTER)] == LFS_POINTER:
+                        why = "a Git LFS pointer: its content is not fetched"
+                dest = os.path.join(tmp, "tree", o or "worktree", n)
                 if why is None and not inside(dest, os.path.join(tmp, "tree")):
                     why = "skipped (link or path outside the repository)"
                 if why is None:
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    with open(dest, "wb") as f:
-                        f.write(got)
+                    with open(dest, "wb") as fh:
+                        fh.write(got)
                 written[key] = (None, why) if why else (dest, None)
             f, why = written[key]
             if f:
-                out[side].append(f)
+                out[side].append((f, key if isinstance(key, str) else "worktree:" + n))
             else:
                 out["unread"].append((side, n, why))
     return out
 
 
+def blob_sizes(top, oids):
+    """{object id: size} for blobs git has (git cat-file --batch-check; none is read or fetched)."""
+    out = {}
+    if not oids:
+        return out
+    r = git_safe.run_input(top, ("\n".join(oids) + "\n").encode(), "cat-file", "--batch-check")
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        f = line.split()
+        if len(f) == 3 and f[1] == "blob" and f[2].isdigit():
+            out[f[0]] = int(f[2])
+    return out
+
+
 def blobs_batch(top, oids):
-    """{object id: bytes, or why it was not read} for blobs, read in one git cat-file --batch: a blob over the size
-    cap is not read, and one the repository does not have (a partial clone) is named missing (no fetch is made)."""
+    """{object id: bytes, or why it was not read} for blobs, read in one git cat-file --batch (consult_tree checks
+    their sizes first); a blob the repository does not have (a partial clone) is named missing (no fetch is made)."""
     out = {}
     if not oids:
         return out
@@ -1529,7 +1645,7 @@ def blobs_batch(top, oids):
         pos = nl + 1
         if len(head) == 3 and head[1] == "blob":
             size = int(head[2])
-            out[oid] = buf[pos:pos + size] if size <= MAX_WORKTREE_BYTES else size_skip()
+            out[oid] = buf[pos:pos + size]
             pos += size + 1
         else:
             out[oid] = "not readable (git: %s)" % " ".join(head[1:] or ["no answer"])
@@ -1538,6 +1654,43 @@ def blobs_batch(top, oids):
 
 def compact_entry(d):
     return {k: v for k, v in d.items() if v is not None}
+
+
+def consult_projects(consult, allow, listing_only):
+    """Parse the consult_tree files, declarations only, once per content, and give each side its own light copy
+    (what pp.withhold_across reads: data type entries and their private _type_info, and the names of excluded
+    items, blocks and AOIs). A file that cannot be parsed is named in consult["unread"]."""
+    ctx = dm.pp.Ctx(allow, listing_only, declarations_only=True)
+    cache, sides = {}, {}
+    for side in ("old", "new"):
+        sides[side] = []
+        for f, key in consult.get(side) or []:
+            if key not in cache:
+                try:
+                    pr = dm.pp.parse_file(f, ctx)
+                    cache[key] = pr if isinstance(pr, dict) else None
+                except Exception as e:   # noqa: BLE001 - any reader failure: the file's types are not known
+                    cache[key] = "could not be parsed (%s)" % type(e).__name__
+                if isinstance(cache[key], dict):
+                    pr = cache[key]
+                    cache[key] = {
+                        "file": f,
+                        "data_types": [dict((k, d[k]) for k in ("name", "safety") if k in d)
+                                       for d in pr.get("data_types") or [] if isinstance(d, dict)],
+                        "excluded_safety": [{"name": e.get("name"), "kind": e.get("kind")}
+                                            for e in pr.get("excluded_safety") or []],
+                        "routines": [{"name": r.get("name")} for r in pr.get("routines") or []],
+                        "aois": [{"name": a.get("name")} for a in pr.get("aois") or []],
+                        "_type_info": dict(pr.get("_type_info") or {})}
+            got = cache[key]
+            if isinstance(got, dict):
+                sides[side].append({"file": got["file"], "data_types": [dict(d) for d in got["data_types"]],
+                                    "excluded_safety": list(got["excluded_safety"]), "routines": got["routines"],
+                                    "aois": got["aois"], "_type_info": dict(got["_type_info"])})
+            elif got:
+                rel = f.split(os.sep + "tree" + os.sep, 1)[-1].split(os.sep, 1)[-1]
+                consult.setdefault("unread", []).append((side, rel, got))
+    return sides
 
 
 def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labels=("old", "new"), seen=None,
@@ -1550,11 +1703,12 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     routines ("routines"), for drawing."""
     nr_old, nr_new, covs = [], [], []
     consult = consult or {}
+    others = consult_projects(consult, allow, listing_only) if consult else {}
     unread = consult.get("unread") or []
     po, oo = load_side(old_files, allow, nr_old, covs, seen[0] if seen else None, listing_only,
-                       consult.get("old"), any(u[0] == "old" for u in unread) if consult else False)
+                       others.get("old"), any(u[0] == "old" for u in unread) if consult else False)
     pn, on = load_side(new_files, allow, nr_new, covs, seen[1] if seen else None, listing_only,
-                       consult.get("new"), any(u[0] == "new" for u in unread) if consult else False)
+                       others.get("new"), any(u[0] == "new" for u in unread) if consult else False)
     for projects, root in zip((po, pn), roots or (None, None)):
         for pr in projects:
             f = pr.get("file") or ""

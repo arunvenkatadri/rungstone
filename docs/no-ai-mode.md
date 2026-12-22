@@ -255,19 +255,30 @@ What is withheld:
 - In `--git` mode (`diff`, `review`, `what-changed`, `changelog-draft`), where only the changed files are compared,
   this is decided on the whole project at each revision: every other PLC file of the tree is read too, for this
   decision only (`--path` narrows what is compared and reported, not what is read for it). So a type that holds a
-  safety type of an unchanged file is withheld. When part of the tree cannot be read (a blob a partial clone does
-  not have, a file over the size cap, a link leading out of the repository), the output says so under *Not
-  compared*, and a type that names a type nothing read defines (other than the standard IEC types and function
-  blocks) is withheld. On a repository of 368 files (295 PLC files on each side) this added 1.7 s to a 12.6 s run.
+  safety type of an unchanged file is withheld. Only plain files are read: no link is followed, no submodule
+  entered and no Git LFS content fetched. Every tree entry git lists that is not a plain readable file with PLC
+  content counts as part of the tree not read: a link (inside or out of the repository), a submodule, an LFS
+  pointer, an entry of any other kind, a file the repository does not have (a partial clone), a file that cannot be
+  parsed, and a file over the caps of this read. The output names each under *Not compared*, and a type that names
+  a type nothing read defines (other than the standard IEC types and function blocks) is withheld.
+- The read is bounded: text sources are read for their declarations only (about 1.1 MB/s), each content once for
+  both revisions, sizes are checked before anything is read, and a file over 16 MiB, or past 64 MiB or 5000 files
+  in all, is not read (and so named, as above). At that rate the caps hold the added time near a minute at worst,
+  and memory near that of one 16 MiB file (210 MB measured). Measured on 2026-12-22: on a repository of 368 files
+  (295 PLC files on each side) a run took 11.4 to 12.1 s, against 9.7 to 10.9 s before the whole-tree read; on one
+  with six unchanged 64 MB ST files, 321 s and 1.31 GB peak, against 298 s and 1.27 GB before (the time is the
+  context read of the newer revision, which was there before).
 
 **What is listed.** The type is listed under the safety-related items as "data type". It is compared by a
 fingerprint of everything the definition owns, and one fingerprint of each member by its place. Everything it
 owns is:
 
 - its whole text: initial values, comments, an SCL `TITLE`, and everything between the end of the definition
-  before it and its `TYPE`, blank lines or not (an `{attribute}` pragma applies to the next declaration, however far
-  below it is). A comment there has no certain owner, so it also counts for the definition before it: a change in
-  it is listed on whichever of the two is withheld or excluded;
+  before it (its `END_` keyword, text after it on that line included) and its `TYPE`, blank lines or not (an
+  `{attribute}` pragma applies to the next declaration, however far below it is). A comment there has no certain
+  owner, so it also counts for the definition before it: a change in it is listed on whichever of the two is
+  withheld or excluded. The same holds above an excluded program, function block or function, and above the first
+  block of a file;
 - or, in an XML export, its whole element.
 
 **When it changes.** Any change in it is listed as a safety-related change and exits 1, for example

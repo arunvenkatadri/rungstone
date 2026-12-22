@@ -15,6 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_tag_data import Pair, ROOT, SCRIPTS, cli, cli_json  # noqa: E402
+sys.path.insert(0, SCRIPTS)
 import parse_project as pp  # noqa: E402
 from _shared import safety_names  # noqa: E402
 
@@ -913,6 +914,9 @@ class GitWholeProject(unittest.TestCase):
             self.assertFalse(res["withholding_consulted"]["unread"])
             if not extra:
                 self.assertEqual(s["Okm_Use"]["reason"], "holds data of Okm_Io, excluded as safety-related")
+            rv = json.loads(out["review ['--json']"][1])
+            safety_q = sorted(q["where"] for q in rv["questions"] if q["category"] == "safety")
+            self.assertIn("ST_Zone2", safety_q, extra)   # the holder is asked about as safety-related
 
     def test_part_of_the_tree_not_readable(self):
         oid = self.git("rev-parse", "HEAD:plc/ST_CellIo.TcDUT").decode().strip()
@@ -927,6 +931,224 @@ class GitWholeProject(unittest.TestCase):
         self.assertEqual(sorted(u["side"] for u in res["withholding_consulted"]["unread"]), ["new", "old"])
         self.assertTrue(any("could not be read to decide" in x for x in res["not_compared"]))
         self.assertNotRegex(text + cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo)[1], r"Qq[A-Za-z]")
+
+
+class GapEveryBlockKind(unittest.TestCase):
+    """The gap rule holds for every block kind: a pragma or comment above an excluded FUNCTION_BLOCK, also after a
+    blank line or on the END_ line of the block before, belongs to it; above the first block too."""
+
+    def check(self, base, old, new, name, ordinary=()):
+        self.assertIn(old, base)
+        with Pair(base, base.replace(old, new), name="Cell.st") as p:
+            rc, res = cli_json("diff", *p.paths)
+            text = p.everything(page=False)
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        self.assertEqual(rc, 1, (old, s))
+        self.assertTrue(s.get(name, "").startswith("changed"), (old, s))
+        changed = [x["name"] for x in res["data_types"]["changed"]] + [x.get("name") for x in res["declarations"]]
+        for n in ordinary:
+            self.assertNotIn(n, changed, old)
+        self.assertNotRegex(text, r"(?i)qq")
+
+    FB = ("TYPE Okm_T1 :\nSTRUCT\n    Okm1 : INT;\nEND_STRUCT\nEND_TYPE\n%s\nFUNCTION_BLOCK FB_EStopQ\nVAR\n"
+          "    qqS : SAFEBOOL;\nEND_VAR\nqqS := TRUE;\nEND_FUNCTION_BLOCK\n")
+
+    def test_pragma_above_an_excluded_function_block(self):
+        for gap in ("{attribute 'qqgap1'}", "\n{attribute 'qqgap1'}\n", "// qqgap1", "(* qqgap1\n *)"):
+            self.check(self.FB % gap, "qqgap1", "qqgap2", "FB_EStopQ", ("Okm_T1",))
+
+    def test_pragma_on_the_end_line_before(self):
+        base = ("TYPE Okm_T1 :\nSTRUCT\n    Okm1 : INT;\nEND_STRUCT\nEND_TYPE {attribute 'qqgap1'}\nTYPE EStop_T2 :\n"
+                "STRUCT\n    QqM2 : INT;\nEND_STRUCT\nEND_TYPE\n")
+        self.check(base, "qqgap1", "qqgap2", "EStop_T2", ("Okm_T1",))
+
+    def test_above_the_first_block(self):
+        base = ("(* qqfirst1 *)\n{attribute 'qqfirst1'}\n\nTYPE EStop_T1 :\nSTRUCT\n    QqM1 : INT;\nEND_STRUCT\n"
+                "END_TYPE\nTYPE Okm_T2 :\nSTRUCT\n    Okm2 : INT;\nEND_STRUCT\nEND_TYPE\n")
+        self.check(base, "(* qqfirst1 *)", "(* qqfirst2 *)", "EStop_T1", ("Okm_T2",))
+        self.check(base, "{attribute 'qqfirst1'}", "{attribute 'qqfirst2'}", "EStop_T1", ("Okm_T2",))
+        rc, out = cli("parse", GapBetweenDefinitions._file(self, base.replace("(* qqfirst1 *)", "qqstray;")))
+        self.assertNotRegex(out, r"(?i)qq")   # text above a TYPE is not quoted in the not-read note
+
+    def test_crlf_pragma_of_the_next_ordinary_type(self):
+        base = ("TYPE EStop_T1 :\r\nSTRUCT\r\n    QqM1 : INT;\r\nEND_STRUCT\r\nEND_TYPE\r\n{attribute 'okm_p1'}\r\n"
+                "TYPE Okm_T2 :\r\nSTRUCT\r\n    Okm2 : INT;\r\nEND_STRUCT\r\nEND_TYPE\r\n")
+        with Pair(base, base.replace("okm_p1", "okm_p2"), name="Cell.st") as p:
+            rc, res = cli_json("diff", *p.paths)
+        s = dict((x["name"], x["change"]) for x in res["safety"])
+        self.assertTrue(s["EStop_T1"].startswith("unchanged"), s)   # the pragma is the ordinary type's
+        self.assertIn("Okm_T2", [x["name"] for x in res["data_types"]["changed"]])
+
+
+@unittest.skipUnless(HAVE_GIT, "git not installed")
+class GitEntriesNotRead(unittest.TestCase):
+    """In --git mode no link is followed, no submodule entered and no Git LFS content fetched: such an entry, a
+    missing blob, a file over the cap and the files past the read budget are named under Not compared, and a type
+    naming a type nothing read defines is withheld."""
+
+    IO = "TYPE Okm_Io :\nSTRUCT\n    QqSb : SAFEBOOL;\nEND_STRUCT\nEND_TYPE\n"
+    USE = "TYPE Okm_Use :\nSTRUCT\n    QqU : Okm_Io;\n    QqV : INT;\nEND_STRUCT\nEND_TYPE\n"
+
+    def git(self, *args, repo=None):
+        return subprocess.run(["git", "-C", repo or self.repo, "-c", "user.name=test", "-c",
+                               "user.email=test@example.invalid", "-c", "commit.gpgsign=false"] + list(args),
+                              capture_output=True, check=True).stdout
+
+    def write(self, rel, text):
+        f = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def make(self, how, holder_in_b_only=False):
+        """Commit a: the safety type reached only through `how`; commit b: the holder changed (or added)."""
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top)
+        self.repo = os.path.join(self.top, "r")
+        os.mkdir(self.repo)
+        self.git("init", "-q")
+        if how == "link_in":
+            self.write("defs/b_io.txt", self.IO)
+            os.makedirs(os.path.join(self.repo, "plc"))
+            os.symlink("../defs/b_io.txt", os.path.join(self.repo, "plc", "b_io.st"))
+        elif how == "link_out":
+            os.makedirs(os.path.join(self.top, "outside"))
+            with open(os.path.join(self.top, "outside", "b_io.st"), "w", encoding="utf-8") as fh:
+                fh.write(self.IO)
+            os.makedirs(os.path.join(self.repo, "plc"))
+            os.symlink("../../outside/b_io.st", os.path.join(self.repo, "plc", "b_io.st"))
+        elif how == "lfs":
+            self.write(".gitattributes", "plc/b_io.st filter=lfs diff=lfs merge=lfs -text\n")
+            self.write("plc/b_io.st", "version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 80\n" % 0)
+        elif how == "big":
+            self.write("plc/b_io.st", self.IO + "(* %s *)\n" % ("x" * 4096))
+        if not holder_in_b_only:
+            self.write("plc/a_use.st", self.USE)
+        self.git("add", "-A")
+        if how == "submodule":
+            self.git("update-index", "--add", "--cacheinfo", "160000,%s,plc/lib" % ("1" * 40))
+        self.git("commit", "-qm", "a")
+        if holder_in_b_only:
+            self.write("plc/a_use.st", self.USE)
+        else:
+            self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVX "))
+        self.git("add", "-A")
+        self.git("commit", "-qm", "b")
+
+    def check(self, how, why, extra=(), rev_new=("HEAD",)):
+        texts = []
+        for cmd in ("diff", "what-changed", "changelog-draft", "review"):
+            for p in ([], ["--path", "plc/a_use.st"]):
+                rc, text = cli(cmd, "--git", "HEAD~1", *(list(rev_new) + ["--repo", self.repo] + p + list(extra)))
+                self.assertEqual(rc, 1, (how, cmd, p, text[-300:]))
+                texts.append(text)
+        rc, text = cli("diff", "--git", "HEAD~1", *(list(rev_new) + ["--repo", self.repo, "--json"]))
+        res = json.loads(text)
+        s = dict((x["name"], x) for x in res["safety"])
+        self.assertIn("nothing that could be read defines", s["Okm_Use"]["reason"], how)
+        whys = [u["why"] for u in res["withholding_consulted"]["unread"]]
+        self.assertTrue(any(why in w for w in whys), (how, whys))
+        self.assertTrue(any("could not be read to decide" in x for x in res["not_compared"]), how)
+        self.assertNotRegex("".join(texts) + text, r"Qq[A-Za-z]", how)
+
+    def test_link_inside(self):
+        self.make("link_in")
+        self.check("link_in", "a link, not followed")
+
+    def test_link_out(self):
+        self.make("link_out")
+        self.check("link_out", "a link, not followed")
+
+    def test_submodule(self):
+        self.make("submodule")
+        self.check("submodule", "a submodule (gitlink), not entered")
+
+    def test_lfs_pointer(self):
+        self.make("lfs")
+        self.check("lfs", "a Git LFS pointer")
+
+    def test_working_tree_link_out(self):
+        self.make("link_out")
+        self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVW "))
+        self.check("link_out", "a link", rev_new=())
+
+    def test_working_tree_file_replaced_by_a_link(self):
+        self.make("big")
+        os.makedirs(os.path.join(self.top, "outside"))
+        with open(os.path.join(self.top, "outside", "b_io.st"), "w", encoding="utf-8") as fh:
+            fh.write(self.IO)
+        os.remove(os.path.join(self.repo, "plc", "b_io.st"))
+        os.symlink("../../outside/b_io.st", os.path.join(self.repo, "plc", "b_io.st"))
+        self.write("plc/a_use.st", self.USE.replace("QqV ", "QqVW "))
+        rc, text = cli("diff", "--git", "HEAD", "--repo", self.repo, "--json")
+        res = json.loads(text)
+        self.assertEqual(rc, 1)
+        whys = [u["why"] for u in res["withholding_consulted"]["unread"]]
+        self.assertIn("a compared file that was not read", whys)
+        self.assertIn("nothing that could be read defines", dict((x["name"], x["reason"]) for x in res["safety"])["Okm_Use"])
+        self.assertNotRegex(text + cli("diff", "--git", "HEAD", "--repo", self.repo)[1], r"Qq[A-Za-z]")
+
+    def test_holder_added_in_the_new_version_only(self):
+        self.make("link_in", holder_in_b_only=True)
+        rc, text = cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--json")
+        res = json.loads(text)
+        self.assertEqual(rc, 1)
+        self.assertIn("Okm_Use", [x["name"] for x in res["safety"]])
+        self.assertNotRegex(text + cli("diff", "--git", "HEAD~1", "HEAD", "--repo", self.repo)[1], r"Qq[A-Za-z]")
+
+    def in_process(self, **caps):
+        import diff_exports as de
+        saved = dict((k, getattr(de, k)) for k in caps)
+        for k, v in caps.items():
+            setattr(de, k, v)
+        tmp = tempfile.mkdtemp()
+        try:
+            consult = {}
+            of, nf, cf, listing = de.git_sides(self.repo, "HEAD~1", "HEAD", [], tmp, consult=consult)
+            return de.run(of, nf, [], 1, cf, listing_only=True, consult=consult)
+        finally:
+            for k, v in saved.items():
+                setattr(de, k, v)
+            shutil.rmtree(tmp)
+
+    def test_over_the_file_cap(self):
+        self.make("big")
+        res = self.in_process(CONSULT_FILE_CAP=1024)
+        whys = [u["why"] for u in res["withholding_consulted"]["unread"]]
+        self.assertTrue(any("cap for this read" in w for w in whys), whys)
+        s = dict((x["name"], x) for x in res["safety"])
+        self.assertIn("nothing that could be read defines", s["Okm_Use"]["reason"])
+        self.assertNotRegex(json.dumps(res), r"Qq[A-Za-z]")
+
+    def test_past_the_budget(self):
+        self.make("big")
+        self.write("plc/c_other.st", "TYPE Okm_Other :\nSTRUCT\n    okmO : INT;\nEND_STRUCT\nEND_TYPE\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        self.git("tag", "c")
+        for caps in ({"CONSULT_FILES": 0}, {"CONSULT_BYTES": 10}):
+            res = self.in_process(**caps)
+            whys = [u["why"] for u in res["withholding_consulted"]["unread"]]
+            self.assertTrue(any("budget of this read" in w for w in whys), (caps, whys))
+            self.assertNotRegex(json.dumps(res), r"Qq[A-Za-z]")
+
+    def test_a_file_that_cannot_be_parsed_is_named(self):
+        self.make("big")
+        import diff_exports as de
+        real = de.dm.pp.parse_file
+
+        def failing(f, ctx):
+            if f.endswith("b_io.st") and getattr(ctx, "declarations_only", False):
+                raise ValueError("test")
+            return real(f, ctx)
+        de.dm.pp.parse_file = failing
+        try:
+            res = self.in_process()
+        finally:
+            de.dm.pp.parse_file = real
+        whys = [u["why"] for u in res["withholding_consulted"]["unread"]]
+        self.assertTrue(any("could not be parsed" in w for w in whys), whys)
+        self.assertNotRegex(json.dumps(res), r"Qq[A-Za-z]")
 
 
 if __name__ == "__main__":
