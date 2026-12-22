@@ -27,7 +27,7 @@ No commands (they drive the scripts), no scripts, no workbench, no hooks, no MCP
 The build refuses to finish (exit 1) if the tree breaks a directory rule (validate()). The branch
 commit uses a temporary index, so the working tree and the current branch are not touched.
 Publishing the branch is a separate, explicit step (git push origin directory), done by
-.github/workflows/directory.yml after the tests pass on main.
+.github/workflows/directory.yml after the tests pass, only on a release tag or a manual run from main.
 """
 import json
 import os
