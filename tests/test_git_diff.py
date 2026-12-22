@@ -434,8 +434,8 @@ class GitTests(unittest.TestCase):
             os.symlink(os.path.join(outside, "FB_Outside.TcPOU"), os.path.join(self.repo, "Line", "FB_Outside.TcPOU"))
             res = json.loads(run("diff_exports.py", "--git", "HEAD", "--repo", self.repo))
             self.assertNotIn("FB_Outside", json.dumps(res["routines"]))
-            self.assertIn({"status": "skipped (link or path outside the repository)", "path": "Line/FB_Outside.TcPOU"},
-                          res["files"])
+            # a link is never followed or resolved, wherever it leads
+            self.assertIn({"status": "skipped (a link, not followed)", "path": "Line/FB_Outside.TcPOU"}, res["files"])
         finally:
             shutil.rmtree(outside, ignore_errors=True)
 

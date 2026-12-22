@@ -25,7 +25,7 @@ read or compare*, and the closing section kept):
 
 This report describes what changed between the two exports. It does not say whether the change is right: the engineer who owns the change reviews it and decides. Everything in it is traced by reading, not simulated or hardware-tested.
 
-Text from the exports (or Rungstone's words quoting it) in 1 place(s) held line breaks, control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (⏎ where a break was, � for a control character) with that markup escaped, so it shows as written and adds nothing to the report: altered for display. The JSON report and the exports have the text as read.
+Text from the exports (or Rungstone's words quoting it) in 3 place(s) held line breaks, control characters or characters that Markdown or HTML would read as markup. This report shows such text on one line (⏎ where a break was, � for a control character) with that markup escaped, so it shows as written and adds nothing to the report: altered for display. The JSON report and the exports have the text as read.
 
 - Needs the engineer's attention: **12**
 - Could not read or compare: **4** item(s) (2 file(s) not read, 2 read in part, 0 safety-related item(s) excluded, 0 part(s) changed that Rungstone does not read), listed under *Could not read or compare*
@@ -66,7 +66,7 @@ Files or parts of the logic that were read only in part; what was not read was n
 - `FB_Lamp_LD.TcPOU` (both): FB_Lamp_LD: TwinCAT stores this LD/FBD/IL network implementation as a serialized object archive (XmlArchive) whose element meaning is not published; no contacts, coils, boxes or wires are read from it, so reads and writes in it are missing from this analysis. Export the POU as PLCopen XML from TwinCAT to get its graph. The file's bytes differ between before and after, so it changed: review it in its own tool.
 - `FB_Lamp_LD` (both): graphical (LD/FBD/IL) content changed (fingerprint fba0917c29c05b95 -> 0d08a19082194c08) but is not read: open both versions in the vendor editor, or export the POU as PLCopen XML for an element-by-element comparison
 
-[... 134 lines trimmed ...]
+[... 135 lines trimmed ...]
 ## How this report was made
 
 - Rungstone read the two exports (files and folders) and compared what it read. Nothing was written to a PLC, and the input files were not changed.
