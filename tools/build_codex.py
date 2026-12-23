@@ -54,12 +54,19 @@ LISTING = {
         "generate unit tests (CfUnit, TcUnit or plain IEC) from the code's current behaviour.\n"
         "- Map readers, writers and conflicts across PLC and HMI/SCADA, retarget HMI tags, and clean up alarms.\n"
         "- Find why a line or pump stopped from historian and alarm exports, and cite the PLC rung that caused it.\n\n"
-        "Read-only by design: it never connects to or writes to a controller, excludes safety-rated logic with a "
-        "visible notice, and never opens source-protected code. Not for use on a production system without review "
+        "Read-only by design: it never connects to or writes to a controller or plant system. It reads the export "
+        "files you give it and writes its reports, drafts and review queue as files on your computer, where you ask "
+        "or in a .rungstone folder in your project folder. Safety-rated logic it detects, by structural marking or "
+        "name, is left out with a visible notice; detection can miss a block. It never opens source-protected code. Not for use on a production system without review "
         "and testing by a qualified engineer. Provided as is, without warranty."),
     "developerName": "Arun Venkatadri",
     "category": "Developer Tools",
-    "capabilities": ["Read", "Write"],
+    # Free text shown on the listing (OpenAI: a list of at most 20 one-line entries of at most 120 characters).
+    # Not a permission: the build guide's example was ["Read", "Write"], which on its own reads as writing to a PLC.
+    "capabilities": [
+        "Reads PLC, HMI/SCADA and historian export files you give it",
+        "Writes reports and drafts as files on your computer, never to a PLC or plant system",
+    ],
     "websiteURL": "https://github.com/arunvenkatadri/rungstone",
     "supportURL": "https://github.com/arunvenkatadri/rungstone/issues",
     "privacyPolicyURL": "https://github.com/arunvenkatadri/rungstone/blob/main/PRIVACY.md",
@@ -69,7 +76,10 @@ LISTING = {
         "Translate this SLC 500 ladder to Siemens S7-1500 SCL",
         "Why did the pump trip? The historian and alarm exports are in this folder",
     ],
-    "brandColor": "#00F1FE",
+    # Same hue as the icon's cyan (#00F1FE). OpenAI needs 2:1 or more against white for brandColor and against
+    # #212121 for brandColorDark; #00969E is 3.59:1 on white, #00F1FE 11.51:1 on #212121 (tests/test_codex_manifest.py).
+    "brandColor": "#00969E",
+    "brandColorDark": "#00F1FE",
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png",
 }
