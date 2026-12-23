@@ -34,6 +34,12 @@ excluded (`excluded_safety`) and never reproduce the logic.
 **Suspected (excluded by default; releasable only after the engineer confirms):**
 - Program/routine/POU/block/AOI names holding an established safety term, in English or German
   (see [Names](#names) below).
+- Data types (UDT, DUT, struct, enum, alias) named so, or that reach a safety type (`SAFEBOOL`,
+  `SF_*`) or such a type in any way (member, array, reference, alias, `EXTENDS`). The parser keeps
+  only the name and why; any change to the definition is reported by member place (`Member[1]`),
+  never by member name, type, value or description. A name defined more than once, one of the
+  definitions withheld, is withheld. When part of the project could not be read, the output says
+  so under Not compared, and a type is judged by the definitions that could be read.
 - In Siemens code, block names starting `F_` or `F-` (fail-safe blocks). In TwinCAT, CODESYS
   (PLCopen XML) and IEC text, `F_` is the ordinary prefix for functions and is not taken as a
   safety name; the other names above still apply there.
