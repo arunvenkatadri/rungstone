@@ -1,0 +1,13 @@
+TYPE "F_StopData"
+VERSION : 0.1
+   STRUCT
+      FStopDelayKw : INT;
+   END_STRUCT;
+END_TYPE
+
+TYPE "EStop_UDT"
+VERSION : 0.1
+   STRUCT
+      SclTripKw : INT;
+   END_STRUCT;
+END_TYPE

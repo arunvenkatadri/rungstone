@@ -58,7 +58,7 @@ Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, membe
 - 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, NC *)
 + 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, normally closed *)
 ```
-[... 11 lines trimmed ...]
+[... 12 lines trimmed ...]
 ````
 
 ```sh
@@ -82,7 +82,7 @@ Rungstone read this change and lists what an engineer would usually ask about it
 **Q1** (`Fill_Station.L5X: Controller/Modules/Module[DI_Card]`): 1 part(s) of `Controller/Modules/Module[DI_Card]` that Rungstone does not read changed: `Controller/Modules/Module[DI_Card]/Communications/Connections/Connection[InputData]/InputTag/Comments` (changed). What changed in them, and was it on purpose? Compare them in the vendor tool.
 
 ## Not looked at
-[... 10 lines trimmed ...]
+[... 11 lines trimmed ...]
 ````
 
 For your own project, the same commands take any two commits, tags or branches (`--git main feature`), or one

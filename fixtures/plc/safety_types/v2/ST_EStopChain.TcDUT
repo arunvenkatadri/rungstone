@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.35">
+  <DUT Name="ST_EStopChain" Id="{4a7b1d53-8e6f-429a-bdc3-f4a5b6c7d801}">
+    <Declaration><![CDATA[TYPE ST_EStopChain :
+STRUCT
+	nTripWindowKz : INT; // Window before a trip Ke
+	bChannelPairKz : BOOL;
+END_STRUCT
+END_TYPE]]></Declaration>
+  </DUT>
+</TcPlcObject>

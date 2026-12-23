@@ -152,6 +152,8 @@ def tc_objects(root):
         label = TWINCAT_KINDS.get(kind, kind.upper())
         lang, body = tc_impl(o)
         out.append(obj(label, name, clean(pp.text_of(pp.kid(o, "Declaration"))), body, lang))
+        if label == "DUT":
+            out[-1]["_el"] = o
         for sub in list(o):
             sk = pp.lname(sub)
             if sk in ("Method", "Action", "Transition"):
@@ -293,6 +295,7 @@ def plcopen_objects(root):
             lines.append(pp.po_type_from(bt) or kind)
         lines.append("END_TYPE")
         out.append(obj("DUT", dt.attrib.get("name"), lines))
+        out[-1]["_el"] = dt
     for pou in pp.descendants(root, "pou"):
         name = pou.attrib.get("name")
         iface = pp.kid(pou, "interface")
@@ -327,9 +330,40 @@ def plcopen_objects(root):
 # Entry points
 # --------------------------------------------------------------------------
 
+def object_id(el):
+    """The object GUID an XML element carries (a TwinCAT Id attribute, a PLCopen ObjectId or globalId), or None."""
+    for e in el.iter():
+        if not isinstance(e.tag, str):
+            continue
+        if pp.lname(e) == "ObjectId" and (e.text or "").strip():
+            return e.text.strip()
+        for k, v in e.attrib.items():
+            if k.split("}")[-1].lower() in ("id", "objectid", "globalid", "guid") and len(v.strip("{} ")) >= 16:
+                return v
+    return None
+
+
 def fingerprint(o):
+    """The fingerprint of an excluded object. A data type read from XML (a TwinCAT DUT, a PLCopen dataType) is
+    fingerprinted from its whole element exactly, so every change in it shows; the element's object GUID, which
+    this view never prints, is part of it, so a printed fingerprint cannot be matched against a guessed definition.
+    An element without an object id (a PLCopen export written without them) is keyed with the run's key instead
+    (pp.keyed), and so is the data type of a text file: such a value compares only within one run and is never
+    printed (o["fingerprint_run"]; render)."""
+    el = o.get("_el")
+    if el is not None and object_id(el):
+        return hashlib.sha256(pp._exact_fp(el).encode("utf-8")).hexdigest()[:16]
+    if el is not None or o.get("kind") == "DUT":
+        o["fingerprint_run"] = True
+        return pp.keyed(el if el is not None else "\n".join(o["declaration"] + o["body"]))
     h = hashlib.sha256("\n".join(o["declaration"] + o["body"]).encode("utf-8")).hexdigest()
     return h[:16]
+
+
+def _done(objs):
+    for o in objs:
+        o.pop("_el", None)
+    return objs
 
 
 def objects(path_, ctx=None):
@@ -365,7 +399,7 @@ def objects(path_, ctx=None):
             o["fingerprint"] = fingerprint(o)
             o["excluded"] = reason
             o["declaration"], o["body"] = [], []
-    return fmt, objs
+    return fmt, _done(objs)
 
 
 TEXT_KINDS = {"PROGRAM": "POU", "FUNCTION_BLOCK": "POU", "FUNCTION": "POU", "ORGANIZATION_BLOCK": "POU",
@@ -396,11 +430,12 @@ def text_objects(path_, ctx=None):
         text = pp.STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
     objs, stack, globals_n = [], [], 0
     in_var = False
-    lead = []   # {attribute ...} lines just above a TYPE belong to it
+    lead = []   # {attribute ...} lines between two blocks belong to the block below (parse_project's gap rule)
     for line in clean(text):
         m = TEXT_START_RE.match(line)
-        if not stack and not in_var and not m and TEXT_PRAGMA_LINE_RE.match(line):
-            lead.append(line)
+        if not stack and not in_var and not m and (TEXT_PRAGMA_LINE_RE.match(line) or not line.strip()):
+            if line.strip():
+                lead.append(line)
             continue
         lead, held = [], lead
         if m and not in_var:
@@ -417,7 +452,7 @@ def text_objects(path_, ctx=None):
             # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
             # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
             o["_head"] = None if o["_all_decl"] else []
-            o["declaration"] += (held if kw == "TYPE" and not stack else []) + [line]
+            o["declaration"] += (held if not stack else []) + [line]
             objs.append(o)
             stack.append(o)
             continue
@@ -483,6 +518,16 @@ def text_objects(path_, ctx=None):
     excluded = {}
     for e in parsed.get("excluded_safety", []):
         excluded[(e.get("name") or "").split("/")[-1]] = e.get("reason") or "safety-related"
+    # text after the END_ keyword that closes a block, on its line, has no certain owner (parse_project's gap
+    # rule): when the next block is excluded, it is not shown under the block it follows
+    tops = [o for o in objs if not o.get("parent")]
+    for prev, nxt in zip(tops, tops[1:]):
+        if excluded.get(nxt["name"]):
+            for k in range(len(prev["declaration"]) - 1, -1, -1):
+                e = re.match(r"^\s*END_[A-Z_]+\b", prev["declaration"][k], re.I)
+                if e:
+                    prev["declaration"][k] = e.group(0)
+                    break
     for o in objs:
         o.pop("_end", None)
         o.pop("_all_decl", None)
@@ -499,7 +544,11 @@ def render(objs):
     out = []
     for o in objs:
         out.append("==== %s %s ====" % (o["kind"], o["name"]))
-        if o.get("excluded"):
+        if o.get("excluded") and o.get("fingerprint_run"):
+            out.append("(safety-related, not shown: %s. No fingerprint is shown: the export holds no object id to "
+                       "key one with, so a printed one could be matched against a guessed definition; rungstone diff "
+                       "says whether it changed; the safety team reviews it in the vendor tool.)" % o["excluded"])
+        elif o.get("excluded"):
             out.append("(safety-related, not shown: %s. Fingerprint %s changes whenever its content changes; "
                        "the safety team reviews it in the vendor tool.)" % (o["excluded"], o["fingerprint"]))
         out += o["declaration"]
