@@ -255,9 +255,14 @@ What is withheld:
 - Every definition of a name that is defined more than once in what was read, when any of those definitions is
   withheld or excluded: a name defined twice, once as a safety type, is ambiguous, and ambiguity resolves to
   withheld.
-- In folder and file mode too, a file given that its reader reports as not read (a parse error such as a cut-short
-  `.TcDUT`, a format not recognised, a binary project archive) is part of the project not read: it is named under
-  *Not compared*, and a type that names a type nothing read defines is withheld, as below.
+- In folder and file mode too, a file given that carries a not-read note for the file itself counts as part of the
+  project not read. The note can cover the whole file (a parse error such as a cut-short `.TcDUT`, a format not
+  recognised, a binary project archive) or only part of a file that was otherwise read (text before the first
+  block header, for one). The file is named under *Not compared* ("not read by its reader", with the note), and
+  a type that names a type nothing read defines is withheld, as below (in `--git` mode the same holds for every
+  file read). So an ordinary type that holds a library type (`AXIS_REF`, a vendor struct) defined in no file read
+  is then withheld too: its change is listed as "changed (content not compared)" by member place, not member by
+  member, and the run still exits 1.
 - In `--git` mode (`diff`, `review`, `what-changed`, `changelog-draft`), where only the changed files are compared,
   this is decided on the whole project at each revision: every other PLC file of the tree is read too, for this
   decision only (`--path` narrows what is compared and reported, not what is read for it). So a type that holds a
