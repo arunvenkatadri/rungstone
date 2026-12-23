@@ -53,7 +53,7 @@ See GROK_BOT.md: a bot brief and skills to paste in, and how the bot fetches thi
 ## What it will not do
 
 - It never connects to or writes to a controller; outputs are files for the vendor IDE.
-- Safety-rated logic is detected and excluded, with a visible notice.
+- Safety-rated logic it detects, by structural marking or name, is left out with a visible notice; detection can miss a block.
 - Translations go through a review queue; export is blocked while high-risk items are open.
 - Source-protected routines and blocks are never opened.
 
