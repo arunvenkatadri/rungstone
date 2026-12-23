@@ -937,11 +937,22 @@ class GapEveryBlockKind(unittest.TestCase):
     """The gap rule holds for every block kind: a pragma or comment above an excluded FUNCTION_BLOCK, also after a
     blank line or on the END_ line of the block before, belongs to it; above the first block too."""
 
+    @staticmethod
+    def without_tmp(text, folder):
+        """`text` with the temporary folder's path, in every form an output prints it (as given, resolved, and
+        escaped for JSON or Markdown), replaced by a placeholder. The marker search below is case-insensitive, so a
+        random temporary folder name or a TMPDIR holding "qq" would otherwise match it; the files' own text is not
+        touched, so a marker from the export still fails the search."""
+        for d in sorted({folder, os.path.realpath(folder)}, key=len, reverse=True):
+            for form in (d, json.dumps(d)[1:-1], d.replace("\\", "\\\\")):
+                text = text.replace(form, "<TMP>")
+        return text
+
     def check(self, base, old, new, name, ordinary=()):
         self.assertIn(old, base)
         with Pair(base, base.replace(old, new), name="Cell.st") as p:
             rc, res = cli_json("diff", *p.paths)
-            text = p.everything(page=False)
+            text = self.without_tmp(p.everything(page=False), p.d)
         s = dict((x["name"], x["change"]) for x in res["safety"])
         self.assertEqual(rc, 1, (old, s))
         self.assertTrue(s.get(name, "").startswith("changed"), (old, s))
@@ -967,8 +978,17 @@ class GapEveryBlockKind(unittest.TestCase):
                 "END_TYPE\nTYPE Okm_T2 :\nSTRUCT\n    Okm2 : INT;\nEND_STRUCT\nEND_TYPE\n")
         self.check(base, "(* qqfirst1 *)", "(* qqfirst2 *)", "EStop_T1", ("Okm_T2",))
         self.check(base, "{attribute 'qqfirst1'}", "{attribute 'qqfirst2'}", "EStop_T1", ("Okm_T2",))
-        rc, out = cli("parse", GapBetweenDefinitions._file(self, base.replace("(* qqfirst1 *)", "qqstray;")))
+        f = GapBetweenDefinitions._file(self, base.replace("(* qqfirst1 *)", "qqstray;"))
+        rc, out = cli("parse", f)
+        out = self.without_tmp(out, os.path.dirname(f))
         self.assertNotRegex(out, r"(?i)qq")   # text above a TYPE is not quoted in the not-read note
+
+    def test_without_tmp_keeps_the_export_text(self):
+        """The placeholder replaces only the folder path: a marker in the export's own text still shows."""
+        d = os.path.join(tempfile.gettempdir(), "qqfolder")
+        text = "%s/before/Cell.st: QqM1\n%s\n" % (d, json.dumps(os.path.join(d, "after"))[1:-1])
+        self.assertEqual(self.without_tmp(text, d), "<TMP>/before/Cell.st: QqM1\n<TMP>/after\n")
+        self.assertRegex(self.without_tmp(text, d), r"(?i)qq")
 
     def test_crlf_pragma_of_the_next_ordinary_type(self):
         base = ("TYPE EStop_T1 :\r\nSTRUCT\r\n    QqM1 : INT;\r\nEND_STRUCT\r\nEND_TYPE\r\n{attribute 'okm_p1'}\r\n"
