@@ -136,9 +136,9 @@ class Edited(unittest.TestCase):
         rc, md = cli("diff", V1, V2)
         self.assertEqual(rc, 1)
         self.assertIn("## Tag data (values held in the export)", md)
-        self.assertIn("`Mixer_Timer.PRE` (timer preset): `5000` -> `3000`", md)
+        self.assertIn("`Mixer_Timer.PRE` (`timer preset`): `5000` -> `3000`", md)
         self.assertIn("Used by: `MainProgram/MainRoutine rung 0 (TON)`", md)
-        self.assertIn("`Report_Msg` (`controller`, `MESSAGE`): only the `Message` form of the data changed", md)
+        self.assertIn("`Report_Msg` (`controller`, `MESSAGE`): ``only the `Message` form of the data changed", md)
 
     def test_what_changed(self):
         rc, md = cli("what-changed", V1, V2)
@@ -762,7 +762,10 @@ class Injection(unittest.TestCase):
         self.assertEqual(td.code("a"), "`a`")
         self.assertEqual(td.code("a`b"), "``a`b``")
         self.assertEqual(td.code("`x"), "`` `x ``")
-        self.assertEqual(td.code("a\n## b"), "`a<U+000A>## b`")
+        self.assertEqual(td.code("a\n## b"), "`a\\n## b` (escaped)")
+        # the literal text an old scheme used for a line break is a different value, and shows differently
+        self.assertEqual(td.code("a<U+000A>## b"), "`a<U+000A>## b`")
+        self.assertEqual(td.code("a\\n## b"), "`a\\\\n## b` (escaped)")
         self.assertEqual(td.code(""), "(empty)")
 
     def test_string_value(self):
@@ -771,7 +774,7 @@ class Injection(unittest.TestCase):
             text = p.everything(page=False)
             page = p.page()
         self.assertNotIn("\n## Safety-related content changed", text)
-        self.assertIn("<U+000A><U+000A>## Safety-related content changed<U+000A>", text)
+        self.assertIn("\\n\\n## Safety-related content changed\\n", text)
         # the page escapes text itself: the value is text there, never a heading
         self.assertNotRegex(page, r"<h[1-6][^>]*>[^<]*Safety-related content changed")
 
@@ -782,7 +785,7 @@ class Injection(unittest.TestCase):
             text = p.everything(page=False)
             page = p.page()
         self.assertNotIn("\n## Injected heading", text)
-        self.assertIn("<U+000A>## Injected heading", text)
+        self.assertIn("A\\n## Injected heading` (escaped)", text)
         self.assertNotRegex(page, r"<h[1-6][^>]*>[^<]*Injected heading")
 
 
@@ -815,7 +818,7 @@ class ReportingGuards(unittest.TestCase):
         """M13."""
         rc, md = cli("diff", V1, RUN)
         self.assertIn("Values that also change while the controller runs (no preset", md)
-        self.assertIn("`Mixer_Timer.ACC` (timer accumulated time): `0` -> `1234`", md)
+        self.assertIn("`Mixer_Timer.ACC` (`timer accumulated time`): `0` -> `1234`", md)
 
     def test_second_copy_of_a_form(self):
         """M22: the second copy of the same form is compared too."""

@@ -155,25 +155,12 @@ It is made from the what-changed report alone, with no comparison of its own, an
 attention list or the not-read list (`tests/test_changelog_draft.py` checks every item of each sample change).
 It says it is a draft: it describes what changed in what Rungstone read and never says the change is right.
 
-Text taken from the exports (names, comments, descriptions) is shown so that it cannot create structure in the
-draft: every name, title, scope, key and label from the exports (tag, routine and element names, attention
-titles, the before and after labels in the heading) is shown as a code span sized to it, so nothing inside is
-markup. Rungstone's own sentences that quote export text are kept on one line (a line break shown as ⏎, a control character as �),
-Markdown and HTML characters, entities and the starts of automatic links (`http://`, `www.`, e-mail addresses)
-are escaped in them, and GitHub @mentions and `:emoji:` shortcodes in them are shown as code. Every value that
-had to be altered is marked _(altered for display)_.
-
-The what-changed Markdown report is hardened, but it is not yet proof against a hostile export. Export text in it
-stays on one line, and HTML tags and comments, links, images, entities and automatic links in it are escaped,
-also after a backslash from the export; a name that would start a heading, quote or list inside a list is
-escaped too, and a note at the top says how many places were altered for display. Ordinary PLC text such as
-`ARRAY[1..20]` or `a < b` is shown as before. But the escaping works on finished lines, so an export can still
-make some text bold or struck through, shift where a code span ends, or show an @mention, an emoji or a link to
-an issue or commit; and a name such as `[x] Reviewed` that starts a list item still shows on GitHub as a ticked
-task box (GitHub ignores the backslash Rungstone puts before it). Read the report
-as the description of a change, not as text the exports could not shape. The JSON report and the job summary of
-the workflow above carry no markup from the exports, and this draft shows every export value as code. Showing
-every export value as code in the Markdown report too is planned as its own change.
+Text taken from the exports (names, comments, descriptions, values, rung and code lines, file paths) is shown in
+the draft, and in the what-changed Markdown report, as code spans or code blocks sized to it. Characters a reader
+cannot see, and backslashes, are written as escapes, and "(escaped)" follows the span, outside it. Headings, lists
+and tables come only from Rungstone. The rule, how it is tested and what it does not cover (letters that look
+alike, for one) are in [no-ai-mode.md](no-ai-mode.md#text-from-the-exports-in-the-markdown-reports). Read the
+report as the description of a change, not as text the exports could not shape.
 
 It writes only to a new file named with `-o`, or to the screen: any existing file, and any symbolic link, is
 refused, and the file is created exclusively, so it never overwrites or appends. It is refused when the target's

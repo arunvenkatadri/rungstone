@@ -19,31 +19,31 @@ python3 -m rungstone diff fixtures/plc/graphical/rockwell/Mixer_v1.L5X fixtures/
 Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads and compares, see below):
 
 ````text
-# Changes: Mixer_v1.L5X -> Mixer_v2.L5X
+# Changes: `Mixer_v1.L5X` -> `Mixer_v2.L5X`
 
 4 routine(s) changed (4 rung/line changes), 0 added, 0 removed; 0 tag(s) added, 0 removed, 0 changed; 0 data type change(s); 0 declaration(s) changed; 0 task change(s); 0 I/O mapping change(s); 0 AOI definition change(s).
 
-**Safety logic is not compared.** Mixer/Guarding sheet 1: unchanged (content not compared). If it may have changed, the safety team reviews it.
+**Safety logic is not compared.** `Mixer/Guarding sheet 1`: unchanged (content not compared). If it may have changed, the safety team reviews it.
 
 ## What the changes reach
 
 | Tag written by changed logic | Changed in | Also read by |
 |---|---|---|
-| Agitator | Mixer/Interlocks rung 0 | nothing else |
-| Dose_Timer | Mixer/Dosing network 1.1,1.2 | nothing else |
+| `Agitator` | `Mixer/Interlocks rung 0` | nothing else |
+| `Dose_Timer` | `Mixer/Dosing network 1.1,1.2` | nothing else |
 
 ## Logic changes
 
-### Mixer/Dosing
+### `Mixer/Dosing`
 Graph changes (element by element, wire by wire):
-- sheet 1: 1 element, 1 parameter, 2 wires
-  - changed block Dose_Timer: parameter PRE 5000 -> 3000
-  - wire added: block Dose_Timer.DN -> output Dose_Valve.in
-  - wire removed: block Dose_Timer.EN -> output Dose_Valve.in
-  - input output Dose_Valve.in now comes from: Dose_Timer.DN (was: Dose_Timer.EN)
+- `sheet` 1: `1 element, 1 parameter, 2 wires`
+  - changed `block Dose_Timer`: `parameter PRE 5000 -> 3000`
+  - wire added: `block Dose_Timer.DN -> output Dose_Valve.in`
+  - wire removed: `block Dose_Timer.EN -> output Dose_Valve.in`
+  - input `output Dose_Valve.in` now comes from: `Dose_Timer.DN` (was: `Dose_Timer.EN`)
 
 
-**Changed network 1.1-1.2** (writes: Dose_Timer)
+**Changed network 1.1-1.2** (writes: `Dose_Timer`)
 ```diff
 - 1.1: TONR Dose_Timer(TimerEnable := Agitator, PRE := 5000)
 - 1.2: Dose_Valve := Dose_Timer.EN
@@ -51,25 +51,25 @@ Graph changes (element by element, wire by wire):
 + 1.2: Dose_Valve := Dose_Timer.DN
 ```
 
-### Mixer/Interlocks
+### `Mixer/Interlocks`
 Graph changes (element by element, wire by wire):
-- rung 0: 1 element, 2 wires
-  - removed contact Jog
-  - wire removed: contact Jog.out -> coil Agitator.in
-  - wire removed: contact Stop_PB.out -> contact Jog.in
-  - input coil Agitator.in now comes from: (Start_PB OR Agitator) AND NOT Stop_PB AND Lid_Closed (was: (Start_PB OR Agitator) AND NOT Stop_PB AND (Lid_Closed OR Jog))
+- rung 0: `1 element, 2 wires`
+  - removed `contact Jog`
+  - wire removed: `contact Jog.out -> coil Agitator.in`
+  - wire removed: `contact Stop_PB.out -> contact Jog.in`
+  - input `coil Agitator.in` now comes from: `(Start_PB OR Agitator) AND NOT Stop_PB AND Lid_Closed` (was: `(Start_PB OR Agitator) AND NOT Stop_PB AND (Lid_Closed OR Jog)`)
 
 
-**Changed rung 0** (writes: Agitator)
+**Changed rung 0** (writes: `Agitator`)
 ```diff
 - 0: [XIC(Start_PB) ,XIC(Agitator) ]XIO(Stop_PB)[XIC(Lid_Closed) ,XIC(Jog) ]OTE(Agitator);
 + 0: [XIC(Start_PB) ,XIC(Agitator) ]XIO(Stop_PB)XIC(Lid_Closed)OTE(Agitator);
 ```
 
-### Mixer/Sequence
+### `Mixer/Sequence`
 Graph changes (element by element, wire by wire):
-- chart 1: 1 transition
-  - changed transition Tran_Full: condition Level >= 80.0 -> Level >= 85.0
+- `chart` 1: `1 transition`
+  - changed `transition Tran_Full`: `condition Level >= 80.0 -> Level >= 85.0`
 
 
 **Changed network 1.5**
@@ -78,7 +78,7 @@ Graph changes (element by element, wire by wire):
 + 1.5: TRANSITION Tran_Full: Step_Dose [alternative leg1] -> Step_Mix WHEN Level >= 85.0
 ```
 
-### Mixer/Sequence.Tran_Full
+### `Mixer/Sequence.Tran_Full`
 
 **Changed line 1**
 ```diff

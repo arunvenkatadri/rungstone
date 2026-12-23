@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from md_structure import plain  # noqa: E402  (a report's words with code spans shown as their content)
 
 import change_invariants as ci  # noqa: E402
 import graph_diff as gd  # noqa: E402
@@ -208,7 +210,7 @@ class Pages(unittest.TestCase):
             html = f.read()
         for text in (p.stdout, html):
             self.assertNotIn(VAGUE, text)
-        self.assertIn("added input 100", p.stdout)
+        self.assertIn("added input 100", plain(p.stdout))
         self.assertIn("attached to", p.stdout)
 
 

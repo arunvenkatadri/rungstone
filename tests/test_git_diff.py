@@ -318,7 +318,7 @@ class GitTests(unittest.TestCase):
             run("review_change.py", "--git", "HEAD~1", "HEAD", "--repo", self.repo, "--md", md)
             with open(md) as f:
                 text = f.read()
-        self.assertIn("# Review questions: HEAD~1 -> HEAD", text)
+        self.assertIn("# Review questions: `HEAD~1` -> `HEAD`", text)
         self.assertIn("bDownstreamFull", text)
 
     def test_setup_textconv(self):

@@ -52,6 +52,7 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 import graph_model as gm  # noqa: E402
 import portability  # noqa: E402
 import openplc_check  # noqa: E402
@@ -2205,22 +2206,26 @@ STATUS_WORD = {"translated": "translated", "check": "translated, needs a decisio
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 
-def cell(s):
-    return str(s if s is not None else "").replace("|", "\\|").replace("\n", " ")
-
-
 def report_md(res, mig):
+    """The migration report as Markdown: every name, place, line and sentence from the export through
+    _shared/mdtext.py."""
+    C, T, Cs, Ts = mt.code, mt.cell, mt.codes, mt.cells
+    own = portability.own_words()
+    W = lambda v: v if v in own else T(v)  # noqa: E731
+    mid = lambda v: v if isinstance(v, str) and re.fullmatch(r"M[0-9]+", v) else C(v)  # noqa: E731
+    mid_t = lambda v: v if isinstance(v, str) and re.fullmatch(r"M[0-9]+", v) else T(v)  # noqa: E731
+    st_file = C("st/%s.st" % res["name"])
     out = ["# CODESYS to open IEC 61131-3: portability report", "",
            "> %s" % DRAFT, "> Simulation results below are simulated, not hardware-tested.", "",
-           "Source: %s. Output folder: `%s` (the source files were read only; their sha256 before and after the run "
-           "match)." % (", ".join("`%s` (sha256 %s)" % (os.path.basename(s["path"]), s["sha256"][:16]) for s in res["sources"]),
-                        res["out_dir"]), ""]
+           "Source: %s. Output folder: %s (the source files were read only; their sha256 before and after the run "
+           "match)." % (", ".join("%s (sha256 %s)" % (C(os.path.basename(s["path"])), C(s["sha256"][:16]))
+                                  for s in res["sources"]), C(res["out_dir"])), ""]
     out += pp.coverage_md(res.get("coverage"))
     out += pp.not_read_md(res.get("not_read"), "## Not read: not migrated, interface only")
     if res["not_migrated_safety"]:
         out += ["**Safety logic: not migrated.** %s. The open runtimes are not safety platforms: the safety team "
                 "re-implements this on safety-rated hardware." % "; ".join(
-                    "%s (%s)" % (e["name"], e["reason"]) for e in res["not_migrated_safety"]), ""]
+                    "%s (%s)" % (C(e["name"]), C(e["reason"])) for e in res["not_migrated_safety"]), ""]
     ctrl = [i for i in res["items"] if i["construct"] == Migration.CTRL_CONSTRUCT]
     if ctrl:
         out += ["## Read first: conditions disabled in the draft", "",
@@ -2228,7 +2233,7 @@ def report_md(res, mig):
                 "is kept so the file compiles, but the branch or loop no longer behaves as in CODESYS. Each needs the "
                 "engineer's answer before the draft runs anything.", ""]
         for n, it in enumerate(ctrl, 1):
-            out.append("%d. **%s** (%s). %s" % (n, it["id"], ", ".join(it["where"]), it["question"]))
+            out.append("%d. **%s** (%s). %s" % (n, mid(it["id"]), Cs(it["where"]), C(it["question"])))
         out.append("")
     c = res["counts"]
     out += ["## Summary", "",
@@ -2237,18 +2242,18 @@ def report_md(res, mig):
             "| Translated, but needs the engineer's decision | %d |" % c["check"],
             "| Need manual work (TODO markers in the code) | %d |" % c["manual"],
             "| Not migrated (safety) | %d |" % c["not_migrated"],
-            "| TODO markers in st/%s.st | %d |" % (res["name"], res["todo_markers"]), "",
+            "| TODO markers in %s | %d |" % (T("st/%s.st" % res["name"]), res["todo_markers"]), "",
             "| POU | Kind | Result |", "|---|---|---|"]
     for p in res["pous"]:
-        out.append("| %s | %s | %s |" % (p["name"], p["kind"], p["result"]))
+        out.append("| %s | %s | %s |" % (T(p["name"]), T(p["kind"]), T(p["result"])))
     oc = res["openplc_check"]
-    out += ["", "## Static check of st/%s.st (openplc_check)" % res["name"], "",
+    out += ["", "## Static check of %s (openplc_check)" % st_file, "",
             "%d error(s), %d warning(s). Errors are things MatIEC (the OpenPLC/Beremiz compiler) is known to refuse." % (
                 oc["errors"], oc["warnings"])]
     if oc.get("first_errors"):
         out += ["", "| Line | Rule | Message |", "|---|---|---|"]
         for e in oc["first_errors"]:
-            out.append("| %s | %s | %s |" % (e.get("line", "-"), e.get("rule", "-"), cell(e.get("message", ""))))
+            out.append("| %s | %s | %s |" % (T(e.get("line", "-")), T(e.get("rule", "-")), T(e.get("message", ""))))
         if oc["errors"] > len(oc["first_errors"]):
             out.append("| | | ... %d more: run openplc_check.py on the file |" % (oc["errors"] - len(oc["first_errors"])))
     out += ["", "Compiling is not completeness: every unfinished place assigns `TODO_Pending := TRUE;` so the file "
@@ -2262,14 +2267,14 @@ def report_md(res, mig):
         if not it["question"]:
             continue
         n += 1
-        out.append("%d. **%s** (%s, %s risk; %s). %s" % (n, it["id"], cell(it["construct"]), it["risk"],
-                                                         STATUS_WORD[it["status"]], it["question"]))
+        out.append("%d. **%s** (%s, %s risk; %s). %s" % (n, mid(it["id"]), C(it["construct"]), it["risk"],
+                                                         STATUS_WORD[it["status"]], C(it["question"])))
     out += ["", "## Every CODESYS-specific construct found", "",
             "| # | Construct | Category | Where | What was done | Result |", "|---|---|---|---|---|---|"]
     for it in res["items"]:
-        where = ", ".join(it["where"][:5]) + (" +%d more" % (len(it["where"]) - 5) if len(it["where"]) > 5 else "")
-        out.append("| %s | %s | %s | %s | %s | %s |" % (it["id"], cell(it["construct"]), it["category"], cell(where),
-                                                        cell(it["action"]), STATUS_WORD[it["status"]]))
+        where = Ts(it["where"][:5]) + (" +%d more" % (len(it["where"]) - 5) if len(it["where"]) > 5 else "")
+        out.append("| %s | %s | %s | %s | %s | %s |" % (mid_t(it["id"]), T(it["construct"]), T(it["category"]), where,
+                                                        T(it["action"]), STATUS_WORD[it["status"]]))
     lk = res.get("lockin")
     if lk and lk.get("supported"):
         out += ["", "## Effort view (lock-in report rules)", "",
@@ -2278,10 +2283,11 @@ def report_md(res, mig):
                 "| Target | Moves as-is | No equivalent | Rough effort |", "|---|---|---|---|"]
         for k, s in lk["summary"].items():
             out.append("| %s | %s%% of code lines | %s | %s-%s h |" % (
-                s["name"], s["portable_line_pct"], cell(", ".join(s["blockers"]) or "none"), s["hours"][0], s["hours"][1]))
+                W(s["name"]), s["portable_line_pct"], ", ".join(W(b) for b in s["blockers"]) or "none", s["hours"][0],
+                s["hours"][1]))
     out += ["", "## Output files", "", "| File | What it is |", "|---|---|"]
     for f, what in res["files"]:
-        out.append("| `%s` | %s |" % (f, what))
+        out.append("| %s | %s |" % (T(f), what if isinstance(what, mt.Own) else T(what)))
     out += ["", "## Test harness: original vs migrated", "",
             "For each function block, `harness/<FB>/` holds starter scenarios (replace them with real cases: normal "
             "cycle, faults, resets, limits), an identity `mapping.csv`, the migrated block on its own, and:", "",
@@ -2306,39 +2312,39 @@ def report_md(res, mig):
     for h in res["harness"]:
         comp = h.get("compare") or {}
         if comp.get("error"):
-            cs = "not run: %s" % comp["error"]
+            cs = "not run: %s" % T(comp["error"])
         elif comp:
-            cs = ", ".join("%s %s" % (v, k) for k, v in comp.items())
+            cs = ", ".join("%s %s" % (T(v), mt.key(k, True)) for k, v in comp.items())
             nr = [r for r in h.get("runs", []) if r["verdict"] == "not run"]
             if nr and mig.flats[h["fb"]].get("base"):
                 cs += " (the original uses EXTENDS/SUPER^, which the simulator does not run)"
             elif nr:
                 reasons = sorted({short(r["reason"]) for r in nr})
-                cs += " (%s)" % "; ".join(reasons[:2])
+                cs += " (%s)" % Ts(reasons[:2], "; ")
             dif = [r for r in h.get("runs", []) if r["verdict"] == "differs"]
             if dif:
                 fd = dif[0]["first_divergence"]
                 cs += " (first difference: %s at %s ms, original %s, migrated %s)" % (
-                    fd["signal"], fd["t_ms"], fd["source"], fd["target"])
+                    T(fd["signal"]), T(fd["t_ms"]), T(fd["source"]), T(fd["target"]))
         else:
             cs = "-"
-        tests = ", ".join("%s: %d asserts" % (t["id"], t["asserts"]) for t in h.get("tests", [])) or "-"
+        tests = ", ".join("%s: %d asserts" % (T(t["id"]), t["asserts"]) for t in h.get("tests", [])) or "-"
         basis = {"original": "original (simulated)",
                  "migrated": "migrated block (circular on OpenPLC; compare with CfUnit on CODESYS)"}.get(
                      h.get("tests_basis"), "-")
         out.append("| %s | %s | %s | %s | %s | %s | %s |" % (
-            h["fb"], h.get("scenarios") or "-", cell(cs), tests, basis,
-            cell(", ".join(h.get("unexercised") or [])) or "-", cell("; ".join(h["notes"][:3]))))
+            T(h["fb"]), T(h.get("scenarios")) if h.get("scenarios") else "-", cs, tests, basis,
+            Ts(h.get("unexercised") or []) or "-", Ts(h["notes"][:3], "; ")))
     out += ["", "## Per target", "",
-            "- **OpenPLC Runtime**: upload `st/%s.st` on the Programs page once `openplc_check` reports no errors "
+            "- **OpenPLC Runtime**: upload %s on the Programs page once `openplc_check` reports no errors "
             "(errors now: %d, warnings: %d). OpenPLC runs one cyclic task and is not hard real time: check the "
             "timing questions above." % (
-                res["name"], res["openplc_check"]["errors"], res["openplc_check"]["warnings"]),
+                st_file, res["openplc_check"]["errors"], res["openplc_check"]["warnings"]),
             "- **OpenPLC Editor / Beremiz**: open `plcopen/plc.xml` (same code as PLCopen XML).",
             "- **Eclipse 4diac**: `4diac/` holds Basic FB types for blocks that call no other block (%s). Blocks that "
             "call timers, edges or other blocks need the Translate workflow's iec61499 target, which rewrites them with "
             "CYCLE arithmetic. The types have not been opened in 4diac or run on FORTE here." % (
-                ", ".join(x["fb"] for x in res["fourdiac"]) or "none in this project"),
+                Cs(x["fb"] for x in res["fourdiac"]) or "none in this project"),
             "", "## What this does not see", "",
             "- Visualisations, the device tree, fieldbus and I/O configuration, library source code and anything not "
             "in the PLCopen export.",
@@ -2423,22 +2429,22 @@ def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_
     st_path = outp(out_abs, "st", "%s.st" % name)
     with open(st_path, "w", encoding="utf-8") as fh:
         fh.write(st)
-    files = [("st/%s.st" % name, "Plain IEC 61131-3 ST for OpenPLC Runtime and Beremiz (MatIEC); start point for 4diac")]
+    files = [("st/%s.st" % name, mt.Own("Plain IEC 61131-3 ST for OpenPLC Runtime and Beremiz (MatIEC); start point for 4diac"))]
     chk = openplc_check.check(st)
     xml_path = outp(out_abs, "plcopen", "plc.xml")
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
             st_to_plcopen.main([st_path, "-o", xml_path, "--project-name", name])
-        files.append(("plcopen/plc.xml", "The same code as PLCopen XML for OpenPLC Editor / Beremiz"))
+        files.append(("plcopen/plc.xml", mt.Own("The same code as PLCopen XML for OpenPLC Editor / Beremiz")))
     except SystemExit as e:
         mig.notes.append("PLCopen XML not written: %s" % e)
     fourdiac = try_4diac(mig, out_abs)
     for x in fourdiac:
-        files.append(("4diac/%s.fbt, %s_App.fbt" % (x["fb"], x["fb"]), "IEC 61499 Basic FB and E_CYCLE wrapper for 4diac"))
+        files.append(("4diac/%s.fbt, %s_App.fbt" % (x["fb"], x["fb"]), mt.Own("IEC 61499 Basic FB and E_CYCLE wrapper for 4diac")))
     harness = build_harness(mig, out_abs)
     if any(h.get("status") == "generated" for h in harness):
-        files.append(("harness/<FB>/", "Scenarios, mapping, migrated block, simulator comparison and tests per block"))
+        files.append(("harness/<FB>/", mt.Own("Scenarios, mapping, migrated block, simulator comparison and tests per block")))
     with open(outp(out_abs, "mapping.csv"), "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(["old_address", "old_symbol", "old_description", "old_type", "new_symbol", "new_address", "new_type",
@@ -2446,8 +2452,8 @@ def _migrate_into(out_abs, out, sources, before, name, scan_ms, allow, scenario_
         for r in mig.mapping:
             w.writerow([r["old_address"], r["old_symbol"], "", r["old_type"], r["new_symbol"], r["new_address"],
                         r["new_type"], "confirmed", r["notes"]])
-    files.append(("mapping.csv", "Old global name -> new name, address and type"))
-    files.append(("PORTABILITY.md, migration.json", "This report, and the same as JSON"))
+    files.append(("mapping.csv", mt.Own("Old global name -> new name, address and type")))
+    files.append(("PORTABILITY.md, migration.json", mt.Own("This report, and the same as JSON")))
     lock = portability.analyse(mig.projects, list(OPEN_TARGETS))
     items = [{k: v for k, v in it.items() if k != "_key"} for it in mig.items]
     pous = []

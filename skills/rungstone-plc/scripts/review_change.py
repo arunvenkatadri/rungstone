@@ -40,6 +40,7 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 CATEGORIES = [
     ("unexplained", "Changed in a way Rungstone could not say exactly, or could not read all of"),
@@ -1010,35 +1011,36 @@ def review_tag_data(rv, res):
     but was not compared in detail, and one question for values that also change while the controller runs. Every
     name and value from the export is a code span (td.code)."""
     sec = res.get("tag_data") or {}
+    Said, Own = mt.Said, mt.Own
     for e in sec.get("changed", []):
-        what = ", ".join("%s %s -> %s" % (td.code(x["member"]), td.fmt(x["old"]), td.fmt(x["new"]))
-                         for x in e["edits"][:4])
         more = e["counts"]["edits"] - min(4, len(e["edits"]))
         if e["where"].startswith("AOI"):
-            used = "It is a default of the AOI: an instance created from it starts with this value. %s" % (
-                td.usage_text(e))
+            used = Said("It is a default of the AOI: an instance created from it starts with this value. %s",
+                        td.usage_text(e))
         elif e["where"] == "module configuration tag":
-            used = "It is the module's configuration (how it reads or drives its signals)."
+            used = Own("It is the module's configuration (how it reads or drives its signals).")
         elif e.get("usage") == "not determined" or e.get("used_by"):
             used = td.usage_text(e)
         else:
-            used = "%s Is it read by an HMI, a recipe, comms or another controller?" % td.usage_text(e)
-        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "Tag data changed: %s%s. %s Was the new "
-               "value set on purpose, and is it the value the machine should start with after a download?" % (
-                   what, " and %d more" % more if more > 0 else "", used))
+            used = Said("%s Is it read by an HMI, a recipe, comms or another controller?", td.usage_text(e))
+        rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), Said(
+            "Tag data changed: %s%s. %s Was the new value set on purpose, and is it the value the machine should start "
+            "with after a download?", td.edits(e["edits"][:4]), Own(" and %d more" % more if more > 0 else ""), used))
     for e in sec.get("not_detailed", []):
-        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
+        rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
                "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (
                    td.code(e["name"]), e["why"]))
     for x in sec.get("only_in_one", []):
-        rv.ask("data", td.code("%s %s" % (x["scope"], x["name"])), "%s %s holds data only in the %s version. "
-               "Was it added or removed on purpose?" % (x["where"].capitalize(), td.code(x["name"]),
-                                                       "before" if x["side"] == "old" else "after"))
+        where = Own(x["where"].capitalize()) if x["where"] in td.ONLY_WHERE else td.code(x["where"].capitalize())
+        rv.ask("data", Said("%s", "%s %s" % (x["scope"], x["name"])), Said(
+            "%s %s holds data only in the %s version. Was it added or removed on purpose?", where, x["name"],
+            Own("before" if x["side"] == "old" else "after")))
     ro = sec.get("running_only") or []
     if ro:
-        rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
-               "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
-               "which?" % (len(ro), ", ".join(td.code(e["name"]) for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+        rv.ask("data", Own("tag data"), Said(
+            "%d tag(s) differ only in values that also change while the controller runs (%%s). Was one of the exports "
+            "taken from a running controller? If one of these values was set on purpose, which?" % len(ro),
+            mt.joined([e["name"] for e in ro[:8]], ", ", " and more" if len(ro) > 8 else "")))
 
 
 def review_parts(rv, res):
@@ -1049,10 +1051,11 @@ def review_parts(rv, res):
         if not e.get("safety"):
             by.setdefault((e.get("file") or "", l5x_parts.group_of(e["path"])), []).append(e)
     for (f, grp), es in sorted(by.items()):
-        rv.ask("parts", td.code(("%s: %s" % (f, grp)) if f else grp), "%d part(s) of %s that Rungstone does not read "
-               "changed: %s%s. What changed in them, and was it on purpose? Compare them in the vendor tool." % (
-                   len(es), td.code(grp), ", ".join("%s (%s)" % (td.code(e["path"]), e["change"]) for e in es[:6]),
-                   " and %d more" % (len(es) - 6) if len(es) > 6 else ""))
+        rv.ask("parts", mt.Said("%s", ("%s: %s" % (f, grp)) if f else grp), mt.Said(
+            "%d part(s) of %%s that Rungstone does not read changed: %%s%%s. What changed in them, and was it on "
+            "purpose? Compare them in the vendor tool." % len(es), grp,
+            mt.joined([mt.Said("%s (%s)", e["path"], mt.Raw(e["change"])) for e in es[:6]]),
+            mt.Own(" and %d more" % (len(es) - 6) if len(es) > 6 else "")))
 
 
 def review(res):
@@ -1079,9 +1082,9 @@ def review(res):
             "coverage": res.get("coverage"),
             "note": "Questions for the engineer, not findings. Rungstone does not decide whether a change is right; "
                     "the engineer who owns the change answers each question and decides.",
-            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [
+            "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [mt.Own(
                 "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
-                "or a test on the machine under the site's procedure."]}
+                "or a test on the machine under the site's procedure.")]}
 
 
 def stl_not_looked(res):
@@ -1094,16 +1097,18 @@ def stl_not_looked(res):
 
 
 def change_lines(res):
+    """The change in a few lines, for Markdown: every name and sentence from the export as code
+    (_shared/mdtext.py)."""
+    C = mt.code
     out = []
     r = res["routines"]
     for c in r["changed"]:
         n = len([h for h in c["hunks"] if h["op"] != "comment"])
         g = ""
         if c.get("graph"):
-            g = "; graph: " + "; ".join("%s %s: %s" % (d.get("kind"), d["new"] if d.get("new") is not None else d.get("old"),
-                                                       gd.summary_line(d)) for d in c["graph"])
-        out.append("- `%s`: %d change(s)%s%s" % (c["routine"], n, " and its declarations" if c.get("interface") else "", g))
-    out += ["- `%s` added" % x["routine"] for x in r["added"]] + ["- `%s` removed" % x["routine"] for x in r["removed"]]
+            g = "; graph: " + "; ".join("%s: %s" % (gd.where_md(d), C(gd.summary_line(d))) for d in c["graph"])
+        out.append("- %s: %d change(s)%s%s" % (C(c["routine"]), n, " and its declarations" if c.get("interface") else "", g))
+    out += ["- %s added" % C(x["routine"]) for x in r["added"]] + ["- %s removed" % C(x["routine"]) for x in r["removed"]]
     s = res.get("summary") or {}
     extra = [("%d tag(s) changed", s.get("tags_added", 0) + s.get("tags_removed", 0) + s.get("tags_changed", 0)),
              ("%d data type change(s)", s.get("data_types_changed", 0)),
@@ -1113,20 +1118,39 @@ def change_lines(res):
              ("%d tag(s) with changed data", s.get("tag_data_changed", 0)),
              ("%d tag(s) whose data differs only in values that also change while the controller runs",
               s.get("tag_data_running_only", 0))]
-    out += ["- " + f % n for f, n in extra if n]
-    if s.get("project_listing_changed"):
+    out += ["- " + f % n for f, n in extra if isinstance(n, int) and n]
+    if isinstance(s.get("project_listing_changed"), int) and s["project_listing_changed"]:
         out.append("- %d change(s) to the TwinCAT project file" % s["project_listing_changed"])
     for x in res.get("safety") or []:
         if x["change"] in ("added", "removed") or x["change"].startswith("changed"):
             files = [f["path"] for f in x.get("files") or [] if f["change"] != "same bytes"]
-            out.append("- safety-related content changed: `%s` %s%s (not read; its bytes differ)" % (
-                x["name"], x["change"], " (%s)" % ", ".join("`%s`" % f for f in files) if files else ""))
+            out.append("- safety-related content changed: %s %s%s (not read; its bytes differ)" % (
+                C(x["name"]), mt.word(x["change"], de.SAFETY_CHANGES), " (%s)" % mt.codes(files) if files else ""))
     return out or ["- no differences in what Rungstone compares"]
 
 
+def qid_md(qid):
+    """A question's number (Q1, Q2, ...: Rungstone's own) as it is; anything else as code."""
+    return qid if isinstance(qid, str) and re.match(r"^Q[0-9]+$", qid) else mt.code(qid)
+
+
+def evidence_md(lines):
+    """A question's evidence lines (a sign, then text from the export) as a fenced block and its notes."""
+    rows = []
+    for ln in lines:
+        ln = ln if isinstance(ln, str) else str(ln)
+        sign = ln[:2] if ln[:2] in ("- ", "+ ", "  ") else ""
+        rows.append((sign, ln[len(sign):]))
+    return mt.block(rows, "diff")
+
+
 def to_markdown(rv, res):
+    """The review as Markdown. Every name, place, question and line from the exports is inserted through
+    _shared/mdtext.py: a question is Rungstone's sentence with names from the export in it, so it is shown whole as
+    code."""
+    C = mt.code
     cov = rv.get("coverage") or {}
-    out = ["# Review questions: %s -> %s" % (rv.get("old"), rv.get("new")), ""] + pp.coverage_md(cov) + [
+    out = ["# Review questions: %s -> %s" % (C(rv.get("old")), C(rv.get("new"))), ""] + pp.coverage_md(cov) + [
            (("Rungstone could not read the logic in this change; the questions below come only from what it "
              "could compare (file fingerprints and project file entries)." if rv.get("questions") else
              "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
@@ -1136,7 +1160,7 @@ def to_markdown(rv, res):
     out += change_lines(res) + [""]
     nr = rv.get("not_read") or {}
     if nr.get("old") or nr.get("new"):
-        items = [dict(x, file="%s (%s)" % (x["file"], side), item=None if x["item"] == x["file"] else x["item"])
+        items = [dict(x, side=side, item=None if x["item"] == x["file"] else x["item"])
                  for side in ("old", "new") for x in nr.get(side) or []]
         out += pp.not_read_md(items, "## Not read: changes in these are not shown")
     if not rv["questions"] and cov.get("status") == "none":
@@ -1150,11 +1174,12 @@ def to_markdown(rv, res):
             continue
         out += ["## %s" % title, ""]
         for q in qs:
-            out.append("**%s** (%s): %s" % (q["id"], q["where"], q["question"]))
+            out.append("**%s** (%s): %s" % (qid_md(q["id"]),
+                                            mt.text(q["where"]), mt.text(q["question"])))
             if q["evidence"]:
-                out += ["```diff"] + q["evidence"] + ["```"]
+                out += evidence_md(q["evidence"])
             out.append("")
-    out += ["## Not looked at", ""] + ["- " + x for x in rv["not_looked_at"]]
+    out += ["## Not looked at", ""] + ["- " + mt.text(x) for x in rv["not_looked_at"]]
     return "\n".join(out) + "\n"
 
 

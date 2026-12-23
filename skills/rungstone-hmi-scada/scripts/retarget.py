@@ -30,6 +30,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 TEXT_EXT = (".xml", ".json", ".csv", ".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js", ".txt")
 SCRIPT_EXT = (".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js", ".txt")
@@ -177,26 +178,28 @@ def gather(paths):
 
 
 def to_md(rep):
+    """The retarget report as Markdown: every reference, place and reason through _shared/mdtext.py."""
+    C, T = mt.code, mt.cell
     L = ["# HMI/SCADA retarget report", "",
          "%d references rebound, %d unmapped, %d need manual edit, %d review items. Target family: %s. "
-         "Rebound copies in `%s` (originals untouched)." % (len(rep["rebinds"]), len(rep["unmapped"]), len(rep["manual"]),
-                                                           len(rep["review_items"]), rep["target_family"], rep["out"]),
+         "Rebound copies in %s (originals untouched)." % (len(rep["rebinds"]), len(rep["unmapped"]), len(rep["manual"]),
+                                                         len(rep["review_items"]), C(rep["target_family"]), C(rep["out"])),
          "", "## Rebinds", "", "| Where | Old | New | Rule | Review |", "|---|---|---|---|---|"]
     for r in rep["rebinds"]:
-        L.append("| %s | `%s` | `%s` | %s | %s |" % (r["where"], r["old"], r["new"], r["rule"],
-                                                   (r.get("review_id") or "") + (" " + r["review"]["risk"] if r.get("review") else "")))
+        review = " ".join(T(x) for x in (r.get("review_id"), r["review"]["risk"] if r.get("review") else None) if x)
+        L.append("| %s | %s | %s | %s | %s |" % (T(r["where"]), T(r["old"]), T(r["new"]), T(r["rule"]), review))
     L += ["", "## Could not be mapped (left unchanged)", "", "| Where | Reference | Reason |", "|---|---|---|"]
     for u in rep["unmapped"]:
-        L.append("| %s | `%s` | %s |" % (u["where"], u["ref"], u["reason"]))
+        L.append("| %s | %s | %s |" % (T(u["where"]), T(u["ref"]), T(u["reason"])))
     if not rep["unmapped"]:
         L.append("| - | - | none |")
     if rep["manual"]:
         L += ["", "## Needs a manual edit", "", "| Where | Old | Proposed | Why |", "|---|---|---|---|"]
         for m in rep["manual"]:
-            L.append("| %s | `%s` | `%s` | %s |" % (m["where"], m["old"], m["new"], m["reason"]))
+            L.append("| %s | %s | %s | %s |" % (T(m["where"]), T(m["old"]), T(m["new"]), T(m["reason"])))
     if rep["internal"]:
         L += ["", "## HMI-internal paths (not PLC references, unchanged)", ""]
-        L += ["- %s: `%s`" % (i["where"], i["ref"]) for i in rep["internal"]]
+        L += ["- %s: %s" % (C(i["where"]), C(i["ref"])) for i in rep["internal"]]
     L += ["", "Nothing is final until the engineer approves the review items. Re-import the rebound files into the HMI "
               "project in a test copy; do not deploy to a running HMI/SCADA without testing."]
     return "\n".join(L) + "\n"

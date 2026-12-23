@@ -238,5 +238,114 @@ class HowToPages(unittest.TestCase):
         self.assertFalse(TRIM.match("[XIC(Start_PB) ,XIC(Agitator) ]"))
 
 
+def skipped(cmd):
+    """Why the test skips CMD in this clone (see test_commands_run_as_written), or None."""
+    argv = shlex.split(cmd)
+    for i, a in enumerate(argv):
+        if a == "--git" and not all(has_commit(r.split("~")[0]) for r in argv[i + 1:i + 3]):
+            return "this clone does not hold the commits the page reads"
+    if argv[3:4] == ["git-setup"] and git_setup_done():
+        return "this clone already has the git-setup textconv filter (the page shows a clone without it)"
+    return None
+
+
+def run_page_command(cmd):
+    """(exit code, output lines) of one page command, run as the test runs it."""
+    argv = shlex.split(cmd)
+    p = subprocess.run([sys.executable] + argv[1:], cwd=ROOT, capture_output=True, text=True, timeout=300)
+    return p.returncode, (p.stdout + p.stderr).replace(ROOT, "<repo>").splitlines()
+
+
+def _shown(line):
+    """A line compared with its backticks, table-cell escapes and "(escaped)" marks left out: how the re-paste
+    finds the line a page showed in output whose values are now code spans."""
+    return re.sub(r"\s+", " ", line.replace("`", "").replace("\\|", "|").replace(" (escaped)", "")).strip()
+
+
+def repaste_block(pasted, actual):
+    """The output block for ACTUAL that shows the lines PASTED showed and trims the rest, with a trim marker for
+    each run of lines not shown. The lines are matched by difflib on _shown(); a pasted line with no match is
+    dropped from what is shown (its place is trimmed), and new lines next to shown ones are shown."""
+    import difflib
+    old = []
+    for line in pasted:
+        m = TRIM.match(line.strip())
+        old += [None] * int(m.group(1)) if m else [line]
+    keys_old = [_shown(x) if x is not None else "\x00%d" % k for k, x in enumerate(old)]
+    keep = [False] * len(actual)
+    sm = difflib.SequenceMatcher(None, keys_old, [_shown(x) for x in actual], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op in ("equal", "replace") and i2 - i1 == j2 - j1:
+            for k in range(i2 - i1):
+                keep[j1 + k] = old[i1 + k] is not None
+        elif op in ("replace", "insert"):
+            shown_before = i1 > 0 and old[i1 - 1] is not None
+            shown_after = i2 < len(old) and old[i2] is not None
+            shown_in = any(old[i] is not None for i in range(i1, i2))
+            for j in range(j1, j2):
+                keep[j] = shown_in or (shown_before and shown_after)
+    out, run = [], 0
+    for line, k in zip(actual, keep):
+        if k:
+            if run:
+                out.append("[... %d line%s trimmed ...]" % (run, "" if run == 1 else "s"))
+                run = 0
+            out.append(line)
+        else:
+            run += 1
+    if run:
+        out.append("[... %d line%s trimmed ...]" % (run, "" if run == 1 else "s"))
+    return out
+
+
+def repaste(paths=None):
+    """Re-run every command on the pages and paste its output where the page shows it (see repaste_block). The
+    stated exit codes are not changed: a command whose exit code differs stops the re-paste."""
+    shutil.rmtree(EXAMPLES, ignore_errors=True)
+    changed = []
+    try:
+        for path in paths or pages():
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().split("\n")
+            i, cmd, out = 0, None, []
+            while i < len(lines):
+                m = FENCE.match(lines[i])
+                if not m:
+                    out.append(lines[i])
+                    i += 1
+                    continue
+                fence, info = m.group(1), m.group(2)
+                j = i + 1
+                while j < len(lines) and lines[j].rstrip() != fence:
+                    j += 1
+                body = lines[i + 1:j]
+                if info == "sh":
+                    cmd = [l for l in body if l.strip()][0]
+                elif info == "text" and cmd and not skipped(cmd):
+                    code, actual = run_page_command(cmd)
+                    stated = EXIT.findall("\n".join(out[-12:]))
+                    if not stated or int(stated[-1]) != code:
+                        raise SystemExit("%s: %s exits %d, not as the page states" % (path, cmd, code))
+                    if mismatch(body, actual) is not None:
+                        body = repaste_block(body, actual)
+                    cmd = None
+                out += [lines[i]] + body + ([lines[j]] if j < len(lines) else [])
+                i = j + 1
+            text = "\n".join(out)
+            with open(path, encoding="utf-8") as f:
+                if f.read() != text:
+                    changed.append(path)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+    finally:
+        shutil.rmtree(EXAMPLES, ignore_errors=True)
+    return changed
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--repaste"]:
+        # python3 tests/test_how_to.py --repaste [PAGE ...]: paste the current output into the pages
+        for p in repaste([os.path.abspath(x) for x in sys.argv[2:]] or None):
+            print("re-pasted", os.path.relpath(p, ROOT))
+    else:
+        unittest.main()

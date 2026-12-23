@@ -20,23 +20,23 @@ Output (exit code 0):
 ````text
 # Parse summary
 
-## fixtures/plc/graphical/siemens/FB_Conveyor_LAD_v1.xml
+## `fixtures/plc/graphical/siemens/FB_Conveyor_LAD_v1.xml`
 
-- Format: siemens-simaticml
-- Target: tia version V18
+- Format: `siemens-simaticml`
+- Target: tia version `V18`
 
 | Item | Count |
 |---|---|
-| routines | 1 |
-| rungs | 0 |
-| st lines | 0 |
-| networks | 2 |
-| tags | 0 |
-| data types | 0 |
-| aois | 0 |
-| code chars | 334 |
-| declaration chars | 354 |
-| excluded safety items | 0 |
+| routines | `1` |
+| rungs | `0` |
+| st lines | `0` |
+| networks | `2` |
+| tags | `0` |
+| data types | `0` |
+| aois | `0` |
+| code chars | `334` |
+| declaration chars | `354` |
+| excluded safety items | `0` |
 
 Tag data values are intentionally left out. `--json` gives the full parse.
 ````

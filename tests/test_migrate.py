@@ -465,7 +465,7 @@ class EdgeCaseTests(unittest.TestCase):
 
     def test_report_lists_static_check_and_basis(self):
         r = self.m["report"]
-        self.assertIn("## Static check of st/Edge_PLCopen.st (openplc_check)", r)
+        self.assertIn("## Static check of `st/Edge_PLCopen.st` (openplc_check)", r)
         self.assertIn("Compiling is not completeness", r)
         self.assertIn("Expected values from", r)
         self.assertNotIn("safe choice", r)

@@ -28,31 +28,31 @@ This is a draft for an engineer to review. Harness results are simulated, not ha
 
 | Result | Count |
 |---|---|
-| translated | 10 |
-| check | 13 |
-| manual | 7 |
-| not migrated | 1 |
+| translated | `10` |
+| check | `13` |
+| manual | `7` |
+| not migrated | `1` |
 
-- TODO markers left for an engineer: 16
-- OpenPLC check errors: 0
+- TODO markers left for an engineer: `16`
+- OpenPLC check errors: `0`
 
 | POU | Kind | Result |
 |---|---|---|
-| FB_Conveyor | functionBlock | translated |
-| FB_CycleLogger | functionBlock | manual work: interface only, body kept as a comment |
-| FB_LayerCounter | functionBlock | translated |
-| FB_PickAxis | functionBlock | manual work: interface only, body kept as a comment |
-| FB_Station | functionBlock | abstract base: folded into the blocks that extend it |
-| PLC_PRG | program | needs manual work: 4 TODO markers, the rest translated |
-| PRG_Lamps | program | needs manual work: 1 TODO marker, the rest translated |
-| PRG_SafetyMonitor | program | not migrated (safety) |
+| `FB_Conveyor` | `functionBlock` | `translated` |
+| `FB_CycleLogger` | `functionBlock` | `manual work: interface only, body kept as a comment` |
+| `FB_LayerCounter` | `functionBlock` | `translated` |
+| `FB_PickAxis` | `functionBlock` | `manual work: interface only, body kept as a comment` |
+| `FB_Station` | `functionBlock` | `abstract base: folded into the blocks that extend it` |
+| `PLC_PRG` | `program` | `needs manual work: 4 TODO markers, the rest translated` |
+| `PRG_Lamps` | `program` | `needs manual work: 1 TODO marker, the rest translated` |
+| `PRG_SafetyMonitor` | `program` | `not migrated (safety)` |
 
 | Harness block | Status | Compare |
 |---|---|---|
-| FB_Conveyor | generated | {"match": 0, "differs": 0, "not run": 3} |
-| FB_CycleLogger | skipped | null |
-| FB_LayerCounter | generated | {"match": 3, "differs": 0, "not run": 0} |
-| FB_PickAxis | skipped | null |
+| `FB_Conveyor` | `generated` | `{"match": 0, "differs": 0, "not run": 3}` |
+| `FB_CycleLogger` | `skipped` | `null` |
+| `FB_LayerCounter` | `generated` | `{"match": 3, "differs": 0, "not run": 0}` |
+| `FB_PickAxis` | `skipped` | `null` |
 ````
 
 The full report is `PORTABILITY.md` in the output folder. Exit code 1 would mean a harness comparison differs

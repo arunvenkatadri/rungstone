@@ -20,6 +20,7 @@ import re
 
 import change_invariants as ci
 import graph_model as gm
+from _shared import mdtext as mt
 
 VIEW_FIELDS = ("kind", "type", "instance", "operand", "expr", "negated", "edge", "storage", "name", "initial",
                "qualifier", "condition", "condition_ref", "body", "target", "branch", "flow", "order", "template",
@@ -997,4 +998,82 @@ def markdown(routine, diffs):
             out.append("  - moved only: %s" % ", ".join(d["moved"]))
         for g in d.get("gaps", []):
             out.append("  - not read from the export (not compared): %s" % g)
+    return out
+
+
+NET_KINDS = ("network", "rung", "body", "step", "transition", "action")
+
+
+def where_md(d):
+    """A network's kind and number for Markdown: the number as code unless it is digits and dots."""
+    return "%s %s" % (mt.word(d.get("kind") or "network", NET_KINDS),
+                      mt.num(d["new"] if d.get("new") is not None else d.get("old")))
+
+
+def legs_md(legs):
+    """legs_orders() for Markdown: each leg's rung text as code."""
+    return "; ".join("%d: %s" % (k + 1, mt.code(" ".join(leg)) if leg else "(empty)") for k, leg in enumerate(legs))
+
+
+def markdown_md(diffs):
+    """markdown() for a Markdown report: the same lines, every name and every sentence that names something from
+    the export as a code span (_shared/mdtext.py). markdown() itself stays plain text: the review's evidence in the
+    JSON is made from it."""
+    C = mt.code
+    out = []
+    for d in diffs:
+        where = where_md(d)
+        if d["status"] == "moved":
+            out.append("- %s: %s" % (where, C(summary_line(d))))
+            continue
+        if d["status"] != "changed":
+            out.append("- %s %s (%s)" % (where, C(d["status"]), C(summary_line(d))))
+            continue
+        out.append("- %s: %s" % (where, C(summary_line(d))))
+        for f in d.get("unexplained") or []:
+            out.append("  - the safety net found: %s" % C(f))
+        for grp in ("added", "removed"):
+            for e in d["elements"][grp]:
+                flow = control_of(d, e["element"])
+                out.append("  - %s %s%s" % (grp, C(e["element"]), " (control-flow instruction: %s)" % C(flow[1])
+                                            if flow else ""))
+        for t in d.get("twins") or []:
+            out.append("  - %s has %d identical copies side by side on the %s side: which of them was %s cannot be "
+                       "told apart, so each is marked in the drawing" % (
+                           C(t["element"]), t["count"], "after" if t["side"] == "new" else "before",
+                           "added" if t["side"] == "new" else "removed"))
+        for e in d["elements"]["changed"]:
+            if "attached to" in e["changes"]:
+                v = e["changes"]["attached to"]
+                tw = anchor_twins(v)
+                out.append("  - %s" % anchor_words(C(e["element"]), C(v["old"]) if v.get("old") else None,
+                                                   C(v["new"]) if v.get("new") else None, C(tw) if tw else None))
+                rest = dict(e, changes=dict((f, v) for f, v in e["changes"].items() if f != "attached to"))
+                if not rest["changes"]:
+                    continue
+                e = rest
+            out.append("  - changed %s: %s" % (C(e["element"]), C(describe_change(e))))
+        for w in d["wires"]["added"]:
+            out.append("  - wire added: %s" % C(w))
+        for w in d["wires"]["removed"]:
+            out.append("  - wire removed: %s" % C(w))
+        for x in d.get("legs") or []:
+            out.append("  - legs of this branch now run in a different order (Logix runs a branch's legs top to bottom; "
+                       "Rungstone does not work out whether the result changes): %s before, %s now"
+                       % (legs_md(x["old"]), legs_md(x["new"])))
+        if d.get("run_order"):
+            out.append("  - instructions of this rung now run in a different order (Logix runs a rung's instructions "
+                       "left to right and a branch's legs top to bottom; Rungstone does not work out whether the "
+                       "result changes): %s" % "; ".join("%s ran %s and now runs %s" % (
+                           C(m["text"]), "after %s" % C(m["after_old"]) if m["after_old"] else "first",
+                           "after %s" % C(m["after_new"]) if m["after_new"] else "first")
+                           for m in d["run_order"]["moved"]))
+        for x in d.get("drives") or []:
+            out.append("  - input %s now comes from: %s (was: %s)" % (
+                C("%s.%s" % (x["element"], x["pin"])), C(x["new"]) if x["new"] else "not connected",
+                C(x["old"]) if x["old"] else "not connected"))
+        if d["moved"] and not d.get("layout_only"):
+            out.append("  - moved only: %s" % mt.codes(d["moved"]))
+        for g in d.get("gaps", []):
+            out.append("  - not read from the export (not compared): %s" % C(g))
     return out

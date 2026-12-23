@@ -22,6 +22,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from md_structure import plain  # noqa: E402  (a report's words with code spans shown as their content)
 
 from rungstone import cli  # noqa: E402
 import change_report as cr  # noqa: E402
@@ -655,7 +657,7 @@ class LegOrder(unittest.TestCase):
             with open(md, encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("legs of this branch now run in a different order", text)
-            self.assertRegex(text, r"\*\*Q\d+\*\* \(flow[^)]*\): The legs of this branch now run in a different "
+            self.assertRegex(plain(text), r"\*\*Q\d+\*\* \(flow[^)]*\): The legs of this branch now run in a different "
                                    r"order: 1: MOV\(1,X\); 2: MOV\(2,X\) before")
             with open(page, encoding="utf-8") as f:
                 html_ = f.read()
@@ -714,7 +716,7 @@ class ControlFlow(unittest.TestCase):
         attention = md.split("## Needs the engineer's attention", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`AFI` was added. It is a control-flow instruction, not a function block: AFI (always false)",
                       attention)
-        self.assertIn("added block AFI (control-flow instruction: AFI (always false)", md)
+        self.assertIn("added block AFI (control-flow instruction: AFI (always false)", plain(md))
         self.assertRegex(md, r"\*\*Q\d+\*\* \(flow")
         # the page: "added AFI()" with the question nested under it, and the box drawn as control flow
         self.assertRegex(page, r'id="n1-1"[^>]*>.*?added AFI\(\)')
@@ -796,7 +798,7 @@ class MovedRungs(ControlFlow):
 
     def test_rung_moved_past_its_reader(self):
         md, page = self.report(["XIC(A) OTE(X);", "XIC(X) OTE(Y);"], ["XIC(X) OTE(Y);", "XIC(A) OTE(X);"])
-        self.assertRegex(md, r"- rung \d: moved from rung \d to rung \d, its text unchanged")
+        self.assertRegex(plain(md), r"- rung \d: moved from rung \d to rung \d, its text unchanged")
         self.assertNotIn("Logic that wrote", md)
         self.assertNotIn("no longer appear", md)
         attention = md.split("## Needs the engineer's attention", 1)[1].split("\n## ", 1)[0]
@@ -943,7 +945,7 @@ class Pages(Base):
         self.assertIn("rung 2", page)
         self.assertIn("1 read in part", page)                   # the unreadable rung is listed and counted
         self.assertIn("Logic rung 2", md)
-        self.assertIn("rung 2: not compared element by element: its rung text was not read", md)
+        self.assertIn("rung 2: not compared element by element: its rung text was not read", plain(md))
         self.assertNotRegex(md, r"(?i)rung [0-3] removed|removed rung")
 
     def test_rung_too_deep_on_one_side_is_not_shown_removed(self):
@@ -1285,8 +1287,8 @@ class Round5(Base):
         """B2 (since 3042cf7): a changed FBD sheet holding an element Rungstone does not read lost its element
         lines, questions and page card (its 'same text' test compared None with None)."""
         md, js, page = self.report(self.sheet("Start"), self.sheet("Stop"))
-        self.assertIn("  - added input Stop", md)
-        self.assertIn("  - removed input Start", md)
+        self.assertIn("  - added input Stop", plain(md))
+        self.assertIn("  - removed input Start", plain(md))
         self.assertIn("this sheet changed and Rungstone could not read all of it: review it in its own tool", md)
         cats = [q["category"] for q in js["questions"]]
         self.assertIn("interlock", cats)
@@ -1523,7 +1525,7 @@ class Round7(Base):
         self.assertEqual(rc, 1, err)
         self.assertNotIn("internal error", err)
         with open(md, encoding="utf-8") as f:
-            self.assertIn("wire removed: input A.out -> block AND.IN1", f.read())
+            self.assertIn("wire removed: input A.out -> block AND.IN1", plain(f.read()))
         self.assertTrue(os.path.isfile(page))
 
     def test_an_interface_variable_without_a_name(self):
@@ -1554,7 +1556,7 @@ class Round7(Base):
         with open(md, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("## Review questions", text)
-        self.assertIn("wire removed: input A.out -> block AND.IN1", text)
+        self.assertIn("wire removed: input A.out -> block AND.IN1", plain(text))
         a, b = self.files()    # the script itself: JSON and Markdown written in full, exit 5
         js, md2 = os.path.join(self.tmp, "s", "r.json"), os.path.join(self.tmp, "s", "r.md")
         rp.page = broken
