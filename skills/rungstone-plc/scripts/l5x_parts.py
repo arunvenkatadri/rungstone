@@ -393,17 +393,6 @@ def group_of(path):
     return m.group(1) if m else path.split(" ", 1)[0]
 
 
-def describe(e):
-    """One line for an entry, every path a code span."""
-    flags = []
-    if e.get("safety"):
-        flags.append("safety-related: %s" % e["safety"])
-    if e.get("module") and not e.get("safety"):
-        flags.append("module configuration or connection")
-    return "%s%s (%s): %s%s" % ("%s: " % td.code(e["file"]) if e.get("file") else "", td.code(e["path"]), e["part"],
-                               e["change"], "; %s" % "; ".join(flags) if flags else "")
-
-
 def describe_md(e):
     """describe() for Markdown: file, path and the reader's words as code (_shared/mdtext.py)."""
     C = mt.code
@@ -444,9 +433,9 @@ def safety_items(sec):
     out = []
     for (f, g), es in sorted(by.items()):
         out.append({"name": td.safe_name(("%s: %s" % (f, g)) if f else g),
-                    "change": "changed (not read by Rungstone: %d part(s), %s)" % (
-                        len(es), ", ".join(td.code(e["path"][len(g):].lstrip("/ ") or e["path"]) for e in es[:4])
-                        + (" and more" if len(es) > 4 else "")),
+                    "change": mt.Said("changed (not read by Rungstone: %d part(s), %%s)" % len(es), mt.joined(
+                        [e["path"][len(g):].lstrip("/ ") or e["path"] for e in es[:4]], ", ",
+                        " and more" if len(es) > 4 else "")),
                     "reason": es[0]["safety"]})
     return out
 
@@ -460,9 +449,8 @@ def module_attention(sec):
             by.setdefault(e["module"], []).append(e)
     out = []
     for m, es in sorted(by.items()):
-        out.append({"where": "%s (module, not read by Rungstone)" % td.code(m), "why": (
-            "Parts of module %s that Rungstone does not read changed: %s%s. They set how the module and its "
-            "connection work (configuration, connection, keying, inhibit); compare them in the vendor tool." % (
-                td.code(m), ", ".join(td.code(e["path"]) for e in es[:4]),
-                " and %d more" % (len(es) - 4) if len(es) > 4 else ""))})
+        out.append({"where": mt.Said("%s (module, not read by Rungstone)", m), "why": mt.Said(
+            "Parts of module %s that Rungstone does not read changed: %s. They set how the module and its "
+            "connection work (configuration, connection, keying, inhibit); compare them in the vendor tool.", m,
+            mt.joined([e["path"] for e in es[:4]], ", ", " and %d more" % (len(es) - 4) if len(es) > 4 else ""))})
     return out

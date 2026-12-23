@@ -5,7 +5,10 @@ with the marker QZXQ between every two pieces, around every string the readers r
 and runs every command that writes Markdown. md_structure.py reads each report as CommonMark and GitHub's table
 rule do; the test fails when the marker is anywhere a renderer would read markup (outside a code span or a fenced
 code block), and when a command shows the marker in none of its reports (the payload did not reach it, so its
-runs prove nothing; a single report can rightly hold none, such as a lint report with no findings). The HMI and operations reports are swept the same way on their results
+runs prove nothing; a single report can rightly hold none, such as a lint report with no findings). Every place the skills and the command line call _shared/mdtext.py is
+found in the source (md_sites.py) and the test fails when the sweep never runs one (md_sites.NOT_RUN lists the
+ones no run can reach, with the reason); entries no fixture gives are added to each command's result once
+(markdown_sweep.filled). The HMI and operations reports are swept the same way on their results
 (markdown_sweep_skills.py), and the visual page of what-changed --html is read with an HTML parser for the
 payload in any tag, attribute name, link, style, class, id, script or comment.
 """
@@ -44,13 +47,56 @@ class MdText(unittest.TestCase):
         self.assertEqual(len(set(cells)), len(values), cells)
 
     def test_line_breaks_never_reach_the_markdown(self):
-        for v in ("a\nb", "a\rb", "a\r\nb", "a b", "a b", "a\x0bb", "a\x0cb", "a\x85b"):
+        for v in ("a\nb", "a\rb", "a\r\nb", "a\u2028b", "a\u2029b", "a\x0bb", "a\x0cb", "a\x85b"):
             s = mt.code(v)
             self.assertEqual(len(s.splitlines()), 1, repr(s))
             self.assertTrue(s.endswith(mt.ESCAPED), s)
-            line, note = mt.fenced_line(v)
-            self.assertEqual(len(line.splitlines()), 1, repr(line))
-            self.assertEqual(note, "[escaped] ")
+            lines = mt.block([("+ ", v)])
+            self.assertEqual(len(lines), 4, lines)
+            self.assertIn("line 1", lines[3])
+
+    def test_escaped_form_is_one_to_one(self):
+        # the review's cases: a literal that looks like an escape, or like the helper's own mark, and the
+        # characters Unicode draws as nothing
+        values = ["a\nb", "a\\nb", "a\\\nb", "Batch\nA", "Batch<U+000A>A", "Batch\\u000aA", "x\\x20", "x ",
+                  "[escaped] a\\nb", "a\nb (escaped)", "a\\", "a\\\\", "\\", "a\tb", "a\\tb",
+                  "a\ufe0fb", "a\u034fb", "a\u3164b", "a\u2800b", "a\u115fb", "a\uffa0b", "a\u202eb", "a\U000e0041b",
+                  "a\ue000b", "a\U0010fffeb", "a\u200bb", "a\u00adb", "ab", "a b", "a\u00a0b", "a\u3000b"]
+        for f in (lambda v: mt.shown(v)[0], lambda v: mt.shown(v, block=True)[0], mt.code, mt.cell,
+                  lambda v: "\n".join(mt.block([("", v)]))):
+            out = [f(v) for v in values]
+            self.assertEqual(len(set(out)), len(values), [o for o in out if out.count(o) > 1])
+        for v in values[15:27]:
+            self.assertTrue(mt.shown(v)[1], repr(v))
+            self.assertTrue(all(mt.visible(c) for c in mt.shown(v)[0]), repr(v))
+
+    def test_marks_are_outside_the_code(self):
+        lines = mt.block([("- ", "[escaped] a\\nb"), ("+ ", "a\nb")], "diff")
+        self.assertEqual(lines[1:3], ["- [escaped] a\\\\nb", "+ a\\nb"])
+        self.assertEqual(lines[3], "```")
+        self.assertIn("lines 1, 2", lines[4])
+        self.assertEqual(mt.code("(escaped)"), "`(escaped)`")
+        self.assertEqual(mt.code("a\nb"), "`a\\nb`" + mt.ESCAPED)
+
+    def test_block_keeps_own_prefix_and_indentation(self):
+        self.assertEqual(mt.block([("  ", "ACTION N a"), ("", "\tx := 1;"), ("", "  y")]),
+                         ["```", "  ACTION N a", "\tx := 1;", "  y", "```"])
+        self.assertEqual(mt.block([("", "y  ")])[1], "y\\x20\\x20")
+
+    def test_fence_is_longer_than_any_backtick_line(self):
+        # export lines that are fences themselves neither close the block early nor leave it open after it
+        for v in ("```", "````", "`````x", "a ``` b", "~~~", "~~~~~", "```diff"):
+            lines = mt.block([("", v + "QZXQ"), ("", v), ("", "QZXQ")], "diff")
+            found = md_structure.leaks("\n".join(lines + ["", "after QZXQ"]) + "\n", "QZXQ")
+            self.assertEqual([live for _, _, live in found], ["after QZXQ"], lines)
+        self.assertEqual(mt.fence(["````"])[0], "`````")
+        self.assertEqual(mt.fence(["a"])[0], "```")
+
+    def test_a_tab_is_escaped_in_a_span_and_kept_in_a_block(self):
+        # in a span a tab shows as a space; in a code block it is indentation, and kept
+        self.assertEqual(mt.code("a\tb"), "`a\\tb`" + mt.ESCAPED)
+        self.assertEqual(mt.cell("a\tb"), "`a\\tb`" + mt.ESCAPED)
+        self.assertEqual(mt.block([("", "\ta")])[1], "\ta")
 
     def test_trailing_spaces_are_visible(self):
         self.assertEqual(mt.code("a "), "`a\\x20`" + mt.ESCAPED)
@@ -59,7 +105,7 @@ class MdText(unittest.TestCase):
 
     def test_pipe_in_a_table_cell(self):
         row = "| %s | %s |" % (mt.cell("a|b"), mt.cell("c\\|d"))
-        self.assertEqual([c.strip() for c in md_structure.split_row(row)], ["", "`a|b`", "`c\\|d`", ""])
+        self.assertEqual([c.strip() for c in md_structure.split_row(row)], ["", "`a|b`", "`c\\\\|d`" + mt.ESCAPED, ""])
 
     def test_long_values_are_cut_with_a_mark(self):
         v = "x" * (mt.LIMIT + 5)
@@ -83,6 +129,24 @@ class MdText(unittest.TestCase):
         self.assertEqual(mt.num("1*"), "`1*`")
 
 
+class GraphicsIndex(unittest.TestCase):
+    def test_own_indentation_is_not_export_text(self):
+        """The drawing index writes Rungstone's own SFC indentation as it is, with no escape note for it."""
+        out = tempfile.mkdtemp(prefix="rungstone-graphics-")
+        try:
+            p = subprocess.run([sys.executable, os.path.join(ROOT, "skills", "rungstone-plc", "scripts", "graphics.py"),
+                                os.path.join(ROOT, "fixtures", "plc", "motion", "graphical", "Gantry_PLCopen.xml"),
+                                "-o", out], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with open(os.path.join(out, "index.md"), encoding="utf-8") as f:
+                md = f.read()
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+        self.assertIn("\n  ACTION N A_Out\n", md)
+        self.assertNotIn("escapes", md)
+        self.assertNotIn("\\x20", md)
+
+
 class Checker(unittest.TestCase):
     """The checker finds export text put in without mdtext."""
 
@@ -93,8 +157,20 @@ class Checker(unittest.TestCase):
     def test_code_span_is_not_a_leak(self):
         for v in (ms.PAYLOAD, ms.GENTLE):
             md = "- %s\n\n| a | b |\n|---|---|\n| %s | x |\n\n%s\n" % (mt.code(v), mt.cell(v),
-                                                                      "\n".join(mt.fence([mt.fenced_line(v)[0]])))
+                                                                      "\n".join(mt.block([("", v)])))
             self.assertEqual(md_structure.leaks(md, ms.MARK), [], md)
+
+    def test_link_destination_only_when_encoded(self):
+        self.assertEqual(md_structure.leaks("![a](d/QZXQ_x%20.svg)\n", "QZXQ"), [])
+        self.assertTrue(md_structure.leaks("![a](d/QZXQ x.svg)\n", "QZXQ"))
+        self.assertTrue(md_structure.leaks("![a](d/QZXQ*x.svg)\n", "QZXQ"))
+
+    def test_unseen_characters_are_found_inside_code_too(self):
+        for ch in ("\ufe0f", "\u034f", "\u3164", "\u2800", "\u115f", "\uffa0", "\u200b", "\u202e", "\x00",
+                   "\U000e0041", "\ue000"):
+            self.assertTrue(md_structure.hidden("- `a%sb`\n" % ch), repr(ch))
+            self.assertEqual(md_structure.hidden("- %s\n" % mt.code("a%sb" % ch)), [], repr(ch))
+        self.assertEqual(md_structure.hidden("```\n\tx := 1;\n```\n"), [])
 
     def test_unsized_span_or_unescaped_pipe_is_found(self):
         self.assertTrue(md_structure.leaks("- `%s`\n" % ms.PAYLOAD, ms.MARK))
@@ -127,11 +203,21 @@ class Sweep(unittest.TestCase):
         self.assertEqual(missing, [], "commands whose reports the payload never reached")
         self.assertGreaterEqual(len(reached), 15, sorted(reached))
 
-    def test_fields(self):
-        self.check("fields")
-
-    def test_all(self):
-        self.check("all")
+    def test_sweep(self):
+        """Both modes, then every place the PLC skill and the command line call mdtext: each must have run."""
+        import collections
+        import md_sites
+        import tag_data  # noqa: F401  (loaded, so its code() and fmt() are watched too)
+        called = collections.Counter()
+        with md_sites.record(called):
+            for mode in ("fields", "all"):
+                with self.subTest(mode=mode):
+                    self.check(mode)
+        static = md_sites.static_sites([p for p in md_sites.sources()
+                                        if "/rungstone-plc/" in p.replace(os.sep, "/") or p.endswith("cli.py")])
+        never, stale = md_sites.not_run(static, called)
+        self.assertEqual(never, [], "Markdown writers the sweep never runs (%d of %d)" % (len(never), len(static)))
+        self.assertEqual(stale, [], "md_sites.NOT_RUN entries that match no call")
 
 
 class HtmlPage(html.parser.HTMLParser):
@@ -196,16 +282,25 @@ class SkillReports(unittest.TestCase):
 
     def test_each(self):
         import markdown_sweep_skills as sk
+        import md_sites
         tmp = tempfile.mkdtemp(prefix="rungstone-skill-sweep-")
+        sites = os.path.join(tmp, "sites.json")
+        env = dict(os.environ, RUNGSTONE_MD_SITES=sites)
         try:
             for tool in sk.TOOLS:
                 p = subprocess.run([sys.executable, os.path.join(HERE, "markdown_sweep_skills.py"), tool,
-                                    os.path.join(tmp, tool)], capture_output=True, text=True, timeout=600)
+                                    os.path.join(tmp, tool)], capture_output=True, text=True, timeout=600, env=env)
                 self.assertEqual(p.returncode, 0, tool + "\n" + p.stderr[-2000:])
                 self.assertIn(ms.MARK, p.stdout, tool)
-                leaks = md_structure.leaks(p.stdout, ms.MARK)
+                leaks = md_structure.leaks(p.stdout, ms.MARK) + md_structure.hidden(p.stdout)
                 self.assertEqual(leaks, [], tool + "\n" + "\n".join("L%d %s: %r" % (n, why, live[:200])
                                                                     for n, why, live in leaks[:5]))
+            called, _ = md_sites.load(sites)
+            static = md_sites.static_sites([p for p in md_sites.sources()
+                                            if "/rungstone-hmi-scada/" in p.replace(os.sep, "/")
+                                            or "/rungstone-ops/" in p.replace(os.sep, "/")])
+            never, stale = md_sites.not_run(static, called)
+            self.assertEqual(never, [], "Markdown writers the sweep never runs (%d of %d)" % (len(never), len(static)))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

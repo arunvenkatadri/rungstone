@@ -42,6 +42,27 @@ PID_BLOCK_OWN = {"values_note", "assumptions"}
 SHORT = MARK + MARK.join(["`", "``", "|", "<b>", "\n", "# h", "*", "[", "\\", "\x00", "\u202e"]) + MARK
 # dicts whose keys are names from the input, not field names
 DATA_KEYS = {"priority_mix"}
+# Entries the fixtures give none of, added to the result (where it has none) so that every line of each report
+# that can show text from the input is run: (path to a list or a field, what to put there).
+FILL = {
+    "retarget": [(("manual",), [{"where": "w", "old": "o", "new": "n", "reason": "r"}]),
+                 (("internal",), [{"where": "w", "ref": "r"}])],
+    "verify_bindings": [(("plc_source",), "p"),
+                        (("excluded_safety",), [{"name": "n", "reason": "r", "confidence": "c"}]),
+                        (("simulation",), [{"scenario": "s", "verdict": "v", "reason": "r"}])],
+    "pid_loop": [(("behaviour", "unknown_mode_values"), ["3"]), (("behaviour", "time_mode_unknown_s"), 1.0),
+                 (("block", "problems"), ["p"]), (("block", "non_literal"), ["n"])],
+}
+
+
+def fill(res, tool):
+    for path, v in FILL.get(tool, ()):
+        d = res
+        for k in path[:-1]:
+            d = d[k]
+        if not d.get(path[-1]):
+            d[path[-1]] = v
+    return res
 
 
 def mutate(o, key=None, own=(), payload=PAYLOAD):
@@ -91,7 +112,10 @@ def report(tool, tmp):
             raise SystemExit(p.stdout + p.stderr)
         with open(json.loads(p.stdout)["json"], encoding="utf-8") as f:
             rep = json.load(f)
-        return pid_loop.md_report(mutate_pid(rep), "pid-chart.svg")
+        # and the report of a loop excluded as safety-related, from the same result
+        excluded = dict(rep, excluded=True, excluded_reasons=["r"])
+        return (pid_loop.md_report(mutate_pid(fill(rep, tool)), "pid-chart.svg")
+                + pid_loop.md_report(mutate_pid(excluded), "pid-chart.svg"))
     sys.path.insert(0, HMI)
     if tool == "alarm_analysis":
         import alarm_analysis
@@ -103,14 +127,14 @@ def report(tool, tmp):
         res = tool_json(os.path.join(HMI, "verify_bindings.py"),
                         ["--hmi", os.path.join(FIX, "hmi", "aveva"), "--plc",
                          os.path.join(FIX, "plc", "timers_hmi", "Fill_Station.L5X")], tmp)
-        return verify_bindings.to_md(mutate(res))
+        return verify_bindings.to_md(mutate(fill(res, tool)))
     if tool == "retarget":
         import retarget
         res = tool_json(os.path.join(HMI, "retarget.py"),
                         ["--mapping", os.path.join(FIX, "hmi", "retarget", "mapping.csv"), "--hmi",
                          os.path.join(FIX, "hmi", "factorytalk", "Fill_Overview.xml"), "--out",
                          os.path.join(tmp, "out"), "--target", "iec-st", "--no-queue"], tmp)
-        return retarget.to_md(mutate(res))
+        return retarget.to_md(mutate(fill(res, tool)))
     if tool == "migrate_tags":
         import migrate_tags
         import parse_hmi
@@ -127,4 +151,17 @@ def report(tool, tmp):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(report(sys.argv[1], sys.argv[2]))
+    if os.environ.get("RUNGSTONE_MD_SITES"):
+        # which mdtext calls the run makes (md_sites.py): the tool is imported first, from its own skill folder
+        # as report() does, so that its copy of _shared is loaded and can be watched
+        import collections
+        import md_sites
+        sys.path.insert(0, OPS if sys.argv[1] == "pid_loop" else HMI)
+        __import__(sys.argv[1])
+        called, marked = collections.Counter(), collections.Counter()
+        with md_sites.record(called, marked, MARK):
+            md = report(sys.argv[1], sys.argv[2])
+        md_sites.dump_if_asked(called, marked)
+    else:
+        md = report(sys.argv[1], sys.argv[2])
+    sys.stdout.write(md)

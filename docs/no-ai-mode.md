@@ -317,56 +317,92 @@ not read) are kept and compared as parts that are not read.
 ## Text from the exports in the Markdown reports
 
 Names, comments, descriptions, values, rung and code lines, file paths and the reasons a reader gives are text
-from the exports, and a report cannot trust them. Every Markdown report puts each such value in as a code span,
-at the one place it is inserted, through one helper (`shared/py/mdtext.py`, copied into each skill as
-`_shared/mdtext.py`). Headings, lists, tables, links and emphasis are written only by Rungstone's own code.
+from the exports, and a report cannot trust them. Every Markdown report puts each such value in as a code span
+or a line of a fenced code block, at the one place it is inserted, through one helper (`shared/py/mdtext.py`,
+copied into each skill as `_shared/mdtext.py`). Headings, lists, tables, links and emphasis are written only by
+Rungstone's own code.
 
+The rule: the escaped form is one to one. Two different values give different text, and no value gives text
+that looks like one of the helper's own marks.
+
+- A backslash is always written as two backslashes, so any other backslash in the shown text starts an escape.
+- A character is written as it is only when it can be seen. These are written as escapes (`\n`, `\r`, `\t`,
+  `\xHH`, `\uHHHH`, `\UHHHHHHHH`), by rule rather than by a list of characters:
+  - Unicode general category C (control, format, surrogate, private use, unassigned) and Z (line, paragraph and
+    space separators other than the plain space).
+  - Every Default_Ignorable_Code_Point: the characters Unicode says to draw as nothing, such as variation
+    selectors, the combining grapheme joiner, the Hangul fillers, tag characters, the soft hyphen and the bidi
+    controls.
+  - Symbols drawn as an empty cell, such as the Braille blank (U+2800).
+- In a code span, a space at the start or end is written `\x20`. In a code block a tab and the spaces that
+  indent a line are kept (code is indented with them), and a space at the end of a line is written `\x20`.
+- The helper's marks are never inside a code span or block. "(escaped)" follows a span whose text was escaped.
+  After a code block, a line in Rungstone's words names the lines of the block that were escaped or cut. The
+  sign, line number or indentation Rungstone puts in front of a line of code is its own text, kept apart from
+  the export's text.
 - The span's backtick fence is one longer than the longest run of backticks in the value, with a space of padding
-  where CommonMark needs it, so nothing in the value is read as markup, and a backtick in it shows as a backtick.
-- A value with a line break, a tab, a control, format or private-use character, a space other than the plain
-  one, or a space at its start or end is shown with escapes: `\n`, `\r`, `\t`, `\xHH`, `\uHHHH`, a leading
-  or trailing space as `\x20`, and a backslash as `\\`. The words "(escaped)" follow the span. A line break
-  from an export never reaches the Markdown, and two values that differ are shown differently.
+  where CommonMark needs it. A code block's fence is longer than any run of backticks in its lines, so a line of
+  the export that is itself a fence (of backticks or tildes, of any length) does not end the block.
 - In a table cell a `|` in the value is written `\|`, because GitHub splits table rows at a pipe even inside a
   code span; GitHub shows it as `|` again.
 - A value longer than 2,000 characters is cut, and the words after it give its full length and the first 12 hex
-  digits of its SHA-256: "(cut: first 2000 of 5120 characters shown; SHA-256 ...)". Code lines in a diff block
-  are cut at 4,000 characters, with the same note at the start of the line.
+  digits of its SHA-256: "(cut: first 2000 of 5120 characters shown; SHA-256 ...)". Code lines in a block are
+  cut at 4,000 characters, with the same note after the block.
 - No value is reworded, merged or left out to make it fit. An absent value is shown as Rungstone's word
   "(none)" and an empty one as "(empty)", outside any span, so neither reads as a value written in the export.
 - Rungstone's own sentences that quote export text (review questions, the reasons on the attention list, notes
-  on parts not read) are shown whole as one code span. They read less smoothly than prose, and they show
-  exactly what the export held.
-- Lines of code and rung text in a diff go in a fenced code block whose fence is longer than any run of
-  backticks in them, one line of the block per line of the export.
+  on parts not read) are written with Rungstone's words as text and only the values as code, where the report
+  has the sentence's parts: the questions and attention items about tag data, parts not read and module
+  configuration, and the graph changes. Other sentences, whose parts the report no longer has, are shown whole
+  as one code span.
+
+Rungstone's own sentences in the JSON output show the values they quote in the same escaped form, as code spans
+(they used to write a line break as `<U+000A>`, which a value could also hold). Other JSON fields carry the text
+as read.
 
 This covers the Markdown of `parse`, `check`, `lockin`, `motion`, `diff`, `review`, `what-changed`,
 `changelog-draft`, `deps`, `tests`, `simulate`, `migrate` (and its `PORTABILITY.md`), `git-setup`,
 `experimental-l5x-rungs`, `experimental-plcopen`, the drawing index of `graphics.py`, and the HMI and operations
-reports (`alarm_analysis.py`, `verify_bindings.py`, `retarget.py`, `migrate_tags.py`, `pid_loop.py`). The JSON
-output is unchanged: it carries the text as read.
+reports (`alarm_analysis.py`, `verify_bindings.py`, `retarget.py`, `migrate_tags.py`, `pid_loop.py`).
 
-How it is tested (`tests/test_markdown_sweep.py`): a payload of Markdown and HTML markup, backtick runs, pipes,
-line breaks, a tab, control, direction and zero-width characters, automatic links, mentions and emoji
-shortcodes, with a marker between every two pieces, is put around every string the readers return, for every
-fixture format, and every command above is run on it. A small reader of CommonMark's and GitHub's rules
-(`tests/md_structure.py`) then finds every place in each report where a renderer would read markup, and the test
-fails if the marker is in any of them. It runs twice: once keeping the fields that hold Rungstone's own words for
-a kind of thing (a format, a language, a kind) as read, so the reports take their usual paths, and once changing
-those too. For the commands that write code or XML drafts, and for `check`, `motion`, `lockin` and the HMI and
-operations reports, the payload also goes into every string of the result the report is written from, because
-their readers refuse such names or cut names out of a rung's text. The test also fails when a command's reports
-show no marker at all. The visual page of `what-changed --html` keeps its own HTML escaping; the same payloads
-are run through it, and an HTML parser finds none of them in a tag, an attribute name, a link, a style, a class,
-an id, a script or a comment.
+How it is tested (`tests/test_markdown_sweep.py`):
+
+- Unit tests of the helper. Values that differ only in an escape-looking literal (`a\nb` and a line break, the
+  text `<U+000A>`, the text `[escaped] ...`, a trailing `\x20` and a trailing space), and each invisible
+  character named above, give different text, in spans, table cells and code blocks. Fence lines of several
+  lengths, of backticks and tildes, stay inside their block.
+- The sweep. A payload is put around every string the readers return, for every fixture format, and every
+  command above is run on it. The payload holds Markdown and HTML markup, backtick runs, fence lines of their
+  own, pipes, line breaks, a tab, control, direction, zero-width and blank-looking characters, the helper's own
+  marks, automatic links, mentions and emoji shortcodes, with a marker between every two pieces. A small reader
+  of CommonMark's and GitHub's rules (`tests/md_structure.py`) finds every place in each report where a renderer
+  would read markup. The test fails if the marker is in any of them, or if any line of a report holds a
+  character a reader cannot see; that checker's rule is its own, not the helper's. It runs twice: once keeping the
+  fields that hold Rungstone's own words for a kind of thing (a format, a language, a kind) as read, so the
+  reports take their usual paths, and once changing those too. For the commands that write code or XML drafts,
+  and for `check`, `motion`, `lockin` and the HMI and operations reports, the payload also goes into every
+  string of the result the report is written from, because their readers refuse such names or cut names out of a
+  rung's text.
+- Pairs of exports made from the fixtures when the test runs give the changes no fixture pair has: a rung
+  comment changed and nothing else, a data type and an Add-On Instruction removed, a module's configuration and a
+  safety-named setting changed, and a file a TwinCAT project does not list. Each command is also run once with
+  its result filled with the entries no fixture gives (a graph change of every kind, a moved rung, tag data used
+  and not determined, a migration item that needs an answer).
+- Every place the skills and the command line call the helper is found by reading the source
+  (`tests/md_sites.py`). The test fails when the sweep never runs one of them. The two that no result can
+  reach are listed with the reason. The test also fails when a command's reports show no marker at all.
+- The visual page of `what-changed --html` keeps its own HTML escaping. The same payloads are run through it, and
+  an HTML parser finds none of them in a tag, an attribute name, a link, a style, a class, an id, a script or a
+  comment.
 
 What this does not cover:
 
-- Letters that look alike (Latin and Cyrillic, or a letter and the same letter built from a combining mark) and
-  runs of spaces inside a value are shown as they are. How they look depends on the viewer.
-- The sweep reaches what the readers return and the results named above. A value the code takes out of an
-  export in another way, and puts in a report without the helper, is found only if it carries the marker in one
-  of those runs.
+- Letters that look alike (Latin and Cyrillic, or a letter and the same letter built from a combining mark),
+  combining marks on their own (drawn on the character before them), runs of spaces inside a value, and a tab
+  against spaces inside a code block are shown as they are. How they look depends on the viewer.
+- The sweep reaches what the readers return, the results named above, and the entries the filled runs add. A
+  value the code takes out of an export in another way, and puts in a report without the helper, is found only
+  if it carries the marker in one of those runs.
 - A Markdown viewer that does not follow CommonMark or GitHub's rules can read the same text differently.
 
 ## What "no network connections" covers

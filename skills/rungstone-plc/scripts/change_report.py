@@ -530,9 +530,9 @@ def tag_data_attention(sec):
     out = [dict(a, ref=None) for a in td.attention(sec)]
     for e in sec.get("changed", []) + sec.get("not_detailed", []):
         if not e.get("used_by") and attention_name(e["name"]):
-            out.append({"where": "%s (tag data)" % td.code("%s %s" % (e["scope"], e["name"])), "ref": None,
-                        "why": "The data of tag %s changed; its name reads like a stop, interlock, permissive, guard "
-                               "or bypass signal." % td.code(e["name"])})
+            out.append({"where": mt.Said("%s (tag data)", "%s %s" % (e["scope"], e["name"])), "ref": None,
+                        "why": mt.Said("The data of tag %s changed; its name reads like a stop, interlock, permissive, "
+                                       "guard or bypass signal.", e["name"])})
     return out
 
 
@@ -682,7 +682,7 @@ def to_markdown(r, link_base=None):
                 "signal with an unusual name, or a change written in a way the rules do not recognise, does not "
                 "appear here, so it does not replace reading every change below.", ""]
         for i, a in enumerate(r["attention"], 1):
-            out.append("%d. **%s**: %s%s" % (i, mt.word(a["where"], ("files not compared",)), C(a["why"]),
+            out.append("%d. **%s**: %s%s" % (i, mt.word(a["where"], ("files not compared",)), mt.text(a["why"]),
                                             " (%s)" % rc.qid_md(a["ref"]) if a.get("ref") else ""))
         out.append("")
     else:
@@ -747,7 +747,7 @@ def to_markdown(r, link_base=None):
         out += ["None came up from the rules. That says nothing about whether the change does what it should.", ""]
     for q in r["questions"]:
         out.append("- **%s** (%s, %s): %s" % (rc.qid_md(q["id"]), mt.word(q["category"], [c for c, _ in rc.CATEGORIES]),
-                                              C(q["where"]), C(q["question"])))
+                                              mt.text(q["where"]), mt.text(q["question"])))
     out.append("")
 
     out += ["## Inputs", "", "Each input was read only; its sha256 was taken before and after the report.", "",
@@ -792,7 +792,7 @@ def routine_body(c, graph=False):
         out += ["", "**%s %s**%s%s" % (mt.word(h["op"].capitalize(), ("Changed", "Added", "Removed")), where,
                                       " (the graph above, as text)" if graph and h["kind"] == "network" else "",
                                       " (writes: %s)" % mt.codes(h["writes"]) if h.get("writes") else "")]
-        out += mt.fence((de.code(h["old"], "-") if h["old"] else []) + (de.code(h["new"], "+") if h["new"] else []),
+        out += mt.block((de.code(h["old"], "-") if h["old"] else []) + (de.code(h["new"], "+") if h["new"] else []),
                         "diff")
     return out + [""]
 
@@ -853,7 +853,7 @@ def data_section(d):
                     lines += de.code(h["old"], "-")
                 if h["new"]:
                     lines += de.code(h["new"], "+")
-            out += ["**%s %s**" % (C(x["kind"]), C(x["object"]))] + mt.fence(lines, "diff") + [""]
+            out += ["**%s %s**" % (C(x["kind"]), C(x["object"]))] + mt.block(lines, "diff") + [""]
     tdl = td.markdown(d.get("tag_data") or {}, heading="###")
     if tdl:
         empty = False

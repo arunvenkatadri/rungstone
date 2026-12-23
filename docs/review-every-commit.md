@@ -153,11 +153,11 @@ attention list or the not-read list (`tests/test_changelog_draft.py` checks ever
 It says it is a draft: it describes what changed in what Rungstone read and never says the change is right.
 
 Text taken from the exports (names, comments, descriptions, values, rung and code lines, file paths) is shown in
-the draft, and in the what-changed Markdown report, as code spans sized to it, with line breaks and control
-characters written as escapes and marked "(escaped)"; Rungstone's own sentences that quote it are shown whole as
-code. Headings, lists and tables come only from Rungstone. What this covers, how it is tested and what it does not
-cover is in [no-ai-mode.md](no-ai-mode.md#text-from-the-exports-in-the-markdown-reports). The JSON report carries
-the text as read.
+the draft, and in the what-changed Markdown report, as code spans or code blocks sized to it. Characters a reader
+cannot see, and backslashes, are written as escapes, and "(escaped)" follows the span, outside it. Headings, lists
+and tables come only from Rungstone. The rule, how it is tested and what it does not cover (letters that look
+alike, for one) are in [no-ai-mode.md](no-ai-mode.md#text-from-the-exports-in-the-markdown-reports). Read the
+report as the description of a change, not as text the exports could not shape.
 
 It writes only to a new file named with `-o`, or to the screen: any existing file, and any symbolic link, is
 refused, and the file is created exclusively, so it never overwrites or appends. It is refused when the target's

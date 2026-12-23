@@ -23,7 +23,7 @@ Output (exit code 1: there is a finding at or above `--fail-on`, which is `high`
 
 > Static analysis of the files supplied. Findings are things to check, not proof of a bug; nothing was run.
 
-**Not assessed (safety logic, excluded):** `CellSafety\CellSafety.splcProj`, `CellSafety/CellSafety.splcProj`
+**Not assessed (safety logic, excluded):** `CellSafety\\CellSafety.splcProj` (escaped), `CellSafety/CellSafety.splcProj`
 
 1 high, 1 medium, 2 low.
 

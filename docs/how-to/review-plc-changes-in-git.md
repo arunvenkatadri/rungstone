@@ -79,7 +79,7 @@ Rungstone read this change and lists what an engineer would usually ask about it
 
 ## Parts of the export Rungstone does not read
 
-**Q1** (`` `Fill_Station.L5X: Controller/Modules/Module[DI_Card]` ``): ``1 part(s) of `Controller/Modules/Module[DI_Card]` that Rungstone does not read changed: `Controller/Modules/Module[DI_Card]/Communications/Connections/Connection[InputData]/InputTag/Comments` (changed). What changed in them, and was it on purpose? Compare them in the vendor tool.``
+**Q1** (`Fill_Station.L5X: Controller/Modules/Module[DI_Card]`): 1 part(s) of `Controller/Modules/Module[DI_Card]` that Rungstone does not read changed: `Controller/Modules/Module[DI_Card]/Communications/Connections/Connection[InputData]/InputTag/Comments` (`changed`). What changed in them, and was it on purpose? Compare them in the vendor tool.
 
 ## Not looked at
 [... 10 lines trimmed ...]

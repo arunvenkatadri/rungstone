@@ -16,6 +16,7 @@ those boundaries, and where it is unsure it errs on the side of calling text liv
 - Everything else is live: headings, list markers, emphasis, links, HTML, all of it.
 """
 import re
+import unicodedata
 
 LINE_END_RE = re.compile(r"\r\n|\r|\n")
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -121,16 +122,38 @@ def regions(md):
 HTML_RE = re.compile(r"<[A-Za-z/!?]")
 
 
+# a link destination of only letters, digits, -._~/ and percent escapes (what mdtext.link writes): it ends at the
+# closing parenthesis and holds no markup, so a name in it is not live text
+SAFE_DEST_RE = re.compile(r"\]\([A-Za-z0-9\-._~/%]*\)")
+
+
 def leaks(md, marker):
     """Lines where MARKER (any letter case) is in live text, or where live text opens an HTML tag or autolink."""
     bad = []
     mk = marker.lower()
     for n, live, _ in regions(md):
+        live = SAFE_DEST_RE.sub("](%)", live)
         if mk in live.lower():
             bad.append((n, "export text outside a code span", live[:300]))
         elif HTML_RE.search(live):
             bad.append((n, "HTML or an angle-bracket link in live text", live[:300]))
     return bad
+
+
+def unseen(ch):
+    """True for a character a reader of the rendered report cannot see, by a rule of this checker's own (not
+    mdtext's): Unicode category C or Z other than the space, or a name that says it is drawn as nothing."""
+    if ch == " ":
+        return False
+    name = unicodedata.name(ch, "")
+    return (unicodedata.category(ch)[0] in "CZ" or "FILLER" in name or "VARIATION SELECTOR" in name
+            or "GRAPHEME JOINER" in name or name.startswith("BRAILLE PATTERN BLANK") or name.startswith("TAG "))
+
+
+def hidden(md):
+    """Lines that hold a character a reader cannot see, code spans and blocks included (a tab is allowed)."""
+    return [(n + 1, "a character a reader cannot see: U+%04X" % ord(c), ln[:300])
+            for n, ln in enumerate(LINE_END_RE.split(md)) for c in sorted(set(ln)) if c != "\t" and unseen(c)][:50]
 
 
 SPAN_RE = re.compile(r"(?<![`\\])(`+)(?!`)(.+?)(?<!`)\1(?!`)")

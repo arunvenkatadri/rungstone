@@ -1007,35 +1007,36 @@ def review_tag_data(rv, res):
     but was not compared in detail, and one question for values that also change while the controller runs. Every
     name and value from the export is a code span (td.code)."""
     sec = res.get("tag_data") or {}
+    Said, Own = mt.Said, mt.Own
     for e in sec.get("changed", []):
-        what = ", ".join("%s %s -> %s" % (td.code(x["member"]), td.fmt(x["old"]), td.fmt(x["new"]))
-                         for x in e["edits"][:4])
         more = e["counts"]["edits"] - min(4, len(e["edits"]))
         if e["where"].startswith("AOI"):
-            used = "It is a default of the AOI: an instance created from it starts with this value. %s" % (
-                td.usage_text(e))
+            used = Said("It is a default of the AOI: an instance created from it starts with this value. %s",
+                        td.usage_text(e))
         elif e["where"] == "module configuration tag":
-            used = "It is the module's configuration (how it reads or drives its signals)."
+            used = Own("It is the module's configuration (how it reads or drives its signals).")
         elif e.get("usage") == "not determined" or e.get("used_by"):
             used = td.usage_text(e)
         else:
-            used = "%s Is it read by an HMI, a recipe, comms or another controller?" % td.usage_text(e)
-        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "Tag data changed: %s%s. %s Was the new "
-               "value set on purpose, and is it the value the machine should start with after a download?" % (
-                   what, " and %d more" % more if more > 0 else "", used))
+            used = Said("%s Is it read by an HMI, a recipe, comms or another controller?", td.usage_text(e))
+        rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), Said(
+            "Tag data changed: %s%s. %s Was the new value set on purpose, and is it the value the machine should start "
+            "with after a download?", td.edits(e["edits"][:4]), Own(" and %d more" % more if more > 0 else ""), used))
     for e in sec.get("not_detailed", []):
-        rv.ask("data", td.code("%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
+        rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
                "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (
                    td.code(e["name"]), e["why"]))
     for x in sec.get("only_in_one", []):
-        rv.ask("data", td.code("%s %s" % (x["scope"], x["name"])), "%s %s holds data only in the %s version. "
-               "Was it added or removed on purpose?" % (x["where"].capitalize(), td.code(x["name"]),
-                                                       "before" if x["side"] == "old" else "after"))
+        where = Own(x["where"].capitalize()) if x["where"] in td.ONLY_WHERE else td.code(x["where"].capitalize())
+        rv.ask("data", Said("%s", "%s %s" % (x["scope"], x["name"])), Said(
+            "%s %s holds data only in the %s version. Was it added or removed on purpose?", where, x["name"],
+            Own("before" if x["side"] == "old" else "after")))
     ro = sec.get("running_only") or []
     if ro:
-        rv.ask("data", "tag data", "%d tag(s) differ only in values that also change while the controller runs (%s). "
-               "Was one of the exports taken from a running controller? If one of these values was set on purpose, "
-               "which?" % (len(ro), ", ".join(td.code(e["name"]) for e in ro[:8]) + (" and more" if len(ro) > 8 else "")))
+        rv.ask("data", Own("tag data"), Said(
+            "%d tag(s) differ only in values that also change while the controller runs (%%s). Was one of the exports "
+            "taken from a running controller? If one of these values was set on purpose, which?" % len(ro),
+            mt.joined([e["name"] for e in ro[:8]], ", ", " and more" if len(ro) > 8 else "")))
 
 
 def review_parts(rv, res):
@@ -1046,10 +1047,11 @@ def review_parts(rv, res):
         if not e.get("safety"):
             by.setdefault((e.get("file") or "", l5x_parts.group_of(e["path"])), []).append(e)
     for (f, grp), es in sorted(by.items()):
-        rv.ask("parts", td.code(("%s: %s" % (f, grp)) if f else grp), "%d part(s) of %s that Rungstone does not read "
-               "changed: %s%s. What changed in them, and was it on purpose? Compare them in the vendor tool." % (
-                   len(es), td.code(grp), ", ".join("%s (%s)" % (td.code(e["path"]), e["change"]) for e in es[:6]),
-                   " and %d more" % (len(es) - 6) if len(es) > 6 else ""))
+        rv.ask("parts", mt.Said("%s", ("%s: %s" % (f, grp)) if f else grp), mt.Said(
+            "%d part(s) of %%s that Rungstone does not read changed: %%s%%s. What changed in them, and was it on "
+            "purpose? Compare them in the vendor tool." % len(es), grp,
+            mt.joined([mt.Said("%s (%s)", e["path"], mt.Raw(e["change"])) for e in es[:6]]),
+            mt.Own(" and %d more" % (len(es) - 6) if len(es) > 6 else "")))
 
 
 def review(res):
@@ -1129,14 +1131,13 @@ def qid_md(qid):
 
 
 def evidence_md(lines):
-    """A question's evidence lines (a sign, then text from the export) as the lines of a fenced block."""
-    out = []
+    """A question's evidence lines (a sign, then text from the export) as a fenced block and its notes."""
+    rows = []
     for ln in lines:
         ln = ln if isinstance(ln, str) else str(ln)
         sign = ln[:2] if ln[:2] in ("- ", "+ ", "  ") else ""
-        t, note = mt.fenced_line(ln[len(sign):])
-        out.append(sign + note + t)
-    return mt.fence(out, "diff")
+        rows.append((sign, ln[len(sign):]))
+    return mt.block(rows, "diff")
 
 
 def to_markdown(rv, res):
@@ -1170,7 +1171,7 @@ def to_markdown(rv, res):
         out += ["## %s" % title, ""]
         for q in qs:
             out.append("**%s** (%s): %s" % (qid_md(q["id"]),
-                                            C(q["where"]), C(q["question"])))
+                                            mt.text(q["where"]), mt.text(q["question"])))
             if q["evidence"]:
                 out += evidence_md(q["evidence"])
             out.append("")

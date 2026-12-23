@@ -96,9 +96,8 @@ def write(items, out_dir, not_read=None):
             with open(path_, "w", encoding="utf-8") as f:
                 f.write(gs.render(net, it["routine"], os.path.basename(it["file"] or "")))
             files.append(path_)
-            text = gm.describe(it["graphs"], net)[0]
-            body = [mt.fenced_line(x)[1] + mt.fenced_line(x)[0] for x in text.split("\n")]
-            md += ["### %s" % mt.code(gs.title_of(net)), "", "Drawing: %s" % mt.code(name), ""] + mt.fence(body) + [""]
+            rows = gm.describe_rows(it["graphs"], net)[0]
+            md += ["### %s" % mt.code(gs.title_of(net)), "", "Drawing: %s" % mt.code(name), ""] + mt.block(rows) + [""]
             for g in net.get("gaps", []):
                 md.append("- Not read from the export: %s" % mt.code(g))
             if net.get("gaps"):

@@ -1010,6 +1010,11 @@ def where_md(d):
                       mt.num(d["new"] if d.get("new") is not None else d.get("old")))
 
 
+def legs_md(legs):
+    """legs_orders() for Markdown: each leg's rung text as code."""
+    return "; ".join("%d: %s" % (k + 1, mt.code(" ".join(leg)) if leg else "(empty)") for k, leg in enumerate(legs))
+
+
 def markdown_md(diffs):
     """markdown() for a Markdown report: the same lines, every name and every sentence that names something from
     the export as a code span (_shared/mdtext.py). markdown() itself stays plain text: the review's evidence in the
@@ -1039,7 +1044,10 @@ def markdown_md(diffs):
                            "added" if t["side"] == "new" else "removed"))
         for e in d["elements"]["changed"]:
             if "attached to" in e["changes"]:
-                out.append("  - %s" % C(anchor_sentence(e)))
+                v = e["changes"]["attached to"]
+                tw = anchor_twins(v)
+                out.append("  - %s" % anchor_words(C(e["element"]), C(v["old"]) if v.get("old") else None,
+                                                   C(v["new"]) if v.get("new") else None, C(tw) if tw else None))
                 rest = dict(e, changes=dict((f, v) for f, v in e["changes"].items() if f != "attached to"))
                 if not rest["changes"]:
                     continue
@@ -1050,9 +1058,16 @@ def markdown_md(diffs):
         for w in d["wires"]["removed"]:
             out.append("  - wire removed: %s" % C(w))
         for x in d.get("legs") or []:
-            out.append("  - %s" % C(legs_sentence(x)))
+            out.append("  - legs of this branch now run in a different order (Logix runs a branch's legs top to bottom; "
+                       "Rungstone does not work out whether the result changes): %s before, %s now"
+                       % (legs_md(x["old"]), legs_md(x["new"])))
         if d.get("run_order"):
-            out.append("  - %s" % C(run_order_sentence(d["run_order"])))
+            out.append("  - instructions of this rung now run in a different order (Logix runs a rung's instructions "
+                       "left to right and a branch's legs top to bottom; Rungstone does not work out whether the "
+                       "result changes): %s" % "; ".join("%s ran %s and now runs %s" % (
+                           C(m["text"]), "after %s" % C(m["after_old"]) if m["after_old"] else "first",
+                           "after %s" % C(m["after_new"]) if m["after_new"] else "first")
+                           for m in d["run_order"]["moved"]))
         for x in d.get("drives") or []:
             out.append("  - input %s now comes from: %s (was: %s)" % (
                 C("%s.%s" % (x["element"], x["pin"])), C(x["new"]) if x["new"] else "not connected",

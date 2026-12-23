@@ -799,13 +799,15 @@ def fmt_value_md(v):
 
 
 def code(lines, sign):
-    """Lines of a fenced diff block (give the whole block to mt.fence): sign, number, then the line's text made one
-    line by _shared/mdtext.py ("[escaped]" before the text when it had to be)."""
+    """Rows of a fenced diff block (give them all to mt.block): the sign and a line number are Rungstone's own prefix,
+    the line's text is from the export."""
     out = []
     for x in lines:
-        n = x.get("number")
-        t, note = mt.fenced_line(("%s: " % n if n is not None else "") + (x["text"] or ""))
-        out.append("%s %s%s" % (sign, note, t))
+        n, t = x.get("number"), x["text"] or ""
+        if isinstance(n, int) and not isinstance(n, bool):
+            out.append(("%s %d: " % (sign, n), t))
+        else:
+            out.append(("%s " % sign, t if n is None else "%s: %s" % (n, t)))
     return out
 
 
@@ -920,7 +922,7 @@ def to_markdown(res, old_name, new_name):
                 out.append("")
                 out.append("**%s %s**%s" % (mt.word(h["op"].capitalize(), ("Changed", "Added", "Removed", "Comment")), where,
                                            " (writes: %s)" % Cs(h["writes"]) if h["writes"] else ""))
-                out += mt.fence((code(h["old"], "-") if h["old"] else []) + (code(h["new"], "+") if h["new"] else []),
+                out += mt.block((code(h["old"], "-") if h["old"] else []) + (code(h["new"], "+") if h["new"] else []),
                                 "diff")
             out.append("")
     for label, key in (("Added", "added"), ("Removed", "removed")):
@@ -1026,7 +1028,7 @@ def to_markdown(res, old_name, new_name):
                     lines += code(h["old"], "-")
                 if h["new"]:
                     lines += code(h["new"], "+")
-            out += mt.fence(lines, "diff") + [""]
+            out += mt.block(lines, "diff") + [""]
     if res["third_party"]:
         out += ["## Library / OEM code", ""] + ["- %s %s" % (C(x["name"]), mt.word(x["change"], FILE_STATUS)) for x in res["third_party"]] + [""]
     out += ["## Not compared", ""] + ["- " + mt.text(x) for x in res["not_compared"]]

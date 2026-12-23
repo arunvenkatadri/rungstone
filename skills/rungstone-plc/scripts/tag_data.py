@@ -101,21 +101,10 @@ def lname(el):
 
 # ------------------------------------------------------------------ showing values
 
-CONTROL_CHAR_RE = re.compile("[\x00-\x1f\x7f\x85  ]")
-
-
 def code(v):
-    """v as a Markdown code span sized to hold it, so a value or a name from the export is shown as it is and never
-    read as Markdown: the fence is one backtick longer than any run of backticks in it, and a line break or another
-    control character is shown as <U+000A> (a code span cannot hold a line break without ending the line)."""
-    s = "(none)" if v is None else str(v)
-    s = CONTROL_CHAR_RE.sub(lambda m: "<U+%04X>" % ord(m.group(0)), s)
-    if s == "":
-        return "(empty)"
-    run = max([len(x) for x in re.findall(r"`+", s)] or [0])
-    fence = "`" * (run + 1)
-    pad = " " if s[0] in "` " or s[-1] in "` " else ""
-    return fence + pad + s + pad + fence
+    """v as a Markdown code span sized to hold it (for Rungstone's sentences in the JSON and the reports), in the one
+    escaped form of _shared/mdtext.py (mt.code, never cut): None is "(none)" and "" is "(empty)", outside any span."""
+    return mt.code(v, limit=None)
 
 
 def fmt(v):
@@ -124,8 +113,8 @@ def fmt(v):
 
 def safe_name(s):
     """A name from the export, written so it cannot end a code span or a line in other Markdown (a renderer may
-    wrap it in backticks): control characters and backticks are shown as <U+...>."""
-    return CONTROL_CHAR_RE.sub(lambda m: "<U+%04X>" % ord(m.group(0)), str(s)).replace("`", "<U+0060>")
+    wrap it in backticks): its escaped form from _shared/mdtext.py, with a backtick written \\x60."""
+    return mt.shown(s)[0].replace("`", "\\x60")
 
 
 CODE_SPAN_RE = re.compile(r"(`+)( ?)(.+?)\2\1(?!`)", re.S)
@@ -786,9 +775,9 @@ def usage(entry, uses, determined, unknown_places):
     else:
         entry["usage"] = "none found"
         if unknown_places:
-            entry["usage_note"] = ("%d place(s) of logic were not read or could not be taken apart (excluded as "
-                                   "safety-related, source-protected or unreadable), so a use there is not ruled out"
-                                   % unknown_places)
+            entry["usage_note"] = mt.Own("%d place(s) of logic were not read or could not be taken apart (excluded "
+                                         "as safety-related, source-protected or unreadable), so a use there is not "
+                                         "ruled out" % unknown_places)
 
 
 def compare(old_projects, new_projects, dm, gm):
@@ -836,7 +825,7 @@ def compare(old_projects, new_projects, dm, gm):
             aoi = rb["scope"][4:].upper()
             usage(entry, lg.aoi_uses.get((aoi, rb["name"].lower()), []), aoi not in lg.aoi_failed, 0)
             if entry["usage"] == "not determined":
-                entry["usage_note"] = "the logic of AOI %s was not read in full" % code(rb["scope"][4:])
+                entry["usage_note"] = mt.Said("the logic of AOI %s was not read in full", rb["scope"][4:])
         else:
             uses = list(lg.uses.get(uk, []))
             for al, target in aliases.items():
@@ -899,17 +888,24 @@ def uses_text(e, cap=None):
     ub = e.get("used_by") or []
     shown = ub if cap is None else ub[:cap]
     more = len(ub) - len(shown) + (e.get("uses_more") or 0)
-    return "; ".join(code(u) for u in shown) + (" and %d more" % more if more > 0 else "")
+    return mt.joined(shown, "; ", " and %d more" % more if more > 0 else "")
 
 
 def usage_text(e):
     """One sentence on where the tag is used, saying only what was established."""
     u = e.get("usage") or ("used" if e.get("used_by") else "none found")
+    note = e.get("usage_note")
     if u == "used":
-        return "Used by: %s." % uses_text(e)
+        return mt.Said("Used by: %s.", uses_text(e))
     if u == "not determined":
-        return "Usage not determined%s." % (": %s" % e["usage_note"] if e.get("usage_note") else "")
-    return "No use found in the logic that was read%s." % ("; %s" % e["usage_note"] if e.get("usage_note") else "")
+        return mt.Said("Usage not determined: %s.", note) if note else mt.Said("Usage not determined.")
+    return mt.Said("No use found in the logic that was read; %s.", note) if note else \
+        mt.Said("No use found in the logic that was read.")
+
+
+def edits(xs):
+    """Edited members ("member old -> new", each a code span), as one Said."""
+    return mt.joined([mt.Said("%s %s -> %s", x["member"], x["old"], x["new"]) for x in xs])
 
 
 def attention(sec):
@@ -919,28 +915,29 @@ def attention(sec):
     out = []
     for e in sec.get("changed", []) + sec.get("not_detailed", []):
         if e.get("where") == "module configuration tag":
-            out.append({"where": "%s (module configuration)" % code(e["name"]), "why": (
+            out.append({"where": mt.Said("%s (module configuration)", e["name"]), "why": mt.Said(
                 "The configuration data of module tag %s changed (%s): it sets how the module reads or drives its "
-                "signals (ranges, filters, alarms)." % (code(e["name"]), ", ".join(
-                    "%s %s -> %s" % (code(x["member"]), fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
-                    if e.get("edits") else e.get("why")))})
+                "signals (ranges, filters, alarms).", e["name"], edits(e["edits"][:4]))
+                if e.get("edits") else
+                "The configuration data of module tag %s changed (%s): it sets how the module reads or drives its "
+                "signals (ranges, filters, alarms)." % (code(e["name"]), e.get("why"))})
             continue
         if e.get("usage") == "not determined":
-            ctx = "Whether logic uses this value was not determined (%s), so it is listed here" % (
-                e.get("usage_note") or "not all of the logic was read")
+            ctx = mt.Said("Whether logic uses this value was not determined (%s), so it is listed here",
+                          e.get("usage_note") or mt.Own("not all of the logic was read"))
         elif e.get("used_by"):
-            ctx = "Logic that was read uses this tag (%s: %s), so the new value can change what that logic does" % (
-                ", ".join(e.get("use_kinds") or []), uses_text(e, 4))
+            ctx = mt.Said("Logic that was read uses this tag (%s: %s), so the new value can change what that logic does",
+                          mt.Own(", ".join(e.get("use_kinds") or [])), uses_text(e, 4))
         else:
             continue
         if e.get("edits"):
-            what = ", ".join("%s %s -> %s" % (code(x["member"]), fmt(x["old"]), fmt(x["new"])) for x in e["edits"][:4])
             more = e["counts"]["edits"] - min(4, len(e["edits"]))
-            why = "Tag data changed: %s%s. %s." % (what, " and %d more" % more if more > 0 else "", ctx)
+            why = mt.Said("Tag data changed: %s%s. %s.", edits(e["edits"][:4]),
+                          mt.Own(" and %d more" % more if more > 0 else ""), ctx)
         else:
             why = ("The data of tag %s changed and its values were not compared in detail (%s). %s: compare its "
                    "values in the vendor tool." % (code(e["name"]), e["why"], ctx))
-        out.append({"where": "%s (tag data)" % code("%s %s" % (e["scope"], e["name"])), "why": why})
+        out.append({"where": mt.Said("%s (tag data)", "%s %s" % (e["scope"], e["name"])), "why": why})
     return out
 
 
@@ -955,7 +952,8 @@ ONLY_WHERE = ("tag", "module input tag", "module output tag", "module configurat
 
 
 def usage_md(e):
-    """usage_text for Markdown: the same sentence, every use and note from the export as code."""
+    """usage_text for Markdown: the same sentence, every use as code, a note's words as text and its values as code
+    (mt.text)."""
     C = mt.code
     u = e.get("usage") or ("used" if e.get("used_by") else "none found")
     if u == "used":
@@ -963,8 +961,9 @@ def usage_md(e):
         more = e.get("uses_more") or 0
         return "Used by: %s." % ("; ".join(C(x) for x in ub) + (" and %d more" % more if more > 0 else ""))
     if u == "not determined":
-        return "Usage not determined%s." % (": %s" % C(e["usage_note"]) if e.get("usage_note") else "")
-    return "No use found in the logic that was read%s." % ("; %s" % C(e["usage_note"]) if e.get("usage_note") else "")
+        return "Usage not determined%s." % (": %s" % mt.text(e["usage_note"]) if e.get("usage_note") else "")
+    return "No use found in the logic that was read%s." % ("; %s" % mt.text(e["usage_note"]) if e.get("usage_note")
+                                                           else "")
 
 
 def markdown(sec, heading="##"):
