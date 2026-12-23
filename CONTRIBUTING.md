@@ -12,9 +12,10 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
   `editions/directory/skills/`, a variant that does the work by reading instead of running scripts; keep its
   frontmatter and its read-only and safety rules identical to the main `SKILL.md`. Reference lines that tell
   Claude to run a script are rewritten by `PATCHES` in the build, which fails when one no longer matches. No
-  `.py` or `.html` file ships, and non-image files stay under 450 KiB. On every push to `main`,
-  `.github/workflows/directory.yml` runs the unit tests, builds it and pushes the `directory` branch, which the
-  directory tracks. `tests/test_directory_lint.py` holds that tree to the directory's file rules.
+  `.py` or `.html` file ships, and non-image files stay under 450 KiB. On every pull request and
+  push to `main`, `.github/workflows/directory.yml` runs the unit tests and builds it without publishing. It
+  pushes the `directory` branch, which the directory tracks, only on a `v<version>` release tag or a manual run
+  from `main` (see [docs/releasing.md](docs/releasing.md)). `tests/test_directory_lint.py` holds that tree to the directory's file rules.
 - **Command line (no-AI mode).** `rungstone/` is the `python3 -m rungstone` entry point described in
   `docs/no-ai-mode.md`. Each subcommand calls a script's own `main()` and adds no analysis; put new logic in the
   script. Every command runs under `rungstone/netguard.py`, and every git call goes through

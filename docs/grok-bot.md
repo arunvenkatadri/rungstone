@@ -74,7 +74,7 @@ Send the bot this message (it asks before downloading; that's rule 6 of the brie
 
 ```
 Make the folders ~/rungstone and ~/rungstone-work. Download the Rungstone package
-https://github.com/arunvenkatadri/rungstone/releases/download/v0.1.8/rungstone-grok-0.1.8.zip
+https://github.com/arunvenkatadri/rungstone/releases/download/v0.2.0/rungstone-grok-0.2.0.zip
 into ~/rungstone and unzip it there. Then list the folders in ~/rungstone/rungstone/skills and
 tell me which Python 3 version is installed and which Rungstone version README.md shows.
 ```
