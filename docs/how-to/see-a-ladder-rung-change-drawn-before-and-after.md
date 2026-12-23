@@ -49,7 +49,8 @@ Mixer_v2.L5X, with the rung page".
 - Tag data is not drawn on the rungs: a ladder timer preset shows as `?` in rung text. A change to it is
   listed in the *Tag data* section of the page and the report, and among the attention items when logic that
   was read uses the tag. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
-- Safety-rated logic is excluded (here `Mixer/Guarding`, listed on the page as not compared). See
+- Safety-rated logic Rungstone detects is left out (here `Mixer/Guarding`, listed on the page as not compared);
+  detection can miss a block. See
   [The visual page](../review-ai-changes.md#the-visual-page---html) and
   [exports-in-git.md](../exports-in-git.md#reading-the-page).
 

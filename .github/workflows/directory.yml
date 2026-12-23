@@ -1,8 +1,9 @@
 # Builds the skills-only Claude plugin directory edition (tools/build_directory.py; it exits 1 if the tree
 # breaks a directory file rule). Pull requests and merges to main run the tests and the build without
 # publishing anything. The `directory` branch that the directory tracks is pushed only on a release tag
-# (v<version>, matching .claude-plugin/plugin.json) or a manual run from main: every push of that branch is
-# a new submission the directory checks again, so it should happen once per release, not on every merge.
+# (v<version>, matching .claude-plugin/plugin.json) or a manual run from main that names that tag: every push of
+# that branch is a new submission the directory checks again, so it should happen once per release, not on every
+# merge. Either way the edition is built from the tag's commit, never from whatever main holds at the time.
 name: directory edition
 
 on:
@@ -12,12 +13,23 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish again (v<version>, equal to plugin.json's version at that tag; main must still point at it)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+# Every release run (a v* tag) and every manual run gets a group of its own, named by its run id, so no other run
+# can ever cancel or displace it: GitHub cancels a pending run only for a newer run in the same group, and no other
+# run shares the group (a re-run keeps the run id but starts only after the run has finished). Release runs can
+# therefore run side by side; the push without force accepts only one of two runs built on the same directory
+# commit, and the gate refuses any version not above the published one. Branch and pull request runs, which publish
+# nothing, are grouped by their own ref and never cancelled in progress.
 concurrency:
-  group: directory-edition
+  group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && format('directory-release-{0}', github.run_id) || format('directory-check-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -27,6 +39,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          # A manual run builds the tag it names, not main's head (empty: the commit of the event).
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -42,26 +56,56 @@ jobs:
           git fetch origin directory:directory || true
           python tools/build_directory.py --branch
       - name: Check the release before publishing
-        # A tag must sit on main and name plugin.json's version; a manual run must start from main. Either way the
-        # published edition must carry a version the directory branch does not have yet, so each listing update
-        # shows a new version.
+        # The tag (pushed, or named by a manual run started from main) must name plugin.json's version, be the
+        # commit this run checked out and built, and be on main; a manual run also needs main to still point at
+        # the tag, so it can only publish again exactly what the tag holds. Either way the version must be strictly
+        # above the one on the directory branch, compared as numbers part by part, so an old tag (re-run, or newly
+        # pushed on an old commit) can never publish an older or the same edition over a newer one.
         if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -eu
-          version=$(python -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::tag $GITHUB_REF_NAME does not match plugin.json version $version"; exit 1; }
-            git fetch origin main
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::tag $GITHUB_REF_NAME is not on main"; exit 1; }
+          fail() { echo "::error::$1"; exit 1; }
+          version=$(python3 -c 'import json; print(json.load(open(".claude-plugin/plugin.json"))["version"])')
+          # newer|same|older for two versions MAJOR.MINOR.PATCH (digits only), compared as numbers; exit 1 if malformed
+          vorder() {
+            python3 -c 'import re, sys
+          def parse(v):
+              if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v):
+                  sys.exit("malformed version %r" % v)
+              return tuple(int(x) for x in v.split("."))
+          a, b = parse(sys.argv[1]), parse(sys.argv[2])
+          print("newer" if a > b else "same" if a == b else "older")' "$1" "$2"
+          }
+          vorder "$version" "$version" >/dev/null || fail "plugin.json version $version is not MAJOR.MINOR.PATCH"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || fail "a manual run must start from main"
+            tag="$INPUT_TAG"
+          else
+            [ "$GITHUB_REF_TYPE" = tag ] || fail "not a tag run"
+            tag="$GITHUB_REF_NAME"
+          fi
+          [ "$tag" = "v$version" ] || fail "tag $tag does not match plugin.json version $version"
+          commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || fail "no tag $tag"
+          [ "$(git rev-parse HEAD)" = "$commit" ] || fail "this run built $(git rev-parse HEAD), not $tag ($commit)"
+          git fetch origin main
+          git merge-base --is-ancestor "$commit" origin/main || fail "tag $tag is not on main"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(git rev-parse origin/main)" != "$commit" ]; then
+            fail "main has moved past $tag: a manual run publishes only a tag main still points at; release a new version instead"
           fi
           if git rev-parse -q --verify refs/remotes/origin/directory >/dev/null; then
-            published=$(git show origin/directory:.claude-plugin/plugin.json | python -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-            if [ "$(git rev-parse directory^{tree})" != "$(git rev-parse origin/directory^{tree})" ] && [ "$published" = "$version" ]; then
-              echo "::error::the edition changed but its version is still $version (already published): bump version in .claude-plugin/plugin.json"
-              exit 1
+            published=$(git show origin/directory:.claude-plugin/plugin.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+            order=$(vorder "$version" "$published") || fail "the published version $published is not MAJOR.MINOR.PATCH"
+            if [ "$order" = same ]; then
+              if [ "$(git rev-parse "directory^{tree}")" != "$(git rev-parse "origin/directory^{tree}")" ]; then
+                fail "the edition changed but its version is still $version (already published): bump version in .claude-plugin/plugin.json"
+              fi
+              fail "version $version is already published: nothing new to publish"
             fi
+            [ "$order" = newer ] || fail "version $version is older than the published $published: an old tag cannot publish over a newer edition"
           fi
-          echo "publishing directory edition $version"
+          echo "publishing directory edition $version from $tag ($commit)"
       - name: Push the directory branch
         if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         run: git push origin directory

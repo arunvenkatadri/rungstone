@@ -1,8 +1,8 @@
 {
   "name": "rungstone",
   "displayName": "Rungstone",
-  "version": "0.1.10",
-  "description": "Read-only toolkit for controls engineers that works on exported project files and never connects to a PLC or plant network: understand, check, diff, translate, simulate (scan-cycle simulator, not hardware-tested) and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports for CODESYS/TwinCAT projects; unit tests for function blocks; extend to HMI/SCADA screens, tags and alarms; troubleshoot stops from exported historian data. Safety-rated logic is always excluded.",
+  "version": "0.2.0",
+  "description": "Read-only toolkit for controls engineers that works on exported project files and never connects to a PLC or plant network: understand, check, diff, translate, simulate (scan-cycle simulator, not hardware-tested) and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports for CODESYS/TwinCAT projects; unit tests for function blocks; extend to HMI/SCADA screens, tags and alarms; troubleshoot stops from exported historian data. Safety-rated logic it detects, by structural marking or name, is left out with a visible notice; detection can miss a block.",
   "author": {
     "name": "Arun Venkatadri"
   },

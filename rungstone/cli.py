@@ -918,7 +918,8 @@ def build_parser():
         description="Rungstone's exact tools for PLC exports, from the command line. It runs on your machine, "
                     "needs no AI model and makes no network calls of its own: this process's network calls are refused, "
                     "and git runs no repository-configured command and uses no transport (docs/no-ai-mode.md says "
-                    "what is not covered, such as files on network shares). Safety-rated logic is always excluded.",
+                    "what is not covered, such as files on network shares). Safety-rated logic it detects, by structural "
+                    "marking or name, is left out with a visible notice; detection can miss a block.",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version="rungstone %s" % version())
     ap.add_argument("--debug", action="store_true", help="show a traceback on internal errors")

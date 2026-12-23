@@ -296,6 +296,6 @@ To review changes commit by commit when the exports are kept in git, see [export
 - Not a sign-off. The report records what changed and what could not be checked; it does not record that
   anyone accepted the change. Rungstone Pro adds engineer sign-off records.
 - Not a simulation or a test. Everything in it is traced by reading, not simulated or hardware-tested.
-- Not a safety review. Safety-rated logic is excluded and goes to the safety team.
+- Not a safety review. Safety-rated logic Rungstone detects is left out and listed for the safety team, and detection, by structural marking or name, can miss a block.
 - Not a judgement. "Needs attention" is a sorting rule over names and changes, not a risk assessment. It can
   miss a change, and an empty attention list says nothing about the machine: read every change in the report.

@@ -126,7 +126,7 @@ code, carry the work through to HMI/SCADA, and find why equipment stopped from h
 Provided as is, without warranty (see LICENSE).
 
 - It never connects to or writes to a controller; outputs are files for the vendor IDE.
-- Safety-rated logic is detected and excluded, with a visible notice.
+- Safety-rated logic it detects, by structural marking or name, is left out with a visible notice; detection can miss a block.
 - Translations go through a review queue; export is blocked while high-risk items are open.
 - Source-protected routines and blocks are never opened.
 

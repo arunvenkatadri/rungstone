@@ -118,8 +118,9 @@ Mixer_v1.L5X and Mixer_v2.L5X".
 
 - It reads the two export files only; it never connects to a controller, so it cannot compare an export with
   what is running in the PLC.
-- Safety-rated logic is excluded: it is never shown or compared, and the report says only whether it changed
-  (by a fingerprint), so the safety team can review it in the vendor's tools.
+- Safety-rated logic Rungstone detects is left out: it is not shown or compared, and the report says only whether
+  it changed (by a fingerprint), so the safety team can review it in the vendor's tools. Detection, by structural
+  marking or name, can miss a block.
 - Tag data is compared value by value only where the export holds it in Decorated or String form and every
   part of it is read; other forms are compared by a fingerprint, without the values. Safety-rated tag data is
   never read: a change there is listed as a safety-related change, by fingerprint.
