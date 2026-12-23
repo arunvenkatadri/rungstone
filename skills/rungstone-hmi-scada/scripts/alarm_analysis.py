@@ -411,41 +411,52 @@ def suggest(r, a, cons):
 
 
 def to_md(res):
+    """The alarm analysis as Markdown: every alarm name, time and sentence from the history through
+    _shared/mdtext.py."""
+    from _shared import mdtext as mt
+    C, T, Ts = mt.code, mt.cell, mt.cells
     k = res["kpis"]
     L = ["# Alarm history analysis", "",
          "Period %s to %s (%.1f h), %d activations of %d distinct alarms, %d operator position(s)." % (
-             k["period"]["start"], k["period"]["end"], k["period"]["hours"], k["activations"], k["distinct_alarms"], k["operators"]),
+             C(k["period"]["start"]), C(k["period"]["end"]), k["period"]["hours"], k["activations"], k["distinct_alarms"],
+             k["operators"]),
          "", "## KPIs vs ISA-18.2 guidance", "", "| KPI | Value | Guidance |", "|---|---|---|",
-         "| Avg alarms / operator / hour | %s (%s) | %s |" % (k["avg_per_operator_per_hour"], k["rate_assessment"], k["isa_18_2_rate_target"]),
+         "| Avg alarms / operator / hour | %s (%s) | %s |" % (k["avg_per_operator_per_hour"], k["rate_assessment"],
+                                                          k["isa_18_2_rate_target"]),
          "| Peak alarms in 10 min | %s | flood above 10 |" % k["peak_10min"],
-         "| %% of 10-min periods in flood | %s %% | %s |" % (k["pct_10min_windows_over_flood_threshold"], k["isa_18_2_flood_target"]),
+         "| %% of 10-min periods in flood | %s %% | %s |" % (k["pct_10min_windows_over_flood_threshold"],
+                                                         k["isa_18_2_flood_target"]),
          "| %% of time in flood | %s %% | |" % k["pct_time_in_flood"],
          "| Top-10 share of load | %s %% | %s |" % (round(100 * k["top10_share"], 1), k["isa_18_2_top10_target"]),
          "| Chattering alarms | %s | 0 |" % k["chattering_alarms"],
          "| Stale / standing alarms | %s | 0 (fewer than 5 on any day) |" % k["stale_or_standing_alarms"],
-         "| Priority mix | %s | %s |" % (", ".join("%s %d%%" % (p, round(100 * v)) for p, v in k["priority_mix"].items()), k["priority_guidance"]),
+         "| Priority mix | %s | %s |" % (", ".join("%s %d%%" % (T(p), round(100 * v)) for p, v in k["priority_mix"].items()),
+                                       k["priority_guidance"]),
          "", "## Nuisance alarms", ""]
-    L += ["- **%s**" % n for n in res["nuisance_alarms"]] or ["None detected."]
+    L += ["- **%s**" % C(n) for n in res["nuisance_alarms"]] or ["None detected."]
     L += ["", "## Bad actors (top 10)", "", "| # | Alarm | Activations | Share |", "|---|---|---|---|"]
     for n, b in enumerate(res["bad_actors"], 1):
-        L.append("| %d | %s | %d | %.1f %% |" % (n, b["alarm"], b["activations"], 100 * b["share"]))
+        L.append("| %d | %s | %d | %.1f %% |" % (n, T(b["alarm"]), b["activations"], 100 * b["share"]))
     if res["floods"]:
         L += ["", "## Floods", "", "| Start | End | Minutes | Activations | First alarm | Top contributors | Driver |", "|---|---|---|---|---|---|---|"]
         for f in res["floods"]:
-            L.append("| %s | %s | %s | %d | %s | %s | %s |" % (f["start"], f["end"], f["minutes"], f["activations"], f["first_alarm"],
-                                                             ", ".join("%s (%d)" % c for c in f["top_contributors"]), f["driver"]))
+            L.append("| %s | %s | %s | %d | %s | %s | %s |" % (T(f["start"]), T(f["end"]), f["minutes"], f["activations"],
+                                                             T(f["first_alarm"]),
+                                                             ", ".join("%s (%d)" % (T(c[0]), c[1]) for c in f["top_contributors"]),
+                                                             T(f["driver"])))
     if res["consequential"]:
         L += ["", "## Consequential / duplicate candidates", "", "| Leader | Follower | Times | Share of leader |", "|---|---|---|---|"]
         for c in res["consequential"]:
-            L.append("| %s | %s | %d | %d %% |" % (c["leader"], c["follower"], c["times"], round(100 * c["share"])))
+            L.append("| %s | %s | %d | %d %% |" % (T(c["leader"]), T(c["follower"]), c["times"], round(100 * c["share"])))
     if res["standing"]:
-        L += ["", "## Standing / stale", ""] + ["- %s: %s" % (s["alarm"], ("still active %s h at end of data" % s["standing_at_end_h"])
+        L += ["", "## Standing / stale", ""] + ["- %s: %s" % (C(s["alarm"]), ("still active %s h at end of data" % s["standing_at_end_h"])
                                                           if s.get("standing_at_end_h") else "%d stale episode(s)" % s["stale_episodes"])
                                                for s in res["standing"]]
     L += ["", "## Suggestions (for the alarm philosophy owner to approve)", "", "| Alarm | Priority | Suggestions |", "|---|---|---|"]
     for r in res["alarms"]:
         if r["suggestions"]:
-            L.append("| %s | %s | %s |" % (r["alarm"], r.get("priority") or "-", "<br>".join(s.replace("|", "/") for s in r["suggestions"])))
+            L.append("| %s | %s | %s |" % (T(r["alarm"]), T(r["priority"]) if r.get("priority") else "-",
+                                          Ts(r["suggestions"], "; ")))
     dq = res["data_quality"]
     L += ["", "_Data quality: %d rows with unparseable time, %d rows with unknown state. Analysis of exported history only; "
               "no alarm configuration was changed._" % (dq["rows_bad_time"], dq["rows_unknown_state"])]

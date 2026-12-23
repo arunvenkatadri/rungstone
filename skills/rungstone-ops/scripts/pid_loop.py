@@ -300,20 +300,24 @@ def features(report, loop, extra):
 
 
 def md_report(r, chart_name):
-    L = ["# PID loop analysis: %s (from exported data)" % r["loop"], ""]
+    """The loop report as Markdown. Names, files, mode values and block text from the exports go in through
+    _shared/mdtext.py as code spans; numbers and times are Rungstone's own formatting."""
+    from _shared import mdtext as mt
+    C, T = mt.code, mt.cell
+    L = ["# PID loop analysis: %s (from exported data)" % C(r["loop"]), ""]
     L.append("> **Read this first.** " + " ".join(r["responsibility"]))
     L.append("")
     if r.get("excluded"):
         L += ["## Excluded: safety-related", "",
-              "This loop is not analysed and no values are given: " + "; ".join(r["excluded_reasons"]) + ".", "",
+              "This loop is not analysed and no values are given: " + mt.codes(r["excluded_reasons"], "; ") + ".", "",
               "Safety-related loops and safety-rated logic are excluded from Rungstone analysis. Refer to the "
               "safety system's owner and its functional-safety procedures.", "", "## Not assessed", ""]
         L += ["- " + x for x in r["not_assessed"]]
         return "\n".join(L) + "\n"
     sc = r["scope"]
     L += ["## Scope", "", "| Item | Value |", "|---|---|",
-          "| Files | %s |" % ", ".join(r["files"]),
-          "| Tags | %s |" % ", ".join("%s = `%s`" % (k, v) for k, v in r["tags"].items()),
+          "| Files | %s |" % mt.cells(r["files"]),
+          "| Tags | %s |" % ", ".join("%s = %s" % (mt.key(k, table=True), T(v)) for k, v in r["tags"].items()),
           "| Time range | %s to %s (%.0f s) |" % (sc["start"], sc["end"], sc["duration_s"]),
           "| Analysis interval | %s s%s |" % (fmt(sc["grid_interval_s"]), " (resampled from irregular samples)" if sc["resampled"] else ""),
           "| Time note | %s |" % sc["time_note"],
@@ -322,8 +326,9 @@ def md_report(r, chart_name):
           "| Process gain sign | %s |" % sc["process_gain_sign"]]
     b = r.get("block")
     if b:
-        L.append("| PID block | %s `%s` (%s), from %s |" % (b.get("label") or b.get("type"), b.get("name"),
-                                                           b.get("form") or "form unknown", b.get("source")))
+        L.append("| PID block | %s %s (%s), from %s |" % (T(b.get("label") or b.get("type")), T(b.get("name")),
+                                                         T(b.get("form")) if b.get("form") else "form unknown",
+                                                         T(b.get("source"))))
     L.append("")
     for x in sc["assumptions"]:
         L.append("- Assumption: " + x)
@@ -337,8 +342,8 @@ def md_report(r, chart_name):
         q = dq["tags"].get(role)
         if not q:
             continue
-        L.append("| %s | `%s` | %d | %s | %s | %d | %s | %s | %s |" % (
-            role.upper(), q["tag"], q["samples"], fmt(q.get("median_interval_s")), q.get("gaps", 0),
+        L.append("| %s | %s | %d | %s | %s | %d | %s | %s | %s |" % (
+            role.upper(), T(q["tag"]), q["samples"], fmt(q.get("median_interval_s")), q.get("gaps", 0),
             q.get("missing_or_bad", 0), fmt(q.get("resolution")) if role == "pv" else "-",
             fmt(q.get("noise_sd"), 3) if role in ("pv", "op") else "-",
             "; ".join(q.get("compression_signs") or []) or "none seen"))
@@ -351,10 +356,10 @@ def md_report(r, chart_name):
     L += ["## Loop behaviour", ""]
     if be.get("fraction_manual") is not None:
         L.append("- Time in manual: %.0f s of %.0f s (%.1f%%); mode values seen: %s" % (
-            be["time_in_manual_s"], be["time_total_s"], 100 * be["fraction_manual"], ", ".join(be["mode_values"])))
+            be["time_in_manual_s"], be["time_total_s"], 100 * be["fraction_manual"], mt.codes(be["mode_values"])))
     if be.get("unknown_mode_values"):
         L.append("- Mode values counted as neither automatic nor manual (unknown): %s, %.0f s. Name them with "
-                 "--auto-values or --manual-values." % (", ".join(be["unknown_mode_values"]), be["time_mode_unknown_s"]))
+                 "--auto-values or --manual-values." % (mt.codes(be["unknown_mode_values"]), be["time_mode_unknown_s"]))
     if be.get("iae") is not None:
         L.append("- IAE in automatic: %s (PV units x s), %s per hour; mean |SP - PV| = %.2f%% of %s" % (
             fmt(be["iae"]), fmt(be["iae_per_hour"]), be["mean_abs_error_pct_of_scale"], be["scale_source"]))
@@ -477,21 +482,22 @@ def md_report(r, chart_name):
           "gains, integral or derivative times to try). Choosing settings, and testing them under the site's "
           "procedures, is the engineer's work.", ""]
     if b:
-        L += ["## PID block as read", "", "- %s `%s` from %s: form %s, gain basis %s, action %s, output limits %s, "
-              "sample time %s s" % (b.get("label"), b.get("name"), b.get("source"), b.get("form"), b.get("basis"),
-                                    b.get("action"), fmt(b.get("op_limits")), fmt(b.get("sample_time_s")))]
+        L += ["## PID block as read", "", "- %s %s from %s: form %s, gain basis %s, action %s, output limits %s, "
+              "sample time %s s" % (C(b.get("label")), C(b.get("name")), C(b.get("source")), C(b.get("form")),
+                                    C(b.get("basis")), C(b.get("action")), fmt(b.get("op_limits")),
+                                    fmt(b.get("sample_time_s")))]
         if b.get("kc_block_isa") is not None:
             L.append("- As ISA standard form: Kc = %s (block's gain basis), Ti = %s s, Td = %s s" % (
                 fmt(b["kc_block_isa"]), fmt(b.get("ti_s")), fmt(b.get("td_s"))))
         for x in b.get("problems") or []:
-            L.append("- Could not read: " + x)
+            L.append("- Could not read: " + C(x))
         if b.get("non_literal"):
-            L.append("- Set from variables, not read: " + ", ".join(b["non_literal"]))
+            L.append("- Set from variables, not read: " + mt.codes(b["non_literal"]))
         L.append("- " + b["values_note"])
         for x in b.get("assumptions") or []:
             L.append("- Vendor form assumption: " + x)
         L.append("")
-    L += ["## Chart", "", "![PID loop trend](%s)" % chart_name, "",
+    L += ["## Chart", "", "![PID loop trend](%s)" % mt.link(chart_name), "",
           "SP and PV on top (dashed: the fitted model over the bump test), OP with its limits below, then the mode "
           "(green: manual). Numbered markers: S set-point step, D load disturbance, W output held at a limit after "
           "the error reversed, B bump-test output step.", ""]

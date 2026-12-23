@@ -2083,10 +2083,10 @@ class Describer(object):
                         continue
                     acts = [a] if a["kind"] == "action" else a.get("actions", [])
                     for x in acts:
-                        lines.append((a, "  ACTION %s %s%s%s" % (
+                        lines.append((a, Indented("  ", "ACTION %s %s%s%s" % (
                             x.get("qualifier") or "N", x.get("name") or "",
                             " " + x["duration"] if x.get("duration") else "",
-                            (": " + " ".join(x["body"].split())) if x.get("body") else "")))
+                            (": " + " ".join(x["body"].split())) if x.get("body") else ""))))
             elif k == "transition":
                 frm = walk(n["id"], False, set(), n["id"])
                 to = walk(n["id"], True, set(), n["id"])
@@ -2221,8 +2221,17 @@ ORDER_HEADER = {
 }
 
 
-def describe(nets, net):
-    """(text, refs) for one network. refs: [{"tag", "access" (read|write|unknown), "instr", "via"}]."""
+class Indented(str):
+    """A statement line that Rungstone indents: PREFIX is its own indentation, REST the statement."""
+    def __new__(cls, prefix, rest):
+        o = str.__new__(cls, prefix + rest)
+        o.prefix, o.rest = prefix, rest
+        return o
+
+
+def describe_rows(nets, net):
+    """(rows, refs) for one network: rows are (Rungstone's own indentation, statement text), one per line of the
+    text describe() gives."""
     d = Describer(nets)
     if net.get("kind") == "chart":
         lines = d.chart(net)
@@ -2235,8 +2244,14 @@ def describe(nets, net):
     if d.truncated:
         footer.append("(* not shown in full: %d input expression(s) too long or too deeply nested to spell out; "
                       "see the drawing *)" % len(set(d.truncated)))
-    text = "\n".join(header + [s for _, s in lines] + footer)
-    return text, refs_of(net)
+    rows = [(x.prefix, x.rest) if isinstance(x, Indented) else ("", x) for x in header + [s for _, s in lines] + footer]
+    return rows, refs_of(net)
+
+
+def describe(nets, net):
+    """(text, refs) for one network. refs: [{"tag", "access" (read|write|unknown), "instr", "via"}]."""
+    rows, refs = describe_rows(nets, net)
+    return "\n".join(p + t for p, t in rows), refs
 
 
 def describe_lines(nets, net):

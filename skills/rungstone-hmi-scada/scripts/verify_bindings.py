@@ -42,6 +42,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 import parse_hmi  # noqa: E402
 
 LABEL = "simulated, not hardware-tested"
@@ -399,30 +400,35 @@ def run_sim(program, scenarios):
 
 
 def to_md(res):
+    """The binding verification as Markdown: every tag, path, place and sentence through _shared/mdtext.py."""
+    C, T, Ts = mt.code, mt.cell, mt.cells
     L = ["# HMI/SCADA binding verification", "",
          "Bindings: %d (%s). Conflicts: %d. PLC source: %s." % (
-             res["summary"]["bindings"], ", ".join("%s %d" % kv for kv in sorted(res["summary"]["by_status"].items())),
-             res["summary"]["conflicts"], res.get("plc_source") or "none")]
+             res["summary"]["bindings"], ", ".join("%s %d" % (mt.key(k), v)
+                                                   for k, v in sorted(res["summary"]["by_status"].items())),
+             res["summary"]["conflicts"], C(res.get("plc_source")) if res.get("plc_source") else "none")]
     if res.get("excluded_safety"):
-        L += ["", "**Safety logic excluded (not analysed):** " + "; ".join("%s (%s, %s)" % (e["name"], e["reason"], e["confidence"])
-                                                                     for e in res["excluded_safety"])]
+        L += ["", "**Safety logic excluded (not analysed):** " + "; ".join(
+            "%s (%s, %s)" % (C(e["name"]), C(e["reason"]), C(e["confidence"])) for e in res["excluded_safety"])]
     L += ["", "## Conflicts", "", "| Severity | Type | Tag | Detail | Evidence |", "|---|---|---|---|---|"]
     for c in res["conflicts"]:
-        L.append("| %s | %s | %s | %s | %s |" % (c["severity"], c["type"], c["tag"], c["detail"].replace("|", "/"), "; ".join(c["evidence"])))
+        L.append("| %s | %s | %s | %s | %s |" % (T(c["severity"]), T(c["type"]), T(c["tag"]), T(c["detail"]),
+                                                Ts(c["evidence"], "; ")))
     if not res["conflicts"]:
         L.append("| - | - | - | none | - |")
     L += ["", "## Bindings not resolved", "", "| Where | Reference | Status | Why |", "|---|---|---|---|"]
     bad = [b for b in res["bindings"] if b["status"] not in ("resolved", "not_plc")]
     for b in bad:
-        L.append("| %s | %s | %s | %s |" % (b["where"], b.get("path"), b["status"], b.get("why", "")))
+        L.append("| %s | %s | %s | %s |" % (T(b["where"]), T(b.get("path")), T(b["status"]),
+                                           T(b["why"]) if b.get("why") else ""))
     if not bad:
         L.append("| - | - | all resolved | - |")
     if res.get("open_questions"):
-        L += ["", "## Open questions", ""] + ["%d. %s" % (i, q["question"]) for i, q in enumerate(res["open_questions"], 1)]
+        L += ["", "## Open questions", ""] + ["%d. %s" % (i, C(q["question"])) for i, q in enumerate(res["open_questions"], 1)]
     if res.get("simulation"):
         L += ["", "## Scenarios (%s)" % LABEL, "", "| Scenario | Verdict | Reason |", "|---|---|---|"]
         for s in res["simulation"]:
-            L.append("| %s | %s | %s |" % (s["scenario"], s["verdict"], s.get("reason") or ""))
+            L.append("| %s | %s | %s |" % (T(s["scenario"]), T(s["verdict"]), T(s["reason"]) if s.get("reason") else ""))
     return "\n".join(L) + "\n"
 
 

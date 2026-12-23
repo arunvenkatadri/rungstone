@@ -33,6 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 import parse_hmi  # noqa: E402
 import retarget  # noqa: E402
 
@@ -561,9 +562,10 @@ def main(argv=None):
     if args.screens:
         for sc in inv["screens"]:
             base = os.path.join(args.out, "DRAFT_screen_%s" % re.sub(r"\W+", "_", sc["name"]))
-            md = ["# DRAFT layout: %s" % sc["name"], "",
+            md = ["# DRAFT layout: %s" % mt.code(sc["name"]), "",
                   "Source: %s (%s). **Draft layout description only - not an importable screen.** Rebuild it in the target "
-                  "editor using the target's faceplates and the site HMI style guide." % (sc["file"], sc["platform"]), "",
+                  "editor using the target's faceplates and the site HMI style guide." % (mt.code(sc["file"]),
+                                                                                         mt.code(sc["platform"])), "",
                   "| Object | Type | Role | Label | Position | Bindings (rebound) | Action |", "|---|---|---|---|---|---|---|"]
             boxes = []
             for o in sc["objects"]:
@@ -578,8 +580,11 @@ def main(argv=None):
                 act = "; ".join(str(a.get("kind") or a.get("event") or "action") +
                                 (" " + str(a.get("display") or a.get("page") or "") if a.get("kind") == "navigate" else "")
                                 for a in o.get("actions", []) if isinstance(a, dict))
-                md.append("| %s | %s | %s | %s | %s | %s | %s |" % (o.get("name"), o.get("type"), o.get("role"), o.get("label") or "",
-                                                                  "%s,%s" % (x, y) if x is not None else "", "; ".join(binds), act))
+                md.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+                    mt.cell(o.get("name")), mt.cell(o.get("type")), mt.cell(o.get("role")),
+                    mt.cell(o.get("label")) if o.get("label") else "",
+                    mt.cell("%s,%s" % (x, y)) if x is not None else "", mt.cells(binds, "; "),
+                    mt.cell(act) if act else ""))
                 if x is not None and y is not None:
                     try:  # a position the drawing cannot place (text such as "50%") is left to the table
                         boxes.append((float(x), float(y), float(pos.get("width", 120)), float(pos.get("height", 28)),
@@ -611,7 +616,7 @@ def main(argv=None):
                                            % (len(unread), "; ".join(unread[:20]) + ("; ..." if len(unread) > 20 else ""))})
     flush_groups(report)
     readme = ["# DRAFT migration output (Rungstone)", "",
-              "Target: %s. Generated from: %s." % (args.to, ", ".join(sorted(set(f["file"] for f in inv["files"])))), "",
+              "Target: %s. Generated from: %s." % (mt.code(args.to), mt.codes(sorted(set(f["file"] for f in inv["files"])))), "",
               "These files are drafts. Before importing into the target project:", "",
               "1. Work through every review item (%d; high risk first: these include alarms not written and values the source did not state) and every unmapped reference (%d) in the report." % (len(report["review"]), len(report["unmapped"])),
               "2. Check data types inferred from members/addresses (column type_basis in the report).",

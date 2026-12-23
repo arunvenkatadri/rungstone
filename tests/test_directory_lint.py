@@ -111,16 +111,21 @@ ALLOWED_LINES = {
      "(`persist-credentials: false`; Rungstone also refuses a repository whose git config pulls in other files,"):
         "names the actions/checkout input of the example workflow (examples/ci/rungstone-what-changed.yml) that "
         "drops the token after checkout; nothing reads a credential; docs/ is not in the directory edition",
+    ("skills/rungstone-plc/scripts/portability.py",
+     "words = set(PLATFORM_NAMES.values()) | set(TARGET_NAMES.values())"):
+        "Python set union of the platform and target names the lock-in report writes as its own words "
+        "(set(...) | set(...)), not the shell builtin 'set' in a pipe; nothing is run; the .py scripts are not in "
+        "the directory edition",
     ("skills/rungstone-plc/scripts/rung_page.py", "for k in set(pa) | set(pb):"):
         "Python set union of two elements' operand keys (set(...) | set(...)), not the shell builtin 'set' in a "
         "pipe; nothing is run; the .py scripts are not in the directory edition",
     ("docs/how-to/review-plc-changes-in-git.md",
-     '| changed | Conv_Stop | controller | description: Conveyor stop PB (NC) -> Conveyor stop PB, normally closed |'):
+     '| changed | `Conv_Stop` | `controller` | `description`: `Conveyor stop PB (NC)` -> `Conveyor stop PB, normally closed` |'):
         "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
         "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
         "docs/ is not in the directory edition",
     ("docs/how-to/review-plc-changes-in-git.md",
-     '| changed | Stop_PB | controller | description: Stop pushbutton, wired NC -> Stop pushbutton, wired normally closed |'):
+     '| changed | `Stop_PB` | `controller` | `description`: `Stop pushbutton, wired NC` -> `Stop pushbutton, wired normally closed` |'):
         "output of `diff --git 14eca2f~1 14eca2f` pasted verbatim (tests/test_how_to.py checks it is still printed): "
         "the old text of a commit that spelled out NC as normally closed, a contact type, not the netcat command; "
         "docs/ is not in the directory edition",
@@ -138,26 +143,6 @@ ALLOWED_LINES = {
      "| Vendor and export | Textual logic | Graphical logic | Tags and data | Not read, or read in part |"):
         "Markdown table header: 'export' is a vendor's project export (the file the engineer saves from the "
         "editor), not the shell builtin; nothing is run; docs/ is not in the directory edition",
-    ('skills/rungstone-plc/scripts/change_report.py',
-     '# entity (&name; &#9166;), an e-mail autolink (x@y.z) and the automatic links http://, https://, ftp://, www.,'):
-        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
-        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
-        "are not in the directory edition",
-    ('skills/rungstone-plc/scripts/change_report.py',
-     'r"|(?i:(?<![0-9a-z])(?:https?|ftp)(?=://))|(?i:(?<![0-9a-z])(?:mailto|xmpp)(?=:))"'):
-        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
-        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
-        "are not in the directory edition",
-    ('skills/rungstone-plc/scripts/changelog_draft.py',
-     'AUTOLINK_RE = re.compile(r"(?i)(?<![0-9a-z])((?:https?|ftp)(?=://)|(?:mailto|xmpp)(?=:)|www(?=\\.))")'):
-        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
-        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
-        "are not in the directory edition",
-    ('skills/rungstone-plc/scripts/changelog_draft.py',
-     '# automatic links GitHub makes without any markup: http://, https://, ftp://, www., mailto:, xmpp: (an e-mail'):
-        "URL scheme names as data in the pattern (or its comment) that escapes them, so text from an export "
-        "cannot become a link in the Markdown report or the draft; nothing is fetched or run; the .py scripts "
-        "are not in the directory edition",
 }
 
 # python3 command lines in the top-level docs read like install scripts

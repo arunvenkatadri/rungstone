@@ -14,10 +14,9 @@ is a draft; it describes what changed and never says whether the change is right
 decides what goes into the changelog.
 
 Text taken from the exports (names, comments, descriptions, and the report's sentences that quote them) is
-untrusted. Names and values are shown as code spans sized to them. The report's sentences are kept on one line
-(a line break as the mark ⏎, a literal ⏎ as U+23CE), Markdown and HTML characters, entities and the starts of
-automatic links (http://, www., e-mail addresses) are escaped in them, and GitHub @mentions and :emoji:
-shortcodes in them are shown as code; every value that had to be altered is marked as such.
+untrusted. Every name and value, and every sentence of the report's that may quote one, is inserted through
+_shared/mdtext.py as a code span sized to it, so none of it is read as Markdown; a line break or another invisible
+character in it is shown as an escape and marked (escaped). Headings, lists and emphasis are the draft's own.
 
 It writes only to a new file named with -o (or to standard output): an existing file or a symbolic link is
 refused, the file is created exclusively and never appended to. It is never written inside an input of the run
@@ -39,6 +38,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import graph_diff as gd  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 TOOL = "rungstone/change_report"
 DRAFT_NOTE = ("**Draft for the engineer to edit.** Rungstone wrote it from the what-changed report of this change. "
@@ -50,89 +50,31 @@ GAP_LABELS = {"not_read": "not read", "partly_read": "read in part", "changed_no
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-# ---------------------------------------------------------------- text from the exports, made inert
+# ---------------------------------------------------------------- text from the exports, as code
 
-BREAK = "⏎"          # ⏎ where a line break was
-CONTROL = "�"        # where a control character was
-ALTERED = " _(altered for display)_"
-BREAKS_RE = re.compile("\r\n|[\r\n  \x85\x0b\x0c]")
-CONTROLS_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x84\x86-\x9f​-‏‪-‮⁠-⁤﻿]")
-# Markdown and HTML characters escaped outside code spans, so none of them can make a link, image, emphasis,
-# strikethrough, table cell or HTML tag. Line breaks never reach the output and every line starts with the
-# draft's own words, so #, >, - and digits from an export never start a line (a heading, quote or list item).
-# An underscore between two letters or digits cannot open emphasis and is left as it is (FB_Conveyor).
-MARKUP_RE = re.compile(r"[\\`*\[\]<|~&@]|(?<![0-9A-Za-z])_|_(?![0-9A-Za-z])")
-# automatic links GitHub makes without any markup: http://, https://, ftp://, www., mailto:, xmpp: (an e-mail
-# address needs its @, escaped above); a backslash after the scheme or www stops them
-AUTOLINK_RE = re.compile(r"(?i)(?<![0-9a-z])((?:https?|ftp)(?=://)|(?:mailto|xmpp)(?=:)|www(?=\.))")
-TICKS_RE = re.compile(r"`+")
-# GitHub links @mentions (@user, @org/team) and shows :shortcode: as emoji after Markdown, whatever backslashes
-# say; inside a code span it does neither, so such words outside code spans are shown as code
-GITHUB_WORD_RE = re.compile(r"(?<![0-9A-Za-z_`])@[0-9A-Za-z](?:[0-9A-Za-z-]*)(?:/[0-9A-Za-z_.-]+)?"
-                            r"|:(?=[a-z0-9_+-]*[a-z])[a-z0-9_+-]+:")
+SHOWN_RE = re.compile(r"` \(escaped\)|` \(cut: ")
+SHOWN_NOTE = ("Some text from the exports is shown with escapes and marked (escaped): `\\n` for a line break, `\\r` "
+              "for a carriage return, `\\t` for a tab, `\\xHH`, `\\uHHHH` or `\\UHHHHHHHH` for another control, "
+              "format or space character, `\\x20` for a space at the start or end, and `\\\\` for a backslash in such "
+              "text. Text longer than %d characters is cut and marked with its length and the start of its SHA-256. "
+              "Read the exports themselves for the exact text." % mt.LIMIT)
 
 
 class Display(object):
-    """Turns report values into inert Markdown and counts what it had to alter."""
-
-    def __init__(self):
-        self.altered = 0
-
-    def flat(self, v):
-        s = "" if v is None else str(v)
-        out = BREAKS_RE.sub(" %s " % BREAK, s.replace(BREAK, "U+23CE"))
-        out = out.replace("\t", " ")
-        out = CONTROLS_RE.sub(CONTROL, out)
-        changed = out != s
-        if changed:
-            self.altered += 1
-        return out, changed
-
-    def code(self, v):
-        """A value from the export as a code span: nothing inside it is markup."""
-        s, changed = self.flat(v)
-        if not s:
-            return "(empty)" + (ALTERED if changed else "")
-        n = max([len(m) for m in TICKS_RE.findall(s)] or [0]) + 1
-        pad = " " if s[0] in "` " or s[-1] in "` " else ""
-        return "%s%s%s%s%s%s" % ("`" * n, pad, s, pad, "`" * n, ALTERED if changed else "")
-
-    def text(self, v):
-        """A sentence that may quote export values: kept on one line, markup escaped outside its code spans."""
-        s, changed = self.flat(v)
-        out, i, words = [], 0, False
-        while i < len(s):
-            m = TICKS_RE.match(s, i)
-            if m:
-                n = len(m.group(0))
-                close = re.compile(r"(?<!`)`{%d}(?!`)" % n).search(s, m.end())
-                if close:
-                    out.append(s[i:close.end()])   # a code span: its content is shown literally
-                    i = close.end()
-                    continue
-                out.append("\\`" * n)
-                i = m.end()
-                continue
-            j = s.find("`", i)
-            j = len(s) if j < 0 else j
-            k = i
-            for w in GITHUB_WORD_RE.finditer(s, i, j):
-                out.append(self._escape(s[k:w.start()]))
-                out.append("`%s`" % w.group(0))
-                words = True
-                k = w.end()
-            out.append(self._escape(s[k:j]))
-            i = j
-        if words and not changed:
-            self.altered += 1
-        return "".join(out) + (ALTERED if changed or words else "")
+    """Report values for the draft: every value, and every sentence that may quote one, through _shared/mdtext.py
+    (a sized code span); only Rungstone's own words (mt.Own) are shown as text."""
 
     @staticmethod
-    def _escape(t):
-        return AUTOLINK_RE.sub(r"\1\\", MARKUP_RE.sub(lambda m: "\\" + m.group(0), t))
+    def code(v):
+        return mt.code(v)
 
-    def codes(self, values):
-        return ", ".join(self.code(v) for v in values)
+    @staticmethod
+    def text(v):
+        return mt.text(v)
+
+    @staticmethod
+    def codes(values):
+        return mt.codes(values)
 
 
 # ---------------------------------------------------------------- plain words per routine
@@ -156,7 +98,11 @@ def writes_words(D, h):
 
 def hunk_where(D, h):
     lines = (h.get("old") if h.get("op") == "removed" else None) or h.get("new") or h.get("old") or []
-    return D.text("%s%s" % (h.get("kind") or "part", span(lines)))
+    nums = [x.get("number") for x in lines or [] if x.get("number") is not None]
+    kind = mt.word(h.get("kind") or "part", ("line", "rung", "network", "part"))
+    if not nums:
+        return kind
+    return "%s %s" % (kind, mt.num(nums[0]) if len(nums) == 1 else "%s-%s" % (mt.num(nums[0]), mt.num(nums[-1])))
 
 
 def hunk_sentence(D, h):
@@ -171,12 +117,13 @@ def hunk_sentence(D, h):
 
 
 def graph_sentences(D, d):
-    where = "%s %s" % (D.text(d.get("kind") or "network"), D.code(d["new"] if d.get("new") is not None else d.get("old")))
+    where = "%s %s" % (mt.word(d.get("kind") or "network", gd.NET_KINDS),
+                       D.code(d["new"] if d.get("new") is not None else d.get("old")))
     status = d.get("status")
     if status in ("changed", "moved"):
         out = ["%s: %s" % (where, D.text(gd.summary_line(d)))]
     else:
-        out = ["%s %s (%s)" % (where, D.text(status), D.text(gd.summary_line(d)))]
+        out = ["%s %s (%s)" % (where, mt.word(status, ("added", "removed")), D.text(gd.summary_line(d)))]
     if status == "moved":
         return out
     els = d.get("elements") or {}
@@ -307,6 +254,17 @@ def data_lines(D, d):
 
 # ---------------------------------------------------------------- the draft
 
+SIDES = ("before", "after", "both")
+# review_change.py's question categories (Rungstone's own words)
+CATEGORIES = ("unexplained", "parts", "safety", "graphical", "interlock", "output", "flow", "sequence", "parameter",
+              "io", "timer", "data", "task", "type", "removed", "library")
+
+
+def qid(v):
+    """A question's number (Q1, Q2, ...) as it is; anything else as code."""
+    return v if isinstance(v, str) and re.match(r"^Q[0-9]+$", v) else mt.code(v)
+
+
 def check_report(r):
     if not isinstance(r, dict) or r.get("tool") != TOOL or not isinstance(r.get("summary"), dict) \
             or "attention" not in r or "gaps" not in r or "logic" not in r:
@@ -351,7 +309,8 @@ def draft(r, date=None):
     rr = r.get("reach") or {}
     if rr.get("outputs_written"):
         body.append("- Outputs the changed logic writes: %s." % "; ".join(
-            "%s (%s)" % (D.code(o["tag"]), D.text(o.get("kind"))) for o in rr["outputs_written"]))
+            "%s (%s)" % (D.code(o["tag"]), mt.word(o.get("kind"), ("physical output", "function block output")))
+            for o in rr["outputs_written"]))
     for a in rr.get("affects") or []:
         body.append("- %s, written by the changed logic in %s, %s." % (
             D.code(a["tag"]), D.codes(a.get("changed_in") or []),
@@ -370,15 +329,15 @@ def draft(r, date=None):
         why = a.get("why") or ""
         ask = "" if "?" in why else " Who looks at this, and was it intended?"
         body.append("%d. **%s**: %s%s%s" % (i, D.code(a.get("where")), D.text(why), ask,
-                                            " (%s)" % D.code(a["ref"]) if a.get("ref") else ""))
+                                            " (%s)" % qid(a["ref"]) if a.get("ref") else ""))
     if r["attention"]:
         body.append("")
     in_attention = set(a.get("ref") for a in r["attention"] if a.get("ref"))
     rest = [q for q in r.get("questions") or [] if q.get("id") not in in_attention]
     if rest:
         body += ["Other review questions from the report:", ""]
-        body += ["- **%s** (%s, %s): %s" % (D.code(q.get("id")), D.code(q.get("category")), D.code(q.get("where")),
-                                            D.text(q.get("question"))) for q in rest]
+        body += ["- **%s** (%s, %s): %s" % (qid(q.get("id")), mt.word(q.get("category"), CATEGORIES),
+                                            D.code(q.get("where")), D.text(q.get("question"))) for q in rest]
         body.append("")
 
     body += ["### Could not read or compare", "",
@@ -388,21 +347,19 @@ def draft(r, date=None):
         body += ["None listed.", ""]
     order = list(GAP_LABELS) + sorted(set(g.get("kind") for g in gaps if g.get("kind") not in GAP_LABELS), key=str)
     for kind in order:
-        label = GAP_LABELS.get(kind) or D.text(kind)
+        label = GAP_LABELS.get(kind) or D.code(kind)
         for g in [x for x in gaps if x.get("kind") == kind]:
-            body.append("- %s%s" % ("%s (%s, %s): " % (D.code(g["what"]), label, D.text(g.get("side")))
+            body.append("- %s%s" % ("%s (%s, %s): " % (D.code(g["what"]), label, mt.word(g.get("side"), SIDES))
                                     if g.get("what") else "(%s) " % label, D.text(g.get("why"))))
     if gaps:
         body.append("")
     body += ["_Drafted by Rungstone from the what-changed report (%d attention item(s), %d review question(s)); %s._"
              % (s.get("attention", 0), s.get("questions", 0), D.code(r.get("label"))), ""]
 
-    head = ["## %s: %s -> %s (draft)" % (D.text(date), D.code(r.get("before")), D.code(r.get("after"))), "", DRAFT_NOTE, ""]
-    if D.altered:
-        head += ["Text from the exports in %d place(s) held line breaks, tabs or control characters. It is shown on "
-                 "one line and marked _(altered for display)_: %s marks a line break, %s a control character, and a "
-                 "tab is shown as a space. Read the exports themselves for the exact text." % (D.altered, BREAK, CONTROL),
-                 ""]
+    head = ["## %s: %s -> %s (draft)" % (date if isinstance(date, str) and DATE_RE.match(date) else D.code(date),
+                                         D.code(r.get("before")), D.code(r.get("after"))), "", DRAFT_NOTE, ""]
+    if any(SHOWN_RE.search(x) for x in body):
+        head += [SHOWN_NOTE, ""]
     return "\n".join(head + body)
 
 

@@ -48,6 +48,9 @@ DEFAULT_PATTERNS = ("*.TcPOU", "*.TcGVL", "*.TcDUT", "*.TcTTO", "*.TcIO", "*.tsp
 MARK = "# Rungstone: readable diffs of PLC project files (git_setup.py)"
 
 
+NOTE_REMOVE = "Nothing changed. Run again with --remove --write to undo the setup."
+NOTE_SETUP = "Nothing changed. Run again with --write to make these changes."
+
 def git(repo, *args, check=True):
     """git through git_safe: no repository-configured command runs, no transport is used."""
     r = git_safe.run(repo, *args)
@@ -134,7 +137,7 @@ def remove(repo, do_it):
            "config_section": "diff.%s" % DRIVER if section else None, "notes_ref": NOTES_REF if notes else None,
            "written": bool(do_it)}
     if not do_it:
-        out["note"] = "Nothing changed. Run again with --remove --write to undo the setup."
+        out["note"] = NOTE_REMOVE
         return out
     if delete_file:
         os.remove(attrs)
@@ -185,7 +188,7 @@ def main(argv=None):
         p["written"] = True
     else:
         p["written"] = False
-        p["note"] = "Nothing changed. Run again with --write to make these changes."
+        p["note"] = NOTE_SETUP
     print(json.dumps(p, indent=1))
 
 

@@ -32,6 +32,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE_PATH = os.path.join(HERE, "motion_blocks.json")
@@ -1105,7 +1106,7 @@ def analyse(projects, table=None):
             "excluded_safety": md.excluded,
             "safety_functions_seen": md.safety_seen,
             "not_assessed": na,
-            "limits": [LABEL, SCOPE_NOTE, NO_ALL_CLEAR,
+            "limits": [mt.Own(x) for x in [LABEL, SCOPE_NOTE, NO_ALL_CLEAR,
                        "Only the files supplied are read: HMI, comms, drive parameters, axis configuration and other "
                        "controllers are invisible, and indirect addressing or pointers can hide readers and writers.",
                        "Where vendors differ or a semantic could not be confirmed, the finding is marked unsure.",
@@ -1114,25 +1115,26 @@ def analyse(projects, table=None):
                        "CODESYS projects (third run: ignored_errors 70 findings, 0 wrong; hardcoded_motion_values 24 "
                        "of 24 right). The later fixes (the same axis name in another block; declarations listed as "
                        "not read) are tested on authored files only. Siemens and Rockwell code was tested on authored "
-                       "files only. Nothing was run on a machine."]}
-
-
-def cell(s):
-    return str(s if s is not None else "").replace("|", "\\|").replace("\n", " ")
+                       "files only. Nothing was run on a machine."]]}
 
 
 def to_markdown(res, title):
+    """The motion review as Markdown: every name, place and sentence that holds text from the export through
+    _shared/mdtext.py; rule titles and reasons are Rungstone's own."""
+    C, T = mt.code, mt.cell
+    titles, whys = set(TITLES.values()), set(WHY.values())
     s = res["summary"]
-    out = ["# Motion review: %s" % title, "",
+    sev = ("high", "medium", "low")
+    out = ["# Motion review: %s" % C(title), "",
            "> %s Every item is something to look at, with the reasoning shown; the engineer who owns the machine "
            "decides each one." % LABEL, "", "> %s" % SCOPE_NOTE, ""]
     if res["excluded_safety"]:
-        out += ["**Not reviewed (safety-related, excluded):** " + ", ".join(cell(x["name"]) for x in res["excluded_safety"]), ""]
+        out += ["**Not reviewed (safety-related, excluded):** " + mt.codes(x["name"] for x in res["excluded_safety"]), ""]
     if res["safety_functions_seen"]:
         out += ["**Safety motion functions seen in standard code, not reviewed:** " +
-                ", ".join("%s (%s)" % (cell(x["name"]), cell(x["where"])) for x in res["safety_functions_seen"]), ""]
+                ", ".join("%s (%s)" % (C(x["name"]), C(x["where"])) for x in res["safety_functions_seen"]), ""]
     if res["axes"]:
-        out += ["**Axes and the motion commands read:**", ""] + ["- %s: %s" % (cell(a), ", ".join(v)) for a, v in res["axes"].items()] + [""]
+        out += ["**Axes and the motion commands read:**", ""] + ["- %s: %s" % (C(a), mt.codes(v)) for a, v in res["axes"].items()] + [""]
     else:
         out += ["No motion commands were found in the code that could be read." + (
             " No program code was read from %d of the files (see Not assessed)." % len(res["unread_files"])
@@ -1142,27 +1144,31 @@ def to_markdown(res, title):
     if res["findings"]:
         out += ["| # | Severity | Look at | Axis | Where | Confidence |", "|---|---|---|---|---|---|"]
         for f in res["findings"]:
-            out.append("| %s | %s | %s | %s | %s | %s |" % (f["id"], f["severity"], cell(f["detail"]), cell(f["axis"]),
-                                                           cell("%s (%s)" % (f["where"], os.path.basename(f["file"] or ""))),
-                                                           f["confidence"] + (", experimental" if f["experimental"] else "")))
+            out.append("| %s | %s | %s | %s | %s (%s) | %s |" % (
+                mt.word(f["id"], ["M%d" % (i + 1) for i in range(len(res["findings"]))], True), mt.word(f["severity"], sev, True),
+                T(f["detail"]), T(f["axis"]), T(f["where"]), T(os.path.basename(f["file"] or "")),
+                mt.word(f["confidence"], ("look", "unsure"), True) + (", experimental" if f["experimental"] else "")))
         out += ["", "## Reasoning", ""]
         for f in res["findings"]:
-            out += ["### %s. Look at%s: %s" % (f["id"], " (experimental)" if f["experimental"] else "", f["title"]), "",
-                    "- **Where:** %s, %s" % (f["where"], f["file"]),
-                    "- **Axis:** %s; **block:** %s %s" % (f["axis"], f["instance"], "(%s)" % f["block"] if f["block"] else ""),
-                    "- **What:** %s" % f["detail"],
-                    "- **Why it is worth a look:** %s" % f["why"],
-                    "- **Traced by reading:**"] + ["  %d. %s" % (i, r) for i, r in enumerate(f["reasoning"], 1)]
+            out += ["### %s. Look at%s: %s" % (mt.word(f["id"], ["M%d" % (i + 1) for i in range(len(res["findings"]))]),
+                                               " (experimental)" if f["experimental"] else "",
+                                               f["title"] if f["title"] in titles else C(f["title"])), "",
+                    "- **Where:** %s, %s" % (C(f["where"]), C(f["file"])),
+                    "- **Axis:** %s; **block:** %s %s" % (C(f["axis"]), C(f["instance"]),
+                                                          "(%s)" % C(f["block"]) if f["block"] else ""),
+                    "- **What:** %s" % C(f["detail"]),
+                    "- **Why it is worth a look:** %s" % (f["why"] if f["why"] in whys else C(f["why"])),
+                    "- **Traced by reading:**"] + ["  %d. %s" % (i, C(r)) for i, r in enumerate(f["reasoning"], 1)]
             if f.get("unsure"):
-                out.append("- **Unsure:** %s" % f["unsure"])
+                out.append("- **Unsure:** %s" % C(f["unsure"]))
             if f.get("experimental"):
-                out.append("- **Experimental:** %s" % f["experimental_reason"])
+                out.append("- **Experimental:** %s" % C(f["experimental_reason"]))
             elif f.get("basis"):
-                out.append("- **Block checked against:** %s" % "; ".join(f["basis"]))
-            out += ["- **For the engineer:** %s" % f["look_at"], ""]
+                out.append("- **Block checked against:** %s" % mt.codes(f["basis"], "; "))
+            out += ["- **For the engineer:** %s" % C(f["look_at"]), ""]
     if res["not_assessed"]:
-        out += ["## Not assessed", ""] + ["- %s: %s" % (cell(x["name"]), cell(x["reason"])) for x in res["not_assessed"]] + [""]
-    out += ["## Limits", ""] + ["- " + l for l in res["limits"]]
+        out += ["## Not assessed", ""] + ["- %s: %s" % (C(x["name"]), C(x["reason"])) for x in res["not_assessed"]] + [""]
+    out += ["## Limits", ""] + ["- " + mt.text(l) for l in res["limits"]]
     return "\n".join(out) + "\n"
 
 

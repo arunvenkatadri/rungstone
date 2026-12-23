@@ -33,6 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 TARGETS = ("openplc", "iec-st", "siemens-scl", "rockwell", "iec61499")
 TARGET_NAMES = {"openplc": "OpenPLC / Beremiz", "iec-st": "Plain IEC 61131-3 ST",
@@ -590,17 +591,17 @@ def analyse(projects, targets=None):
             "hours": [round(lo, 1), round(hi, 1)],
         }
 
-    limits = [
+    limits = [mt.Own(x) for x in [
         "Static analysis of the files supplied only. Libraries are seen where the code calls them; the "
         "library code itself is not in the export.",
         "Visualisations (CODESYS Visu/WebVisu, TwinCAT HMI), device/fieldbus configuration and I/O mapping "
         "outside the PLC code are not in a PLCopen export and are not assessed.",
         "Hours are a rough planning range for code changes only: no testing, commissioning, I/O checkout, "
         "documentation or safety work. Not a quote.",
-    ]
+    ]]
     if excluded:
-        limits.append("Safety logic was excluded and not assessed: the safety team re-implements it on a "
-                      "safety-rated platform for the target.")
+        limits.append(mt.Own("Safety logic was excluded and not assessed: the safety team re-implements it on a "
+                             "safety-rated platform for the target."))
     return {
         "tool": "rungstone/portability",
         "supported": True,
@@ -629,10 +630,6 @@ def analyse(projects, targets=None):
 WORD = {P: "as-is", R: "rework", N: "no equivalent"}
 
 
-def cell(s):
-    return str(s).replace("|", "\\|").replace("\n", " ")
-
-
 def pous(n):
     return "%d POU%s" % (n, "" if n == 1 else "s")
 
@@ -641,37 +638,55 @@ def hours(h):
     return "0 h" if h == [0, 0] else "%g-%g h" % (h[0], h[1])
 
 
+def own_words():
+    """Rungstone's own words in this report: rule titles and advice, and platform and target names."""
+    words = set(PLATFORM_NAMES.values()) | set(TARGET_NAMES.values())
+    for r in RULES:
+        words.add(r["title"])
+        adv = r.get("advice")
+        words.update(adv.values() if isinstance(adv, dict) else [adv])
+    return words
+
+
 def to_markdown(res, title=None):
+    """The lock-in report as Markdown: every name, place and sentence from the export through _shared/mdtext.py;
+    rule titles, advice and platform names are Rungstone's own."""
+    C, T = mt.code, mt.cell
+    own = own_words()
+    W = lambda v: v if v in own else C(v)
+    WT = lambda v: v if v in own else T(v)
     if not res.get("supported", True):
-        return "# Lock-in report: not available\n\n%s%s\n" % ("\n".join(pp.coverage_md(res.get("coverage"))), res["message"]) + (
+        return "# Lock-in report: not available\n\n%s%s\n" % ("\n".join(pp.coverage_md(res.get("coverage"))),
+                                                               C(res["message"])) + (
             "\n" + "\n".join(pp.not_read_md(res.get("not_read"))) if res.get("not_read") else "")
     t = res["targets"]
-    out = ["# Lock-in report: %s" % (title or res["source_platform_name"] + " project"), "",
+    platform = W(res["source_platform_name"])
+    out = ["# Lock-in report: %s" % (C(title) if title else platform + " project"), "",
            "> Rough planning estimate from static analysis of the files supplied. Ratings are rules of thumb "
            "for an engineer to confirm; hours cover code changes only (no testing, commissioning or safety work). "
            "Not a quote.", ""] + pp.coverage_md(res.get("coverage"))
     if res["not_assessed"]:
         out += ["**Not assessed (safety logic, excluded):** " +
-                ", ".join("%s (%s)" % (x["name"], x["reason"]) for x in res["not_assessed"]), ""]
+                ", ".join("%s (%s)" % (C(x["name"]), C(x["reason"])) for x in res["not_assessed"]), ""]
     out += ["## Summary", "", "Source platform: **%s**. \"Moves as-is\" means no code changes; I/O re-mapping and "
-            "compiler-hint pragmas still count toward the hours." % res["source_platform_name"], "",
+            "compiler-hint pragmas still count toward the hours." % platform, "",
             "| Target | Moves as-is | Needs rework | No equivalent | Rough effort |", "|---|---|---|---|---|"]
     for k in t:
         s = res["summary"][k]
         pct = "%s%% of code lines" % s["portable_line_pct"] if s["portable_line_pct"] is not None else "-"
         out.append("| %s | %s (%s) | %s | %s | %s |" % (
-            s["name"], pct, pous(s["portable_units"]), pous(s["rework_units"]),
-            cell(", ".join(s["blockers"])) if s["blockers"] else "none", hours(s["hours"])))
+            WT(s["name"]), pct, pous(s["portable_units"]), pous(s["rework_units"]),
+            ", ".join(WT(b) for b in s["blockers"]) if s["blockers"] else "none", hours(s["hours"])))
     if res.get("not_read"):
         out += [""] + pp.not_read_md(res["not_read"], "## Not read (not rated: nothing is known about these)")[:-1]
-    out += ["", "## What ties it to %s" % res["source_platform_name"], "",
+    out += ["", "## What ties it to %s" % platform, "",
             "| # | Finding | Found in | " + " | ".join(TARGET_NAMES[k] for k in t) + " |",
             "|---|---|---|" + "---|" * len(t)]
     for i, f in enumerate(res["findings"], 1):
-        where = ", ".join("%s (%d)" % (u["name"], u["count"]) for u in f["units"][:6])
+        where = ", ".join("%s (%d)" % (T(u["name"]), u["count"]) for u in f["units"][:6])
         if len(f["units"]) > 6:
             where += ", +%d more" % (len(f["units"]) - 6)
-        out.append("| %d | %s | %s | %s |" % (i, cell(f["title"]), cell(where), " | ".join(
+        out.append("| %d | %s | %s | %s |" % (i, WT(f["title"]), where, " | ".join(
             "%s, %s" % (WORD[f["ratings"][k]], hours(f["hours"][k])) for k in t)))
     out += ["", "### How to move each one", ""]
     for i, f in enumerate(res["findings"], 1):
@@ -681,31 +696,32 @@ def to_markdown(res, title=None):
                 advs.setdefault(f["advice"][k], []).append(TARGET_NAMES[k])
         if not advs:
             continue
-        out.append("%d. **%s**" % (i, f["title"]))
+        out.append("%d. **%s**" % (i, W(f["title"])))
         for a, names in advs.items():
-            out.append("   - %s: %s" % ("All targets" if len(names) == len(t) else ", ".join(names), a))
+            out.append("   - %s: %s" % ("All targets" if len(names) == len(t) else ", ".join(names), W(a)))
         ex = [w for u in f["units"] for w in u["where"]][:4]
         if ex:
-            out.append("   - Examples: %s" % "; ".join("`%s`" % e for e in ex))
+            out.append("   - Examples: %s" % mt.codes(ex, "; "))
     out += ["", "## By POU", "", "| POU | Kind | Lines | " + " | ".join(TARGET_NAMES[k] for k in t) + " |",
             "|---|---|---|" + "---|" * len(t)]
     for u in res["units"]:
-        out.append("| %s | %s | %d | %s |" % (cell(u["name"]), u["kind"] or "", u["lines"],
+        out.append("| %s | %s | %d | %s |" % (T(u["name"]), T(u["kind"]) if u["kind"] else "", u["lines"],
                                               " | ".join(WORD[u["ratings"][k]] for k in t)))
     if res["libraries"]:
         out += ["", "## Libraries referenced", "",
                 "The library code is not in the export. Each one needs an equivalent on the target, or a license "
                 "that allows using it there.", "", "| Library / namespace | Used in |", "|---|---|"]
         for l in res["libraries"]:
-            out.append("| %s | %s |" % (l["namespace"], ", ".join(l["used_in"])))
+            out.append("| %s | %s |" % (T(l["namespace"]), mt.cells(l["used_in"])))
     if res["tasks"]:
         out += ["", "## Tasks", "", "| Task | Interval | Priority | Runs |", "|---|---|---|---|"]
         for tk in res["tasks"]:
-            out.append("| %s | %s | %s | %s |" % (tk.get("name"), tk.get("interval") or "event/freewheeling",
-                                                   tk.get("priority") or "", ", ".join(tk.get("programs") or [])))
-    out += ["", "## What this report does not see", ""] + ["- " + l for l in res["limits"]]
+            out.append("| %s | %s | %s | %s |" % (T(tk.get("name")), T(tk.get("interval")) if tk.get("interval")
+                                                   else "event/freewheeling", T(tk.get("priority")) if tk.get("priority")
+                                                   else "", mt.cells(tk.get("programs") or [])))
+    out += ["", "## What this report does not see", ""] + ["- " + mt.text(l) for l in res["limits"]]
     if res["warnings"]:
-        out += ["", "Parser warnings:", ""] + ["- " + w for w in res["warnings"]]
+        out += ["", "Parser warnings:", ""] + ["- " + C(w) for w in res["warnings"]]
     return "\n".join(out) + "\n"
 
 

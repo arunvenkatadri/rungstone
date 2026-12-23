@@ -22,7 +22,7 @@ python3 -m rungstone diff fixtures/plc/tag_data/v1/Mixer.L5X fixtures/plc/tag_da
 Output (exit code 1: there are changes; the "Not compared" list is trimmed):
 
 ````text
-# Changes: Mixer.L5X -> Mixer.L5X
+# Changes: `Mixer.L5X` -> `Mixer.L5X`
 
 0 routine(s) changed (0 rung/line changes), 0 added, 0 removed; 0 tag(s) added, 0 removed, 0 changed; 0 data type change(s); 0 declaration(s) changed; 0 task change(s); 0 I/O mapping change(s); 0 AOI definition change(s).
 
@@ -32,9 +32,9 @@ Tag data: 8 tag(s) with changed data, 0 with only values that also change while 
 
 Rungstone does not read safety logic; it compares the files' bytes only, to say that they changed. The safety team reviews these changes in the vendor's safety tools.
 
-- Safety-rated tag data (controller): changed (content not compared)
+- `Safety-rated tag data (controller)`: changed (content not compared)
 
-**Safety logic is not compared.** Safety-rated tag data (controller): changed (content not compared). If it may have changed, the safety team reviews it.
+**Safety logic is not compared.** `Safety-rated tag data (controller)`: changed (content not compared). If it may have changed, the safety team reviews it.
 
 ## Tag data (values held in the export)
 
@@ -43,23 +43,23 @@ Values written in the export's tag data, compared tag by tag. Values that also c
 Values changed:
 
 - `Open_Time` (`aoi:Valve_Ctl`, `DINT`). Used by: `AOI:Valve_Ctl/Logic line 1`.
-  - `Open_Time` (DINT): `2000` -> `2500`
+  - `Open_Time` (`DINT`): `2000` -> `2500`
 - `AI_Card:C` (`controller`). No use found in the logic that was read.
-  - `AI_Card:C.Ch0Range` (INT): `4` -> `3`
+  - `AI_Card:C.Ch0Range` (`INT`): `4` -> `3`
 - `Batch_Name` (`controller`, `STRING`). No use found in the logic that was read.
-  - `Batch_Name` (STRING): `'Batch A'` -> `'Batch B'`
+  - `Batch_Name` (`STRING`): `'Batch A'` -> `'Batch B'`
 - `Mixer_Timer` (`controller`, `TIMER`). Used by: `MainProgram/MainRoutine rung 0 (TON)`; `MainProgram/MainRoutine rung 1 (XIC)`.
-  - `Mixer_Timer.PRE` (timer preset): `5000` -> `3000`
+  - `Mixer_Timer.PRE` (`timer preset`): `5000` -> `3000`
 - `Recipe_1` (`controller`, `Recipe`). Used by: `MainProgram/MainRoutine rung 6 (LES)`; `MainProgram/MainRoutine rung 6 (XIC)`.
-  - `Recipe_1.Mix_Time` (DINT): `60000` -> `90000`
+  - `Recipe_1.Mix_Time` (`DINT`): `60000` -> `90000`
 - `Speed_SP` (`controller`, `REAL`). Used by: `MainProgram/MainRoutine rung 2 (GRT)`.
-  - `Speed_SP` (REAL): `45.5` -> `50.0`
+  - `Speed_SP` (`REAL`): `45.5` -> `50.0`
 - `Valve_1` (`controller`, `Valve_Ctl`). Used by: `MainProgram/MainRoutine rung 4 (VALVE_CTL)`.
-  - `Valve_1.Open_Time` (DINT): `2000` -> `2500`
+  - `Valve_1.Open_Time` (`DINT`): `2000` -> `2500`
 
 Data changed, values not compared in detail:
 
-- `Report_Msg` (`controller`, `MESSAGE`): only the `Message` form of the data changed, and its values are not read. No use found in the logic that was read.
+- `Report_Msg` (`controller`, `MESSAGE`): ``only the `Message` form of the data changed, and its values are not read``. No use found in the logic that was read.
 [... 11 lines trimmed ...]
 ````
 
@@ -77,7 +77,7 @@ python3 -m rungstone diff fixtures/plc/tag_data/v1/Mixer.L5X fixtures/plc/tag_da
 Output (exit code 1: there are changes; the "Not compared" list is trimmed):
 
 ````text
-# Changes: Mixer.L5X -> Mixer.L5X
+# Changes: `Mixer.L5X` -> `Mixer.L5X`
 
 0 routine(s) changed (0 rung/line changes), 0 added, 0 removed; 0 tag(s) added, 0 removed, 0 changed; 0 data type change(s); 0 declaration(s) changed; 0 task change(s); 0 I/O mapping change(s); 0 AOI definition change(s).
 
@@ -90,18 +90,18 @@ Values written in the export's tag data, compared tag by tag. Values that also c
 Values that also change while the controller runs (no preset or setting of these tags changed):
 
 - `AI_Card:I` (`controller`). No use found in the logic that was read.
-  - `AI_Card:I.Ch0Data` (INT): `0` -> `2048`; the module's input image: it changes while the controller runs
+  - `AI_Card:I.Ch0Data` (`INT`): `0` -> `2048`; `the module's input image: it changes while the controller runs`
 - `Batch_Counter` (`controller`, `COUNTER`). Used by: `MainProgram/MainRoutine rung 1 (CTU)`; `MainProgram/MainRoutine rung 5 (XIC)`.
-  - `Batch_Counter.ACC` (counter accumulated count): `0` -> `3`; `ACC` is a status or accumulated value of the COUNTER structure `batch_counter`, which logic that was read runs (CTU, `MainProgram/MainRoutine rung 1`)
+  - `Batch_Counter.ACC` (`counter accumulated count`): `0` -> `3`; `` `ACC` is a status or accumulated value of the COUNTER structure `batch_counter`, which logic that was read runs (CTU, `MainProgram/MainRoutine rung 1`) ``
 - `Mixer_Timer` (`controller`, `TIMER`). Used by: `MainProgram/MainRoutine rung 0 (TON)`; `MainProgram/MainRoutine rung 1 (XIC)`.
-  - `Mixer_Timer.ACC` (timer accumulated time): `0` -> `1234`; `ACC` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`)
-  - `Mixer_Timer.EN` (BOOL): `0` -> `1`; `EN` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`)
-  - `Mixer_Timer.TT` (BOOL): `0` -> `1`; `TT` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`)
+  - `Mixer_Timer.ACC` (`timer accumulated time`): `0` -> `1234`; `` `ACC` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`) ``
+  - `Mixer_Timer.EN` (`BOOL`): `0` -> `1`; `` `EN` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`) ``
+  - `Mixer_Timer.TT` (`BOOL`): `0` -> `1`; `` `TT` is a status or accumulated value of the TIMER structure `mixer_timer`, which logic that was read runs (TON, `MainProgram/MainRoutine rung 0`) ``
 - `Mode` (`controller`, `DINT`). Used by: `MainProgram/MainRoutine rung 3 (MOV)`.
-  - `Mode` (DINT): `1` -> `2`; written by logic that was read (`MainProgram/MainRoutine rung 3`)
+  - `Mode` (`DINT`): `1` -> `2`; ``written by logic that was read (`MainProgram/MainRoutine rung 3`)``
 - `Valve_1` (`controller`, `Valve_Ctl`). Used by: `MainProgram/MainRoutine rung 4 (VALVE_CTL)`.
-  - `Valve_1.EnableOut` (BOOL): `0` -> `1`; `EnableOut` of `valve_1` is set by the `Valve_Ctl` instruction on each call, and logic that was read calls this instance (`MainProgram/MainRoutine rung 4`)
-  - `Valve_1.Cmd` (BOOL): `0` -> `1`; `Cmd` of `valve_1` is set by the `Valve_Ctl` instruction on each call, and logic that was read calls this instance (`MainProgram/MainRoutine rung 4`)
+  - `Valve_1.EnableOut` (`BOOL`): `0` -> `1`; `` `EnableOut` of `valve_1` is set by the `Valve_Ctl` instruction on each call, and logic that was read calls this instance (`MainProgram/MainRoutine rung 4`) ``
+  - `Valve_1.Cmd` (`BOOL`): `0` -> `1`; `` `Cmd` of `valve_1` is set by the `Valve_Ctl` instruction on each call, and logic that was read calls this instance (`MainProgram/MainRoutine rung 4`) ``
 
 [... 10 lines trimmed ...]
 ````

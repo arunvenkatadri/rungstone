@@ -57,6 +57,7 @@ import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
 # folder searches (too common); name them directly to include them.
@@ -767,7 +768,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                       "safety_items": len(res["safety"])}
     res["summary"].update(td.counts(res["tag_data"]))
     res["summary"]["parts_not_read_changed"] = len(res["parts"]["changed"])
-    res["not_compared"] = ["Safety logic (excluded from both versions).",
+    # Rungstone's own sentences (mt.Own): a Markdown report shows them as text, everything else as code
+    res["not_compared"] = [mt.Own(x) for x in [
+                           "Safety logic (excluded from both versions).",
                            "Graphical content an export holds in a form Rungstone does not read: TwinCAT's native "
                            "LD/FBD/IL, CFC, UML and SFC chart implementations (only a content fingerprint is compared; "
                            "export the POUs as PLCopen XML for a graph diff) and anything listed under a network's gaps.",
@@ -791,7 +794,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "a rung or line that differs only so is listed under Changed, not read by Rungstone.",
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
-                           "than AT addresses (the device tree is not in a PLCopen export)."]
+                           "than AT addresses (the device tree is not in a PLCopen export)."]]
     res["not_compared"] += res["tag_data"].pop("not_compared", [])
     res["not_compared"] += res["parts"].pop("not_compared", [])
     # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
@@ -815,17 +818,61 @@ def tag_detail(x):
     return " ".join(str(v) for v in (x.get("data_type") or x.get("alias_for"), x.get("address") and "AT " + x["address"]) if v)
 
 
+def tag_detail_md(x):
+    """tag_detail for a Markdown table cell: the data type and the address as code."""
+    t, a = x.get("data_type") or x.get("alias_for"), x.get("address")
+    return " ".join(p for p in (mt.cell(t) if t else "", "AT %s" % mt.cell(a) if a else "") if p)
+
+
 def fmt_value(v):
     return "(none)" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
 
 
+def fmt_value_md(v):
+    return "(none)" if v is None else mt.code(str(v).lower() if isinstance(v, bool) else v)
+
+
 def code(lines, sign):
-    return "\n".join("%s %s%s" % (sign, "%s: " % x["number"] if x.get("number") is not None else "", x["text"]) for x in lines)
+    """Rows of a fenced diff block (give them all to mt.block): the sign and a line number are Rungstone's own prefix,
+    the line's text is from the export."""
+    out = []
+    for x in lines:
+        n, t = x.get("number"), x["text"] or ""
+        if isinstance(n, int) and not isinstance(n, bool):
+            out.append(("%s %d: " % (sign, n), t))
+        else:
+            out.append(("%s " % sign, t if n is None else "%s: %s" % (n, t)))
+    return out
+
+
+HUNK_KINDS = ("line", "rung", "network", "part")
+HUNK_OPS = ("changed", "added", "removed", "comment")
+FILE_STATUS = ("added", "removed", "changed", "renamed")
+SAFETY_CHANGES = ("added", "removed", "present in both (not compared)", "changed (content not compared)",
+                  "unchanged (content not compared)", "same bytes", "changed", "bytes differ")
+
+
+def or_word(v, word):
+    return mt.code(v) if v else word
+
+
+def library_changes_md(changes):
+    """library_changes for Markdown: every version and parameter value, and every parameter name, as code."""
+    C = mt.code
+    parts = ["%s %s -> %s" % (f.replace("_", " "), C(v["old"]), C(v["new"])) for f, v in sorted(changes.items())
+             if f != "parameters"]
+    for key, v in sorted((changes.get("parameters") or {}).items()):
+        parts.append("parameter %s %s -> %s" % (C(key), "(not set)" if v["old"] is None else C(v["old"]),
+                                                "(removed)" if v["new"] is None else C(v["new"])))
+    return "; ".join(parts)
 
 
 def to_markdown(res, old_name, new_name):
+    """The diff as Markdown. Every name, value, path and line from the exports is inserted through
+    _shared/mdtext.py (a sized code span, a table cell or a fenced line); the rest is Rungstone's own words."""
+    C, T, Cs, Ts, N = mt.code, mt.cell, mt.codes, mt.cells, mt.num
     s = res["summary"]
-    out = ["# Changes: %s -> %s" % (old_name, new_name), ""] + dm.pp.coverage_md(res.get("coverage")) + [
+    out = ["# Changes: %s -> %s" % (C(old_name), C(new_name)), ""] + dm.pp.coverage_md(res.get("coverage")) + [
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
            "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s); "
            "%d AOI definition change(s)."
@@ -840,27 +887,28 @@ def to_markdown(res, old_name, new_name):
         out += ["Parts of the export Rungstone does not read: %d changed, listed under Changed, not read by "
                 "Rungstone." % s["parts_not_read_changed"], ""]
     if res.get("files"):
-        out += ["Files compared: " + "; ".join("%s %s" % (f["status"], f["path"]) for f in res["files"]), ""]
+        out += ["Files compared: " + "; ".join("%s %s" % (mt.word(f["status"], FILE_STATUS), C(f["path"])) for f in res["files"]), ""]
     changed_safety = [x for x in res["safety"] if x["change"] in ("added", "removed") or x["change"].startswith("changed")]
     if changed_safety:
         out += ["## Safety-related content changed (excluded: not read, not compared)", "",
                 "Rungstone does not read safety logic; it compares the files' bytes only, to say that they changed. "
                 "The safety team reviews these changes in the vendor's safety tools.", ""]
         for x in changed_safety:
-            out.append("- %s: %s" % (x["name"], x["change"]))
+            out.append("- %s: %s" % (C(x["name"]), mt.word(x["change"], SAFETY_CHANGES)))
             for f in x.get("files") or []:
                 if f["change"] != "same bytes":
-                    out.append("  - %s: %s" % (f["path"], f["change"]))
+                    out.append("  - %s: %s" % (C(f["path"]), mt.word(f["change"], SAFETY_CHANGES)))
         out.append("")
     if res["safety"]:
         out += ["**Safety logic is not compared.** " + "; ".join("%s: %s%s" % (
-            x["name"], x["change"], " (%d file(s), %s)" % (len(x["files"]), ", ".join(sorted(set(
-                f["change"] for f in x["files"])))) if x.get("files") else "") for x in res["safety"]) +
+            C(x["name"]), mt.word(x["change"], SAFETY_CHANGES), " (%d file(s), %s)" % (len(x["files"]), ", ".join(
+                mt.word(w, SAFETY_CHANGES) for w in sorted(set(f["change"] for f in x["files"])))) if x.get("files")
+            else "") for x in res["safety"]) +
                 ". If it may have changed, the safety team reviews it.", ""]
     if res["affects"]:
         out += ["## What the changes reach", "", "| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
         for a in res["affects"]:
-            out.append("| %s | %s | %s |" % (a["tag"], "; ".join(a["changed_in"]), "; ".join(a["read_by"]) or "nothing else"))
+            out.append("| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "), Ts(a["read_by"], "; ") or "nothing else"))
         out.append("")
     changed = res["routines"]["changed"]
     comment_only = [c for c in changed if c["hunks"] and all(h["op"] == "comment" for h in c["hunks"])
@@ -871,61 +919,62 @@ def to_markdown(res, old_name, new_name):
             continue
         out += [heading, ""]
         for c in group:
-            out.append("### %s" % c["routine"])
+            out.append("### %s" % C(c["routine"]))
             if c.get("graph"):
                 out.append("Graph changes (element by element, wire by wire):")
-                out += gd.markdown(c["routine"], c["graph"])
+                out += gd.markdown_md(c["graph"])
                 for d in c["graph"]:
                     if d.get("svg"):
-                        out.append("  - side-by-side drawing: `%s`" % d["svg"])
+                        out.append("  - side-by-side drawing: %s" % C(d["svg"]))
                 out.append("")
             for g in c.get("graph_gaps") or []:
-                out.append("- %s" % g)
+                out.append("- %s" % C(g))
             for k, v in c["meta"].items():
                 if k == "content_digest" and (c.get("language") or "").upper() == "IL":
                     out.append("- IL body changed (digest %s -> %s). Rungstone does not read Instruction List, so the "
                                "change is not shown line by line: compare both versions in the vendor tool."
-                               % (v["old"], v["new"]))
+                               % (C(v["old"]), C(v["new"])))
                     continue
                 if k == "content_digest":
                     out.append("- Graphical (%s) content changed (digest %s -> %s). It is not shown as text here: open "
-                               "both versions in the vendor tool." % (graphical_label(c.get("language")), v["old"], v["new"]))
+                               "both versions in the vendor tool." % (graphical_label_md(c.get("language")),
+                                                                      C(v["old"]), C(v["new"])))
                     continue
-                out.append("- %s: %s -> %s" % (k, v["old"], v["new"]))
+                out.append("- %s: %s -> %s" % (C(k), C(v["old"]), C(v["new"])))
             for i in c["interface"]:
-                out.append("- Declaration `%s`: %s -> %s" % (i["name"], i["old"] or "(none)", i["new"] or "(removed)"))
+                out.append("- Declaration %s: %s -> %s" % (C(i["name"]), or_word(i["old"], "(none)"),
+                                                           or_word(i["new"], "(removed)")))
             for h in c["hunks"]:
                 nums = [x["number"] for x in (h["new"] or h["old"])]
-                where = "%s %s" % (h["kind"], nums[0] if len(nums) == 1 else "%s-%s" % (nums[0], nums[-1])) if nums else h["kind"]
+                kind = mt.word(h["kind"], HUNK_KINDS)
+                where = "%s %s" % (kind, N(nums[0]) if len(nums) == 1 else "%s-%s" % (N(nums[0]), N(nums[-1]))) \
+                    if nums else kind
                 if h["op"] == "comment":
-                    out.append("- %s comment: \"%s\" -> \"%s\"" % (where, h["old"][0]["comment"] or "", h["new"][0]["comment"] or ""))
+                    out.append("- %s comment: %s -> %s" % (where, C(h["old"][0]["comment"] or ""),
+                                                           C(h["new"][0]["comment"] or "")))
                     continue
                 out.append("")
-                out.append("**%s %s**%s" % (h["op"].capitalize(), where,
-                                           " (writes: %s)" % ", ".join(h["writes"]) if h["writes"] else ""))
-                out.append("```diff")
-                if h["old"]:
-                    out.append(code(h["old"], "-"))
-                if h["new"]:
-                    out.append(code(h["new"], "+"))
-                out.append("```")
+                out.append("**%s %s**%s" % (mt.word(h["op"].capitalize(), ("Changed", "Added", "Removed", "Comment")), where,
+                                           " (writes: %s)" % Cs(h["writes"]) if h["writes"] else ""))
+                out += mt.block((code(h["old"], "-") if h["old"] else []) + (code(h["new"], "+") if h["new"] else []),
+                                "diff")
             out.append("")
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if res["routines"][key]:
             out += ["## %s routines / POUs" % label, ""]
-            out += ["- %s (%s, %d items)%s" % (r["routine"], r.get("kind") or "", r["items"],
-                                               ": writes " + ", ".join(r["writes"]) if r["writes"] else "") for r in res["routines"][key]]
+            out += ["- %s (%s, %d items)%s" % (C(r["routine"]), C(r.get("kind") or ""), r["items"],
+                                               ": writes " + Cs(r["writes"]) if r["writes"] else "") for r in res["routines"][key]]
             out.append("")
     t = res["tags"]
     if t["added"] or t["removed"] or t["changed"]:
         out += ["## Tags and global variables", "", "| Change | Tag | Scope | Detail |", "|---|---|---|---|"]
         for x in t["added"]:
-            out.append("| added | %s | %s | %s |" % (x["name"], x.get("scope") or "", tag_detail(x)))
+            out.append("| added | %s | %s | %s |" % (T(x["name"]), T(x.get("scope") or ""), tag_detail_md(x)))
         for x in t["removed"]:
-            out.append("| removed | %s | %s | %s |" % (x["name"], x.get("scope") or "", tag_detail(x)))
+            out.append("| removed | %s | %s | %s |" % (T(x["name"]), T(x.get("scope") or ""), tag_detail_md(x)))
         for x in t["changed"]:
-            out.append("| changed | %s | %s | %s |" % (x["name"], x.get("scope") or "",
-                                                       "; ".join("%s: %s -> %s" % (k, v["old"], v["new"])
+            out.append("| changed | %s | %s | %s |" % (T(x["name"]), T(x.get("scope") or ""),
+                                                       "; ".join("%s: %s -> %s" % (T(k), T(v["old"]), T(v["new"]))
                                                                  for k, v in sorted(x["changes"].items()))))
         out.append("")
     out += td.markdown(res.get("tag_data") or {})
@@ -933,87 +982,96 @@ def to_markdown(res, old_name, new_name):
     d = res["data_types"]
     if d["added"] or d["removed"] or d["changed"]:
         out += ["## Data types", ""]
-        out += ["- added: %s" % x for x in d["added"]] + ["- removed: %s" % x for x in d["removed"]]
+        out += ["- added: %s" % C(x) for x in d["added"]] + ["- removed: %s" % C(x) for x in d["removed"]]
         for x in d["changed"]:
-            parts = ["%s %s -> %s" % (m["name"], m["old"] or "(none)", m["new"] or "(removed)") for m in x["members"]]
-            parts += ["value %s %s -> %s" % (v["name"], v["old"] or "(none)", v["new"] or "(removed)")
+            parts = ["%s %s -> %s" % (C(m["name"]), or_word(m["old"], "(none)"), or_word(m["new"], "(removed)"))
+                     for m in x["members"]]
+            parts += ["value %s %s -> %s" % (C(v["name"]), or_word(v["old"], "(none)"), or_word(v["new"], "(removed)"))
                       for v in x.get("values") or []]
             if x.get("member_order"):
-                parts.append("member order %s -> %s" % (", ".join(x["member_order"]["old"]), ", ".join(x["member_order"]["new"])))
+                parts.append("member order %s -> %s" % (Cs(x["member_order"]["old"]), Cs(x["member_order"]["new"])))
             if x.get("kind"):
-                parts.append("kind %s -> %s" % (x["kind"]["old"], x["kind"]["new"]))
+                parts.append("kind %s -> %s" % (C(x["kind"]["old"]), C(x["kind"]["new"])))
             if x.get("pragmas"):
-                parts.append("pragmas %s -> %s" % (" ".join(x["pragmas"]["old"]) or "(none)", " ".join(x["pragmas"]["new"]) or "(none)"))
-            out.append("- %s: %s" % (x["name"], "; ".join(parts)))
+                parts.append("pragmas %s -> %s" % (Cs(x["pragmas"]["old"], " ") or "(none)",
+                                                   Cs(x["pragmas"]["new"], " ") or "(none)"))
+            out.append("- %s: %s" % (C(x["name"]), "; ".join(parts)))
         out.append("")
     ao = res.get("aois") or {}
     if any(ao.values()):
         out += ["## Add-On Instruction definitions", ""]
-        out += ["- added: %s" % x for x in ao["added"]] + ["- removed: %s" % x for x in ao["removed"]]
+        out += ["- added: %s" % C(x) for x in ao["added"]] + ["- removed: %s" % C(x) for x in ao["removed"]]
         for x in ao["changed"]:
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (c["item"], fmt_value(c["old"]), fmt_value(c["new"]))
-                                                         for c in x["changes"])))
+            out.append("- %s: %s" % (C(x["name"]), "; ".join("%s %s -> %s" % (C(c["item"]), fmt_value_md(c["old"]),
+                                                                             fmt_value_md(c["new"]))
+                                                            for c in x["changes"])))
         out.append("")
     if res["tasks"]:
         out += ["## Tasks", ""]
         for x in res["tasks"]:
             if not x["old"] or not x["new"]:
-                out.append("- %s: %s" % (x["name"], "added" if x["new"] else "removed"))
+                out.append("- %s: %s" % (C(x["name"]), "added" if x["new"] else "removed"))
                 continue
-            out.append("- %s: %s" % (x["name"], "; ".join("%s %s -> %s" % (k, x["old"].get(k), x["new"].get(k))
-                                                          for k in sorted(set(x["old"]).union(x["new"]))
-                                                          if x["old"].get(k) != x["new"].get(k))))
+            out.append("- %s: %s" % (C(x["name"]), "; ".join("%s %s -> %s" % (C(k), C(x["old"].get(k)), C(x["new"].get(k)))
+                                                             for k in sorted(set(x["old"]).union(x["new"]))
+                                                             if x["old"].get(k) != x["new"].get(k))))
         out.append("")
     io = res.get("io_links") or {}
     if any(io.values()):
         out += ["## I/O mapping", "", "| Change | PLC variable | Device channel |", "|---|---|---|"]
         for x in io["added"]:
-            out.append("| linked | %s | %s |" % (x["plc"], "; ".join(x["device"])))
+            out.append("| linked | %s | %s |" % (T(x["plc"]), Ts(x["device"], "; ")))
         for x in io["removed"]:
-            out.append("| unlinked | %s | %s |" % (x["plc"], "; ".join(x["device"])))
+            out.append("| unlinked | %s | %s |" % (T(x["plc"]), Ts(x["device"], "; ")))
         for x in io["changed"]:
-            out.append("| moved | %s | %s -> %s |" % (x["plc"], "; ".join(x["old"]), "; ".join(x["new"])))
+            out.append("| moved | %s | %s -> %s |" % (T(x["plc"]), Ts(x["old"], "; "), Ts(x["new"], "; ")))
         out.append("")
     pl = res.get("project_listing") or {}
     if pl:
         out += ["## TwinCAT project file", ""]
         for x in pl.get("files_added", []):
-            out.append("- Now part of the project: %s (%s)" % (x["path"], x.get("status") or "?"))
+            out.append("- Now part of the project: %s (%s)" % (C(x["path"]), C(x.get("status") or "?")))
         for x in pl.get("files_removed", []):
-            out.append("- No longer part of the project: %s" % x["path"])
+            out.append("- No longer part of the project: %s" % C(x["path"]))
         for x in pl.get("libraries_added", []):
-            out.append("- Library added: %s (%s)" % (x["name"], x.get("resolution_set") or x.get("resolution") or "?"))
+            out.append("- Library added: %s (%s)" % (C(x["name"]), C(x.get("resolution_set") or x.get("resolution") or "?")))
         for x in pl.get("libraries_removed", []):
-            out.append("- Library removed: %s" % x["name"])
+            out.append("- Library removed: %s" % C(x["name"]))
         for x in pl.get("libraries_changed", []):
-            out.append("- Library %s: %s" % (x["name"], library_changes(x["changes"])))
+            out.append("- Library %s: %s" % (C(x["name"]), library_changes_md(x["changes"])))
         cd = pl.get("compiler_defines") or {}
         if cd.get("added"):
-            out.append("- Compiler defines added: %s" % ", ".join(cd["added"]))
+            out.append("- Compiler defines added: %s" % Cs(cd["added"]))
         if cd.get("removed"):
-            out.append("- Compiler defines removed: %s" % ", ".join(cd["removed"]))
+            out.append("- Compiler defines removed: %s" % Cs(cd["removed"]))
         if pl.get("project_settings_changed"):
             out.append("- Other project settings changed (named here, values not compared): %s"
-                       % ", ".join(pl["project_settings_changed"]))
+                       % Cs(pl["project_settings_changed"]))
         for x in pl.get("not_listed_added", []):
-            out.append("- In the folder but not listed in the project (not compiled, not read): %s" % x)
+            out.append("- In the folder but not listed in the project (not compiled, not read): %s" % C(x))
         for x in pl.get("not_listed_removed", []):
-            out.append("- No longer an unlisted file: %s" % x)
+            out.append("- No longer an unlisted file: %s" % C(x))
         out.append("")
     if res.get("declarations"):
         out += ["## Declarations", "", "Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, member order and comments included.", ""]
         for d in res["declarations"]:
-            out += ["### %s %s" % (d["kind"], d["object"]), "```diff"]
+            out.append("### %s %s" % (C(d["kind"]), C(d["object"])))
+            lines = []
             for h in d["hunks"]:
                 if h["old"]:
-                    out.append(code(h["old"], "-"))
+                    lines += code(h["old"], "-")
                 if h["new"]:
-                    out.append(code(h["new"], "+"))
-            out += ["```", ""]
+                    lines += code(h["new"], "+")
+            out += mt.block(lines, "diff") + [""]
     if res["third_party"]:
-        out += ["## Library / OEM code", ""] + ["- %s %s" % (x["name"], x["change"]) for x in res["third_party"]] + [""]
-    out += ["## Not compared", ""] + ["- " + x for x in res["not_compared"]]
+        out += ["## Library / OEM code", ""] + ["- %s %s" % (C(x["name"]), mt.word(x["change"], FILE_STATUS)) for x in res["third_party"]] + [""]
+    out += ["## Not compared", ""] + ["- " + mt.text(x) for x in res["not_compared"]]
     return "\n".join(out) + "\n"
+
+
+def graphical_label_md(lang):
+    """graphical_label for Markdown: Rungstone's own label, or the export's language name as code."""
+    return GRAPHICAL_LABELS.get((lang or "").upper()) or ("LD/FBD/SFC" if not lang else mt.code(lang))
 
 
 def expand(paths):
@@ -1835,6 +1893,8 @@ def mark_safety_changes(res, old_objs, new_objs):
 def scrub_roots(x, roots):
     """x with every root/ in its strings removed (root/exp/A.L5X -> exp/A.L5X), longest root first."""
     roots = sorted((os.path.join(r, "") for r in roots), key=len, reverse=True)
+    if isinstance(x, mt.Own):
+        return x    # Rungstone's own words hold no path
     if isinstance(x, str):
         for r in roots:
             x = x.replace(r, "")

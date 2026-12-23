@@ -197,7 +197,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(ex["EStop_Data"]["kind"], "data type")
         self.assertEqual([p[0] for p in ex["EStop_Data"]["places"]], ["Member[1]", "Member[2]", "Member[3]"])
         rc, md = cli("parse", os.path.join(V2, "Press_Cell.L5X"))
-        self.assertIn("| EStop_Data | data type | name suggests a safety function (EStop_Data) | suspected |", md)
+        self.assertIn("| `EStop_Data` | `data type` | `name suggests a safety function (EStop_Data)` | `suspected` |", md)
 
 
 with open(os.path.join(V1, "Press_Cell.L5X"), encoding="utf-8") as _f:

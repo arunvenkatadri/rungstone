@@ -28,6 +28,7 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import parse_project as pp  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 
 SUPPORT = [
     ("Rockwell L5X", "RLL (ladder rungs)", "full", "From the rung text: every instruction, series step and branch. "
@@ -85,19 +86,20 @@ def write(items, out_dir, not_read=None):
     for it in items:
         # the same routine read from two files (two versions) gets the file name in front, so nothing is overwritten
         prefix = "" if counts[it["routine"]] == 1 else gs.safe_name(os.path.splitext(os.path.basename(it["file"] or ""))[0]) + "_"
-        md += ["## %s" % it["routine"], "", "%s (%s, %s)" % (os.path.basename(it["file"] or ""), it["format"], it["language"]), ""]
+        md += ["## %s" % mt.code(it["routine"]), "", "%s (%s, %s)" % (
+            mt.code(os.path.basename(it["file"] or "")), mt.key(it["format"]), mt.code(it["language"])), ""]
         for g in it["gaps"]:
-            md.append("- Not read: %s" % g)
+            md.append("- Not read: %s" % mt.code(g))
         for net in it["graphs"]:
             name = "%s%s_%s.svg" % (prefix, gs.safe_name(it["routine"]), gs.safe_name(net.get("number")))
             path_ = os.path.join(out_dir, name)
             with open(path_, "w", encoding="utf-8") as f:
                 f.write(gs.render(net, it["routine"], os.path.basename(it["file"] or "")))
             files.append(path_)
-            text = gm.describe(it["graphs"], net)[0]
-            md += ["### %s" % gs.title_of(net), "", "Drawing: `%s`" % name, "", "```", text, "```", ""]
+            rows = gm.describe_rows(it["graphs"], net)[0]
+            md += ["### %s" % mt.code(gs.title_of(net)), "", "Drawing: %s" % mt.code(name), ""] + mt.block(rows) + [""]
             for g in net.get("gaps", []):
-                md.append("- Not read from the export: %s" % g)
+                md.append("- Not read from the export: %s" % mt.code(g))
             if net.get("gaps"):
                 md.append("")
     doc = {"schema": gm.SCHEMA, "tool": "rungstone/graphics",

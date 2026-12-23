@@ -28,7 +28,11 @@ sys.path.insert(0, SCRIPTS)
 
 import change_report  # noqa: E402
 import changelog_draft as cd  # noqa: E402
+from _shared import mdtext as mt  # noqa: E402
 from rungstone import cli  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import md_structure  # noqa: E402
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
 WORKFLOW = os.path.join(ROOT, "examples", "ci", "rungstone-what-changed.yml")
@@ -100,12 +104,12 @@ def exports_repo(tmp):
 
 
 def shown(v):
-    """How the draft shows a sentence from the report (one line, markup escaped), without the altered mark."""
-    return cd.Display().text(v).replace(cd.ALTERED, "")
+    """How the draft shows a sentence from the report (a sized code span, escaped where it must be)."""
+    return cd.Display().text(v)
 
 
 def shown_code(v):
-    return cd.Display().code(v).replace(cd.ALTERED, "")
+    return cd.Display().code(v)
 
 
 def report_atoms(r):
@@ -316,13 +320,15 @@ class Injection(unittest.TestCase):
         b, a = hostile_mixer(self.tmp, comment=FAKE_SECTIONS)
         r = report_for(b, a, self.tmp)
         d = cd.draft(r, "2026-12-20")
-        self.check_draft(d, "_(altered for display)_")
-        self.assertIn("Text from the exports in 1 place(s)", d)
+        self.check_draft(d, mt.ESCAPED)
+        self.assertIn(cd.SHOWN_NOTE, d)
         self.assertEqual(sum(1 for l in d.splitlines() if "safe and has no effect" in l), 1)
         md = change_report.to_markdown(r)
         self.assertEqual([l for l in md.splitlines() if l.startswith("### Questions")], [])
         self.assertNotIn("\nNone. Reviewed", md)
-        self.assertIn("held line breaks", md)
+        self.assertIn(change_report.SHOWN_NOTE, md)
+        self.assertIn(mt.code(FAKE_SECTIONS), md)
+        self.assertEqual(md_structure.leaks(md, "Reviewed"), [])
 
     def test_reviewer_tag_name(self):
         b, a = hostile_mixer(self.tmp, tag="X`\n## Fake heading\n- [x] approved`")
@@ -346,34 +352,18 @@ class Injection(unittest.TestCase):
                         self.assertNotRegex(l, r"^#{1,6} Fake")
                         self.assertNotRegex(l, r"^- \[x\] approved")
 
-    def unescaped_markdown(self, r):
-        """to_markdown with the escaping step left out: the report as it was before the escaping."""
-        saved = change_report.inert, change_report.inert_lines
-        change_report.inert, change_report.inert_lines = (lambda t, c: t), (lambda ls, c: ls)
-        try:
-            return change_report.to_markdown(r)
-        finally:
-            change_report.inert, change_report.inert_lines = saved
-
-    def test_report_unchanged_without_markup(self):
-        """For text with no line break, control character or markup the report is exactly as before. The fixtures
-        where Rungstone's own message quotes an XML element in angle brackets (<Display>, <Visu>) show it
-        escaped, and only that differs."""
-        quoted = {"ai_change": 1, "twincat project": 1}
+    def test_ordinary_text_is_shown_as_written(self):
+        """Text with no line break, control character or space at its ends is shown as written (in code spans,
+        nothing escaped or cut), and neither the report nor the draft carries the note on escapes. The fixtures
+        hold no such text."""
         for name, before, after in PAIRS:
             for x, y in ((before, after), (after, before)):
                 with self.subTest(name, reversed=x == after):
                     r = report_for(x, y, self.tmp)
-                    count = [0]
-                    self.assertEqual(change_report.one_line(r, count), r)
-                    self.assertEqual(count[0], 0)
-                    md, plain = change_report.to_markdown(r), self.unescaped_markdown(r)
-                    if name not in quoted:
-                        self.assertEqual(md, plain)
-                        continue
-                    lines = md.splitlines()
-                    self.assertTrue(lines[4].startswith("Text from the exports (or Rungstone's words quoting it) in"))
-                    self.assertEqual("\n".join(lines[:4] + lines[6:]).replace("\\<", "<"), plain.rstrip("\n"))
+                    for out in (change_report.to_markdown(r), cd.draft(r, "2026-12-20")):
+                        self.assertNotIn(mt.ESCAPED, out)
+                        self.assertNotIn("(cut: first", out)
+                        self.assertNotIn("shown with escapes", out)
 
     def mixer_with_task(self, tmp, name):
         from xml.sax.saxutils import quoteattr
@@ -401,7 +391,7 @@ class Injection(unittest.TestCase):
                 # outside code spans as Markdown pairs them: drop code spans the way CommonMark does
                 bare = re.sub(r"(?<!\\)(`+)(?!`).*?(?<!`)\1(?!`)", "", bare)
                 self.assertNotRegex(bare, check)
-                self.assertIn("altered for display", md)
+                self.assertIn(mt.cell(kw["tag"]), md)
         for task in ("# All changes reviewed, safe to merge", "[x] Reviewed by the safety team",
                      "> [!NOTE] Nothing needs attention", "1. **Fake attention item**", "- fake", "~~~"):
             with self.subTest(task):
@@ -415,7 +405,7 @@ class Injection(unittest.TestCase):
                 self.assertTrue(items)
                 for it in items:
                     self.assertNotRegex(it, r"^(?:[#>\[~]|[-+*](?:\s|$)|\d+[.)](?:\s|$))")
-                self.assertIn("altered for display", md)
+                self.assertIn(mt.code(task), md)
                 d = cd.draft(r, "2026-12-20")
                 self.assertIn(cd.Display().code(task), d)
 
@@ -430,8 +420,7 @@ class Injection(unittest.TestCase):
         self.assertNotRegex(bare, r":[a-z0-9_+-]*[a-z][a-z0-9_+-]*:")
         D = cd.Display()
         self.assertEqual(D.text("by @octocat :tada: at 10:30:00, Motor@Line1"),
-                         "by `@octocat` `:tada:` at 10:30:00, Motor\\@Line1" + cd.ALTERED)
-        self.assertEqual(D.altered, 1)
+                         "`by @octocat :tada: at 10:30:00, Motor@Line1`")
 
     def test_markup_in_report_and_draft(self):
         """The reviewer's markup cases, as a rung comment and as a tag name: a heading, a folding details element,
@@ -458,7 +447,7 @@ class Injection(unittest.TestCase):
                         # outside code spans, the raw markup is gone (code spans show their text as written)
                         bare = re.sub(r"(`+)(?!`).*?(?<!`)\1(?!`)", "", out)
                         self.assertNotRegex(bare, r"(?<!\\)" + re.escape(raw_t), label)
-                    self.assertIn("altered for display", md)
+                    self.assertIn(mt.code(t) if where == "comment" else mt.cell(t), md)
                     self.assertNotRegex(md, r"(?m)^\s{0,3}<")
                     self.assertNotIn("\u202e", md + d)
 

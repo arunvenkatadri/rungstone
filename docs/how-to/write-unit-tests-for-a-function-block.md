@@ -20,19 +20,19 @@ python3 -m rungstone tests --program fixtures/plc/codesys_palletizer/Palletizer_
 Output (exit code 0):
 
 ````text
-# Unit tests for FB_LayerCounter (cfunit)
+# Unit tests for `FB_LayerCounter` (cfunit)
 
 Expected values come from the scan-cycle simulator: simulated, not hardware-tested.
 
 Files written:
 
-- .rungstone/examples/tests/FB_LayerCounter_Tests_cfunit.st
+- `.rungstone/examples/tests/FB_LayerCounter_Tests_cfunit.st`
 
 | Test | Cycles | Asserts |
 |---|---|---|
-| S1 | 61 | 21 |
-| S2 | 41 | 4 |
-| S3 | 91 | 27 |
+| `S1` | `61` | `21` |
+| `S2` | `41` | `4` |
+| `S3` | `91` | `27` |
 ````
 
 The file opens with the steps to add it to a CODESYS project. `--framework tcunit` writes a TwinCAT `.TcPOU`

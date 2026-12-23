@@ -47,7 +47,8 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
-from _shared import textsniff  # noqa: E402  (text formats no reader understands yet: reported, never misread)
+from _shared import textsniff  # noqa: E402
+from _shared import mdtext  # noqa: E402  (text from an export put into Markdown)  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
 import tag_data  # noqa: E402  (Rockwell tag data: fingerprints and values, see tag_data.py)
@@ -223,10 +224,13 @@ def not_read_md(items, heading="## Not read"):
     """Markdown lines for a report's "Not read" section ([] when everything was read)."""
     if not items:
         return []
+    C = mdtext.code
     out = [heading, "", "These were not read, so nothing below covers them:", ""]
     for x in items:
-        where = x["file"] if x["item"] in (None, x["file"]) else "%s: %s" % (x["file"], x["item"])
-        out.append("- **%s**: %s" % (where, x["reason"]))
+        where = C(x["file"]) if x["item"] in (None, x["file"]) else "%s: %s" % (C(x["file"]), C(x["item"]))
+        if x.get("side") in ("old", "new"):
+            where += " (%s)" % x["side"]
+        out.append("- **%s**: %s" % (where, C(x["reason"])))
     return out + [""]
 
 
