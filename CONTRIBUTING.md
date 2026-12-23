@@ -15,7 +15,7 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
   `.py` or `.html` file ships, and non-image files stay under 450 KiB. On every pull request and
   push to `main`, `.github/workflows/directory.yml` runs the unit tests and builds it without publishing. It
   pushes the `directory` branch, which the directory tracks, only on a `v<version>` release tag or a manual run
-  from `main` (see [docs/releasing.md](docs/releasing.md)). `tests/test_directory_lint.py` holds that tree to the directory's file rules.
+  from `main` that names that tag; both build the tag's commit (see [docs/releasing.md](docs/releasing.md)). `tests/test_directory_lint.py` holds that tree to the directory's file rules.
 - **Command line (no-AI mode).** `rungstone/` is the `python3 -m rungstone` entry point described in
   `docs/no-ai-mode.md`. Each subcommand calls a script's own `main()` and adds no analysis; put new logic in the
   script. Every command runs under `rungstone/netguard.py`, and every git call goes through

@@ -1,8 +1,9 @@
 # Releasing Rungstone
 
 The steps, in order. Each says who does it: **owner** (the repository owner, by hand) or **automatic** (GitHub
-Actions, `.github/workflows/directory.yml`). Nothing is published by a merge to `main`: the directory edition is
-published only by a `v<version>` tag or a manual run of the workflow from `main`.
+Actions, `.github/workflows/directory.yml`). Nothing is published by a merge to `main` or by a pull request: the
+directory edition is published only by a `v<version>` tag run, or by a manual run of the workflow from `main` that
+names that tag. Both build the tag's commit.
 
 ## 1. Release pull request (owner, or a contributor the owner asks)
 
@@ -27,22 +28,44 @@ Merge the release pull request into `main`.
 
 ## 4. Tag (owner)
 
-Tag the merge commit on `main` as `v<version>` (the same version as plugin.json) and push the tag.
+Tag the merge commit on `main` as `v<version>` (the same version as plugin.json) and push the tag. The tag run has
+its own concurrency group (`directory-release`), so the run the merge started, later pushes to `main` and pull
+request runs cannot cancel or displace it. Only another release run (a second tag or a manual run) waits in the
+same group, so push one release tag at a time.
 
 ## 5. Directory publish (automatic, owner checks it)
 
-The tag push runs the workflow: unit tests, the directory build, then the release gate, which stops the run if
-the tag does not equal `v` plus plugin.json's version, if the tag is not on `main`, or if the built edition
-changed while its version equals the one already on the `directory` branch. Then it pushes the `directory`
-branch. The owner checks that the run passed and that the `directory` branch's plugin.json shows the new version.
-If the run failed, fix the cause on `main`; a manual run of the workflow from `main` publishes again.
+The tag run checks out the tag's commit and runs the unit tests and the directory build there. Then the release
+gate stops the run before anything is pushed if:
+
+- the tag does not equal `v` plus plugin.json's version at that commit;
+- the commit the run built is not the tag's commit;
+- the tag is not on `main`;
+- the built edition differs from the `directory` branch while its version equals the one already published there.
+
+Then it pushes the `directory` branch. The owner checks that the run passed and that the `directory` branch's
+plugin.json shows the new version.
+
+**If the tag run was cancelled, or failed for a reason outside the code** (a runner or network fault), re-run that
+same run from its page on GitHub (re-run all jobs). It runs again on the tag's commit with the same gate.
+
+**If it cannot be re-run**, start the workflow by hand from `main` (Actions, *directory edition*, *Run workflow*,
+branch `main`) and give the tag, `v<version>`, as the input. The manual run checks out that tag, not `main`'s head,
+and the gate also refuses unless `main` still points at the tag's commit. So it publishes exactly what the tag
+holds, or nothing.
+
+**If the gate refused, or the tests or build failed on the tag's commit,** the tag holds something that must not be
+published. Do not move or reuse the tag: fix the cause on `main` in a new pull request with a new version, and tag
+that. The same applies once `main` has moved past the tag and the tag run did not publish: release a new version.
 
 ## 6. GitHub release (owner)
 
-Build the packages (step 2) and create the GitHub release for the tag with the five files from `dist/`:
-`rungstone-plc.skill`, `rungstone-hmi-scada.skill`, `rungstone-ops.skill`, `rungstone-codex-<version>.zip` and
-`rungstone-grok-<version>.zip`. Use the release notes from `docs/releases/<version>.md`. The Grok guide's
-download link works only once this release has its Grok file.
+Build the packages (step 2) from the tag's commit and create the GitHub release for the tag with the five files
+from `dist/`: `rungstone-plc.skill`, `rungstone-hmi-scada.skill`, `rungstone-ops.skill`,
+`rungstone-codex-<version>.zip` and `rungstone-grok-<version>.zip`. The release notes in
+`docs/releases/<version>.md` use links relative to the repository, which do not work on a release page: for the
+release body, use a copy whose links point at the files at the tag (`https://github.com/<owner>/<repo>/blob/v<version>/...`).
+The Grok guide's download link works only once this release has its Grok file.
 
 ## 7. Directory appeal (owner)
 
