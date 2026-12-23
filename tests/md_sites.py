@@ -16,15 +16,7 @@ import sys
 
 # Sites no run can reach, each with the reason (keyed by file and the call's line as written, so they stay put
 # when lines move). The test fails on a site here that is gone, as on a site not run.
-NOT_RUN = {
-    ("skills/rungstone-plc/scripts/migrate_codesys.py",
-     'mid = lambda v: v if isinstance(v, str) and re.match(r"^M[0-9]+$", v) else C(v)  # noqa: E731'):
-        "a guard: item ids are Rungstone's own numbering (M1, M2, ...), and the report sorts the items by that "
-        "number, so a result with any other id stops the report before this line",
-    ("skills/rungstone-plc/scripts/migrate_codesys.py",
-     'mid_t = lambda v: v if isinstance(v, str) and re.match(r"^M[0-9]+$", v) else T(v)  # noqa: E731'):
-        "the same guard, for the table",
-}
+NOT_RUN = {}
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FUNCS = {"code", "cell", "codes", "cells", "block", "fence", "text", "word", "num", "key", "link", "shown"}

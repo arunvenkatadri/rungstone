@@ -694,7 +694,7 @@ def po_ld_svg(net, hl=None, ws=None, geo=None, ghosts=None):
                 tx, ty = pin(b, w["to"][1], sy)
             mx = max(sx + 8, tx - 12) if tx > sx else sx + 8
             d = "M%.1f %.1fH%.1fV%.1fH%.1f" % (sx, sy, mx, ty, tx)
-        cls = ' class="wire %s"' % ws[i] if ws.get(i) else ' class="wire"'
+        cls = ' class="wire %s"' % e(ws[i]) if ws.get(i) else ' class="wire"'
         title = "<title>%s</title>" % e("wire %s" % STATUS_TEXT[ws[i]]) if ws.get(i) else ""
         out.append('<path%s d="%s" stroke="%s" stroke-width="%s" fill="none">%s</path>' % (cls, d, stroke, sw, title))
     if bad_routes:
@@ -756,7 +756,7 @@ def po_node(n, box, status, out, s):
     k = n["kind"]
     stroke, fill, sw = status_attrs(status)
     a = 'stroke="%s" stroke-width="%s"' % (stroke, sw)
-    out.append('<g class="el %s%s" data-id="%s">' % (k, (" " + status) if status else "", e(n["id"])))
+    out.append('<g class="el %s%s" data-id="%s">' % (e(k), e(" " + status) if status else "", e(n["id"])))
     if status:
         out.append("<title>%s</title>" % e("%s %s: %s" % (k, n.get("operand") or n.get("expr") or n.get("type") or "",
                                                          STATUS_TEXT[status])))
@@ -986,9 +986,9 @@ def ins_html(t, mn, nid, status, nums, diff, dim):
             body += '<span class="od">%s</span>' % piece if k in diff else piece
             at = b
         body += e(inner[at:]) + e(t[len(t) - 1:])
-    marks = "".join('<span class="tn %s" data-n="%d"></span>' % (kd, k) for k, kd in nums)
+    marks = "".join('<span class="tn %s" data-n="%d"></span>' % (e(kd), k) for k, kd in nums)
     return '<span class="ins k-%s%s" data-id="%s">%s%s</span>%s' % (
-        kind, (" st-" + status) if status else "", e(nid), name, body, marks)
+        e(kind), e(" st-" + status) if status else "", e(nid), name, body, marks)
 
 
 def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
@@ -1852,7 +1852,7 @@ BADGE = {"change": "#24292f", "attention": "#9a6700"}
 def badge_svg(x, y, num, kind, for_id):
     return ('<g class="badge %s" data-item="%d" data-for="%s"><rect x="%.1f" y="%.1f" width="16" height="16" rx="8" '
             'fill="%s"/><text x="%.1f" y="%.1f" font-family="sans-serif" font-size="10" font-weight="bold" '
-            'text-anchor="middle" fill="#ffffff">%d</text></g>' % (kind, num, e(for_id), x - 8, y - 8, BADGE[kind], x,
+            'text-anchor="middle" fill="#ffffff">%d</text></g>' % (e(kind), num, e(for_id), x - 8, y - 8, BADGE[kind], x,
                                                                    y + 3.5, num))
 
 
@@ -1953,7 +1953,7 @@ def ghost_svg(fmt, status, item, x, y, w, h, scale, wire=None):
     (an empty dashed slot, "added here"). Drawn in the layer over the drawing, never in the drawing itself.
     wire: the path joining a ghost leg to the branch it was a leg of, drawn dashed with the ghost."""
     stroke = COLORS[status][0]
-    out = ['<g class="ghost %s" data-for="%s" opacity="0.55">' % (status, e(item[1] if fmt == "rll" else item["id"]))]
+    out = ['<g class="ghost %s" data-for="%s" opacity="0.55">' % (e(status), e(item[1] if fmt == "rll" else item["id"]))]
     if wire:
         out.append('<path class="ghost-wire" d="%s" stroke="%s" stroke-width="1.3" stroke-dasharray="4 3" '
                    'fill="none"/>' % (wire, stroke))
@@ -2281,9 +2281,9 @@ class Page(object):
         ok_o, why_o = drawable(o, fmt_old)
         ok_n, why_n = drawable(n, fmt_new)
         status = d["status"]
-        head = "%s %s" % (word, e(num))
+        head = "%s %s" % (e(word), e(num))
         if status in ("changed", "moved") and d.get("old") != d.get("new"):
-            head = "%s %s (was %s)" % (word, e(d["new"]), e(d["old"]))
+            head = "%s %s (was %s)" % (e(word), e(d["new"]), e(d["old"]))
         self.seq += 1
         cid = "n%d" % self.seq
         where = "%s %s %s" % (routine, word.lower(), num)
@@ -2496,20 +2496,20 @@ class Page(object):
         for k, it in enumerate(items, 1):
             out.append('<li class="item %s" id="%s-%d" data-item="%d" data-old="%s" data-new="%s"><span class="num %s">%d'
                        '</span><span class="say">%s%s</span></li>' % (
-                           it["kind"], cid, k, k, e(" ".join(it.get("old") or [])), e(" ".join(it.get("new") or [])),
-                           it["kind"], k, say_html(it["text"]), (" (%s)" % e(it["ref"])) if it.get("ref") else ""))
+                           e(it["kind"]), e(cid), k, k, e(" ".join(it.get("old") or [])), e(" ".join(it.get("new") or [])),
+                           e(it["kind"]), k, say_html(it["text"]), (" (%s)" % e(it["ref"])) if it.get("ref") else ""))
             if it.get("subs"):
                 out.append('<li class="subs" data-of="%d"><ol class="questions">' % k)
                 for j, sub in enumerate(it["subs"]):
                     tag = "%d%s" % (k, LETTERS[j % 26])
                     out.append('<li class="question attention" id="%s-%s" data-of="%d"><span class="num attention">%s'
                                '</span><span class="say">%s%s</span></li>' % (
-                                   cid, tag, k, tag, say_html(sub["text"]),
+                                   e(cid), e(tag), k, e(tag), say_html(sub["text"]),
                                    (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
                 out.append("</ol></li>")
         for j, sub in enumerate(notes, 1):
             out.append('<li class="rung-note %s" id="%s-r%d"><span class="num %s rung">rung</span>'
-                       '<span class="say">%s%s</span></li>' % (sub["kind"], cid, j, sub["kind"], say_html(sub["text"]),
+                       '<span class="say">%s%s</span></li>' % (e(sub["kind"]), e(cid), j, e(sub["kind"]), say_html(sub["text"]),
                                                                (" (%s)" % e(sub["ref"])) if sub.get("ref") else ""))
         out.append("</ol>")
         return out
@@ -2542,7 +2542,7 @@ class Page(object):
                     hit = [(side, 0) for side in ("old", "new") if h.get(side)][:1]
                 for r in hit:
                     rows.setdefault(r, []).append((k, "attention"))
-            out.append('<a class="anchor" id="%s"></a>' % hid)
+            out.append('<a class="anchor" id="%s"></a>' % e(hid))
             out += hunks_table([h], rows, shown=cards)
             out += self.items_html(hid, items)
         return out
@@ -2557,7 +2557,7 @@ class Page(object):
         self.seq += 1
         rid = "n%d" % self.seq
         out = ['<a class="anchor" id="%s"></a><div class="fallback">About more than one rung or network of this '
-               'routine; not tied to one drawing:</div>' % rid]
+               'routine; not tied to one drawing:</div>' % e(rid)]
         rows = []
         for k, a in enumerate(items, 1):
             self.placed[id(a)] = ("%s-%d" % (rid, k), "%d" % k)
@@ -2659,7 +2659,7 @@ class Page(object):
         for st, items in (("added", lg["added"]), ("removed", lg["removed"])):
             for x in items:
                 out.append('<li><span class="badge b-%s">%s</span> <b>%s</b> (%s, %s item(s)), writes: %s</li>' % (
-                    st, st, e(x.get("routine")), e(x.get("kind")), e(x.get("items")), e(", ".join(x.get("writes") or []) or "nothing found")))
+                    e(st), e(st), e(x.get("routine")), e(x.get("kind")), e(x.get("items")), e(", ".join(x.get("writes") or []) or "nothing found")))
         out.append("</ul>")
         return out
 
@@ -2845,7 +2845,7 @@ def text_rows_html(text, items, side, net, other=None):
     rows = []
     for line, nums in zip(lines, marks):
         rows.append('<div class="trow">%s<span class="mono">%s</span></div>' % (
-            "".join('<span class="num %s">%d</span>' % (kind, k) for k, kind in nums), e(line)))
+            "".join('<span class="num %s">%d</span>' % (e(kind), k) for k, kind in nums), e(line)))
     return '<div class="rows">%s</div>' % "".join(rows)
 
 
@@ -2861,20 +2861,20 @@ def hunks_table(hunks, badges=None, shown=None):
             for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
                 for x in h.get(side) or []:
                     out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s comment</td><td>%s</td></tr>'
-                               % (cls, e(x.get("number")), sign, e(x.get("comment") or "(no comment)")))
+                               % (e(cls), e(x.get("number")), e(sign), e(x.get("comment") or "(no comment)")))
             out.append("</table>")
             continue
         for x in h.get("context_before") or []:
             out.append('<tr class="ctx"><td class="n">%s</td><td class="n"> </td><td>%s</td></tr>' % (e(x.get("number")), e(x.get("text"))))
         for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
             for i, x in enumerate(h.get(side) or []):
-                nums = "".join('<span class="num %s">%d</span>' % (kind, k) for k, kind in badges.get((side, i), []))
+                nums = "".join('<span class="num %s">%d</span>' % (e(kind), k) for k, kind in badges.get((side, i), []))
                 at = shown.get((side, str(x.get("number")))) if h.get("kind") in (None, "rung") else None
                 cell = e(x.get("text")) if at is None else \
                     '<a class="shown" href="#%s">rung %s %s: its text is shown with its drawing above</a>' % (
                         e(at[0]), e(at[1]), "before" if side == "old" else "after")
                 out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s</td><td>%s</td>%s</tr>'
-                           % (cls, e(x.get("number")), sign, cell,
+                           % (e(cls), e(x.get("number")), e(sign), cell,
                               '<td class="n nums">%s</td>' % nums if nums else ""))
         out.append("</table>")
         extra = []

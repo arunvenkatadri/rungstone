@@ -333,7 +333,7 @@ that looks like one of the helper's own marks.
   - Every Default_Ignorable_Code_Point: the characters Unicode says to draw as nothing, such as variation
     selectors, the combining grapheme joiner, the Hangul fillers, tag characters, the soft hyphen and the bidi
     controls.
-  - Symbols drawn as an empty cell, such as the Braille blank (U+2800).
+  - Symbols drawn as an empty cell: the Braille blank (U+2800) and the object replacement character (U+FFFC).
 - In a code span, a space at the start or end is written `\x20`. In a code block a tab and the spaces that
   indent a line are kept (code is indented with them), and a space at the end of a line is written `\x20`.
 - The helper's marks are never inside a code span or block. "(escaped)" follows a span whose text was escaped.
@@ -389,11 +389,13 @@ How it is tested (`tests/test_markdown_sweep.py`):
   its result filled with the entries no fixture gives (a graph change of every kind, a moved rung, tag data used
   and not determined, a migration item that needs an answer).
 - Every place the skills and the command line call the helper is found by reading the source
-  (`tests/md_sites.py`). The test fails when the sweep never runs one of them. The two that no result can
-  reach are listed with the reason. The test also fails when a command's reports show no marker at all.
-- The visual page of `what-changed --html` keeps its own HTML escaping. The same payloads are run through it, and
-  an HTML parser finds none of them in a tag, an attribute name, a link, a style, a class, an id, a script or a
-  comment.
+  (`tests/md_sites.py`). The test fails when the sweep never runs one of them. The test also fails when a
+  command's reports show no marker at all.
+- The visual page of `what-changed --html` keeps its own HTML escaping. The same payloads are run through it.
+  An HTML parser finds none of them in a tag, an attribute name, a link, a style, a class, an id, a script or a
+  comment. The page holds no tag name and no comment that the same pair's page without the payload does not
+  hold. And none of the payload's markup pieces is in the page's text unescaped, a check that needs no parser,
+  so its result does not depend on the parser's version.
 
 What this does not cover:
 
@@ -403,6 +405,8 @@ What this does not cover:
 - The sweep reaches what the readers return, the results named above, and the entries the filled runs add. A
   value the code takes out of an export in another way, and puts in a report without the helper, is found only
   if it carries the marker in one of those runs.
+- `tests/md_sites.py` sees only calls to the helper. A line that puts export text into a report without the
+  helper (a raw `out.append`), in a branch no fixture and no filled run takes, passes both it and the sweep.
 - A Markdown viewer that does not follow CommonMark or GitHub's rules can read the same text differently.
 
 ## What "no network connections" covers

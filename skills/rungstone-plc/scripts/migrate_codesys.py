@@ -2210,8 +2210,8 @@ def report_md(res, mig):
     C, T, Cs, Ts = mt.code, mt.cell, mt.codes, mt.cells
     own = portability.own_words()
     W = lambda v: v if v in own else T(v)  # noqa: E731
-    mid = lambda v: v if isinstance(v, str) and re.match(r"^M[0-9]+$", v) else C(v)  # noqa: E731
-    mid_t = lambda v: v if isinstance(v, str) and re.match(r"^M[0-9]+$", v) else T(v)  # noqa: E731
+    mid = lambda v: v if isinstance(v, str) and re.fullmatch(r"M[0-9]+", v) else C(v)  # noqa: E731
+    mid_t = lambda v: v if isinstance(v, str) and re.fullmatch(r"M[0-9]+", v) else T(v)  # noqa: E731
     st_file = C("st/%s.st" % res["name"])
     out = ["# CODESYS to open IEC 61131-3: portability report", "",
            "> %s" % DRAFT, "> Simulation results below are simulated, not hardware-tested.", "",

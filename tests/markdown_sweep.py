@@ -288,7 +288,9 @@ def filled(payload):
             res["excluded_safety"] = [{"name": P("n")}]
             res["safety_functions_seen"] = [{"name": P("n"), "where": P("w")}]
         elif name == "migrate":
-            res["items"] = list(res["items"]) + [dict(res["items"][0], id="M99", where=[P("w")], question=P("q"),
+            # an id that is not Rungstone's M<n> numbering, as code (the items are sorted by the number after
+            # the first letter, so X99 gets that far)
+            res["items"] = list(res["items"]) + [dict(res["items"][0], id="X99", where=[P("w")], question=P("q"),
                                                       construct=migrate_codesys.Migration.CTRL_CONSTRUCT)]
             oc = res["openplc_check"]
             oc["first_errors"] = [{"line": 1, "rule": P("r"), "message": P("m")}]

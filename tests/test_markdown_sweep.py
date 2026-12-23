@@ -6,11 +6,12 @@ and runs every command that writes Markdown. md_structure.py reads each report a
 rule do; the test fails when the marker is anywhere a renderer would read markup (outside a code span or a fenced
 code block), and when a command shows the marker in none of its reports (the payload did not reach it, so its
 runs prove nothing; a single report can rightly hold none, such as a lint report with no findings). Every place the skills and the command line call _shared/mdtext.py is
-found in the source (md_sites.py) and the test fails when the sweep never runs one (md_sites.NOT_RUN lists the
-ones no run can reach, with the reason); entries no fixture gives are added to each command's result once
-(markdown_sweep.filled). The HMI and operations reports are swept the same way on their results
-(markdown_sweep_skills.py), and the visual page of what-changed --html is read with an HTML parser for the
-payload in any tag, attribute name, link, style, class, id, script or comment.
+found in the source (md_sites.py) and the test fails when the sweep never runs one (md_sites.NOT_RUN would list
+any that no run can reach, with the reason; it is empty); entries no fixture gives are added to each command's
+result once (markdown_sweep.filled). The HMI and operations reports are swept the same way on their results
+(markdown_sweep_skills.py). The visual page of what-changed --html is read with an HTML parser for the payload in
+any tag, attribute name, link, style, class, id, script or comment, for tag names and comments its own page does
+not have, and without a parser for the payload's markup left unescaped.
 """
 import hashlib
 import html.parser
@@ -114,6 +115,27 @@ class MdText(unittest.TestCase):
         self.assertIn("(cut: first %d of %d characters shown; SHA-256 %s)" % (mt.LIMIT, len(v), digest), s)
         self.assertNotEqual(s, mt.code(v[:-1] + "y"))
         self.assertEqual(mt.code("x" * mt.LIMIT), "`" + "x" * mt.LIMIT + "`")
+
+    def test_long_block_lines_are_cut_with_a_note(self):
+        # two code lines that differ only after the cut read differently: by the note after the block
+        v = "x" * (2 * mt.LIMIT + 5)
+        w = v[:-1] + "y"
+        a, b = mt.block([("+ ", v)]), mt.block([("+ ", w)])
+        self.assertEqual(a[1], "+ " + "x" * (2 * mt.LIMIT))
+        self.assertEqual(a[1], b[1])
+        for out, val in ((a, v), (b, w)):
+            digest = hashlib.sha256(val.encode()).hexdigest()[:12]
+            self.assertEqual(out[3], "Cut in the block above: line 1 (cut: first %d of %d characters shown; SHA-256 %s)."
+                             % (2 * mt.LIMIT, len(val), digest))
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(mt.block([("", "x" * (2 * mt.LIMIT))])), 3)
+
+    def test_said_words_as_text_values_as_code(self):
+        x = mt.Said("Tag %s changed: %s.", "a|b", ["c", "d\ne"])
+        self.assertEqual(str(x), "Tag `a|b` changed: `c`, `d\\ne` (escaped).")
+        self.assertEqual(mt.text(x), "Tag `a|b` changed: `c`, `d\\ne` (escaped).")
+        self.assertEqual(mt.text(x, table=True), "Tag `a\\|b` changed: `c`, `d\\ne` (escaped).")
+        self.assertEqual(mt.text(x + "!"), mt.code(str(x) + "!"))
 
     def test_link_destination(self):
         self.assertEqual(mt.link("a b/(c)<d>.svg"), "a%20b/%28c%29%3Cd%3E.svg")
@@ -225,10 +247,11 @@ class HtmlPage(html.parser.HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.bad, self.tags = [], 0
+        self.bad, self.tags, self.names, self.comments = [], 0, set(), 0
 
     def handle_starttag(self, tag, attrs):
         self.tags += 1
+        self.names.add(tag)
         if ms.MARK in tag:
             self.bad.append(("tag", tag))
         for k, v in attrs:
@@ -246,35 +269,73 @@ class HtmlPage(html.parser.HTMLParser):
             self.bad.append((self.lasttag, d[:80]))
 
     def handle_comment(self, d):
+        self.comments += 1
         if ms.MARK in d:
             self.bad.append(("comment", d[:80]))
+
+
+def raw_markup(text):
+    """The payload's markup pieces (a tag, a comment start, an entity) found in TEXT as written, unescaped: each
+    piece sits between two markers in the payload, so an unescaped one reads MARK + piece + MARK (in any letter
+    case, as a heading may change it). This needs no HTML parser, so it does not change with the parser's version.
+    A piece that is the escaped form of another piece of a payload (the `&amp;` of the folder name's `&`) cannot be
+    told from it this way and is left to the parser's checks."""
+    import html as h
+    low = text.lower()
+    escaped = set(h.escape(y) for y in ms.PIECES + ["&"])
+    return [("raw markup", x) for x in ms.PIECES if any(c in x for c in "<>&") and x not in escaped
+            and (ms.MARK + x + ms.MARK).lower() in low]
+
+
+def page_of(argv):
+    code, out, err = ms.rs(argv)
+    with open(argv[-1], encoding="utf-8") as f:
+        text = f.read()
+    os.remove(argv[-1])
+    p = HtmlPage()
+    p.feed(text)
+    p.close()
+    return text, p, err
 
 
 class RungPage(unittest.TestCase):
     """what-changed --html with the same payload: it lands in text and quoted attribute values only."""
 
     def test_payload_stays_text(self):
+        """Besides the payload never being in a tag, an attribute name, a link, a script or a comment, the page
+        holds no tag or comment its own code does not write: every tag name in it is one the same pair's page
+        without the payload holds, it has no comment where that page has none, and none of the payload's markup
+        pieces is in it unescaped (raw_markup(), which does not depend on the parser)."""
         tmp = tempfile.mkdtemp(prefix="rungstone-page-sweep-")
         try:
             fx = ms.copy_fixtures(tmp)
-            for mode in ("fields", "all"):
-                for a, b in ms.pairs(fx):
-                    page = os.path.join(tmp, "page.html")
-                    with ms.hostile(mode):
-                        code, out, err = ms.rs(["what-changed", a, b, "--html", page])
+            page = os.path.join(tmp, "page.html")
+            for a, b in ms.pairs(fx):
+                _, plain, _ = page_of(["what-changed", a, b, "--html", page])
+                for mode in ("fields", "all"):
                     where = "%s %s" % (mode, a.replace(tmp, "T"))
-                    self.assertTrue(os.path.exists(page), where + "\n" + err[-1000:])
-                    with open(page, encoding="utf-8") as f:
-                        text = f.read()
-                    os.remove(page)
-                    p = HtmlPage()
-                    p.feed(text)
-                    p.close()
+                    with ms.hostile(mode):
+                        text, p, err = page_of(["what-changed", a, b, "--html", page])
                     self.assertIn(ms.MARK, text, where)
                     self.assertGreater(p.tags, 50, where)
                     self.assertEqual(p.bad, [], where)
+                    self.assertEqual(raw_markup(text), [], where)
+                    self.assertEqual(sorted(p.names - plain.names), [], where + ": tags the page does not write")
+                    self.assertLessEqual(p.comments, plain.comments, where + ": comments the page does not write")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_check_finds_raw_markup(self):
+        """The checks themselves: an unescaped piece of the payload is found with and without a parser."""
+        text = "<p>%s</p>" % ms.PAYLOAD
+        self.assertTrue(raw_markup(text))
+        self.assertTrue(raw_markup(text.lower()))
+        import html as h
+        self.assertEqual(raw_markup("<p>%s</p>" % h.escape(ms.PAYLOAD)), [])
+        p = HtmlPage()
+        p.feed("<p>x<b>QZXQ</b><!--y--></p>")
+        p.close()
+        self.assertEqual((sorted(p.names), p.comments), (["b", "p"], 1))
 
 
 class SkillReports(unittest.TestCase):

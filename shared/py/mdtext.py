@@ -20,8 +20,8 @@ The escaped form (shown()) is injective: two different values never give the sam
   format, surrogate, private use, unassigned) or Z (separators; the plain space U+0020 is kept), it is not a
   Default_Ignorable_Code_Point (variation selectors, the combining grapheme joiner, Hangul fillers, tag characters
   and the other characters Unicode says to show as nothing), and it is not one of the BLANK characters (symbols
-  drawn as an empty cell, such as the Braille blank U+2800). Any other character is written \\n, \\r, \\t (in a
-  code span), \\xHH, \\uHHHH or \\UHHHHHHHH.
+  drawn as an empty cell: the Braille blank U+2800 and the object replacement character U+FFFC). Any other
+  character is written \\n, \\r, \\t (in a code span), \\xHH, \\uHHHH or \\UHHHHHHHH.
 - In a code span a space at the start or end is written \\x20; in a code block, where leading spaces show, only
   trailing spaces are.
 - When any of this changed the text, the words "(escaped)" follow the code span, outside it, or the note after a
@@ -48,8 +48,9 @@ DEFAULT_IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x11
                      (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
                      (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
                      (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
-# graphic characters drawn as an empty cell
-BLANK = frozenset("\u2800")
+# graphic characters drawn as an empty cell: the Braille blank, and the object replacement character (a
+# placeholder for an embedded object, drawn as a blank advance by common fonts)
+BLANK = frozenset("\u2800\ufffc")
 
 
 def visible(ch):
