@@ -764,7 +764,8 @@ def to_markdown(r, link_base=None):
             "- The report lists changes and questions. It does not say whether the change is right, and it is %s."
             % LABEL,
             "- Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.",
-            "- Safety-rated logic is excluded from every Rungstone workflow."]
+            "- Safety-rated logic Rungstone detects, by structural marking or name, is left out of this report; "
+            "detection can miss a block."]
     if any(SHOWN_RE.search(x) for x in out):
         out[4:4] = [SHOWN_NOTE, ""]
     return "\n".join(out) + "\n"

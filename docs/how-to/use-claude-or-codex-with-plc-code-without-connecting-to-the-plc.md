@@ -73,8 +73,8 @@ Fill_Station.L5X".
   [Where your data goes](../../README.md#where-your-data-goes). The command line makes no network connections of its own: see
   [What "no network connections" covers](../no-ai-mode.md#what-no-network-connections-covers), including what it
   does not cover (files on network shares).
-- Binary projects (`.ACD`, `.RSS`, `.ap*`, `.project`) cannot be read; export them first. Safety-rated logic is
-  excluded everywhere. Not for use on a production system without review and testing by a qualified engineer.
+- Binary projects (`.ACD`, `.RSS`, `.ap*`, `.project`) cannot be read; export them first. Safety-rated logic
+  Rungstone detects, by structural marking or name, is left out with a visible notice; detection can miss a block. Not for use on a production system without review and testing by a qualified engineer.
 
 ## Next
 

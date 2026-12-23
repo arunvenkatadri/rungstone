@@ -161,10 +161,14 @@ def step_script(name):
 class WorkflowStructure(unittest.TestCase):
     """Release runs cannot be cancelled or displaced by branch runs, and a manual run builds the tag it names."""
 
-    def test_release_runs_have_their_own_concurrency_group(self):
+    def test_each_release_run_has_a_group_of_its_own(self):
+        # A pending run is cancelled only by a newer run in the same group; a group named by the run id has no
+        # other member, so no tag run or manual run can be cancelled or displaced by any other run.
         wf = read(".github", "workflows", "directory.yml")
         self.assertIn("group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) "
-                      "&& 'directory-release' || format('directory-check-{0}', github.ref) }}", wf)
+                      "&& format('directory-release-{0}', github.run_id) || format('directory-check-{0}', github.ref) }}",
+                      wf)
+        self.assertEqual(wf.count("group:"), 1)
         self.assertIn("cancel-in-progress: false", wf)
         self.assertNotIn("cancel-in-progress: true", wf)
 
@@ -285,6 +289,65 @@ class WorkflowGate(unittest.TestCase):
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("already published", out)
+
+    def release(self, version, published, on_main=True):
+        """Tag `version` on a new main commit (or an older one), build it, and publish `published` before it."""
+        self.git("checkout", "-q", "main")
+        commit = self.commit_version(version, "release " + version)
+        self.git("tag", "v" + version)
+        self.git("push", "-q", "origin", "main", "v" + version)
+        self.directory_branch("refs/heads/directory", version, "edition " + version)
+        self.directory_branch("refs/remotes/origin/directory", published, "published " + published)
+        self.git("checkout", "-q", "--detach", "v" + version)
+        return commit
+
+    def test_old_tag_rerun_cannot_publish_over_a_newer_version(self):
+        self.directory_branch("refs/remotes/origin/directory", "0.2.1", "0.2.1 published since")
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("version 0.2.0 is older than the published 0.2.1", out)
+        self.assertNotIn("publishing", out)
+
+    def test_new_tag_on_an_old_commit_cannot_publish_an_older_version(self):
+        # v0.1.10 tagged now on the main commit that holds 0.1.10, while 0.2.0 is published.
+        old = self.git("rev-list", "-n1", "main~1")
+        self.git("tag", "v0.1.10", old)
+        self.git("checkout", "-q", "--detach", "v0.1.10")
+        self.directory_branch("refs/heads/directory", "0.1.10", "old edition")
+        self.directory_branch("refs/remotes/origin/directory", "0.2.0", "published")
+        rc, out = self.gate(ref="refs/tags/v0.1.10")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("version 0.1.10 is older than the published 0.2.0", out)
+
+    def test_versions_compare_as_numbers(self):
+        self.release("0.10.0", "0.9.0")
+        rc, out = self.gate(ref="refs/tags/v0.10.0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("publishing directory edition 0.10.0", out)
+
+    def test_versions_compare_as_numbers_downwards(self):
+        self.release("0.9.0", "0.10.0")
+        rc, out = self.gate(ref="refs/tags/v0.9.0")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("version 0.9.0 is older than the published 0.10.0", out)
+
+    def test_same_version_same_edition_is_refused(self):
+        self.git("update-ref", "refs/remotes/origin/directory", self.git("rev-parse", "refs/heads/directory"))
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("version 0.2.0 is already published: nothing new to publish", out)
+
+    def test_malformed_version_is_refused(self):
+        self.release("0.3", "0.2.0")
+        rc, out = self.gate(ref="refs/tags/v0.3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("plugin.json version 0.3 is not MAJOR.MINOR.PATCH", out)
+
+    def test_malformed_published_version_is_refused(self):
+        self.directory_branch("refs/remotes/origin/directory", "0.2.0a", "published")
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the published version 0.2.0a is not MAJOR.MINOR.PATCH", out)
 
     def test_manual_run_publishes_the_tag_main_points_at(self):
         rc, out = self.gate(event="workflow_dispatch", ref="refs/heads/main")

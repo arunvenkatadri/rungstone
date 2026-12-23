@@ -28,10 +28,14 @@ Merge the release pull request into `main`.
 
 ## 4. Tag (owner)
 
-Tag the merge commit on `main` as `v<version>` (the same version as plugin.json) and push the tag. The tag run has
-its own concurrency group (`directory-release`), so the run the merge started, later pushes to `main` and pull
-request runs cannot cancel or displace it. Only another release run (a second tag or a manual run) waits in the
-same group, so push one release tag at a time.
+Tag the merge commit on `main` as `v<version>` (the same version as plugin.json) and push the tag. Every tag run
+and every manual run has a concurrency group of its own, named by its run id (`directory-release-<run id>`). GitHub
+cancels a pending run only for a newer run in the same group, and no other run is ever in that group, so no other
+run (the run the merge started, later pushes, pull requests, another tag or a manual run) can cancel or displace
+the tag run. Release runs therefore do not wait for each other. If two run at once, both build on the same
+`directory` commit; the push is not forced, so only the first to push gets in and the other fails at the push,
+and the gate (step 5) refuses any version that is not above the one published. Push one release tag at a time all
+the same, and wait for its run to finish before the next.
 
 ## 5. Directory publish (automatic, owner checks it)
 
@@ -41,18 +45,24 @@ gate stops the run before anything is pushed if:
 - the tag does not equal `v` plus plugin.json's version at that commit;
 - the commit the run built is not the tag's commit;
 - the tag is not on `main`;
-- the built edition differs from the `directory` branch while its version equals the one already published there.
+- the version is not strictly above the version on the `directory` branch, compared as numbers part by part
+  (0.10.0 is above 0.9.0), or either version is not `MAJOR.MINOR.PATCH`. An equal version is refused too (with
+  its own message when the edition changed under it), so an old tag, re-run or newly pushed on an old commit,
+  cannot publish an older or the same edition over a newer one.
 
-Then it pushes the `directory` branch. The owner checks that the run passed and that the `directory` branch's
+Then it pushes the `directory` branch, without force. The owner checks that the run passed and that the `directory` branch's
 plugin.json shows the new version.
 
-**If the tag run was cancelled, or failed for a reason outside the code** (a runner or network fault), re-run that
-same run from its page on GitHub (re-run all jobs). It runs again on the tag's commit with the same gate.
+**If the tag run was cancelled, or failed for a reason outside the code** (a runner or network fault, or the push
+was rejected because another release run pushed first), first look at the `directory` branch's plugin.json. Re-run
+the run from its page on GitHub (re-run all jobs) only while that version is still below the tag's. The re-run
+builds the tag's commit again on the current `directory` branch with the same gate, and the gate refuses it once
+the same or a newer version is published; in that case there is nothing to re-run, and a fix needs a new version.
 
-**If it cannot be re-run**, start the workflow by hand from `main` (Actions, *directory edition*, *Run workflow*,
+**If it cannot be re-run** (and the published version is still below the tag's), start the workflow by hand from `main` (Actions, *directory edition*, *Run workflow*,
 branch `main`) and give the tag, `v<version>`, as the input. The manual run checks out that tag, not `main`'s head,
 and the gate also refuses unless `main` still points at the tag's commit. So it publishes exactly what the tag
-holds, or nothing.
+holds, or nothing; the version rule above applies to it as well.
 
 **If the gate refused, or the tests or build failed on the tag's commit,** the tag holds something that must not be
 published. Do not move or reuse the tag: fix the cause on `main` in a new pull request with a new version, and tag

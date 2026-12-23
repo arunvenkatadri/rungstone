@@ -80,7 +80,7 @@ ai_change/after".
   not described; here a binary project archive, an HMI screen and a native TwinCAT ladder body.
 - The attention questions come from names and rules and can miss a change. Answering them, deciding what goes
   into the changelog and signing off the change stay with the engineer under the site's change procedure.
-- Safety-rated logic is excluded and goes to the safety team. Everything in the draft is traced by reading, not
+- Safety-rated logic Rungstone detects is left out and listed for the safety team; detection can miss a block. Everything in the draft is traced by reading, not
   simulated or hardware-tested. See [review-every-commit.md](../review-every-commit.md#a-changelog-draft-for-each-change)
   and [review-ai-changes.md](../review-ai-changes.md#what-it-is-not).
 

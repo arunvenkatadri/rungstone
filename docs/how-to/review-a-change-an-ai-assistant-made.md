@@ -70,7 +70,7 @@ Files or parts of the logic that were read only in part; what was not read was n
 - Rungstone read the two exports (files and folders) and compared what it read. Nothing was written to a PLC, and the input files were not changed.
 - The report lists changes and questions. It does not say whether the change is right, and it is traced by reading, not simulated or hardware-tested.
 - Drawings are Rungstone's redrawings of the exported graph, not the vendor editor view.
-- Safety-rated logic is excluded from every Rungstone workflow.
+- Safety-rated logic Rungstone detects, by structural marking or name, is left out of this report; detection can miss a block.
 ````
 
 The trimmed part holds the rest of *Could not read or compare*, the text and graph changes line by line and
@@ -98,8 +98,8 @@ what changed between ai_change/before and ai_change/after".
   only there is not in the report. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed) and the README's [Limits](../../README.md#limits).
 - Binary project archives (here `Press_Cell.project`), native TwinCAT graphical bodies and files in formats it
   does not read are listed with whether their bytes changed, and not compared.
-- It is not a simulation, a test, a sign-off or a safety review: safety-rated logic is excluded and goes to the
-  safety team. See [review-ai-changes.md](../review-ai-changes.md#what-it-is-not) and
+- It is not a simulation, a test, a sign-off or a safety review: safety-rated logic Rungstone detects is left out and
+  listed for the safety team, and detection can miss a block. See [review-ai-changes.md](../review-ai-changes.md#what-it-is-not) and
   [what is read per vendor](../review-ai-changes.md#what-is-and-is-not-read-per-vendor).
 
 ## Next

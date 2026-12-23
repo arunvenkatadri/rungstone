@@ -23,8 +23,9 @@ troubleshooting narratives, no translations written by a model, and no answers t
 the assistant. What you get is the exact output of the scripts: diffs, findings, questions, maps, simulation
 results, generated tests and migration drafts, as Markdown or JSON.
 
-Safety-rated logic is excluded here as everywhere else in Rungstone: it is never shown, compared, analysed,
-simulated or migrated. Reports list what was excluded (by name and reason) so the safety team can review it in
+Safety-rated logic Rungstone detects is left out here as in its other workflows: it is not shown, compared,
+analysed, simulated or migrated. Detection is by structural marking first and by name second, and a safety block
+with an unrelated name and no structural marking can be missed. Reports list what was excluded (by name and reason) so the safety team can review it in
 the vendor's tools. Vendor-flagged safety logic cannot be released; a name-based exclusion can be released with
 `--allow-suspected NAME` after an engineer confirms the item is not safety-rated.
 

@@ -12,9 +12,9 @@ more often than right (see "Verification").
 
 ## Scope and wording (always)
 
-- **Standard control code only.** Safety-rated logic is excluded before these checks run, as
-  everywhere in Rungstone (`safety-exclusion.md`): GuardLogix safety tasks, Siemens F-blocks,
-  PLCopen `SF_*`, TwinSAFE. Safety motion functions (STO, SS1, SS2, SOS, SLS, SBC, SDI and the like
+- **Standard control code only.** Safety-rated logic Rungstone detects is excluded before these checks
+  run (`safety-exclusion.md`): GuardLogix safety tasks, Siemens F-blocks, PLCopen `SF_*`, TwinSAFE.
+  Detection, by structural marking or name, can miss a block. Safety motion functions (STO, SS1, SS2, SOS, SLS, SBC, SDI and the like
   in a safety program or drive) are not reviewed. If one shows up in standard code, list it under
   "not reviewed" and say the safety team owns it. Say this in every motion review.
 - **Traced by reading.** Nothing is simulated, run on a controller or tried on a drive. Write

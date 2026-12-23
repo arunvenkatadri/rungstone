@@ -558,7 +558,7 @@ L5X 2); the L5K ones are not sampled by hand. The other rules' findings have not
   functions (STO, SS1, SLS...) are excluded. No findings does not mean the code or the machine is free of motion
   problems.
 - Translations are drafts. Analog scaling, PID, motion, retentive memory, fault behavior and protocols always go to the review queue.
-- Safety-rated logic is never analysed or translated. It must be engineered and tested by a qualified safety engineer.
+- Safety-rated logic Rungstone detects is not analysed or translated, and detection, by structural marking or name, can miss a block. Safety functions must be engineered and tested by a qualified safety engineer.
 
 On a public benchmark of 20 Claude-written PLC programs, the simulator matched the STruC++ compiler on all 826 test runs: see the [benchmark report](docs/benchmarks/nobili-claude-plc-benchmark-2026-12.md).
 
