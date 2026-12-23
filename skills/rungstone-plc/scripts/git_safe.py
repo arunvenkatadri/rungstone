@@ -125,6 +125,13 @@ def run(repo, *args):
                           stdin=subprocess.DEVNULL, env=child_env(), cwd=None if repo else tempfile.gettempdir())
 
 
+def run_input(repo, data, *args):
+    """run, with data (bytes) given to git on its standard input (git cat-file --batch)."""
+    where = ["-C", repo] if repo else []
+    return subprocess.run(base() + where + list(args), input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=child_env(), cwd=None if repo else tempfile.gettempdir())
+
+
 def _git_dir(start):
     """(.git folder, the folder holding it, whether it was reached through a "gitdir:" file) for start, searching
     upward as git does. None if none."""

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="Rungstone tests" productName="CODESYS" productVersion="3.5" creationDateTime="2026-12-21T09:00:00"/>
+  <contentHeader name="Filler"><coordinateInfo><fbd><scaling x="1" y="1"/></fbd><ld><scaling x="1" y="1"/></ld><sfc><scaling x="1" y="1"/></sfc></coordinateInfo></contentHeader>
+  <types>
+    <dataTypes>
+      <dataType name="SafetyDoor_Data"><baseType><struct>
+        <variable name="DoorDwellKp"><type><INT/></type><documentation><xhtml xmlns="http://www.w3.org/1999/xhtml">Window before a trip Ke</xhtml></documentation></variable>
+      </struct></baseType></dataType>
+      <dataType name="Fill_Data"><baseType><struct>
+        <variable name="FillLevel"><type><INT/></type></variable>
+      </struct></baseType></dataType>
+    </dataTypes>
+    <pous/>
+  </types>
+  <instances><configurations/></instances>
+</project>

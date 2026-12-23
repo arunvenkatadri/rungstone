@@ -236,6 +236,103 @@ UDT whose name looks safety-related, and any UDT or AOI that holds one of these.
 names and uses are not shown in any output (Markdown, JSON or the page); a change is listed by the tag's name only,
 as "changed, excluded".
 
+The definition of such a data type is withheld the same way, in every format and every command (`parse`, `diff`,
+`review`, `what-changed`, `changelog-draft`, the page, `deps`, `migrate` and the text view `git-setup` installs).
+Its name stays, as an excluded AOI's or program's does; its members' names, types, values and descriptions are never
+shown.
+
+What is withheld:
+
+- In a Rockwell export: the UDTs whose instances are excluded (above).
+- In other formats: a data type (struct, union, enum, alias) whose name suggests a safety function (an `F_` name in
+  Siemens only, as for blocks).
+- A data type that names a safety type or block anywhere in its definition: a member's type through `ARRAY .. OF`
+  (nested too), `REF_TO`, `POINTER TO` or `REFERENCE TO`, a nested `STRUCT`, what it `EXTENDS`, or the type an
+  alias stands for (alias chains followed). A safety type here is `SAFEBOOL` or another `SAFE` type, a PLCopen
+  `SF_` block, a Siemens safety instruction, a type or block withheld or excluded in any file read in the same run
+  (one TwinCAT `.TcDUT` per type is covered), or a type defined in no file read whose name suggests a safety
+  function. Names inside array bounds, string lengths and initial values are not types and are not followed.
+- Every definition of a name that is defined more than once in what was read, when any of those definitions is
+  withheld or excluded: a name defined twice, once as a safety type, is ambiguous, and ambiguity resolves to
+  withheld.
+- In folder and file mode too, a file given that carries a not-read note for the file itself counts as part of the
+  project not read. The note can cover the whole file (a parse error such as a cut-short `.TcDUT`, a format not
+  recognised, a binary project archive) or only part of a file that was otherwise read (text before the first
+  block header, for one). The file is named under *Not compared* ("not read by its reader", with the note), and
+  a type that names a type nothing read defines is withheld, as below (in `--git` mode the same holds for every
+  file read). So an ordinary type that holds a library type (`AXIS_REF`, a vendor struct) defined in no file read
+  is then withheld too: its change is listed as "changed (content not compared)" by member place, not member by
+  member, and the run still exits 1.
+- In `--git` mode (`diff`, `review`, `what-changed`, `changelog-draft`), where only the changed files are compared,
+  this is decided on the whole project at each revision: every other PLC file of the tree is read too, for this
+  decision only (`--path` narrows what is compared and reported, not what is read for it). So a type that holds a
+  safety type of an unchanged file is withheld. Only plain files are read: no link is followed or resolved, no
+  submodule entered and no Git LFS content fetched, whether the entry is one of the changed files or not. Every
+  tree entry git lists that is not a plain readable file with PLC content counts as part of the tree not read: a
+  link (inside or out of the repository), a submodule, an LFS pointer, an entry of any other kind, a file the
+  repository does not have (a partial clone), a file that cannot be parsed or that its reader reports as not read,
+  and a file over the caps of this read. A changed file that is a link, a submodule or another such entry on
+  either side (a link retargeted, a file replaced by a link or back) is compared on neither side: it is listed as
+  skipped and named under *Not read*, and the run exits 1. The output names each under *Not compared*, and a type
+  that names a type nothing read defines (other than the standard IEC types and function blocks) is withheld.
+- The read is bounded: text sources are read for their declarations only (about 1.1 MB/s), each content once for
+  both revisions, sizes are checked before anything is read, and a file over 16 MiB, or past 64 MiB or 5000 files
+  in all, is not read (and so named, as above). At that rate the caps hold the added time near a minute at worst,
+  and memory near that of one 16 MiB file (210 MB measured). Measured on 2026-12-22: on a repository of 368 files
+  (295 PLC files on each side) a run took 11.4 to 12.1 s, against 9.7 to 10.9 s before the whole-tree read; on one
+  with six unchanged 64 MB ST files, 321 s and 1.31 GB peak, against 298 s and 1.27 GB before (the time is the
+  context read of the newer revision, which was there before).
+
+**What is listed.** The type is listed under the safety-related items as "data type". It is compared by a
+fingerprint of everything the definition owns, and one fingerprint of each member by its place. Everything it
+owns is:
+
+- its whole text: initial values, comments, an SCL `TITLE`, and everything between the end of the definition
+  before it (its `END_` keyword, text after it on that line included) and its `TYPE`, blank lines or not (an
+  `{attribute}` pragma applies to the next declaration, however far below it is). A comment there has no certain
+  owner, so it also counts for the definition before it: a change in it is listed on whichever of the two is
+  withheld or excluded. The same holds above an excluded program, function block or function, and above the first
+  block of a file;
+- or, in an XML export, its whole element.
+
+**When it changes.** Any change in it is listed as a safety-related change and exits 1, for example
+`EStop_Data: changed (content not compared): the definition changed; 1 member place(s) differ: Member[1] (2 before,
+2 after). Member names, types, values and descriptions are withheld because the data type is excluded as
+safety-related`, and `review` asks whether the safety team reviewed it. In a Rockwell export the places count every
+`Member` element, hidden ones included; in other formats they count the members as read (`Value[2]` for an
+enumeration). A change no member place shows (a start value in a TIA export, a comment line, a pragma) is said as
+"no member place differs, so the change is elsewhere in the definition". A type withheld in one version only is
+listed as changed, with its definition withheld from both.
+
+**The fingerprints.** They are keyed with a random value made for each run and never printed (`parse --json` and
+`deps --json` show them with the run's `run` id). So a printed fingerprint cannot confirm a guessed member name or
+definition. Both versions of a comparison are read in one run. Two `parse --json` results saved by different runs
+cannot be compared for these types, and `diff` says "changed or not, not known" for each of them, which counts as a
+change. The text view `git-setup` installs runs once per version, so it needs a value that stays the same across
+runs: for a TwinCAT DUT or a PLCopen `dataType` it fingerprints the whole element exactly, and the element's object
+GUID, which the view never prints, is part of it. A PLCopen export without object ids has no such value, so the view
+prints no fingerprint for such a type (a guess of a small type could otherwise be confirmed); `diff`, which reads
+both versions in one run, says whether it changed.
+
+**Checks still run.** Checks that need the member names run with keys of the run instead of the names. The HMI
+binding check resolves or rejects a member of such a tag as for any other tag, and `deps` still takes a withheld
+enumeration's values for constants. Where the keys are not available (a saved parse result of another run), the HMI
+check says `not_checked`, never `resolved`.
+
+**Not covered:**
+
+- Standard logic that uses a member of such a type in its code (`Stops.Trip_Limit` in a rung or an ST line) still
+  shows that code.
+- A Siemens fail-safe (F-) data type is recognised by its name only: no F-marking in a TIA export is read.
+- A type defined in a file that is not part of the run is judged by its name only.
+- When part of the tree is not read, Rungstone says so under *Not compared*, and a type is judged by the
+  definitions it could read. A type that names a type defined in what was read is judged by that definition: if
+  the safety definition is in what was not read (a link, a file over the caps, a file past the budget) and an
+  ordinary definition of the same name was read, the type is not withheld and its members can show.
+- In `--git` mode, a link to a folder whose name has an extension (`plc/lib.d`), and PLC content in a file with an
+  extension that is not a PLC file's (`defs/io.txt`), are not counted as part of the tree not read: they behave as
+  in folder mode, where such a link or file is not read either.
+
 In a possible GuardLogix `.L5K` (a safety controller type, or a safety marking in the file: see the L5K reader in
 the skill's Rockwell reference), every program is excluded as safety logic and so are the controller tags: each
 program, and the controller tags as one item, is compared by a fingerprint of its text and listed under
@@ -299,10 +396,10 @@ elements a later Logix version adds. So that a change in any of them is never re
    module, a part with "safety" in its name, a `Class="Safety"` element) is listed as a safety-related change for
    the safety team. Parts inside excluded safety logic are covered by that exclusion and are not listed again. Under a
    safety-related part, a part no reader knows is named by its place (`Odd`, or `Odd[2]` among several), never by
-   its own attributes, and a part with a name is named by its place too (`Member[1]` in the definition of a UDT
-   excluded as safety-related, whose parts are listed as safety-related). The data type comparison still lists the
-   members of such a definition by name when they change, as it does on main: the exclusion hides the values,
-   member names and uses of the type's instances, not the definition's own member list.
+   its own attributes, and a part with a name is named by its place too. The definition of a UDT excluded as
+   safety-related is excluded whole, as an excluded AOI is: it is compared by its own fingerprints, and a change
+   is listed once, under the safety-related items, by member place (`Member[1]`), never by member name (see
+   [Tag data](#tag-data-in-diff-review-and-what-changed)).
 
 The routine comparison folds runs of spaces inside a rung or line (see *Not compared*); the backstop compares rung
 and line text exactly, so a rung that differs only in its spaces is listed here.

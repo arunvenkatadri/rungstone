@@ -537,10 +537,12 @@ class RoundFour(unittest.TestCase):
         with Pair(one("1"), one("2")) as p:
             rc, res = p.json()
             self.assertEqual(rc, 1)
-            e = [x for x in parts(res) if "EStop_Data" in x["path"]]
-            self.assertEqual([x["path"] for x in e],
-                             ["Controller/DataTypes/DataType[EStop_Data]/Members/Member[1] attribute Qq"])
-            self.assertTrue(e[0].get("safety"))
+            # the definition is excluded whole (as an excluded AOI is): no parts line, one safety item by place
+            self.assertEqual([x for x in parts(res) if "EStop_Data" in x["path"]], [])
+            s = [x for x in res["safety"] if x["name"] == "EStop_Data"]
+            self.assertEqual(len(s), 1, res["safety"])
+            self.assertTrue(s[0]["change"].startswith("changed"), s)
+            self.assertIn("`Member[1]`", s[0]["change"])
             # the member name is in no parts line, no safety item and no review question about the parts
             self.assertNotIn("Lim_Kx", repr(parts(res)) + repr(res["safety"]))
             self.assertNotIn("Lim_Kx", p.run("review")[1])

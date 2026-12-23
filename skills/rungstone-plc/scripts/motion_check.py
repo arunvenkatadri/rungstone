@@ -576,7 +576,8 @@ def build_model(projects, table):
 DECL_SCAN_RE = re.compile(r'(?<![\w.#"])([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?:AT\s+%\S+\s*)?:(?!=)\s*'
                           r'((?:ARRAY\s*\[[^\]]*\]\s*OF\s+|(?:REFERENCE|POINTER)\s+TO\s+)?"?[A-Za-z_][\w.]*"?)'
                           r'\s*(?::=[^;]*)?;', re.I)
-POU_HEAD_RE = re.compile(r'^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+"?([A-Za-z_]\w*)', re.I)
+# a TYPE too: the lines of a data type excluded as safety-related are skipped like an excluded block's
+POU_HEAD_RE = re.compile(r'^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE)\s+"?([A-Za-z_]\w*)', re.I)
 
 
 def unread_declarations(md, pr, routines):

@@ -47,7 +47,7 @@ Every item the report lists under *Needs the engineer's attention*. The list com
 1. **`files not compared`**: ``These files changed, or could not be checked on both sides, and this report did not compare them: `FB_Lamp_LD.TcPOU`, `Press_HMI_Screen.xml`, `Press_Cell.project`. Review each in its own tool; see *Could not read or compare*.`` Who looks at this, and was it intended?
 2. **`LD_Infeed network 1.1-1.2`**: ``This change touches `GVL.bGuardInterlock`, whose name reads like a safety signal. Is it a safety-rated signal? If so, the safety team reviews the change and the logic stays with them.`` (Q1)
 3. **`LD_Infeed body 1`**: `` `GVL.bGuardInterlock` was removed from this body. Was dropping it as a condition intended, and what now stops the outputs it gated when it is not met? `` (Q4)
-[... 34 lines trimmed ...]
+[... 35 lines trimmed ...]
 
 _Drafted by Rungstone from the what-changed report (12 attention item(s), 14 review question(s)); `traced by reading, not simulated or hardware-tested`._
 ````

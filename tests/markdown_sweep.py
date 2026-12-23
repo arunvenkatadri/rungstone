@@ -445,6 +445,7 @@ def pairs(fx):
         (j(fx, "stl", "v1"), j(fx, "stl", "v2")),
         (j(fx, "tag_data", "v1"), j(fx, "tag_data", "v2")),
         (j(fx, "tag_data", "v1"), j(fx, "tag_data", "running")),
+        (j(fx, "safety_types", "v1"), j(fx, "safety_types", "v2")),   # withheld data types, changed by member place
         (j(fx, "l5k", "Fill_Station.L5K"), j(fx, "timers_hmi", "Fill_Station.L5X")),
         (j(fx, "estop", "Conveyor_Cell.L5X"), j(fx, "estop", "Conveyor_Cell.L5X")),
         (j(fx, "motion", "rockwell", "Lift_Good.L5X"), j(fx, "motion", "rockwell", "Lift_Bad.L5X")),

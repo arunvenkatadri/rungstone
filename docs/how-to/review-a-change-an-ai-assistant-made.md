@@ -64,7 +64,7 @@ Files or parts of the logic that were read only in part; what was not read was n
 - `FB_Lamp_LD.TcPOU` (both): `FB_Lamp_LD: TwinCAT stores this LD/FBD/IL network implementation as a serialized object archive (XmlArchive) whose element meaning is not published; no contacts, coils, boxes or wires are read from it, so reads and writes in it are missing from this analysis. Export the POU as PLCopen XML from TwinCAT to get its graph. The file's bytes differ between before and after, so it changed: review it in its own tool.`
 - `FB_Lamp_LD` (both): `graphical (LD/FBD/IL) content changed (fingerprint fba0917c29c05b95 -> 0d08a19082194c08) but is not read: open both versions in the vendor editor, or export the POU as PLCopen XML for an element-by-element comparison`
 
-[... 134 lines trimmed ...]
+[... 135 lines trimmed ...]
 ## How this report was made
 
 - Rungstone read the two exports (files and folders) and compared what it read. Nothing was written to a PLC, and the input files were not changed.

@@ -679,6 +679,8 @@ class Migration(object):
     def emit_types(self):
         out = []
         for name, t in self.model["types"].items():
+            if name in self.excluded_names:
+                continue   # excluded as safety-related (listed as not migrated): nothing of its definition is written
             for p in t["pragmas"]:
                 self.item("Attribute pragma %s on a type" % p, "pragmas", name,
                           "Dropped (MatIEC copies {...} into C code)." + (" {attribute 'strict'} only restricts how CODESYS "

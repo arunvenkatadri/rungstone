@@ -31,7 +31,10 @@ folder. On each pull request it:
 3. runs `what-changed --git <base> <head> --path <exports folder>` twice, comparing the exports where the pull
    request branched off (the merge base of its base and head commits, as GitHub's own diff of a pull request
    does) with those at its head commit: once with `--json --html` for the JSON report and the visual page, once
-   with `-o` for the Markdown report;
+   with `-o` for the Markdown report. Only the changed files under `--path` are compared, but every PLC file of
+   the tree at each commit is read to decide which data types are withheld as safety-related (see
+   [no-ai-mode.md](no-ai-mode.md)), so the full history checkout matters: a clone without some file contents
+   withholds more and says which files it could not read;
 4. writes a job summary that holds only fixed text and numbers read from the JSON report: the exit code, the
    two commit ids, and how many attention items, review questions, files not read, files read in part,
    safety-related items excluded, kinds of content never compared, changed, added and removed POUs or routines,
