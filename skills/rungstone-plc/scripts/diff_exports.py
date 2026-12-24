@@ -184,9 +184,20 @@ def index(projects):
             for k, v in get(pr):
                 if len(files_of[k]) > 1:
                     k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
-                d[k] = v
+                d[unique_key(d, k)] = v
         out.append(d)
     return tuple(out)
+
+
+def unique_key(d, k):
+    """k, or, when one file states the same name twice, k with its place in document order ("x (2)"), so the
+    second never silently replaces the first."""
+    if k not in d:
+        return k
+    n = 2
+    while "%s (%d)" % (k, n) in d:
+        n += 1
+    return "%s (%d)" % (k, n)
 
 
 def type_text(t):
@@ -554,7 +565,7 @@ def decl_index(objs):
         k = "%s %s" % (o["kind"], o["name"])
         if len(files_of[k]) > 1:
             k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
-        out[k] = o["declaration"]
+        out[unique_key(out, k)] = o["declaration"]
     return out
 
 

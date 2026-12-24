@@ -2488,19 +2488,32 @@ def po_global_containers(root):
     exports inside a resource's addData) is its name, the name code qualifies its variables with (GVL_IO.bPump).
     A nameless list is the configuration and resource it is declared in, joined with "/" (Plant/CPU1, or Plant for
     the configuration's own globals): the same name in two resources is two variables. "" for a nameless list
-    outside any configuration."""
-    out = {}
+    outside any configuration. A list name the file uses in more than one place gets that place before it
+    (Plant/CPU1/GVL_Cell and Plant/CPU2/GVL_Cell): two lists are never one."""
+    found = []
 
     def walk(el, where):
         n = lname(el)
         if n in ("configuration", "resource"):
             where = where + [el.attrib.get("name") or "(unnamed %s)" % n]
         elif n == "globalVars":
-            out[id(el)] = el.attrib.get("name") or "/".join(where)
+            found.append((el, el.attrib.get("name"), "/".join(where)))
         for c in el:
             if isinstance(c.tag, str):
                 walk(c, where)
     walk(root, [])
+    places_of = {}
+    for _, name, where in found:
+        if name:
+            places_of.setdefault(name, set()).add(where)
+    out = {}
+    for el, name, where in found:
+        if not name:
+            out[id(el)] = where
+        elif len(places_of[name]) > 1 and where:
+            out[id(el)] = where + "/" + name
+        else:
+            out[id(el)] = name
     return out
 
 

@@ -83,6 +83,17 @@ class StoredExecutionOrder(unittest.TestCase):
         rc, md = cli("diff", BEFORE, os.path.join(F, "Line_order.xml"))
         self.assertIn("its stored executionOrderId, 30, is the same in both", md)
 
+    def test_a_rewired_twin_keeps_its_stored_order(self):
+        # coil X twice; the second is now fed by D instead of B and its executionOrderId goes 20 -> 35. It is
+        # matched to its old self across the rewiring and reported with the stored values, not a position
+        rc, out = cli("diff", os.path.join(F, "Twin_before.xml"), os.path.join(F, "Twin_rewired.xml"), "--json")
+        self.assertEqual(rc, 1)
+        res = json.loads(out[:out.rindex("}") + 1])
+        (d,) = [c for c in res["routines"]["changed"] if c["routine"] == "P"][0]["graph"]
+        self.assertEqual(sorted((e["element"], e["changes"]) for e in d["elements"]["changed"]),
+                         [("coil X [<-contact B.out]", {"execution order": {"old": 20, "new": 35}}),
+                          ("coil Y", {"execution order": {"old": 30, "new": 25}})])
+
     def test_renumbering_alone_is_no_change(self):
         with open(BEFORE) as f:
             t = f.read()
@@ -123,6 +134,39 @@ class GlobalsWithTheirPlace(unittest.TestCase):
         res = json.loads(out[:out.rindex("}") + 1])
         self.assertEqual([(x["scope"], x["changes"]) for x in res["tags"]["changed"]],
                          [("global:Plant/CPU2", {"address": {"old": "%IW8", "new": "%IW9"}})])
+
+    def test_same_list_name_in_two_resources(self):
+        # a list named GVL_Cell in resource West and in resource East: a change to either is reported, under its own
+        # place, and the other list is not touched
+        for side, where, old in (("west", "Cells/West/GVL_Cell", "4"), ("east", "Cells/East/GVL_Cell", "6")):
+            for cmd in ("diff", "review", "what-changed"):
+                rc, out = cli(cmd, os.path.join(F, "Shared_before.xml"), os.path.join(F, "Shared_%s.xml" % side))
+                self.assertEqual(rc, 1, (side, cmd, out[:400]))
+            rc, out = cli("diff", os.path.join(F, "Shared_before.xml"), os.path.join(F, "Shared_%s.xml" % side), "--json")
+            res = json.loads(out[:out.rindex("}") + 1])
+            self.assertEqual([(d["object"], [(h["old"][0]["text"].strip(), h["new"][0]["text"].strip())
+                                             for h in d["hunks"]]) for d in res["declarations"]],
+                             [(where, [("Jam_Limit : INT := %s;" % old, "Jam_Limit : INT := 9;")])])
+        rc, out = cli("parse", os.path.join(F, "Shared_before.xml"), "--json")
+        self.assertEqual(sorted(t["scope"] for pr in json.loads(out)["projects"] for t in pr["tags"]),
+                         ["global:Cells/East/GVL_Cell", "global:Cells/West/GVL_Cell"])
+
+    def test_one_name_stated_twice_in_a_file_is_never_dropped(self):
+        # two lists with one name in one resource: an export Rungstone cannot tell apart by place; each is still
+        # compared, the second numbered after the first, so a change to either is reported
+        with open(os.path.join(F, "Shared_before.xml")) as f:
+            t = f.read()
+        a = t.replace('<resource name="East">', '<resource name="West">')
+        for b, n in ((a.replace('value="4"', 'value="5"'), ""), (a.replace('value="6"', 'value="5"'), " (2)")):
+            with tempfile.TemporaryDirectory() as d:
+                pa, pb = os.path.join(d, "a.xml"), os.path.join(d, "b.xml")
+                for p, x in ((pa, a), (pb, b)):
+                    with open(p, "w") as f:
+                        f.write(x)
+                rc, out = cli("diff", pa, pb, "--json")
+            res = json.loads(out[:out.rindex("}") + 1])
+            self.assertEqual(rc, 1, out[:400])
+            self.assertEqual([d["object"] for d in res["declarations"]], ["GVL_Cell" + n])
 
     def test_named_gvl_keeps_its_name(self):
         # CODESYS exports a GVL inside a resource's addData: code names it GVL.x, so its name is its scope

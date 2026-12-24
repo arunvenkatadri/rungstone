@@ -280,6 +280,8 @@ def rename(b, pairs):
         b["key"][i] = pairs.get(k, k)
     b["views"] = dict((pairs.get(k, k), v) for k, v in b["views"].items())
     b["pos"] = dict((pairs.get(k, k), v) for k, v in b["pos"].items())
+    if "stored_order" in b:
+        b["stored_order"] = dict((pairs.get(k, k), v) for k, v in b["stored_order"].items())
     b["wires"] = dict((i, (pairs.get(w[0], w[0]), w[1], pairs.get(w[2], w[2])) + tuple(w[3:]))
                       for i, w in b["wires"].items())
 
