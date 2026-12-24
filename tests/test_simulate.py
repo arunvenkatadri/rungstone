@@ -666,5 +666,103 @@ END_FUNCTION_BLOCK
                 self.assertEqual(first is None, match, (x, y, tol))
 
 
+class DeclarationScope(Base):
+    GLOBAL = """VAR_GLOBAL
+ Shared : BOOL := TRUE;
+END_VAR
+"""
+    START = """PROGRAM Startup
+VAR_EXTERNAL
+ Shared : BOOL;
+END_VAR
+Shared := TRUE;
+END_PROGRAM
+"""
+    READER = """FUNCTION_BLOCK Reader
+VAR_EXTERNAL
+ Shared : BOOL;
+END_VAR
+VAR_OUTPUT
+ Value : BOOL;
+END_VAR
+Value := Shared;
+END_FUNCTION_BLOCK
+"""
+    MAIN = """PROGRAM Main
+VAR
+ Shared : BOOL;
+ Child : Reader;
+END_VAR
+VAR_OUTPUT
+ Result : BOOL;
+END_VAR
+Child();
+Result := Child.Value;
+END_PROGRAM
+"""
+
+    def trace(self, source, *names):
+        p = self.prog("main.st", source, "Main")
+        return self.run_sc(p, [dict(at_ms=10, power_cycle=True)], list(names), 20)
+
+    def test_default_and_explicit_locals_never_import_global(self):
+        main = self.MAIN.replace(" Child : Reader;", "").replace("Child();", "").replace("Child.Value", "Shared")
+        for routine in ("", self.START, self.START.replace("Startup", "Configure")):
+            prefix = self.GLOBAL + routine
+            self.assertEqual(self.trace(prefix + main, "Result")["Result"], [False]*3)
+            external = main.replace("VAR\n", "VAR_EXTERNAL\n", 1)
+            self.assertEqual(self.trace(prefix + external, "Result")["Result"], [True]*3)
+            for name in ("Shared", "Other"):
+                for dtype, value in (("BOOL", False), ("DINT := 23", 23), ("BOOL := FALSE", False)):
+                    local = self.MAIN.replace("Shared : BOOL", name + " : " + dtype)
+                    pre = prefix.replace("TRUE;", "FALSE;", 1) if routine == self.START else prefix
+                    tr = self.trace(pre + self.READER + local, name, "Child.Value", "Result")
+                    self.assertEqual(tr, {name: [value]*3, "Child.Value": [True]*3, "Result": [True]*3})
+
+    def test_nested_read_write_and_separate_instances(self):
+        wrapper = """FUNCTION_BLOCK Wrapper
+VAR
+ Shared : INT := 17;
+ Inner : Reader;
+END_VAR
+VAR_OUTPUT
+ Seen : BOOL;
+END_VAR
+Inner();
+Seen := Inner.Value;
+Shared := Shared + 1;
+END_FUNCTION_BLOCK
+"""
+        reader = self.READER.replace("Value := Shared;", "Value := Shared; Shared := NOT Shared;")
+        main = self.MAIN.replace("Child : Reader;", "A : Wrapper;\n B : Wrapper;").replace(
+            "Child();", "A(); B();").replace("Child.Value", "A.Seen AND NOT B.Seen")
+        for boot in ("", self.START):
+            tr = self.trace(self.GLOBAL + boot + reader + wrapper + main,
+                            "Shared", "A.Shared", "B.Shared", "A.Inner.Value", "B.Inner.Value", "Result")
+            self.assertEqual(tr, {"Shared": [False]*3, "A.Shared": [18, 18, 19], "B.Shared": [18, 18, 19],
+                                  "A.Inner.Value": [True]*3, "B.Inner.Value": [False]*3, "Result": [True]*3})
+
+    def test_conflicts_cannot_fall_through_to_caller(self):
+        for source in (self.READER + self.MAIN, self.GLOBAL * 2 + self.READER + self.MAIN,
+                       self.GLOBAL + self.READER.replace("Shared : BOOL", "Shared : DINT") + self.MAIN,
+                       self.GLOBAL + self.READER.replace("Value := Shared", "Value := Result") + self.MAIN,
+                       self.GLOBAL + self.READER.replace("Value : BOOL;", "Shared : BOOL;\n Value : BOOL;") + self.MAIN,
+                       self.GLOBAL + self.READER * 2 + self.MAIN,
+                       self.GLOBAL + self.READER + self.MAIN.replace("Child.Value", "Value"),
+                       self.GLOBAL + self.READER + self.MAIN.replace("Child.Value", "Child.Shared"),
+                       self.GLOBAL + self.READER.replace("Shared : BOOL;", "Shared : BOOL := FALSE;") + self.MAIN):
+            p = self.prog("conflict.st", source, "Main")
+            _, err = sim.run_scenario(p, dict(observe=["Result"], scan_ms=10, duration_ms=10))
+            self.assertIsNotNone(err, source)
+
+    def test_restart_qualifiers(self):
+        for qualifier, samples in (("NON_RETAIN", [True]*3), ("RETAIN", [True, False, False])):
+            for decl, expr in (("BOOL := TRUE", "BootFlag"), ("ARRAY[-1..1] OF BOOL := [FALSE,TRUE,FALSE]", "BootFlag[0]")):
+                source = StartupAndPrecision.ST.replace("VAR\n BootFlag : BOOL := TRUE;",
+                    "VAR " + qualifier + "\n BootFlag : " + decl + ";").replace(
+                    "Shared := BootFlag;\nBootFlag := FALSE;", "Shared := " + expr + ";\n" + expr + " := FALSE;")
+                self.assertEqual(self.trace(source, "Result")["Result"], samples)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1940,7 +1940,7 @@ def parse_decls(text, keep_text=False):
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
-                                          "retain": "RETAIN" in section or None,
+                                          "retain": section.endswith("_RETAIN") and not section.endswith("_NON_RETAIN") or None,
                                           "persistent": "PERSISTENT" in section or None,
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None,

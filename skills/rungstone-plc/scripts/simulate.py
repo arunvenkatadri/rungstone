@@ -290,11 +290,11 @@ class Program(object):
         self.startup_scopes = {}
         self.private_names = set()
         self.global_keys = {}
-        external = {"var_external", "externalvars", "globalvars"}
-        if fmt == "plcopen-xml" or self.startup:
+        scoped = fmt in ("iec-st", "plcopen-xml") or self.startup
+        if scoped:
             for rid in self.entries:
                 for sec in self.routines[rid].get("interface", []):
-                    if sec["section"].lower() in external:
+                    if self.is_external(sec["section"]):
                         continue
                     for member in sec["members"]:
                         key = norm(member["name"])
@@ -312,7 +312,7 @@ class Program(object):
             if key in self.local_names and key not in self.global_keys:
                 continue
             previous = self.tag_scopes.get(key)
-            if previous is not None and (self.startup or fmt in ("rockwell-l5x", "rockwell-l5k", "plcopen-xml")):
+            if previous is not None and (scoped or fmt in ("rockwell-l5x", "rockwell-l5k")):
                 if {previous, scope} & {"controller"} and previous != scope and len(programs) == 1:
                     if scope == "controller":
                         continue
@@ -336,21 +336,29 @@ class Program(object):
                    for sec in r.get("interface", []) for m in sec["members"])
         used.update((t.get("data_type") or "").strip('"').lower() for t in pr.get("tags", []))
         self.user_fbs = dict((n, r) for n, r in self.user_fbs.items() if n in used)
-        self.fb_init, self.instances = {}, {}
+        if fmt == "iec-st":
+            for fb in self.user_fbs:
+                if sum(r["name"].lower() == fb for r in pr["routines"]) != 1:
+                    self.load_error = NotRun("ambiguous function block type: %s" % fb)
+        self.fb_init, self.instances, self.instance_scopes = {}, {}, {}
         # Instance locals are declared below under their instance paths only.
         for rid in self.entries:
             r = self.routines[rid]
             if self.fmt == "iec61499-fbt" and r.get("kind") == "algorithm":
                 r = self.routines[r["program"].lower()]  # interface belongs to the enclosing BasicFB
+            seen = set()
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
                     key = norm(m["name"])
-                    if self.startup and s.lower() in external:
+                    if scoped and key in seen:
+                        self.load_error = NotRun("ambiguous entry declaration: %s" % key)
+                    seen.add(key)
+                    if scoped and self.is_external(s):
                         self.global_keys.setdefault(key, key)
                         if key in self.local_names or (key in self.types and self.types[key] != (m.get("data_type") or "").upper()):
                             self.load_error = NotRun("conflicting external: %s" % key)
-                    self.declare(m["name"], m.get("data_type"), m.get("retain") or "RETAIN" in s)
+                    self.declare(m["name"], m.get("data_type"), m.get("retain"))
                     if r["name"].lower() in self.user_fbs:
                         continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
@@ -370,7 +378,7 @@ class Program(object):
                     if key in seen:
                         self.load_error = NotRun("ambiguous startup declaration: %s" % key)
                     seen.add(key)
-                    if sec["section"].lower() in external:
+                    if self.is_external(sec["section"]):
                         if self.types.get(self.global_keys.get(key)) != dtype:
                             self.load_error = NotRun("unresolved startup external: %s" % key)
                         else:
@@ -378,7 +386,7 @@ class Program(object):
                         continue
                     dest = bindings[key] = "@startup%d:%s" % (n, key)
                     self.private_names.add(key)
-                    self.declare(dest, dtype, m.get("retain") or "RETAIN" in sec["section"].upper())
+                    self.declare(dest, dtype, m.get("retain"))
                     if dtype not in INT_RANGES and dtype not in REAL_TYPES and dtype != "BOOL" and dest not in self.arrays:
                         self.load_error = NotRun("unsupported startup type: %s" % dtype)
         not_read = pp.not_read_items([pr])
@@ -444,11 +452,15 @@ class Program(object):
         if retain:
             self.retain.add(k)
 
+    @staticmethod
+    def is_external(section):
+        return section.upper().startswith("VAR_EXTERNAL") or section.lower() in ("externalvars", "globalvars")
+
     def fb_members(self, fb):
         """(name, type, section, retain) of an FB's own variables; VAR_EXTERNAL stays global."""
         return [(norm(m["name"]), m.get("data_type"), sec["section"].upper(), m.get("retain"))
                 for sec in self.user_fbs[fb].get("interface", []) for m in sec["members"]
-                if not sec["section"].upper().startswith("VAR_EXTERNAL")]
+                if not self.is_external(sec["section"])]
 
     def add_instance(self, k, fb, depth):
         """Declare the variables of user FB instance k as k.member, with the FB's initial values."""
@@ -456,9 +468,27 @@ class Program(object):
             raise NotRun("user FB instances nested deeper than 16 (recursive FB types?)")
         self.instances[k] = fb
         self.types[k] = fb.upper()
+        # Resolve references once from the FB declaration, never from its caller.
+        bindings = self.instance_scopes[k] = {
+            key: dest for key, dest in self.global_keys.items() if key in self.tag_scopes}
+        seen = set()
+        for section in self.user_fbs[fb].get("interface", []):
+            for member in section["members"]:
+                name = norm(member["name"])
+                if name in seen:
+                    self.load_error = NotRun("ambiguous declaration in %s: %s" % (fb, name))
+                seen.add(name)
+                if self.is_external(section["section"]):
+                    dest = self.global_keys.get(name)
+                    dtype = (member.get("data_type") or "").upper()
+                    if not dest or not dtype or self.types.get(dest) != dtype:
+                        self.load_error = NotRun("unresolved or conflicting external in %s: %s" % (fb, name))
+                    else:
+                        bindings[name] = dest
         for name, dtype, sec, retain in self.fb_members(fb):
-            mk = "%s.%s" % (k, name)
-            self.declare(mk, dtype, retain or "RETAIN" in sec)
+            mk = bindings[name] = "%s.%s" % (k, name)
+            self.private_names.add(name)
+            self.declare(mk, dtype, retain)
             if name in self.fb_init.get(fb, {}):
                 self.init[mk] = coerce(self.fb_init[fb][name], self.types.get(mk))
             sub = (dtype or "").strip('"').lower()
@@ -615,7 +645,9 @@ class Program(object):
                         self.load_error = NotRun("incomplete startup declaration: %s" % key)
                     continue
                 raw = value.strip().rstrip(";").strip()
-                if section.startswith("VAR_GLOBAL"):
+                if self.is_external(section) and (owner in self.user_fbs or owner in self.entries):
+                    self.load_error = NotRun("invalid external initializer: %s" % key)
+                elif section.startswith("VAR_GLOBAL"):
                     self.set_init(self.global_keys.get(key, key), raw)
                 elif owner in self.startup_scopes:
                     self._startup_init(owner, key, raw)
@@ -624,8 +656,7 @@ class Program(object):
                         try:
                             self.fb_init.setdefault(owner, {})[key] = eval_const(raw)
                         except NotRun:
-                            if decl.get("data_type", "").upper().startswith("ARRAY"):
-                                self.load_error = NotRun("unsupported instance array initializer: %s" % key)
+                            self.load_error = NotRun("unsupported instance initializer: %s" % key)
                     if owner in self.entries:
                         self.set_init(key, raw)
 
@@ -660,7 +691,7 @@ class Program(object):
                 raise ValueError
             self.init[k] = coerce(v, self.types.get(k))
         except (NotRun, ValueError, OverflowError):
-            if k.startswith("@startup") or (self.startup and k in self.global_keys.values()):
+            if k.startswith("@startup") or k in self.global_keys.values() or k in self.global_keys:
                 self.load_error = NotRun("unsupported initializer: %s" % k)
 
     def _l5x_values(self, root):
@@ -918,7 +949,7 @@ class Sim(object):
         self.where = None
         self.call_depth = 0
         self.startup_scope = None
-        self.scope = None  # (instance key, member names) while a user FB body runs
+        self.scope = None  # declaration name -> storage key in the active user FB
 
     # ---- store ----
     def get(self, k):
@@ -1422,15 +1453,22 @@ class Sim(object):
                 raise NotRun("a member of a function result is not simulated", self.where)
             else:
                 parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
-        if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
-            return self.scope[0] + "." + "".join(parts)
-        if self.startup_scope is not None:
+        if self.scope is not None:
+            if parts[0] in self.scope:
+                parts[0] = self.scope[parts[0]]
+            elif self.p.fmt in ("iec-st", "plcopen-xml"):
+                raise NotRun("undeclared function block variable: %s" % parts[0], self.where)
+        elif self.startup_scope is not None:
             if parts[0] not in self.startup_scope:
                 raise NotRun("undeclared startup variable: %s" % parts[0], self.where)
             parts[0] = self.startup_scope[parts[0]]
         elif parts[0] in self.p.private_names and parts[0] not in self.p.declared:
-            raise NotRun("private startup variable: %s" % parts[0], self.where)
-        return "".join(parts)
+            raise NotRun("private variable: %s" % parts[0], self.where)
+        key = "".join(parts)
+        if self.p.fmt == "iec-st" and parts[0] in self.p.instances and len(parts) > 1:
+            if key not in self.p.declared and self.p.type_of(key) is None:
+                raise NotRun("undeclared instance member: %s" % key, self.where)
+        return key
 
     def evaluate(self, e):
         t = e[0]
@@ -1666,7 +1704,7 @@ class Sim(object):
             raise NotRun("FB call nesting deeper than 32 (recursion?)", self.where)
         try:
             _, body, linenos, rid_disp = c
-            self.scope, self.st_linenos, self.st_rid = (inst, names), linenos, rid_disp
+            self.scope, self.st_linenos, self.st_rid = self.p.instance_scopes[inst], linenos, rid_disp
             try:
                 self.exec_stmts(body)
             except Return:
@@ -1679,6 +1717,8 @@ class Sim(object):
                 self.assign(lv, self.get(inst + "." + n))
         for a in args:
             if a[0] == "out" and a[2] is not None:
+                if a[1] not in names:
+                    raise NotRun("%s has no output %s" % (fb, a[1]), self.where)
                 self.assign(a[2], self.get(inst + "." + a[1]))
 
     def call_fb(self, lv, args, line):
@@ -1790,6 +1830,8 @@ class Sim(object):
                 self.set(inst + ".qd", cv <= 0)
         for a in args:
             if a[0] == "out" and a[2] is not None:
+                if a[1] not in names:
+                    raise NotRun("%s has no output %s" % (fb, a[1]), self.where)
                 self.assign(a[2], self.get(inst + "." + a[1]))
 
 
