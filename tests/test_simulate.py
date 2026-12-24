@@ -764,5 +764,80 @@ END_FUNCTION_BLOCK
                 self.assertEqual(self.trace(source, "Result")["Result"], samples)
 
 
+class OutputAssociations(Base):
+    TIMER = """FUNCTION_BLOCK Main
+VAR
+ Delay : TON;
+END_VAR
+VAR_OUTPUT
+ Result : BOOL;
+END_VAR
+Delay(IN := TRUE, PT := T#10ms, Q => Result);
+END_FUNCTION_BLOCK
+"""
+
+    def test_standard_outputs_direct_and_nested(self):
+        cases = {
+            "TON": ("IN := TRUE, PT := T#10ms", {"Q": [False, False, True], "ET": [0, 0, 10]}),
+            "TOF": ("IN := TRUE, PT := T#10ms", {"Q": [True]*3, "ET": [0]*3}),
+            "TP": ("IN := TRUE, PT := T#10ms", {"Q": [True, True, False], "ET": [0, 0, 10]}),
+            "R_TRIG": ("CLK := TRUE", {"Q": [True, True, False]}),
+            "F_TRIG": ("CLK := TRUE", {"Q": [False]*3}),
+            "CTU": ("CU := TRUE, PV := 1", {"Q": [True]*3, "CV": [1]*3}),
+            "CTD": ("LD := TRUE, PV := 3", {"Q": [False]*3, "CV": [3]*3}),
+            "CTUD": ("CU := TRUE, PV := 1", {"QU": [True]*3, "QD": [False]*3, "CV": [1]*3}),
+        }
+        self.assertEqual(set(cases), set(sim.FB_OUTPUTS))
+        for dtype in sorted(sim.IEC_FBS):
+            kind = dtype if dtype in cases else dtype.split("_")[0]
+            args, expected = cases[kind]
+            for nested in (False, True):
+                with self.subTest(dtype=dtype, nested=nested):
+                    decl = "".join(" Out%s : %s;\n" % (n, {"ET": "TIME", "CV": "DINT"}.get(n, "BOOL"))
+                                   for n in expected)
+                    calls = ", ".join("%s => Out%s" % (n, n) for n in expected)
+                    src = ("FUNCTION_BLOCK Unit\nVAR\n Delay : %s;\nEND_VAR\nVAR_OUTPUT\n%sEND_VAR\n"
+                           "Delay(%s, %s);\nEND_FUNCTION_BLOCK\n") % (dtype, decl, args, calls)
+                    if nested:
+                        outer = ", ".join("Out%s => Out%s" % (n, n) for n in expected)
+                        src += ("PROGRAM Main\nVAR\n Child : Unit;\nEND_VAR\nVAR_OUTPUT\n%sEND_VAR\n"
+                                "Child(%s);\nEND_PROGRAM\n") % (decl, outer)
+                    entry = "Main" if nested else "Unit"
+                    p = self.prog("unit.st", src, entry)
+                    base = "Child.Delay." if nested else "Delay."
+                    want = {prefix+n: trace for prefix in (base, "Out") for n, trace in expected.items()}
+                    self.assertEqual(self.run_sc(p, [dict(at_ms=10, power_cycle=True)], list(want), 20), want)
+                    bad = "Q" if kind == "CTUD" else "QU"
+                    self.assertFalse(sim.known_signal(p, (base + bad).lower()))
+                    invalid = src.replace(calls, bad + " => Out" + next(iter(expected)))
+                    _, err = sim.run_scenario(self.prog("bad.st", invalid, entry),
+                                              dict(observe=list(want), scan_ms=10, duration_ms=20))
+                    self.assertIn("has no output", err.reason)
+
+    def test_run_compare_and_generation(self):
+        import make_tests
+        from pathlib import Path
+        from types import SimpleNamespace
+        root = Path(self.tmp)
+        mapping, scenarios = root / "m.csv", root / "s.json"
+        mapping.write_text("old,new\nResult,Result\n")
+        sc = dict(id="timer", observe=["Result"], scan_ms=10, duration_ms=100)
+        scenarios.write_text(json.dumps([sc]))
+        for association in ("Q => Result", "IN => Result", "Unknown => Result", "Q => Result, Q => Result"):
+            valid = association == "Q => Result"
+            p = self.prog("timer.st", self.TIMER.replace("Q => Result", association), "Main")
+            args = SimpleNamespace(program=p.path, entry="Main", scenarios=scenarios, source=p.path, target=p.path,
+                                   source_entry="Main", target_entry="Main", mapping=mapping, state_dir=None, tolerance=0)
+            run = sim.cmd_run(args)["scenarios"][0]
+            self.assertEqual(run["verdict"], "ran" if valid else "not run")
+            self.assertEqual(sim.cmd_compare(args)["runs"][0]["verdict"], "match" if valid else "not run")
+            if valid:
+                self.assertIs(run["final"]["Result"], True)
+                self.assertIs(make_tests.build(p.path, "Main", [sc], [])[-1][0]["asserts"][-1]["value"], True)
+            else:
+                with self.assertRaisesRegex(SystemExit, "not generated"):
+                    make_tests.build(p.path, "Main", [sc], [])
+
+
 if __name__ == "__main__":
     unittest.main()

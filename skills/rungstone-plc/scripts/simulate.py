@@ -75,6 +75,9 @@ IEC_FBS = {"TON", "TOF", "TP", "R_TRIG", "F_TRIG", "CTU", "CTD", "CTUD", "TON_TI
            "CTU_INT", "CTU_DINT", "CTD_INT", "CTD_DINT", "CTUD_INT", "CTUD_DINT"}
 FB_POSITIONAL = {"TON": ["in", "pt"], "TOF": ["in", "pt"], "TP": ["in", "pt"], "R_TRIG": ["clk"], "F_TRIG": ["clk"],
                  "CTU": ["cu", "r", "pv"], "CTD": ["cd", "ld", "pv"], "CTUD": ["cu", "cd", "r", "ld", "pv"]}
+FB_OUTPUTS = {"TON": ("q", "et"), "TOF": ("q", "et"), "TP": ("q", "et"),
+              "R_TRIG": ("q",), "F_TRIG": ("q",), "CTU": ("q", "cv"), "CTD": ("q", "cv"),
+              "CTUD": ("qu", "qd", "cv")}
 INT_RANGES = {"SINT": (-128, 127), "INT": (-32768, 32767), "DINT": (-2 ** 31, 2 ** 31 - 1), "LINT": (-2 ** 63, 2 ** 63 - 1),
               "USINT": (0, 255), "BYTE": (0, 255), "UINT": (0, 65535), "WORD": (0, 65535), "UDINT": (0, 2 ** 32 - 1),
               "DWORD": (0, 2 ** 32 - 1), "ULINT": (0, 2 ** 64 - 1), "LWORD": (0, 2 ** 64 - 1),
@@ -1715,11 +1718,23 @@ class Sim(object):
         for n, lv in in_out.items():
             if lv is not None:
                 self.assign(lv, self.get(inst + "." + n))
-        for a in args:
-            if a[0] == "out" and a[2] is not None:
-                if a[1] not in names:
-                    raise NotRun("%s has no output %s" % (fb, a[1]), self.where)
-                self.assign(a[2], self.get(inst + "." + a[1]))
+        outputs = {n for n, _, sec, _ in members if sec.startswith("VAR_OUTPUT") or sec == "OUTPUTVARS"}
+        self.copy_outputs(inst, fb, outputs, args)
+
+    def copy_outputs(self, inst, kind, outputs, args):
+        """Copy output associations in the caller's scope after executing the block."""
+        seen = set()
+        for arg in args:
+            if arg[0] != "out":
+                continue
+            _, name, dest = arg
+            if name not in outputs:
+                raise NotRun("%s has no output %s" % (kind, name), self.where)
+            if name in seen:
+                raise NotRun("duplicate output %s on %s" % (name, kind), self.where)
+            seen.add(name)
+            if dest is not None:
+                self.assign(dest, self.get(inst + "." + name))
 
     def call_fb(self, lv, args, line):
         parts = lv[1]
@@ -1828,11 +1843,7 @@ class Sim(object):
             else:
                 self.set(inst + ".qu", cv >= pv)
                 self.set(inst + ".qd", cv <= 0)
-        for a in args:
-            if a[0] == "out" and a[2] is not None:
-                if a[1] not in names:
-                    raise NotRun("%s has no output %s" % (fb, a[1]), self.where)
-                self.assign(a[2], self.get(inst + "." + a[1]))
+        self.copy_outputs(inst, kind, FB_OUTPUTS[kind], args)
 
 
 # --------------------------------------------------------------------------
@@ -1941,9 +1952,7 @@ def known_signal(prog, key):
     if kind:
         # The store shares a type table across IEC FBs. Only the inputs and
         # outputs belonging to this FB are meaningful observations.
-        outputs = {"TON": ("q", "et"), "TOF": ("q", "et"), "TP": ("q", "et"),
-                   "CTU": ("q", "cv"), "CTD": ("q", "cv"), "CTUD": ("qu", "qd", "cv")}
-        return member in FB_POSITIONAL[kind] or member in outputs.get(kind, ("q",))
+        return member in FB_POSITIONAL[kind] or member in FB_OUTPUTS[kind]
     if key in prog.declared or key in prog.types or (prog.platform == "rockwell" and key in ("s:fs", "s:1/15")):
         return True
     # Text ladder has no declarations. Require an actual operand, even for
