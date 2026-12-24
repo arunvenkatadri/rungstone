@@ -377,12 +377,119 @@ END_FUNCTION_BLOCK
         with self.assertRaisesRegex(SystemExit, "integral millisecond"):
             make_tests.render_plain(fb, ins, tests, self.program.path, True)
 
+    def test_restart_export_refused(self):
+        import make_tests
+        sc = dict(self.sc, events=[dict(at_ms=10, power_cycle=True)])
+        with self.assertRaisesRegex(SystemExit, "power_cycle"):
+            make_tests.build(self.program.path, "Probe", [sc], [])
+
     def test_no_empty_or_partial_exports(self):
         import make_tests
         for names in (["rt.Q"], ["Out", "rt.Q"], ["Count"]):
             bad = dict(self.sc, id="T2", observe=names, duration_ms=100)
             with self.assertRaisesRegex(SystemExit, "T2"):
                 make_tests.build(self.program.path, "Probe", [self.sc, bad], [])
+
+
+
+class ScopeAndTime(Base):
+    def station(self, tags, other="", controller=""):
+        from pathlib import Path
+        src = Path(FIX, "timers_hmi", "Fill_Station.L5X").read_text()
+        src = src.replace("<Tags>", "<Tags>" + controller, 1).replace("<Tags/>", "<Tags>" + tags + "</Tags>")
+        return self.prog("Station.L5X", src.replace("</Programs>", other + "</Programs>").replace(
+            "XIC(Start_PB)", "XIC(Flags.3)" if 'Name="Flags"' in tags else "XIC(Start_PB)"), "MainRoutine")
+
+    def test_word_bits(self):
+        p = self.station('<Tag Name="Flags" DataType="DINT" TagType="Base"/>'
+                         '<Tag Name="Temp" DataType="REAL" TagType="Base"/>')
+        tr = self.run_sc(p, [dict(at_ms=10, set={"Flags": 0})],
+                         ["Flags", "Flags.0", "Flags.3", "Flags.31", "Fill_Valve"], 10,
+                         {"Flags.3": True, "Flags.31": True, "Flags.0": True, "Stop_PB": True})
+        self.assertEqual(tr["Flags"], [-(2**31)+9, 0])
+        self.assertTrue(tr["Fill_Valve"][0])
+        for name in ("Flags.0", "Flags.3", "Flags.31"):
+            self.assertIs(tr[name][0], True)
+            self.assertIs(tr[name][1], False)
+        sc = dict(observe=["Source"], initial={"Source": True}, duration_ms=10, scan_ms=10)
+        for key in ("flags.32", "flags.-1", "temp.1", "missing.3", "fill_active.0", "flags.31"):
+            trace, err = sim.run_scenario(p, sc, {"Source": (key, None)})
+            if key == "flags.31":
+                self.assertEqual(trace["Source"], [True, True])
+            else:
+                self.assertIn("unknown signal", err.reason)
+
+    def test_l5k_word(self):
+        p = self.prog("Word.L5K", """IE_VER := 2.6;
+CONTROLLER Station (ProcessorType := 1769-L33ER, Major := 33)
+ TAG
+  Flags : DINT := 8;
+  Active : BOOL := 0;
+ END_TAG
+ PROGRAM MainProgram (Main := MainRoutine, Mode := 0, DisableFlag := 0)
+  ROUTINE MainRoutine
+   N: XIC(Flags.3)OTE(Active);
+  END_ROUTINE
+ END_PROGRAM
+END_CONTROLLER
+""", "MainRoutine")
+        t = self.run_sc(p, [dict(at_ms=10, set={"Flags.3": False})], ["Flags", "Active"], 10)
+        self.assertEqual(t, {"Flags": [8, 0], "Active": [True, False]})
+
+    def test_scope_and_shadowing(self):
+        def tag(value):
+            return ('<Tag Name="Ready" TagType="Base" DataType="BOOL"><Data Format="Decorated">'
+                    '<DataValue DataType="BOOL" Value="%d"/></Data></Tag>' % value)
+        other = '<Program Name="Other" Disabled="true"><Tags>' + tag(1) + '</Tags><Routines/></Program>'
+        for local, expected in [(tag(0), False), ("", True)]:
+            p = self.station(local, other, tag(1))
+            self.assertEqual(self.run_sc(p, [], ["Ready"], 10)["Ready"], [expected, expected])
+        self.assertIsNotNone(self.station(tag(0) + tag(1)).load_error)
+
+    def test_plcopen_scope(self):
+        def var(name, value):
+            return ('<variable name="%s"><type><BOOL/></type><initialValue>'
+                    '<simpleValue value="%s"/></initialValue></variable>' % (name, value))
+        def pou(name, value):
+            return ('<pou name="%s" pouType="program"><interface><localVars>%s</localVars></interface>'
+                    '<body><ST><xhtml>Ready := Ready;</xhtml></ST></body></pou>' % (name, var("Ready", value)))
+        xml = ('<project xmlns="http://www.plcopen.org/xml/tc6_0201"><types><pous>' +
+               pou("First", "FALSE") + pou("Second", "TRUE") + '</pous></types><globalVars>' +
+               var("Ready", "TRUE") + var("Enabled", "TRUE") + '</globalVars></project>')
+        for name, expected in [("First", False), ("Second", True)]:
+            p = self.prog("scope.xml", xml, name)
+            tr = self.run_sc(p, [], ["Ready", "Enabled"], 10)
+            self.assertEqual(tr, {"Ready": [expected, expected], "Enabled": [True, True]})
+        self.assertIsNotNone(self.prog("ambiguous.xml", xml).load_error)
+
+    def test_elapsed_at_expiry(self):
+        p = self.prog("Timer.st", """FUNCTION_BLOCK ClockTest
+VAR_INPUT
+ Run : BOOL;
+ Drop : BOOL;
+END_VAR
+VAR
+ OnDelay : TON;
+ OffDelay : TOF;
+ Pulse : TP;
+END_VAR
+OnDelay(IN := Run, PT := T#1ms);
+OffDelay(IN := Drop, PT := T#1ms);
+Pulse(IN := Run, PT := T#1ms);
+END_FUNCTION_BLOCK
+""", "ClockTest")
+        q = self.prog("clock.txt", "XIC(Run)TON(T1,1,0);\nXIC(Drop)TOF(T2,1,0);\nXIC(Run)RTO(T3,1,0);\n")
+        for prog, names in [(p, ["OnDelay.Q", "OffDelay.Q", "Pulse.Q"]), (q, ["T1.DN", "T2.DN", "T3.DN"])]:
+            t = self.run_sc(prog, [dict(at_ms=1.3, set={"Run": True, "Drop": False})], names, 2.3,
+                            {"Drop": True}, 0.1)
+            self.assertEqual(t[names[0]][22:], [False, True])
+            self.assertEqual(t[names[1]][22:], [True, False])
+            self.assertEqual(t[names[2]][22:], [True, False] if prog is p else [False, True])
+
+    def test_discrete_equality(self):
+        for a, b, same in [(True, 1.5, False), (0.9, False, False), (True, 1, True), (0.0, False, True)]:
+            first, _ = sim.compare_traces(dict(observe=["A"], scan_ms=10), {"A": [a]}, {"A": [b]}, 10)
+            self.assertEqual(first is None, same)
 
 
 if __name__ == "__main__":

@@ -117,6 +117,8 @@ def build(path, entry, scenarios, notes):
         if not sid or sid in ids:
             raise SystemExit("Missing or colliding test identifier: %s" % sc.get("id"))
         ids.add(sid)
+        if any(event.get("power_cycle") for event in sc.get("events", [])):
+            raise SystemExit("%s: power_cycle cannot be reproduced by generated tests." % sc["id"])
         observe = []
         for o in sc.get("observe", []):
             name = next((n for n in list(outs) + list(ins) if n.lower() == o.lower()), None)
@@ -352,7 +354,8 @@ def main(argv=None):
                 f.write(tcpou("PRG_TEST", prg_decl, prg_impl, []))
             written += [p, p2]
     report = json.dumps({"written": written, "fb": fb["name"], "tests": [
-        {"id": t["id"], "cycles": t["cycles"], "asserts": len(t["asserts"])} for t in tests],
+        {"id": t["id"], "cycles": t["cycles"], "asserts": len(t["asserts"]),
+         "asserted": sorted({a["name"] for a in t["asserts"]})} for t in tests],
         "notes": notes, "label": sim.LABEL}, indent=1)
     if a.report:
         with open(a.report, "w", encoding="utf-8") as f:

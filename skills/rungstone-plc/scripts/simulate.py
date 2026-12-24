@@ -62,7 +62,7 @@ LABEL = "simulated, not hardware-tested"
 APPROXIMATIONS = [
     "Fixed scan time; every task/program runs once per scan in listed order (periodic task rates and priorities not modelled).",
     "Asynchronous Logix I/O updates are not modelled: inputs change only between scans (image-table behaviour).",
-    "Bits of words are separate signals (writing N7:0 does not change N7:0/3; Word.5 is independent of Word).",
+    "Text ladder bits are separate signals (writing N7:0 does not change N7:0/3). Typed Logix bits share the word.",
     "REAL to integer stores round to nearest with ties to even; SLC DIV rounds half away from zero.",
     "Timers advance by elapsed simulated time since the instruction last executed; first true scan keeps ACC/ET at 0.",
     "Analog values are whatever the scenario writes; module filtering, update times and over/under-range flags are not modelled.",
@@ -285,10 +285,36 @@ class Program(object):
             self.entries, self.startup = [], []
             self.load_error = e
         programs = {(self.routines[rid].get("program") or "").lower() for rid in self.entries}
+        self.tag_scopes = {}
+        self.local_names = set()
+        if fmt == "plcopen-xml":
+            for rid in self.entries:
+                for sec in self.routines[rid].get("interface", []):
+                    if sec["section"].lower() in ("externalvars", "globalvars"):
+                        continue
+                    for member in sec["members"]:
+                        key = norm(member["name"])
+                        if key in self.local_names:
+                            self.load_error = NotRun("ambiguous local: %s" % key)
+                        self.local_names.add(key)
+        selected = {}
         for t in pr.get("tags", []):
             scope = (t.get("scope") or "").lower()
             if scope.startswith("program:") and scope[8:] not in programs:
                 continue
+            key = norm(t["name"])
+            if key in self.local_names:
+                continue
+            previous = self.tag_scopes.get(key)
+            if previous is not None and fmt in ("rockwell-l5x", "rockwell-l5k", "plcopen-xml"):
+                if {previous, scope} & {"controller"} and previous != scope and len(programs) == 1:
+                    if scope == "controller":
+                        continue
+                else:
+                    self.load_error = NotRun("ambiguous tag: %s" % key)
+            self.tag_scopes[key] = scope
+            selected[key] = t
+        for t in selected.values():
             dtype = t.get("data_type")
             dims = str(t.get("dimensions") or "")
             if dims and dims != "0" and re.fullmatch(r"[0-9, ]+", dims):
@@ -340,6 +366,8 @@ class Program(object):
         if self.platform == "rockwell" and self.load_error is None:
             for rid in list(self.routines):
                 r = self.routines[rid]
+                if r.get("program") and r["program"].lower() not in programs:
+                    continue
                 if r.get("rungs"):
                     try:
                         self.compile_routine(rid)
@@ -404,9 +432,13 @@ class Program(object):
     def pick_entries(self, entry):
         rs = self.pr.get("routines", [])
         if entry:
-            for r in rs:
-                if r["id"].lower() == entry.lower() or r["name"].lower() == entry.lower():
-                    return [r["id"].lower()]
+            matches = [r for r in rs if r["id"].lower() == entry.lower()]
+            if not matches:
+                matches = [r for r in rs if r["name"].lower() == entry.lower()]
+            if len(matches) > 1:
+                raise NotRun("ambiguous entry %s" % entry)
+            if matches:
+                return [matches[0]["id"].lower()]
             raise NotRun("entry %s not found" % entry)
         if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
             progs = []
@@ -456,16 +488,44 @@ class Program(object):
     def read_initial_values(self):
         try:
             if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
-                root = safe_xml.fromstring(pp.read_text(self.path))
+                text = pp.read_text(self.path)
+                if self.fmt == "rockwell-l5k":
+                    root, _ = pp.l5k_source.to_l5x_tree(text, pp.SAFETY_MODULE_RE)
+                else:
+                    root = safe_xml.fromstring(text)
                 self._l5x_values(root)
             elif self.fmt == "plcopen-xml":
                 root = safe_xml.fromstring(pp.read_text(self.path))
-                for v in root.iter():
-                    if pp.lname(v) != "variable" or not v.attrib.get("name"):
+                for owner in root.iter():
+                    section = pp.lname(owner)
+                    if section == "pou":
+                        fb = owner.attrib["name"].lower()
+                        interface = pp.kid(owner, "interface")
+                        groups = [] if interface is None else list(interface)
+                    elif section == "globalVars":
+                        fb, groups = None, [owner]
+                    else:
                         continue
-                    for sv in v.iter():
-                        if pp.lname(sv) == "simpleValue" and sv.attrib.get("value") is not None:
-                            self.set_init(v.attrib["name"], sv.attrib["value"])
+                    for group in groups:
+                        if fb and pp.lname(group) in ("externalVars", "globalVars"):
+                            continue
+                        for v in pp.kids(group, "variable"):
+                            key = norm(v.attrib["name"])
+                            initial = pp.kid(v, "initialValue")
+                            sv = pp.kid(initial, "simpleValue") if initial is not None else None
+                            if sv is None or "value" not in sv.attrib:
+                                continue
+                            raw = sv.attrib["value"]
+                            if fb:
+                                try:
+                                    self.fb_init.setdefault(fb, {})[key] = eval_const(raw)
+                                except NotRun:
+                                    continue
+                                if fb not in self.entries:
+                                    continue
+                            elif key not in self.tag_scopes:
+                                continue
+                            self.set_init(key, raw)
             elif self.fmt == "iec61499-fbt":
                 root = safe_xml.fromstring(pp.read_text(self.path))
                 for v in root.iter():
@@ -499,11 +559,22 @@ class Program(object):
         self.init[k] = coerce(v, self.types.get(k))
 
     def _l5x_values(self, root):
-        for tags in root.iter():
-            if pp.lname(tags) != "Tag" or tags.attrib.get("TagType") == "Alias":
+        for owner in root.iter():
+            if pp.lname(owner) not in ("Controller", "Program"):
+                continue
+            scope = "controller" if pp.lname(owner) == "Controller" else "program:" + owner.attrib["Name"].lower()
+            group = pp.kid(owner, "Tags")
+            if group is not None:
+                self._tag_values(group, scope)
+
+    def _tag_values(self, group, scope):
+        for tags in pp.kids(group, "Tag"):
+            if tags.attrib.get("TagType") == "Alias" or self.tag_scopes.get(norm(tags.attrib["Name"])) != scope:
                 continue
             name = tags.attrib.get("Name")
             for data in tags:
+                if self.fmt == "rockwell-l5k" and pp.lname(data) == "Data" and data.text:
+                    self.set_raw(norm(name), data.text.strip())
                 if pp.lname(data) != "Data" or data.attrib.get("Format") != "Decorated":
                     continue
                 for el in data.iter():
@@ -619,7 +690,22 @@ class Program(object):
             return dtype
         return None
 
+    def word_bit(self, k):
+        if self.fmt not in ("rockwell-l5x", "rockwell-l5k") or "." not in k:
+            return None
+        word, _, bit = k.rpartition(".")
+        if not re.fullmatch(r"0|[1-9][0-9]?", bit):
+            return None
+        dtype = self.element_type(word) if "[" in word else self.types.get(word)
+        if dtype in INT_RANGES and dtype != "TIME":
+            lo, hi = INT_RANGES[dtype]
+            if int(bit) < (hi - lo).bit_length():
+                return word, 1 << int(bit)
+        return None
+
     def type_of(self, k):
+        if self.word_bit(k):
+            return "BOOL"
         if "[" in k and k.partition("[")[0] in self.arrays:
             dtype = self.element_type(k)
             if not dtype:
@@ -676,6 +762,9 @@ class Sim(object):
     def get(self, k):
         if k in ("s:fs", "s:1/15"):
             return self.first_scan
+        bit = self.p.word_bit(k)
+        if bit:
+            return bool(self.get(bit[0]) & bit[1])
         if k in self.store:
             return self.store[k]
         t = self.p.type_of(k)
@@ -686,6 +775,12 @@ class Sim(object):
         return 0
 
     def set(self, k, v):
+        bit = self.p.word_bit(k)
+        if bit:
+            word, mask = bit
+            old = self.get(word)
+            self.set(word, old | mask if v else old & ~mask)
+            return
         t = self.p.type_of(k)
         if isinstance(v, bool) and t is None:
             self.store[k] = v
@@ -737,7 +832,7 @@ class Sim(object):
         p = self.p
         if p.platform == "rockwell":
             for k in p.ote:
-                self.store[k] = False
+                self.set(k, False)
             for k, kind in p.timers.items():
                 if "#" in k:
                     continue
@@ -755,7 +850,7 @@ class Sim(object):
                     self.store[k + ".en"] = False
                     self.store[k + ".tt"] = False
             for k, kind in p.ons.items():
-                self.store[k] = kind != "OSF"
+                self.set(k, kind != "OSF")
             for k, kind in p.counters.items():
                 self.store[k + (".cu" if kind == "CTU" else ".cd")] = True
         else:
@@ -854,11 +949,11 @@ class Sim(object):
         return c
 
     def _base_ms(self, k):
-        return self.p.timers.get(k + "#base", 0.001) * 1000.0
+        return milliseconds(self.p.timers.get(k + "#base", 0.001)) * 1000
 
     def _advance(self, k, base_ms, pre):
         last = self.store.get(k + ".__last", self.now)
-        delta = self.now - last + self.store.get(k + ".__frac", 0.0)
+        delta = self.now - last + self.store.get(k + ".__frac", 0)
         acc = int(self.get(k + ".acc"))
         units = int(delta // base_ms)
         self.store[k + ".__frac"] = delta - units * base_ms
@@ -879,7 +974,7 @@ class Sim(object):
                 if en_prev:
                     acc = self._advance(k, base_ms, pre)
                 else:
-                    self.store[k + ".__frac"] = 0.0
+                    self.store[k + ".__frac"] = 0
                     acc = int(self.get(k + ".acc"))
                 self.set(k + ".en", True)
                 done = acc >= pre
@@ -891,19 +986,19 @@ class Sim(object):
                 for m in ("en", "tt", "dn"):
                     self.set(k + "." + m, False)
                 self.set(k + ".acc", 0)
-                self.store[k + ".__frac"] = 0.0
+                self.store[k + ".__frac"] = 0
         elif kind == "TOF":
             if c:
                 self.set(k + ".en", True)
                 self.set(k + ".dn", True)
                 self.set(k + ".tt", False)
                 self.set(k + ".acc", 0)
-                self.store[k + ".__frac"] = 0.0
+                self.store[k + ".__frac"] = 0
             else:
                 if self.get(k + ".dn"):
                     if en_prev:
                         acc = int(self.get(k + ".acc"))
-                        self.store[k + ".__frac"] = 0.0
+                        self.store[k + ".__frac"] = 0
                     else:
                         acc = self._advance(k, base_ms, pre)
                     if acc >= pre:
@@ -971,7 +1066,7 @@ class Sim(object):
             for m in ("en", "tt", "dn", "cu", "cd", "ov", "un"):
                 if (k + "." + m) in self.store or m in ("dn",):
                     self.set(k + "." + m, False)
-            self.store[k + ".__frac"] = 0.0
+            self.store[k + ".__frac"] = 0
         return c
 
     def _store(self, dest, v):
@@ -1618,6 +1713,8 @@ def scalar(v):
 
 
 def known_signal(prog, key):
+    if prog.word_bit(key):
+        return True
     if "[" in key:
         return prog.element_type(key) is not None
     if (key in prog.fb_kind or key in prog.instances or key in prog.timers or key in prog.counters
@@ -1683,7 +1780,7 @@ def run_scenario(prog, sc, rename=None):
         steps = scan_count(sc)
         period = milliseconds(sc["scan_ms"])
         for n in range(steps):
-            sim.now = n * period.numerator if period.denominator == 1 else float(n * period)
+            sim.now = n * period.numerator if period.denominator == 1 else n * period
             while ei < len(events) and cycles[ei] <= n:
                 ev = events[ei]
                 if ev.get("power_cycle"):
@@ -1747,7 +1844,7 @@ def compare_traces(sc, ts, tt, tol):
         for name in sc.get("observe", []):
             a, b = ts[name][i], tt[name][i]
             if isinstance(a, bool) or isinstance(b, bool):
-                same = int(a) == int(b)  # tolerance never applies to discrete signals
+                same = a == b  # tolerance never applies to discrete signals
             elif isinstance(a, (int, float)) and isinstance(b, (int, float)):
                 same = abs(a - b) <= tol
             else:
