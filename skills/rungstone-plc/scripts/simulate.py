@@ -273,6 +273,8 @@ class Program(object):
         self.load_error = None
         self.routines = dict((r["id"].lower(), r) for r in pr.get("routines", []))
         self.compiled = {}
+        self.operands = set()
+        self.declared = set()  # includes untyped aliases
         self.ote, self.timers, self.ons, self.counters = set(), {}, {}, {}
         for t in pr.get("tags", []):
             self.declare(t.get("name"), t.get("data_type"), t.get("retain"))
@@ -334,6 +336,7 @@ class Program(object):
         if not name:
             return
         k = norm(name)
+        self.declared.add(k)
         dt = (dtype or "").upper().strip('"')
         if dt in ("TIMER", "FBD_TIMER"):
             for m, t in TIMER_MEMBERS.items():
@@ -554,6 +557,7 @@ class Program(object):
             if not ops:
                 continue
             k = norm(ops[0]) if ops else None
+            self.operands.update(norm(op) for op in ops if parse_number(op) is None)
             if mn == "OTE":
                 self.ote.add(k)
             elif mn in ("TON", "TOF", "RTO"):
@@ -1562,6 +1566,20 @@ def scalar(v):
     return v
 
 
+def known_signal(prog, key):
+    if key in prog.declared or key in prog.types or key in ("s:fs", "s:1/15"):
+        return True
+    # Text ladder has no declarations. Require an actual operand, even for
+    # syntactically valid SLC addresses (type_of infers those from spelling).
+    if prog.fmt == "ladder-text":
+        if key in prog.operands:
+            return True
+        base, _, member = key.rpartition(".")
+        return ((base in prog.timers and member in TIMER_MEMBERS) or
+                (base in prog.counters and member in COUNTER_MEMBERS))
+    return False
+
+
 def run_scenario(prog, sc, rename=None):
     """Return (trace dict name->list of values per scan, None) or (None, NotRun)."""
     if prog.load_error:
@@ -1569,6 +1587,17 @@ def run_scenario(prog, sc, rename=None):
     rename = rename or {}
     sim = Sim(prog, sc.get("scan_ms", 10))
     observe = sc.get("observe", [])
+    if not isinstance(observe, list) or not observe:
+        return None, NotRun("observe must list at least one signal")
+    if sim.scan_ms <= 0 or sc["duration_ms"] < 0:
+        return None, NotRun("invalid scan period or duration")
+    names = set(observe).union(sc.get("initial", {}))
+    for event in sc.get("events", []):
+        names.update(event.get("set") or {})
+    for name in sorted(names):
+        key = rename[name][0] if name in rename else norm(name)
+        if not known_signal(prog, key):
+            return None, NotRun("unknown signal: %s" % key)
     keys = []
     for name in observe:
         r = rename.get(name)
@@ -1729,6 +1758,9 @@ def cmd_compare(args):
             if et:
                 reasons.append("target: %s%s" % (et.reason, " at %s" % et.where if et.where else ""))
             r.update(verdict="not run", reason="; ".join(reasons))
+        elif not ts or not tt or any(not ts.get(name) or len(ts[name]) != len(tt.get(name, []))
+                                    for name in sc["observe"]):
+            r.update(verdict="not run", reason="missing or unequal traces")
         else:
             first, diffs = compare_traces(sc, ts, tt, args.tolerance)
             r["scans"] = len(next(iter(ts.values()))) if ts else 0

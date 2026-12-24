@@ -84,12 +84,17 @@ def lit(v, t):
     return str(int(v))
 
 
+def event_cycle(at_ms, scan):
+    # The simulator applies events at the first scan at or after their time.
+    return max(0, -int(-at_ms // scan))
+
+
 def checkpoints(sc):
     scan = sc["scan_ms"]
     n = int(sc["duration_ms"] // scan) + 1
     cps = set()
     for e in sc.get("events", []):
-        k = int(e["at_ms"] // scan) - 1
+        k = event_cycle(e["at_ms"], scan) - 1
         if 0 <= k < n:
             cps.add(k)
     cps.add(n - 1)
@@ -137,7 +142,7 @@ def build(path, entry, scenarios, notes):
             events.setdefault(0, []).append((name, v))
         for e in sorted(sc.get("events", []), key=lambda e: e["at_ms"]):
             for name, v in (e.get("set") or {}).items():
-                events.setdefault(int(e["at_ms"] // sc["scan_ms"]), []).append((name, v))
+                events.setdefault(event_cycle(e["at_ms"], sc["scan_ms"]), []).append((name, v))
         tests.append({"id": sc["id"], "name": sc.get("name") or sc["id"], "scan_ms": sc["scan_ms"], "cycles": n,
                       "events": events, "asserts": asserts})
     return fb, ins, outs, tests

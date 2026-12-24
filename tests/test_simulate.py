@@ -225,3 +225,45 @@ class Compare(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CompareIntegrity(Base):
+    compare = Compare.compare
+    def test_idle_missing_signal_and_empty_trace(self):
+        from pathlib import Path
+        d = Path(FIX) / "iec61499_fill"
+        target = Path(self.tmp) / "changed.st"
+        target.write_text((d / "Fill_61499.st").read_text().replace("Fill_Valve", "OtherValve"))
+        sc = Path(self.tmp) / "sc.json"
+        for obs, src, tgt in [([], d / "Fill_61131.st", d / "Fill_61499.st"),
+                              (["Fill_Valve"], d / "Fill_61131.st", target),
+                              (["Fill_Valve"], target, d / "Fill_61131.st")]:
+            sc.write_text(json.dumps([{"id": "idle", "observe": obs}]))
+            result = self.compare(src, tgt, d / "mapping.csv", sc)
+            self.assertEqual(result["runs"][0]["verdict"], "not run")
+
+    def test_subscan_events(self):
+        import make_tests
+        events = [{"at_ms": t, "set": {"Pulse": v}} for t, v in
+                  [(1, True), (10, False), (150, True), (200, False)]]
+        sc = dict(id="T1", events=events, scan_ms=10, duration_ms=300, observe=["Count"])
+        path = os.path.join(self.tmp, "counter.st")
+        with open(path, "w") as out:
+            out.write("""FUNCTION_BLOCK Counter
+VAR_INPUT
+ Pulse : BOOL;
+END_VAR
+VAR_OUTPUT
+ Count : INT;
+END_VAR
+VAR
+ rt : R_TRIG;
+END_VAR
+rt(CLK := Pulse);
+IF rt.Q THEN Count := Count + 1; END_IF;
+END_FUNCTION_BLOCK
+""")
+        test = make_tests.build(path, "Counter", [sc], [])[-1][0]
+        self.assertNotIn(0, test["events"])
+        self.assertEqual(test["events"][1], [("Pulse", True), ("Pulse", False)])
+        self.assertEqual(test["asserts"][0]["cycle"], 0)
+        self.assertEqual(test["asserts"][-1]["value"], 1)
