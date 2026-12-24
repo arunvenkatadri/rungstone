@@ -308,6 +308,8 @@ class Program(object):
         # Instance locals are declared below under their instance paths only.
         for rid in self.entries:
             r = self.routines[rid]
+            if self.fmt == "iec61499-fbt" and r.get("kind") == "algorithm":
+                r = self.routines[r["program"].lower()]  # interface belongs to the enclosing BasicFB
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
