@@ -829,6 +829,10 @@ def review_declared(rv, res):
         if "address" in ch:
             rv.ask("io", w, "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
                    % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
+        if "value" in ch:
+            rv.ask("parameter", w, mt.Said("The value of constant %s changed (%s -> %s). Everything that uses it "
+                                           "changes with it, start values written with it included: is the new value "
+                                           "right for each of them?", t["name"], ch["value"]["old"], ch["value"]["new"]))
         for q in ("retain", "persistent", "constant"):
             if q in ch:
                 rv.ask("type", w, "`%s` is %s %s. What happens to its value on the next download and power cycle?"
@@ -1024,8 +1028,9 @@ def review_tag_data(rv, res):
         else:
             used = Said("%s Is it read by an HMI, a recipe, comms or another controller?", td.usage_text(e))
         rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), Said(
-            "Tag data changed: %s%s. %s Was the new value set on purpose, and is it the value the machine should start "
-            "with after a download?", td.edits(e["edits"][:4]), Own(" and %d more" % more if more > 0 else ""), used))
+            "%s: %s%s. %s Was the new value set on purpose, and is it the value the machine should start "
+            "with after a download?", Own(td.changed_label(e)), td.edits(e["edits"][:4]),
+            Own(" and %d more" % more if more > 0 else ""), used))
     for e in sec.get("not_detailed", []):
         rv.ask("data", Said("%s", "%s %s" % (e["scope"], e["name"])), "The data of %s changed, and its values "
                "were not compared in detail (%s). What changed in it? Compare its values in the vendor tool." % (

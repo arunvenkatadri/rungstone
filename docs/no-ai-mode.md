@@ -340,10 +340,34 @@ program, and the controller tags as one item, is compared by a fingerprint of it
 *Safety-related content changed* when it differs. As nothing else is read, such a run says **Nothing was analysed**
 and exits 3, with the safety changes listed.
 
-Not covered: the start values of DBs in a Siemens SimaticML export are not compared (a change only there is not
-seen; *Not compared* says so). `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
+`parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
 compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
 under *Changed, not read by Rungstone* (below).
+
+### Start values in a Siemens SimaticML export
+
+A TIA Portal SimaticML export writes the start value of each member of a data block, of a block's interface and of
+a PLC data type as a `<StartValue>` element. `diff`, `review` and `what-changed` compare them under *Tag data*, one
+entry per block or type, member by member:
+
+- every `<StartValue>` at any depth is read: plain members (`DB_Line.FillSetpoint`), members of structures and
+  UDT members (`DB_Line.Conveyor.Speed`, `DB_Line.Pump.MinFlow`), array elements (`DB_Line.Steps[1]`,
+  `DB_Line.Grid[1,0]`) and the elements of an array of structures (`DB_Line.Stations[2].Enabled`);
+- a start value that appears or goes is a change, shown as `(none)` on the side that has none;
+- the value is the element's text as written together with its attributes (`120 [ConstantName=LINE_SPEED]`), so
+  a change to a start value's constant or `Informative` marking is a change too. A `<StartValue>` that holds
+  elements is not read, and their fingerprint is part of the value, so a change there still shows;
+- an index whose place in the path is not certain (arrays nested in arrays) is written as it is in the export,
+  `(element path 1,2)`, rather than placed on a member;
+- what logic reads a start value is not traced, so each one's use is said as not determined, and each changed
+  block or type is an attention item in `what-changed` and a question in `review`. Each counts as a change
+  (`diff` exits 1);
+- start values under a member whose data type is withheld or excluded as safety-related (or whose name suggests a
+  safety function), and those of such a PLC data type, are compared by fingerprint only and listed as a
+  safety-related change. F-blocks and blocks excluded by name are not read at all.
+
+`parse --json` leaves start values out, as it leaves out Rockwell tag data; `diff` of two saved parse results says
+so under *Not compared*.
 
 ### What the fingerprint folds
 

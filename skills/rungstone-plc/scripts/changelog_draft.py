@@ -238,7 +238,8 @@ def data_lines(D, d):
     # Rockwell tag data (tag_data.py): each tag whose data changed, with its values where they were compared
     tdata = d.get("tag_data") or {}
     for x in tdata.get("changed") or []:
-        out.append("tag data of %s (%s) changed: %s" % (D.code(x["name"]), D.code(x.get("scope")), "; ".join(
+        out.append("%s of %s (%s) changed: %s" % (
+            "start values" if x.get("where") == "start values" else "tag data", D.code(x["name"]), D.code(x.get("scope")), "; ".join(
             "%s %s -> %s" % (D.code(e.get("member")), D.code(e.get("old")), D.code(e.get("new")))
             for e in (x.get("edits") or []) + (x.get("running") or []))))
     for x in tdata.get("not_detailed") or []:
