@@ -325,6 +325,16 @@ def file_status(pr):
     return "read"
 
 
+def saved_parse_missing(pr):
+    """What a project read from a saved parse lacks that the comparison of its export reads."""
+    out = []
+    if str(pr.get("format") or "") in de.DECLARATION_FORMATS:
+        out.append("declaration text (initial values, comments, pragmas)")
+    if str(pr.get("format") or "").startswith("rockwell") and "_tag_data" not in pr:
+        out.append("tag data (tag values)")
+    return out
+
+
 def gap(kind, side, what, why):
     return {"kind": kind, "side": side, "what": what, "why": why}
 
@@ -360,6 +370,13 @@ def collect_gaps(seen, others, listing, git_others, res):
                     if not whole and n is whole_file_not_read(pr):
                         out[-1]["file"] = name  # nothing else tells whether that part changed: the file's bytes do
                     listed.add(what)
+            # a saved parse (parse_project JSON) holds less than the export it was made from: say what is missing
+            if pr.get("_saved"):
+                missing = saved_parse_missing(pr)
+                if missing:
+                    out.append(gap("partly_read", side, name, "read from a saved parse (%s), which holds no %s, so a "
+                                   "change to them is not shown; compare the exports themselves to see them" % (
+                                       os.path.basename(pr["_saved"]), " and no ".join(missing))))
             for t in pr.get("third_party") or []:
                 if "protected" in (t.get("evidence") or ""):
                     out.append(gap("partly_read", side, "%s (%s)" % (t.get("name"), name),
@@ -422,8 +439,11 @@ def collect_gaps(seen, others, listing, git_others, res):
     # diff_exports puts one "Not read (old/new version) ..." line per not-read file or object at the front of
     # not_compared; they are listed above per file, so only the rest is what Rungstone never compares
     per_file = sum(len(v) for v in (res.get("not_read") or {}).values())
+    # listed above as read in part, file by file
+    saved = set(de.saved_note(side, pr) for side, projects in (("old", seen[0]), ("new", seen[1])) for pr in projects)
     for x in (res.get("not_compared") or [])[per_file:]:
-        out.append(gap("never_compared", "both", None, x))
+        if x not in saved:
+            out.append(gap("never_compared", "both", None, x))
     uniq, keys = [], set()
     for g in out:
         k = (g["kind"], g["side"], g["what"], g["why"])

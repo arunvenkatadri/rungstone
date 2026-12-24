@@ -803,7 +803,29 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             for g in dm.pp.decl_gaps(pr):
                 res["not_compared"].append("In the %s version, %s, %s." % (
                     side, os.path.basename(str(pr.get("file") or "?")), g))
+    # a saved parse (parse --json) holds no declaration text: what Declarations compares for these formats
+    # (initial values, comments, pragmas) is not there to compare
+    for side, projects in (("old", old_projects), ("new", new_projects)):
+        for pr in projects:
+            if saved_note(side, pr):
+                res["not_compared"].append(saved_note(side, pr))
     return res
+
+
+def saved_note(side, pr):
+    """The Not compared line for a project read from a saved parse in a format whose declarations are compared,
+    else None."""
+    if not pr.get("_saved") or str(pr.get("format") or "") not in DECLARATION_FORMATS:
+        return None
+    return ("In the %s version, %s: declarations were not read (the input is a parse_project JSON, %s, which holds no "
+            "declaration text), so a change to an initial value, a comment or a pragma written in a declaration there "
+            "is not shown. Compare the exports themselves to see them." % (
+                side, os.path.basename(str(pr.get("file") or "?")), os.path.basename(pr["_saved"])))
+
+
+# the formats whose declarations the text view (plc_text.py) reads and diff_declarations compares
+DECLARATION_FORMATS = ("plcopen-xml", "beckhoff-twincat", "beckhoff-twincat-plcproj", "beckhoff-twincat-system",
+                       "iec-st", "siemens-scl", "siemens-stl")
 
 
 # TwinCAT's element names for graphical implementations, as engineers know them

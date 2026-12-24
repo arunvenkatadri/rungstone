@@ -342,7 +342,10 @@ and exits 3, with the safety changes listed.
 
 Not covered: the start values of DBs in a Siemens SimaticML export are not compared (a change only there is not
 seen; *Not compared* says so). `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
-compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
+compare it and says so under *Not compared*. It also leaves declaration text out: for a TwinCAT, PLCopen, ST,
+SCL or STL file read from a saved parse, initial values, comments and pragmas written in declarations are not
+compared, and *Not compared* names each such side. `what-changed` lists each side read from a saved parse under
+*Read in part* with what it lacks, and exits 1. Compare the exports themselves to see those changes. Forced values (`ForceData`) are not read: a change there is listed
 under *Changed, not read by Rungstone* (below).
 
 ### What the fingerprint folds

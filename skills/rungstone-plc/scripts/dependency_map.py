@@ -1449,6 +1449,8 @@ def load_projects(files, allow, listing_only=False, consult=None, unknown=False)
             try:
                 d = json.loads(pp.read_text(f))
                 if d.get("tool") == "rungstone/parse_project":
+                    for pr in d["projects"]:
+                        pr["_saved"] = f   # read from a saved parse: no declaration text (diff_exports says so)
                     projects.extend(d["projects"])
                     continue
             except ValueError:
