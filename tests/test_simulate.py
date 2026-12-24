@@ -222,12 +222,11 @@ class Compare(Base):
         self.assertEqual(res["runs"][0]["verdict"], "not run")
         self.assertIn("no mapping", res["runs"][0]["reason"])
 
+    def test_unknown_fb_member(self):
+        prog = sim.Program(os.path.join(FIX, "timers_hmi", "sim", "Fill_Station.st"), None)
+        self.assertTrue(sim.known_signal(prog, "fill_timer.et"))
+        self.assertFalse(sim.known_signal(prog, "fill_timer.cv"))
 
-if __name__ == "__main__":
-    unittest.main()
-
-class CompareIntegrity(Base):
-    compare = Compare.compare
     def test_idle_missing_signal_and_empty_trace(self):
         from pathlib import Path
         d = Path(FIX) / "iec61499_fill"
@@ -240,6 +239,17 @@ class CompareIntegrity(Base):
             sc.write_text(json.dumps([{"id": "idle", "observe": obs}]))
             result = self.compare(src, tgt, d / "mapping.csv", sc)
             self.assertEqual(result["runs"][0]["verdict"], "not run")
+
+    def test_no_match_without_full_traces(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        d = Path(FIX) / "iec61499_fill"
+        sc = Path(self.tmp) / "sc.json"
+        sc.write_text(json.dumps([{"id": "idle", "observe": ["Fill_Valve"], "duration_ms": 10}]))
+        for trace in ({}, {"Fill_Valve": []}, {"Fill_Valve": [False]}):
+            with patch.object(sim, "run_scenario", return_value=(trace, None)):
+                result = self.compare(d / "Fill_61131.st", d / "Fill_61499.st", d / "mapping.csv", sc)
+                self.assertEqual(result["runs"][0]["verdict"], "not run")
 
     def test_subscan_events(self):
         import make_tests
@@ -267,3 +277,7 @@ END_FUNCTION_BLOCK
         self.assertEqual(test["events"][1], [("Pulse", True), ("Pulse", False)])
         self.assertEqual(test["asserts"][0]["cycle"], 0)
         self.assertEqual(test["asserts"][-1]["value"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

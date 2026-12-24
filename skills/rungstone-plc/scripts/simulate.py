@@ -1567,6 +1567,14 @@ def scalar(v):
 
 
 def known_signal(prog, key):
+    base, _, member = key.rpartition(".")
+    kind = prog.fb_kind.get(base)
+    if kind:
+        # The store shares a type table across IEC FBs. Only the inputs and
+        # outputs belonging to this FB are meaningful observations.
+        outputs = {"TON": ("q", "et"), "TOF": ("q", "et"), "TP": ("q", "et"),
+                   "CTU": ("q", "cv"), "CTD": ("q", "cv"), "CTUD": ("qu", "qd", "cv")}
+        return member in FB_POSITIONAL[kind] or member in outputs.get(kind, ("q",))
     if key in prog.declared or key in prog.types or key in ("s:fs", "s:1/15"):
         return True
     # Text ladder has no declarations. Require an actual operand, even for
@@ -1574,7 +1582,6 @@ def known_signal(prog, key):
     if prog.fmt == "ladder-text":
         if key in prog.operands:
             return True
-        base, _, member = key.rpartition(".")
         return ((base in prog.timers and member in TIMER_MEMBERS) or
                 (base in prog.counters and member in COUNTER_MEMBERS))
     return False
@@ -1758,8 +1765,9 @@ def cmd_compare(args):
             if et:
                 reasons.append("target: %s%s" % (et.reason, " at %s" % et.where if et.where else ""))
             r.update(verdict="not run", reason="; ".join(reasons))
-        elif not ts or not tt or any(not ts.get(name) or len(ts[name]) != len(tt.get(name, []))
-                                    for name in sc["observe"]):
+        elif not ts or not tt or any(not trace.get(name) or
+                                     len(trace[name]) != int(sc["duration_ms"] // sc["scan_ms"]) + 1
+                                     for trace in (ts, tt) for name in sc["observe"]):
             r.update(verdict="not run", reason="missing or unequal traces")
         else:
             first, diffs = compare_traces(sc, ts, tt, args.tolerance)
