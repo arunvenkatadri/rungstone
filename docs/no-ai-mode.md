@@ -152,6 +152,12 @@ Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind i
 `lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they
 return 0 whenever they ran, so a gate built on a script's exit code passes on input that was not analysed.
 
+A saved parse (`parse --json` output given to `diff`, `review` or `what-changed` in place of an export) holds less
+than the export: no declaration text and no Rockwell tag data. Initial values, comments and pragmas written in
+TwinCAT, PLCopen, ST, SCL and STL declarations, and Rockwell tag values, are then not compared on that side.
+`diff` and `review` name each such side under *Not compared*; `what-changed` lists it under *Read in part* with
+what it lacks, and so exits 1. Compare the exports themselves to see those changes.
+
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.
 
@@ -342,10 +348,7 @@ and exits 3, with the safety changes listed.
 
 Not covered: the start values of DBs in a Siemens SimaticML export are not compared (a change only there is not
 seen; *Not compared* says so). `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
-compare it and says so under *Not compared*. It also leaves declaration text out: for a TwinCAT, PLCopen, ST,
-SCL or STL file read from a saved parse, initial values, comments and pragmas written in declarations are not
-compared, and *Not compared* names each such side. `what-changed` lists each side read from a saved parse under
-*Read in part* with what it lacks, and exits 1. Compare the exports themselves to see those changes. Forced values (`ForceData`) are not read: a change there is listed
+compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
 under *Changed, not read by Rungstone* (below).
 
 ### What the fingerprint folds
