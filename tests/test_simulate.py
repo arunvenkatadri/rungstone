@@ -571,5 +571,100 @@ END_FUNCTION_BLOCK
             self.assertEqual(first is None, same)
 
 
+
+class StartupAndPrecision(Base):
+    ST = """VAR_GLOBAL
+ Shared : BOOL := FALSE;
+END_VAR
+PROGRAM Startup
+VAR_EXTERNAL
+ Shared : BOOL;
+END_VAR
+VAR
+ BootFlag : BOOL := TRUE;
+END_VAR
+Shared := BootFlag;
+BootFlag := FALSE;
+END_PROGRAM
+PROGRAM Main
+VAR_EXTERNAL
+ Shared : BOOL;
+END_VAR
+VAR
+ Enabled : BOOL := FALSE;
+END_VAR
+VAR_OUTPUT
+ Result : BOOL;
+END_VAR
+Result := Shared;
+END_PROGRAM
+"""
+    XML = """<project xmlns="http://www.plcopen.org/xml/tc6_0201"><types><pous>
+<pou name="Startup" pouType="program"><interface>
+<localVars><variable name="BootFlag"><type><BOOL/></type><initialValue><simpleValue value="TRUE"/></initialValue></variable></localVars>
+<externalVars><variable name="Shared"><type><BOOL/></type></variable></externalVars>
+</interface><body><ST><xhtml>Shared := BootFlag; BootFlag := FALSE;</xhtml></ST></body></pou>
+<pou name="Main" pouType="program"><interface>
+<outputVars><variable name="Result"><type><BOOL/></type></variable></outputVars>
+<externalVars><variable name="Shared"><type><BOOL/></type></variable></externalVars>
+<localVars><variable name="Enabled"><type><BOOL/></type><initialValue><simpleValue value="FALSE"/></initialValue></variable></localVars>
+</interface><body><ST><xhtml>Result := Shared;</xhtml></ST></body></pou>
+</pous></types><globalVars><variable name="Shared"><type><BOOL/></type>
+<initialValue><simpleValue value="FALSE"/></initialValue></variable></globalVars></project>"""
+
+    def test_startup_scope_and_restart(self):
+        for path, source in (("boot.st", self.ST), ("boot.xml", self.XML)):
+            for body in (source, source.replace("BootFlag", "Enabled"), source.replace("Startup", "Configure")):
+                with self.subTest(path=path, body=body):
+                    p = self.prog(path, body, "Main")
+                    tr = self.run_sc(p, [dict(at_ms=10, power_cycle=True)], ["Result", "Shared", "Enabled"], 20)
+                    expected = ["Startup" in body] * 3
+                    self.assertEqual(tr, {"Result": expected, "Shared": expected, "Enabled": [False]*3})
+                    self.assertFalse(sim.known_signal(p, "bootflag"))
+                    self.assertFalse(sim.known_signal(p, "@startup0:bootflag"))
+            for bad in (source.replace("Result := Shared", "Result := BootFlag"),
+                        source.replace("Shared := BootFlag", "Shared := Enabled"),
+                        source.replace("TRUE", "unknown_value")):
+                p = self.prog(path, bad, "Main")
+                _, err = sim.run_scenario(p, dict(observe=["Result"], scan_ms=10, duration_ms=10))
+                self.assertIsNotNone(err)
+
+    def test_startup_shadowed_global(self):
+        main = self.ST.split("PROGRAM Main")[1].replace("VAR_EXTERNAL", "VAR")
+        p = self.prog("shadow.st", self.ST.split("PROGRAM Main")[0] + "PROGRAM Main" + main, "Main")
+        self.assertEqual(self.run_sc(p, [], ["Result"], 10)["Result"], [False, False])
+        p = self.prog("external.st", self.ST.split("END_VAR", 1)[1], "Main")
+        self.assertEqual(self.run_sc(p, [], ["Result"], 10)["Result"], [True, True])
+
+    def test_initialized_array(self):
+        text = """FUNCTION_BLOCK Sample
+VAR_OUTPUT
+ Out : DINT;
+END_VAR
+VAR
+ Values : ARRAY[0..2] OF DINT := [1,8,3];
+END_VAR
+Out := Values[1];
+END_FUNCTION_BLOCK
+"""
+        for dtype in ("DINT", "INT"):
+            p = self.prog("values.st", text.replace("OF DINT", "OF " + dtype), "Sample")
+            self.assertEqual(self.run_sc(p, [], ["Out", "Values[1]"], 10), {"Out": [8, 8], "Values[1]": [8, 8]})
+        p = self.prog("bad.st", text.replace("[1,8,3]", "[1,8]"), "Sample")
+        self.assertIsNotNone(p.load_error)
+
+    def test_exact_mixed_absolute_distance(self):
+        large = 2**53 + 1
+        for a, b, tol, match in [(large, float(large-1), 0, False), (large, float(large-1), .5, False),
+                                 (large, float(large-1), 1, True), (large, float(large+1), 1, True),
+                                 (-large, -float(large-1), .5, False), (large, large, 0, True),
+                                 (large-1, float(large-1), 0, True), (True, 1.5, 10, False),
+                                 (False, 0, 0, True), (True, 1.0, 0, True)]:
+            for x, y in ((a, b), (b, a)):
+                first, _ = sim.compare_traces(dict(observe=["Total"], scan_ms=10),
+                                              {"Total": [x]}, {"Total": [y]}, tol)
+                self.assertEqual(first is None, match, (x, y, tol))
+
+
 if __name__ == "__main__":
     unittest.main()

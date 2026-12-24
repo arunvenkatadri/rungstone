@@ -287,10 +287,14 @@ class Program(object):
         programs = {(self.routines[rid].get("program") or "").lower() for rid in self.entries}
         self.tag_scopes = {}
         self.local_names = set()
-        if fmt == "plcopen-xml":
+        self.startup_scopes = {}
+        self.private_names = set()
+        self.global_keys = {}
+        external = {"var_external", "externalvars", "globalvars"}
+        if fmt == "plcopen-xml" or self.startup:
             for rid in self.entries:
                 for sec in self.routines[rid].get("interface", []):
-                    if sec["section"].lower() in ("externalvars", "globalvars"):
+                    if sec["section"].lower() in external:
                         continue
                     for member in sec["members"]:
                         key = norm(member["name"])
@@ -303,10 +307,12 @@ class Program(object):
             if scope.startswith("program:") and scope[8:] not in programs:
                 continue
             key = norm(t["name"])
-            if key in self.local_names:
+            if scope.startswith("global:"):
+                self.global_keys[key] = "@global:" + key if key in self.local_names else key
+            if key in self.local_names and key not in self.global_keys:
                 continue
             previous = self.tag_scopes.get(key)
-            if previous is not None and fmt in ("rockwell-l5x", "rockwell-l5k", "plcopen-xml"):
+            if previous is not None and (self.startup or fmt in ("rockwell-l5x", "rockwell-l5k", "plcopen-xml")):
                 if {previous, scope} & {"controller"} and previous != scope and len(programs) == 1:
                     if scope == "controller":
                         continue
@@ -320,7 +326,7 @@ class Program(object):
             if dims and dims != "0" and re.fullmatch(r"[0-9, ]+", dims):
                 bounds = ",".join("0..%d" % (int(n) - 1) for n in re.findall(r"\d+", dims))
                 dtype = "ARRAY[%s] OF %s" % (bounds, dtype or "UNKNOWN")
-            self.declare(t.get("name"), dtype, t.get("retain"))
+            self.declare(self.global_keys.get(norm(t["name"]), t.get("name")), dtype, t.get("retain"))
             if t.get("usage") == "Input":
                 self.decl_inputs.add(norm(t["name"]))
         # user function blocks that are instantiated somewhere: their variables live per instance (inst.member)
@@ -339,11 +345,42 @@ class Program(object):
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
+                    key = norm(m["name"])
+                    if self.startup and s.lower() in external:
+                        self.global_keys.setdefault(key, key)
+                        if key in self.local_names or (key in self.types and self.types[key] != (m.get("data_type") or "").upper()):
+                            self.load_error = NotRun("conflicting external: %s" % key)
                     self.declare(m["name"], m.get("data_type"), m.get("retain") or "RETAIN" in s)
                     if r["name"].lower() in self.user_fbs:
                         continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
                         self.decl_inputs.add(norm(m["name"]))
+        # Each startup POU sees its own private storage and explicit shared
+        # declarations. A local in Main is never an implicit startup variable.
+        for n, rid in enumerate(self.startup):
+            if rid in self.startup_scopes:
+                self.load_error = NotRun("ambiguous startup routine: %s" % rid)
+            bindings = self.startup_scopes[rid] = {
+                key: dest for key, dest in self.global_keys.items() if key in self.tag_scopes}
+            seen = set()
+            for sec in self.routines[rid].get("interface", []):
+                for m in sec["members"]:
+                    key = norm(m["name"])
+                    dtype = (m.get("data_type") or "").upper()
+                    if key in seen:
+                        self.load_error = NotRun("ambiguous startup declaration: %s" % key)
+                    seen.add(key)
+                    if sec["section"].lower() in external:
+                        if self.types.get(self.global_keys.get(key)) != dtype:
+                            self.load_error = NotRun("unresolved startup external: %s" % key)
+                        else:
+                            bindings[key] = self.global_keys[key]
+                        continue
+                    dest = bindings[key] = "@startup%d:%s" % (n, key)
+                    self.private_names.add(key)
+                    self.declare(dest, dtype, m.get("retain") or "RETAIN" in sec["section"].upper())
+                    if dtype not in INT_RANGES and dtype not in REAL_TYPES and dtype != "BOOL" and dest not in self.arrays:
+                        self.load_error = NotRun("unsupported startup type: %s" % dtype)
         not_read = pp.not_read_items([pr])
         stl = [r["id"] for r in pr.get("routines", []) if r.get("language") == "STL"
                or any(n.get("language") == "STL" for n in r.get("networks") or [])]
@@ -482,7 +519,8 @@ class Program(object):
         return bool(re.search(r"(?i)startup|^ob_?100$|cold.?start", r.get("name", "")))
 
     def pick_startup(self):
-        return [r["id"].lower() for r in self.pr.get("routines", []) if self.is_startup(r) and r.get("lines")]
+        return [r["id"].lower() for r in self.pr.get("routines", []) if self.is_startup(r)
+                and (r.get("lines") or r.get("networks")) and r["id"].lower() not in self.entries]
 
     # ---- initial values (read for simulation only; never placed in context) ----
     def read_initial_values(self):
@@ -512,10 +550,18 @@ class Program(object):
                         for v in pp.kids(group, "variable"):
                             key = norm(v.attrib["name"])
                             initial = pp.kid(v, "initialValue")
+                            if fb in self.startup_scopes and initial is not None and len(initial) != 1:
+                                self.load_error = NotRun("ambiguous startup initializer: %s" % key)
+                                continue
                             sv = pp.kid(initial, "simpleValue") if initial is not None else None
                             if sv is None or "value" not in sv.attrib:
+                                if initial is not None and (fb in self.startup_scopes or (self.startup and not fb)):
+                                    self.load_error = NotRun("unsupported startup initializer: %s" % key)
                                 continue
                             raw = sv.attrib["value"]
+                            if fb in self.startup_scopes:
+                                self._startup_init(fb, key, raw)
+                                continue
                             if fb:
                                 try:
                                     self.fb_init.setdefault(fb, {})[key] = eval_const(raw)
@@ -525,19 +571,25 @@ class Program(object):
                                     continue
                             elif key not in self.tag_scopes:
                                 continue
-                            self.set_init(key, raw)
+                            self.set_init(key if fb else self.global_keys.get(key, key), raw)
             elif self.fmt == "iec61499-fbt":
                 root = safe_xml.fromstring(pp.read_text(self.path))
                 for v in root.iter():
                     if pp.lname(v) == "VarDeclaration" and v.attrib.get("Name") and v.attrib.get("InitialValue"):
                         self.set_init(v.attrib["Name"], v.attrib["InitialValue"])
-            elif self.fmt in ("siemens-scl", "iec-st", "beckhoff-twincat"):
-                text = pp.read_text(self.path)
+            elif self.fmt == "iec-st":
+                self._st_initial_values(pp.strip_comments(pp.read_text(self.path)))
+            elif self.fmt in ("siemens-scl", "beckhoff-twincat"):
+                text = pp.strip_comments(pp.read_text(self.path))
                 spans = [(m.start(), m.end(), m.group(2).lower()) for m in re.finditer(
-                    r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION)\s+"?(\w+).*?^\s*END_\1\b', text)]
+                    r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION|ORGANIZATION_BLOCK)\s+"?(\w+).*?^\s*END_\1\b', text)]
                 entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
                 for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
                     fb = next((n for a, b, n in spans if a <= m.start() < b), None)
+                    key = norm(m.group(1))
+                    if fb in self.startup_scopes:
+                        self._startup_init(fb, key, m.group(2).strip())
+                        continue
                     if fb:
                         try:
                             self.fb_init.setdefault(fb, {})[norm(m.group(1))] = eval_const(m.group(2).strip())
@@ -545,18 +597,71 @@ class Program(object):
                             pass
                         if fb not in entry_names:
                             continue
-                    self.set_init(m.group(1), m.group(2).strip())
-        except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError):
-            pass
+                    self.set_init(key if fb else self.global_keys.get(key, key), m.group(2).strip())
+        except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError, OverflowError):
+            if self.startup:
+                self.load_error = NotRun("could not load startup declarations")
+
+    def _st_initial_values(self, text):
+        # Read the same declarations as the parser, including inline VAR blocks.
+        headers = [(0, None)] + [(m.start(), norm(m.group(2))) for m in pp.BLOCK_START_RE.finditer(text)]
+        for i, (start, owner) in enumerate(headers):
+            stop = headers[i + 1][0] if i + 1 < len(headers) else len(text)
+            for section, decl in pp.parse_decls(text[start:stop], keep_text=True):
+                key = norm(decl["name"])
+                _, marker, value = decl.get("_text", "").partition(":=")
+                if not marker:
+                    if decl.get("gap") and owner in self.startup_scopes:
+                        self.load_error = NotRun("incomplete startup declaration: %s" % key)
+                    continue
+                raw = value.strip().rstrip(";").strip()
+                if section.startswith("VAR_GLOBAL"):
+                    self.set_init(self.global_keys.get(key, key), raw)
+                elif owner in self.startup_scopes:
+                    self._startup_init(owner, key, raw)
+                elif owner:
+                    if owner in self.user_fbs:
+                        try:
+                            self.fb_init.setdefault(owner, {})[key] = eval_const(raw)
+                        except NotRun:
+                            if decl.get("data_type", "").upper().startswith("ARRAY"):
+                                self.load_error = NotRun("unsupported instance array initializer: %s" % key)
+                    if owner in self.entries:
+                        self.set_init(key, raw)
+
+    def _startup_init(self, rid, key, raw):
+        dest = self.startup_scopes[rid].get(key)
+        if not dest or not dest.startswith("@startup"):
+            self.load_error = NotRun("invalid startup initializer: %s" % key)
+            return
+        self.set_init(dest, raw)
 
     def set_init(self, name, raw):
         raw = raw.strip()
+        k = norm(name)
+        if k in self.arrays:
+            bounds, dtype = self.arrays[k]
+            try:
+                if len(bounds) != 1 or not raw.startswith("[") or not raw.endswith("]"):
+                    raise ValueError
+                lo, hi = bounds[0]
+                values = raw[1:-1].split(",")
+                if len(values) != hi - lo + 1:
+                    raise ValueError
+                for i, item in enumerate(values, lo):
+                    self.init["%s[%d]" % (k, i)] = coerce(eval_const(item.strip()), dtype)
+            except (NotRun, ValueError, OverflowError):
+                self.load_error = NotRun("unsupported array initializer: %s" % k)
+            return
         try:
             v = eval_const(raw)
-        except NotRun:
-            return
-        k = norm(name)
-        self.init[k] = coerce(v, self.types.get(k))
+            if k.startswith("@startup") and (not isinstance(v, (int, float)) or
+                                             (isinstance(v, float) and not math.isfinite(v))):
+                raise ValueError
+            self.init[k] = coerce(v, self.types.get(k))
+        except (NotRun, ValueError, OverflowError):
+            if k.startswith("@startup") or (self.startup and k in self.global_keys.values()):
+                self.load_error = NotRun("unsupported initializer: %s" % k)
 
     def _l5x_values(self, root):
         for owner in root.iter():
@@ -812,6 +917,7 @@ class Sim(object):
         self.first_scan = True
         self.where = None
         self.call_depth = 0
+        self.startup_scope = None
         self.scope = None  # (instance key, member names) while a user FB body runs
 
     # ---- store ----
@@ -852,7 +958,11 @@ class Sim(object):
         try:
             if self.first_scan:
                 for rid in self.p.startup:
-                    self.run_routine(rid)
+                    self.startup_scope = self.p.startup_scopes[rid]
+                    try:
+                        self.run_routine(rid)
+                    finally:
+                        self.startup_scope = None
             for rid in self.p.entries:
                 self.run_routine(rid)
         except TND:
@@ -1314,6 +1424,12 @@ class Sim(object):
                 parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
         if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
             return self.scope[0] + "." + "".join(parts)
+        if self.startup_scope is not None:
+            if parts[0] not in self.startup_scope:
+                raise NotRun("undeclared startup variable: %s" % parts[0], self.where)
+            parts[0] = self.startup_scope[parts[0]]
+        elif parts[0] in self.p.private_names and parts[0] not in self.p.declared:
+            raise NotRun("private startup variable: %s" % parts[0], self.where)
         return "".join(parts)
 
     def evaluate(self, e):
@@ -1769,6 +1885,8 @@ def scalar(v):
 
 
 def known_signal(prog, key):
+    if key.startswith("@"):
+        return False
     if prog.word_bit(key):
         return True
     if "[" in key:
@@ -1902,7 +2020,13 @@ def compare_traces(sc, ts, tt, tol):
             if isinstance(a, bool) or isinstance(b, bool):
                 same = a == b  # tolerance never applies to discrete signals
             elif isinstance(a, (int, float)) and isinstance(b, (int, float)):
-                same = abs(a - b) <= tol
+                if not tol or a == b:
+                    same = a == b
+                elif type(a) is not type(b):
+                    x = a if isinstance(a, float) else b
+                    same = math.isfinite(x) and abs(Fraction(a) - Fraction(b)) <= tol
+                else:
+                    same = abs(a - b) <= tol
             else:
                 same = a == b
             if not same:
