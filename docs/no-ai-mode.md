@@ -161,6 +161,32 @@ A CI step that fails a merge request when a PLC change adds a high-severity find
 python3 -m rungstone check plc/ --fail-on high -o check.md
 ```
 
+## Where diff, review and what-changed place a change
+
+- **A changed ST line** (ST and SCL sources, ST routines and POUs) is shown whole, before and after, and under it
+  each changed part of it is named, token by token: `NOT Stop removed (with the AND joining it)`,
+  `100.0 -> 105.0`, `NOT Run_Prev -> Run_Prev`. A `NOT` added or removed is told with the operand it applies to,
+  and a term added or removed whole without the operator that joins it, which is named apart. Changes a few
+  tokens apart are one change. A line changed in more than half of its tokens is said as rewritten. Lines are
+  paired in order only when a change holds as many old lines as new ones; otherwise only the whole lines are
+  shown.
+- **A change in a PLCopen LD body** names the network it is in: `added contact Guard (network 2)`,
+  `wire removed (network 3): ...`, and `network 2 added: every element in it is new`. A network is a connected
+  group of elements and wires, numbered from 1 in the export's document order of its first element. The body's
+  statements in the text part are numbered by network (`network 1.2` is body 1, network 2; `1.2.1` and `1.2.2`
+  when the network writes two outputs). The JSON gives each changed element's `network` (and `network_before`
+  when it moved to another one) and `network_ids`, the export's `localId`s of each network a change touches.
+- **An execution order change** in a PLCopen FBD, LD or CFC body is reported with the `executionOrderId` values
+  the export stores (`execution order 80 -> 90`). The order is compared as positions among the elements both
+  versions have, so renumbering every element alike is not a change. An element whose stored value is the same
+  but which now stands at another position because others moved is reported by its position, counted from 1,
+  with its stored value named.
+- **A global variable** of a PLCopen export is named with where it is declared: a nameless `globalVars` list of
+  a resource with its configuration and resource (`global:Plant/CPU1`), one of a configuration with the
+  configuration (`global:Plant`), a named list (a CODESYS GVL) with its name (`global:GVL_IO`). An IEC text
+  `CONFIGURATION` gives a resource's `VAR_GLOBAL` the same `Plant/CPU1` scope. The same name declared in two
+  resources is two variables.
+
 ## Tag data in diff, review and what-changed
 
 A Rockwell export keeps each tag's values next to its declaration: a timer's preset, a counter's preset, a

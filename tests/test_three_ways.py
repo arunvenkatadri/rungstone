@@ -419,7 +419,7 @@ class ThreeWays(unittest.TestCase):
 
     def test_rail_feed_swapped_between_twin_contacts_real(self):
         """A := go, B := h AND go becomes A := h AND go, B := go (N4)."""
-        self.real(twin_contacts(False), twin_contacts(True), "wire added: contact h.out -> contact go [->coil A.in",
+        self.real(twin_contacts(False), twin_contacts(True), "wire added (network 1): contact h.out -> contact go [->coil A.in",
                   "added contact h.out -> contact go [-> coil A.in, <- left rail.out].in", "the network's connections or execution order changed between elements that look alike and no change was reported")
 
     def test_rail_feed_near_miss_renumbered(self):

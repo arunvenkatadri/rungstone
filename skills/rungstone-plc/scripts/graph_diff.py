@@ -204,7 +204,7 @@ def rank_orders(a, b):
     common = set(a["views"]) & set(b["views"])
     for side in (a, b):
         ranked = sorted((side["views"][k]["order"], k) for k in common if side["views"][k].get("order") is not None)
-        rank = dict((k, i) for i, (_, k) in enumerate(ranked))
+        rank = dict((k, i) for i, (_, k) in enumerate(ranked, 1))   # positions from 1, as an engineer counts
         for k, v in side["views"].items():
             if "order" in v:
                 if k in rank:
@@ -437,6 +437,18 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
             res["elements"]["changed"].append({"element": k, "kind": vb["kind"], "changes": {}})
         elif k in a["pos"] and k in b["pos"] and a["pos"][k] != b["pos"][k]:
             res["moved"].append(k)
+    # an element that now runs at another place in the order (rank_orders compares positions, so renumbering alone is
+    # no change) is reported with the executionOrderId values the export stores, not with Rungstone's positions.
+    # When its own stored value is the same and others moved around it, its position is what changed: "order"
+    # stays, said as a position
+    sta, stb = a.get("stored_order") or {}, b.get("stored_order") or {}
+    for e in res["elements"]["changed"]:
+        x, y = sta.get(e["element"]), stb.get(e["element"])
+        if "order" in e["changes"] and x is not None and y is not None and x != y:
+            del e["changes"]["order"]
+            e["changes"]["execution order"] = {"old": x, "new": y}
+        elif "order" in e["changes"] and x is not None and x == y:
+            e["stored_order"] = x
     for e in res["elements"]["changed"]:   # a stored execution order that now stands elsewhere (partial orders)
         if e["element"] in partial and "order" not in e["changes"]:
             x, y = partial[e["element"]]
@@ -445,6 +457,7 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     wa, wb = set(a["wires"].values()), set(b["wires"].values())
     res["wires"]["added"] = [wire_text(t) for t in sorted(wb - wa, key=gm.tkey)]
     res["wires"]["removed"] = [wire_text(t) for t in sorted(wa - wb, key=gm.tkey)]
+    locate_networks(res, old, new, a, b, sorted(wb - wa, key=gm.tkey), sorted(wa - wb, key=gm.tkey))
     res["drives"] = []
     if old and new and (res["wires"]["added"] or res["wires"]["removed"] or any(res["elements"].values())):
         sa, sb = sink_inputs(old_nets, old), sink_inputs(new_nets, new)
@@ -582,6 +595,84 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     res["_draw"] = {"old_hl": old_hl, "new_hl": new_hl, "old_ws": old_ws, "new_ws": new_ws}
     res["_said"] = said
     return res
+
+
+WRITERS = ("coil", "out_var", "inout_var")
+
+
+def locate_networks(res, old, new, a, b, wires_added, wires_removed):
+    """In a ladder body that holds several networks (gm.ld_networks, a PLCopen LD body): the network each added,
+    removed and changed element and each wire is in ("network", and "network_before" when a changed element is
+    now in another one), the networks added or removed whole, and the export's localIds of every network a change
+    touches. And for every element that writes a variable (a coil, an output variable), what it writes, so the
+    readers of that variable are looked up even when no statement text changed (an execution order change)."""
+    ida = dict((v, k) for k, v in a["key"].items())
+    idb = dict((v, k) for k, v in b["key"].items())
+    for grp, view in (("added", b), ("removed", a), ("changed", b)):
+        for e in res["elements"][grp]:
+            v = view["views"].get(e["element"]) or {}
+            if e["kind"] in WRITERS and (v.get("operand") or v.get("expr")):
+                e["writes"] = v.get("operand") or v.get("expr")
+    na, nb = gm.ld_networks(old), gm.ld_networks(new)
+    if not (na or nb):
+        return
+    touched = {"old": set(), "new": set()}
+
+    def put(e, field, nets, ids, side):
+        n = nets.get(ids.get(e["element"]))
+        if n is not None:
+            e[field] = n
+            touched[side].add(n)
+    for e in res["elements"]["added"]:
+        put(e, "network", nb, idb, "new")
+    for e in res["elements"]["removed"]:
+        put(e, "network", na, ida, "old")
+    for e in res["elements"]["changed"]:
+        put(e, "network", nb, idb, "new")
+        n = na.get(ida.get(e["element"]))
+        if n is not None:
+            touched["old"].add(n)
+            if n != e.get("network"):
+                e["network_before"] = n
+    res["wire_networks"] = {"added": [nb.get(idb.get(t[0])) for t in wires_added],
+                            "removed": [na.get(ida.get(t[0])) for t in wires_removed]}
+    for n in res["wire_networks"]["added"]:
+        if n is not None:
+            touched["new"].add(n)
+    for n in res["wire_networks"]["removed"]:
+        if n is not None:
+            touched["old"].add(n)
+    # a network every element of which is added (or removed): said as a network added (removed) as well
+    whole = {}
+    for side, nets, norm, grp in (("new", nb, b, "added"), ("old", na, a, "removed")):
+        went = set(e["element"] for e in res["elements"][grp])
+        mine = {}
+        for i, n in nets.items():
+            if i in norm["key"]:
+                mine.setdefault(n, []).append(norm["key"][i] in went)
+        whole[grp] = sorted(n for n, flags in mine.items() if flags and all(flags))
+    res["networks_added"], res["networks_removed"] = whole["added"], whole["removed"]
+    res["network_ids"] = {}
+    for side, nets in (("old", na), ("new", nb)):
+        ids = {}
+        for i, n in nets.items():
+            if n in touched[side]:
+                ids.setdefault(str(n), []).append(i)
+        res["network_ids"][side] = ids
+
+
+def net_note(e):
+    """ (network 2), or (network 3, was network 2), for an element change located in a ladder body's network."""
+    if e.get("network") is None:
+        return ""
+    if e.get("network_before") is not None:
+        return " (network %s, was network %s)" % (e["network"], e["network_before"])
+    return " (network %s)" % e["network"]
+
+
+def wire_note(d, grp, i):
+    n = ((d.get("wire_networks") or {}).get(grp) or [])
+    return " (network %s)" % n[i] if i < len(n) and n[i] is not None else ""
 
 
 def is_empty(d):
@@ -940,7 +1031,15 @@ def anchor_sentence(e):
 
 def describe_change(e):
     ch = e.get("changes") or {}
-    return "; ".join("%s %s -> %s" % (f, fmt(v["old"]), fmt(v["new"])) for f, v in ch.items())
+
+    def word(f):
+        if f != "order":
+            return f
+        if e.get("stored_order") is not None:
+            return "position in the execution order (its stored executionOrderId, %s, is the same in both)" % fmt(
+                e["stored_order"])
+        return "position in the execution order"
+    return "; ".join("%s %s -> %s" % (word(f), fmt(v["old"]), fmt(v["new"])) for f, v in ch.items())
 
 
 def fmt(v):
@@ -966,11 +1065,15 @@ def markdown(routine, diffs):
         out.append("- %s: %s" % (where, summary_line(d)))
         for f in d.get("unexplained") or []:
             out.append("  - the safety net found: %s" % f)
+        for n in d.get("networks_added") or []:
+            out.append("  - network %s added: every element in it is new (listed below)" % n)
+        for n in d.get("networks_removed") or []:
+            out.append("  - network %s removed: every element in it is gone (listed below)" % n)
         for grp in ("added", "removed"):
             for e in d["elements"][grp]:
                 flow = control_of(d, e["element"])
-                out.append("  - %s %s%s" % (grp, e["element"], " (control-flow instruction: %s)" % flow[1] if flow
-                                            else ""))
+                out.append("  - %s %s%s%s" % (grp, e["element"], net_note(e), " (control-flow instruction: %s)" % flow[1]
+                                              if flow else ""))
         for t in d.get("twins") or []:
             out.append("  - %s has %d identical copies side by side on the %s side: which of them was %s cannot be "
                        "told apart, so each is marked in the drawing" % (
@@ -983,11 +1086,11 @@ def markdown(routine, diffs):
                 if not rest["changes"]:
                     continue
                 e = rest
-            out.append("  - changed %s: %s" % (e["element"], describe_change(e)))
-        for w in d["wires"]["added"]:
-            out.append("  - wire added: %s" % w)
-        for w in d["wires"]["removed"]:
-            out.append("  - wire removed: %s" % w)
+            out.append("  - changed %s%s: %s" % (e["element"], net_note(e), describe_change(e)))
+        for i, w in enumerate(d["wires"]["added"]):
+            out.append("  - wire added%s: %s" % (wire_note(d, "added", i), w))
+        for i, w in enumerate(d["wires"]["removed"]):
+            out.append("  - wire removed%s: %s" % (wire_note(d, "removed", i), w))
         for x in d.get("legs") or []:
             out.append("  - %s" % legs_sentence(x))
         if d.get("run_order"):
@@ -1032,11 +1135,14 @@ def markdown_md(diffs):
         out.append("- %s: %s" % (where, C(summary_line(d))))
         for f in d.get("unexplained") or []:
             out.append("  - the safety net found: %s" % C(f))
+        for n in d.get("networks_added") or []:
+            out.append("  - network %d added: every element in it is new (listed below)" % n)
+        for n in d.get("networks_removed") or []:
+            out.append("  - network %d removed: every element in it is gone (listed below)" % n)
         for grp in ("added", "removed"):
             for e in d["elements"][grp]:
                 flow = control_of(d, e["element"])
-                out.append("  - %s %s%s" % (grp, C(e["element"]), " (control-flow instruction: %s)" % C(flow[1])
-                                            if flow else ""))
+                out.append("  - %s %s%s%s" % (grp, C(e["element"]), net_note(e), (" (control-flow instruction: %s)" % C(flow[1])) if flow else ""))
         for t in d.get("twins") or []:
             out.append("  - %s has %d identical copies side by side on the %s side: which of them was %s cannot be "
                        "told apart, so each is marked in the drawing" % (
@@ -1052,11 +1158,11 @@ def markdown_md(diffs):
                 if not rest["changes"]:
                     continue
                 e = rest
-            out.append("  - changed %s: %s" % (C(e["element"]), C(describe_change(e))))
-        for w in d["wires"]["added"]:
-            out.append("  - wire added: %s" % C(w))
-        for w in d["wires"]["removed"]:
-            out.append("  - wire removed: %s" % C(w))
+            out.append("  - changed %s%s: %s" % (C(e["element"]), net_note(e), C(describe_change(e))))
+        for i, w in enumerate(d["wires"]["added"]):
+            out.append("  - wire added%s: %s" % (wire_note(d, "added", i), C(w)))
+        for i, w in enumerate(d["wires"]["removed"]):
+            out.append("  - wire removed%s: %s" % (wire_note(d, "removed", i), C(w)))
         for x in d.get("legs") or []:
             out.append("  - legs of this branch now run in a different order (Logix runs a branch's legs top to bottom; "
                        "Rungstone does not work out whether the result changes): %s before, %s now"

@@ -97,12 +97,23 @@ def items_of(r):
                     continue
                 out.append((x.get("number"), x.get("text") or "", x.get("comment") or x.get("title")))
                 continue
-            # a graphical network: one item per statement of its exact text, with the references the graph gives
-            for i, (text, rs) in enumerate(gm.describe_lines(graphs, x["graph"])):
+            # a graphical network: one item per statement of its exact text, with the references the graph gives.
+            # In a ladder body that holds several networks (PLCopen LD), each statement is numbered by the network
+            # it is in (body.network, and body.network.k when a network holds several), networks in document order
+            lines = gm.describe_lines(graphs, x["graph"], with_node=True)
+            nets = gm.ld_networks(x["graph"])
+            if nets and all(nid in nets for _, _, nid in lines):
+                per = {}
+                for text, rs, nid in lines:
+                    per.setdefault(nets[nid], []).append((text, rs))
+                numbered = [("%s.%d" % (x.get("number"), n) if len(per[n]) == 1 else "%s.%d.%d" % (x.get("number"), n, k + 1),
+                             text, rs) for n in sorted(per) for k, (text, rs) in enumerate(per[n])]
+            else:
+                numbered = [("%s.%d" % (x.get("number"), i + 1), text, rs) for i, (text, rs, _) in enumerate(lines)]
+            for i, (number, text, rs) in enumerate(numbered):
                 reads = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] == "read")
                 writes = set(t["tag"].lstrip("#").split("[")[0] for t in rs if t["access"] in ("write", "unknown"))
-                out.append(("%s.%d" % (x.get("number"), i + 1), text, (x.get("comment") or x.get("title")) if i == 0 else None,
-                            (reads, writes)))
+                out.append((number, text, (x.get("comment") or x.get("title")) if i == 0 else None, (reads, writes)))
         return "network", out
     return "item", []
 
@@ -340,6 +351,129 @@ def written_after_top(items, scl=False):
     return out
 
 
+# ST tokens for line_detail: comments and strings whole, typed literals (T#5S, 16#FF, INT#3), numbers, operands
+# with their members and indexes (Tank.Level, Steps[i + 1]), then operators
+ST_TOKEN_RE = re.compile(r"\(\*[\s\S]*?\*\)|//.*|'(?:\$.|[^'$])*'|\"(?:\$.|[^\"$])*\"|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
+                         r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
+                         r"|:=|<=|>=|<>|=>|\*\*|\S")
+ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE",
+            "FOR", "TO", "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN",
+            "EXIT", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "CONTINUE", "JMP"}
+ST_BINARY = {"AND", "OR", "XOR", "MOD", "AND_THEN", "OR_ELSE", "&", "+", "-", "*", "/", "**", "=", "<>", "<", ">", "<=",
+             ">=", ","}
+
+
+def line_detail(old_items, new_items):
+    """What changed inside each changed ST line, by token: [{"old", "new", "line_old", "line_new", "changes":
+    [{"old": text, "new": text, "names": [operands], "joined_by": operator}]}]. Lines are paired in order when the
+    hunk holds as many old lines as new ones. A NOT added or removed is told with the operand it applies to
+    (NOT Run_Prev -> Run_Prev); a term added or removed whole is told without the AND/OR that joins it, which is
+    named apart. A line changed in more than half of its tokens is said as rewritten (its old and new text are in
+    the hunk). The whole lines stay in the hunk: this only names the parts."""
+    if len(old_items) != len(new_items):
+        return []
+    out = []
+    for x, y in zip(old_items, new_items):
+        ma, mb = list(ST_TOKEN_RE.finditer(x["text"] or "")), list(ST_TOKEN_RE.finditer(y["text"] or ""))
+        ta, tb = [m.group(0) for m in ma], [m.group(0) for m in mb]
+
+        def text(ms, i, j):   # the line's own text from token i to token j - 1, as written
+            return ms[i].string[ms[i].start():ms[j - 1].end()] if j > i else None
+        if ta == tb:
+            continue   # differs only in spacing (lines are compared with spaces folded)
+        sm = difflib.SequenceMatcher(a=[t.upper() for t in ta], b=[t.upper() for t in tb], autojunk=False)
+        entry = {"line_old": x["number"], "line_new": y["number"], "changes": []}
+        if sm.ratio() < 0.5:
+            entry["rewritten"] = True
+            out.append(entry)
+            continue
+        # changes a few tokens apart are one change: NOT x -> (NOT x OR y), not "(" added and "y )" added
+        for op, i1, i2, j1, j2 in gd.merge_short_equal(sm.get_opcodes(), short=2):
+            if op == "equal":
+                continue
+            if op in ("delete", "insert"):
+                # a run added or removed can often stand one or more tokens to the left or right with the same
+                # result (AND NOT x AND NOT y -> AND NOT y: "x AND NOT" or "AND NOT x"): the place that makes it a
+                # whole term with its joining operator is taken
+                toks, s, e = (ta, i1, i2) if op == "delete" else (tb, j1, j2)
+                s, e = term_aligned(toks, s, e)
+                i1, i2, j1, j2 = (s, e, j1, j2) if op == "delete" else (i1, i2, s, e)
+            # NOT (or a unary minus) alone added or removed: told with the operand it applies to
+            if all(t.upper() in ("NOT", "-") for t in ta[i1:i2] + tb[j1:j2]) and i2 < len(ta) and j2 < len(tb) \
+                    and ta[i2].upper() == tb[j2].upper():
+                i2, j2 = i2 + 1, j2 + 1
+            joined = None
+            if (i2 > i1) != (j2 > j1):   # a term added or removed whole: without the operator that joins it
+                if i2 - i1 > 1 and ta[i1].upper() in ST_BINARY:
+                    joined, i1 = ta[i1], i1 + 1
+                elif i2 - i1 > 1 and ta[i2 - 1].upper() in ST_BINARY:
+                    joined, i2 = ta[i2 - 1], i2 - 1
+                elif j2 - j1 > 1 and tb[j1].upper() in ST_BINARY:
+                    joined, j1 = tb[j1], j1 + 1
+                elif j2 - j1 > 1 and tb[j2 - 1].upper() in ST_BINARY:
+                    joined, j2 = tb[j2 - 1], j2 - 1
+            sa, sb = ta[i1:i2], tb[j1:j2]
+            names = sorted(set(t for t in sa + sb if re.match(r"^#?[A-Za-z_]", t) and t.upper() not in ST_WORDS
+                               and "#" not in t[1:]))
+            c = {"old": text(ma, i1, i2), "new": text(mb, j1, j2), "names": names}
+            if joined:
+                c["joined_by"] = joined
+            entry["changes"].append(c)
+        out.append(entry)
+    return out
+
+
+def term_aligned(toks, s, e):
+    """(s, e) of a run of tokens added or removed, slid left or right over identical tokens to where it starts with
+    a joining operator and ends with an operand (else ends with one and starts with an operand); unchanged when
+    no such place exists."""
+    up = [t.upper() for t in toks]
+    cands = [(s, e)]
+    a, b = s, e
+    while a > 0 and up[a - 1] == up[b - 1]:
+        a, b = a - 1, b - 1
+        cands.append((a, b))
+    a, b = s, e
+    while b < len(up) and up[a] == up[b]:
+        a, b = a + 1, b + 1
+        cands.append((a, b))
+
+    def score(c):
+        x, y = c
+        first, last = up[x], up[y - 1]
+        operand = lambda t: t not in ST_BINARY and t not in ("NOT", "(", ")", ";")  # noqa: E731
+        if first in ST_BINARY and operand(last):
+            return 2
+        if last in ST_BINARY and operand(first):
+            return 1
+        return 0
+    best = max(cands, key=score)
+    return best if score(best) else (s, e)
+
+
+def detail_md(h):
+    """Markdown lines naming what changed inside each changed line of a hunk (line_detail), every part from the
+    export as a code span."""
+    C = mt.code
+    out = []
+    for d in h.get("within") or []:
+        where = "line %s" % mt.num(d["line_new"]) + (" (was %s)" % mt.num(d["line_old"]) if d["line_old"] != d["line_new"] else "")
+        if d.get("rewritten"):
+            out.append("- %s: rewritten (most of the line changed; both versions are above)" % where)
+            continue
+        parts = []
+        for c in d["changes"]:
+            j = " (with the %s joining it)" % C(c["joined_by"]) if c.get("joined_by") else ""
+            if c["old"] is None:
+                parts.append("%s added%s" % (C(c["new"]), j))
+            elif c["new"] is None:
+                parts.append("%s removed%s" % (C(c["old"]), j))
+            else:
+                parts.append("%s -> %s" % (C(c["old"]), C(c["new"])))
+        out.append("- %s: %s" % (where, "; ".join(parts)))
+    return out
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
@@ -371,6 +505,10 @@ def diff_routine(old, new, context, known_types):
                       "reads": sorted(ro | rn), "writes": sorted(wo | wn),
                       "writes_removed": sorted(own_writes(a[i1:i2], wo) - own_writes(b[j1:j2], wn)),
                       "writes_added": sorted(own_writes(b[j1:j2], wn) - own_writes(a[i1:i2], wo))})
+        if kind == "line" and op == "replace":
+            within = line_detail(old_items, new_items)
+            if within:
+                hunks[-1]["within"] = within
         if kind == "line":
             # top-level lines that hold code (not a comment or blank line), for the constant-write rule
             hunks[-1]["top_level"] = [x["number"] for x in new_items
@@ -720,6 +858,23 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                 owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
                 written.setdefault(t.lower(), set()).add("%s %s %s" % (c["routine"], h["kind"],
                                                                        ",".join(str(x["number"]) for x in (h["new"] or h["old"]))))
+    # an element of a graphical network that writes a variable and was added, removed or changed (an execution
+    # order change has no text change of its own): its readers are looked up too
+    for c in res["routines"]["changed"]:
+        for d in c.get("graph") or []:
+            for grp in ("added", "removed", "changed"):
+                for e in d["elements"][grp]:
+                    t = e.get("writes")
+                    if not t or not re.match(r"^[A-Za-z_][\w.\[\]]*$", t):
+                        continue
+                    num = d["new"] if d.get("new") is not None else d.get("old")
+                    # the same place the text items name (diff_routine numbers a ladder body's statements by
+                    # network: body.network)
+                    place = "%s network %s.%s" % (c["routine"], num, e["network"]) if e.get("network") is not None \
+                        else "%s %s %s" % (c["routine"], d.get("kind") or "network", num)
+                    shown.setdefault(t.lower(), t)
+                    owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
+                    written.setdefault(t.lower(), set()).add(place)
     for c in res["routines"]["added"] + res["routines"]["removed"]:
         for t in c["writes"]:
             shown.setdefault(t.lower(), t)
@@ -958,6 +1113,7 @@ def to_markdown(res, old_name, new_name):
                                            " (writes: %s)" % Cs(h["writes"]) if h["writes"] else ""))
                 out += mt.block((code(h["old"], "-") if h["old"] else []) + (code(h["new"], "+") if h["new"] else []),
                                 "diff")
+                out += detail_md(h)
             out.append("")
     for label, key in (("Added", "added"), ("Removed", "removed")):
         if res["routines"][key]:

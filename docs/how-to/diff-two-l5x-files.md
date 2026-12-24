@@ -85,6 +85,7 @@ Graph changes (element by element, wire by wire):
 - 1: Level >= 80.0
 + 1: Level >= 85.0
 ```
+- line 1: `80.0` -> `85.0`
 
 [... 10 lines trimmed ...]
 ````

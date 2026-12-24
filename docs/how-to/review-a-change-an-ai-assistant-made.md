@@ -36,13 +36,13 @@ This report describes what changed between the two exports. It does not say whet
 Changes that touch interlocks, permissives, stops, guards, bypasses, safety-related items, I/O addresses, tasks or time values. Look at these first. This list comes from names and rules: a signal with an unusual name, or a change written in a way the rules do not recognise, does not appear here, so it does not replace reading every change below.
 
 1. **files not compared**: ``These files changed, or could not be checked on both sides, and this report did not compare them: `FB_Lamp_LD.TcPOU`, `Press_HMI_Screen.xml`, `Press_Cell.project`. Review each in its own tool; see *Could not read or compare*.``
-2. **`LD_Infeed network 1.1-1.2`**: ``This change touches `GVL.bGuardInterlock`, whose name reads like a safety signal. Is it a safety-rated signal? If so, the safety team reviews the change and the logic stays with them.`` (Q1)
+2. **`LD_Infeed network 1.1.1-1.1.2`**: ``This change touches `GVL.bGuardInterlock`, whose name reads like a safety signal. Is it a safety-rated signal? If so, the safety team reviews the change and the logic stays with them.`` (Q1)
 3. **`LD_Infeed body 1`**: `` `GVL.bGuardInterlock` was removed from this body. Was dropping it as a condition intended, and what now stops the outputs it gated when it is not met? `` (Q4)
 4. **`LD_Infeed body 1`**: `` `GVL.bJogCmd` was added. Where does it sit: a contact in series adds a condition, but one in a parallel leg can switch the output on even when the conditions in series with that leg are not met. Can it bypass an interlock or a stop? `` (Q5)
 5. **`LD_Infeed body 1`**: ``What drives coil GVL.bInfeedMotor (input in) changed: `(GVL.bInfeedStart OR bRunning) AND NOT GVL.bStopPB AND GVL.bGuardInterlock` before, `(GVL.bInfeedStart OR bRunning OR GVL.bJogCmd) AND NOT GVL.bStopPB` now. It no longer reads `GVL.bGuardInterlock`. It now also reads `GVL.bJogCmd`. Does every condition that should stop it still stop it, in every mode (auto, manual, fault, restart)?`` (Q6)
 6. **`LD_Infeed body 1`**: ``What drives coil bRunning (input in) changed: `(GVL.bInfeedStart OR bRunning) AND NOT GVL.bStopPB AND GVL.bGuardInterlock` before, `(GVL.bInfeedStart OR bRunning OR GVL.bJogCmd) AND NOT GVL.bStopPB` now. It no longer reads `GVL.bGuardInterlock`. It now also reads `GVL.bJogCmd`. Does every condition that should stop it still stop it, in every mode (auto, manual, fault, restart)?`` (Q7)
-7. **`LD_Infeed network 1.1-1.2`**: `` `GVL.bGuardInterlock` no longer appears in the logic that writes `bRunning`. Was removing it as a condition intended, and what now stops `bRunning` when that condition is not met? `` (Q8)
-8. **`LD_Infeed network 1.1-1.2`**: `` `GVL.bGuardInterlock` no longer appears in the logic that writes `GVL.bInfeedMotor`. Was removing it as a condition intended, and what now stops `GVL.bInfeedMotor` when that condition is not met? `` (Q9)
+7. **`LD_Infeed network 1.1.1-1.1.2`**: `` `GVL.bGuardInterlock` no longer appears in the logic that writes `bRunning`. Was removing it as a condition intended, and what now stops `bRunning` when that condition is not met? `` (Q8)
+8. **`LD_Infeed network 1.1.1-1.1.2`**: `` `GVL.bGuardInterlock` no longer appears in the logic that writes `GVL.bInfeedMotor`. Was removing it as a condition intended, and what now stops `GVL.bInfeedMotor` when that condition is not met? `` (Q9)
 9. **`PRG_Press line 1-2`**: `` `GVL.bDoorClosed` no longer appears in the logic that writes `GVL.bPressDown, tDwell`. Was removing it as a condition intended, and what now stops `GVL.bPressDown, tDwell` when that condition is not met? `` (Q10)
 10. **`PRG_Press line 1-2`**: `A time value changed (T#2S -> T#5S). What sets the new value, and does anything downstream (alarm delays, HMI text, other timers) assume the old one?` (Q13)
 11. **`GVL GVL`**: ``The declaration of `bJogCmd` changed; the name reads like a stop, interlock, permissive, guard or bypass signal.``
@@ -64,7 +64,7 @@ Files or parts of the logic that were read only in part; what was not read was n
 - `FB_Lamp_LD.TcPOU` (both): `FB_Lamp_LD: TwinCAT stores this LD/FBD/IL network implementation as a serialized object archive (XmlArchive) whose element meaning is not published; no contacts, coils, boxes or wires are read from it, so reads and writes in it are missing from this analysis. Export the POU as PLCopen XML from TwinCAT to get its graph. The file's bytes differ between before and after, so it changed: review it in its own tool.`
 - `FB_Lamp_LD` (both): `graphical (LD/FBD/IL) content changed (fingerprint fba0917c29c05b95 -> 0d08a19082194c08) but is not read: open both versions in the vendor editor, or export the POU as PLCopen XML for an element-by-element comparison`
 
-[... 135 lines trimmed ...]
+[... 137 lines trimmed ...]
 ## How this report was made
 
 - Rungstone read the two exports (files and folders) and compared what it read. Nothing was written to a PLC, and the input files were not changed.
