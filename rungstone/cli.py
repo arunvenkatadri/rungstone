@@ -790,7 +790,7 @@ def self_tests():
         ("changelog-draft", ["changelog-draft", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
                              os.path.join(ROOT, "fixtures", "plc", "ai_change", "after"), "--exit-zero"]),
         ("deps", ["deps", "--plc", f("timers_hmi", "Fill_Station.L5X"), "--hmi", f("timers_hmi", "FTView_Fill_tags.csv")]),
-        ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "sim", "Fill_Station.st"),
+        ("simulate run", ["simulate", "run", "--program", f("timers_hmi", "Fill_Station.L5X"),
                           "--scenarios", f("timers_hmi", "sim", "scenarios.json")]),
         ("simulate compare", ["simulate", "compare", "--source", f("iec61499_fill", "Fill_61131.st"),
                               "--target", f("iec61499_fill", "Fill_61499.st"), "--mapping", f("iec61499_fill", "mapping.csv"),
