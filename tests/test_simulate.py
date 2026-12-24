@@ -279,5 +279,111 @@ END_FUNCTION_BLOCK
         self.assertEqual(test["asserts"][-1]["value"], 1)
 
 
+
+class SignalCoverage(Base):
+    ST = """VAR_GLOBAL
+ Shared : BOOL;
+END_VAR
+FUNCTION_BLOCK Cell
+VAR_OUTPUT
+ Value : BOOL;
+END_VAR
+Value := TRUE;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Probe
+VAR_INPUT
+ Pulse : BOOL;
+END_VAR
+VAR_OUTPUT
+ Out : BOOL;
+ Count : INT;
+END_VAR
+VAR
+ Bits : ARRAY[0..2] OF BOOL;
+ Matrix : ARRAY[-2..1,1..2] OF INT;
+ rt : R_TRIG;
+ child : Cell;
+END_VAR
+Bits[1] := Pulse;
+Out := Bits[1];
+Shared := Out;
+rt(CLK := Pulse);
+child();
+Count := Count + 1;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Other
+VAR
+ Removed : BOOL;
+END_VAR
+Removed := TRUE;
+END_FUNCTION_BLOCK
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.program = self.prog("Probe.st", self.ST, "Probe")
+        self.sc = dict(id="T1", observe=["Out"], scan_ms=10, duration_ms=10)
+
+    def test_scoped_scalars(self):
+        trace, err = sim.run_scenario(self.program, dict(self.sc, initial={"Pulse": True},
+            observe=["Bits[1]", "Shared", "rt.Q", "child.Value"]))
+        self.assertIsNone(err, err and err.reason)
+        self.assertEqual(trace["Bits[1]"], [True, True])
+        self.assertEqual(trace["Shared"], [True, True])
+        self.assertEqual(trace["child.Value"], [True, True])
+        for names in (["rt"], ["child"], ["Value"], ["Removed"], ["Bits"], ["Out", "out"]):
+            self.assertIsNotNone(sim.run_scenario(self.program, dict(self.sc, observe=names))[1], names)
+        self.assertEqual(self.program.type_of("matrix[-2,2]"), "INT")
+        self.assertFalse(sim.known_signal(self.program, "matrix[-3,2]"))
+
+    def test_array_writes_and_bounds(self):
+        for signal in ("Bits[0]", "Bits[2]", "Bits[3]", "Bits[-1]", "Bits[0,1]"):
+            for update in ({"initial": {signal: True}}, {"events": [{"at_ms": 0, "set": {signal: True}}]},
+                           {"observe": [signal]}):
+                sc = dict(self.sc, **update)
+                if "observe" not in update:
+                    sc["observe"] = [signal] if signal in ("Bits[0]", "Bits[2]") else ["Out"]
+                trace, err = sim.run_scenario(self.program, sc)
+                if signal in ("Bits[0]", "Bits[2]"):
+                    self.assertIsNone(err)
+                    self.assertIs(trace[signal][0], "observe" not in update)
+                else:
+                    self.assertIsNotNone(err)
+
+    def test_entry_and_target_bounds(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        root = Path(self.tmp)
+        mapping, scenarios = root / "m.csv", root / "s.json"
+        args = SimpleNamespace(source=self.program.path, target=self.program.path, mapping=mapping,
+                               scenarios=scenarios, source_entry="Probe", target_entry="Probe",
+                               state_dir=None, tolerance=0)
+        for source, target, verdict in [("Bits[0]", "Bits[2]", "match"),
+                                        ("Bits[0]", "Bits[3]", "not run"),
+                                        ("Removed", "Removed", "not run")]:
+            scenarios.write_text(json.dumps([dict(self.sc, observe=[source])]))
+            mapping.write_text("old,new\n%s,%s\n" % (source, target))
+            self.assertEqual(sim.cmd_compare(args)["runs"][0]["verdict"], verdict)
+
+    def test_fractional_boundary_and_export(self):
+        import make_tests
+        sc = dict(self.sc, scan_ms=1.1, duration_ms=71.5, events=[{"at_ms": 64.9, "set": {"Pulse": True}}])
+        trace, err = sim.run_scenario(self.program, sc)
+        self.assertIsNone(err)
+        self.assertEqual((len(trace["Out"]), trace["Out"].index(True)), (66, 59))
+        fb, ins, _, tests = make_tests.build(self.program.path, "Probe", [sc], [])
+        self.assertIn(59, tests[0]["events"])
+        self.assertEqual(make_tests.checkpoints(sc), ([58, 65], 66))
+        with self.assertRaisesRegex(SystemExit, "integral millisecond"):
+            make_tests.render_plain(fb, ins, tests, self.program.path, True)
+
+    def test_no_empty_or_partial_exports(self):
+        import make_tests
+        for names in (["rt.Q"], ["Out", "rt.Q"], ["Count"]):
+            bad = dict(self.sc, id="T2", observe=names, duration_ms=100)
+            with self.assertRaisesRegex(SystemExit, "T2"):
+                make_tests.build(self.program.path, "Probe", [self.sc, bad], [])
+
+
 if __name__ == "__main__":
     unittest.main()

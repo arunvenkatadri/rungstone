@@ -42,6 +42,7 @@ Usage:
 import argparse
 import csv
 import datetime as _dt
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -274,10 +275,26 @@ class Program(object):
         self.routines = dict((r["id"].lower(), r) for r in pr.get("routines", []))
         self.compiled = {}
         self.operands = set()
+        self.arrays = {}
         self.declared = set()  # includes untyped aliases
         self.ote, self.timers, self.ons, self.counters = set(), {}, {}, {}
+        try:
+            self.entries = self.pick_entries(entry)
+            self.startup = self.pick_startup()
+        except NotRun as e:
+            self.entries, self.startup = [], []
+            self.load_error = e
+        programs = {(self.routines[rid].get("program") or "").lower() for rid in self.entries}
         for t in pr.get("tags", []):
-            self.declare(t.get("name"), t.get("data_type"), t.get("retain"))
+            scope = (t.get("scope") or "").lower()
+            if scope.startswith("program:") and scope[8:] not in programs:
+                continue
+            dtype = t.get("data_type")
+            dims = str(t.get("dimensions") or "")
+            if dims and dims != "0" and re.fullmatch(r"[0-9, ]+", dims):
+                bounds = ",".join("0..%d" % (int(n) - 1) for n in re.findall(r"\d+", dims))
+                dtype = "ARRAY[%s] OF %s" % (bounds, dtype or "UNKNOWN")
+            self.declare(t.get("name"), dtype, t.get("retain"))
             if t.get("usage") == "Input":
                 self.decl_inputs.add(norm(t["name"]))
         # user function blocks that are instantiated somewhere: their variables live per instance (inst.member)
@@ -288,8 +305,9 @@ class Program(object):
         used.update((t.get("data_type") or "").strip('"').lower() for t in pr.get("tags", []))
         self.user_fbs = dict((n, r) for n, r in self.user_fbs.items() if n in used)
         self.fb_init, self.instances = {}, {}
-        # instantiated FBs first, so a POU's own variables win where names repeat
-        for r in sorted(pr.get("routines", []), key=lambda r: r["name"].lower() not in self.user_fbs):
+        # Instance locals are declared below under their instance paths only.
+        for rid in self.entries:
+            r = self.routines[rid]
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
@@ -298,12 +316,6 @@ class Program(object):
                         continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
                         self.decl_inputs.add(norm(m["name"]))
-        try:
-            self.entries = self.pick_entries(entry)
-            self.startup = self.pick_startup()
-        except NotRun as e:
-            self.entries, self.startup = [], []
-            self.load_error = e
         not_read = pp.not_read_items([pr])
         stl = [r["id"] for r in pr.get("routines", []) if r.get("language") == "STL"
                or any(n.get("language") == "STL" for n in r.get("networks") or [])]
@@ -338,7 +350,14 @@ class Program(object):
         k = norm(name)
         self.declared.add(k)
         dt = (dtype or "").upper().strip('"')
-        if dt in ("TIMER", "FBD_TIMER"):
+        array = re.fullmatch(r"ARRAY\s*\[([^]]+)\]\s*OF\s+(.+)", dt)
+        if array:
+            ranges = [re.fullmatch(r"\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*", dim)
+                      for dim in array.group(1).split(",")]
+            if all(ranges):
+                self.arrays[k] = (tuple((int(m[1]), int(m[2])) for m in ranges), array.group(2))
+            self.types[k] = "ARRAY"
+        elif dt in ("TIMER", "FBD_TIMER"):
             for m, t in TIMER_MEMBERS.items():
                 self.types["%s.%s" % (k, m)] = t
             self.types[k] = "TIMER"
@@ -452,9 +471,8 @@ class Program(object):
                         self.set_init(v.attrib["Name"], v.attrib["InitialValue"])
             elif self.fmt in ("siemens-scl", "iec-st", "beckhoff-twincat"):
                 text = pp.read_text(self.path)
-                spans = [(m.start(), m.end(), m.group(1).lower()) for m in re.finditer(
-                    r"(?ims)^\s*FUNCTION_BLOCK\s+(\w+).*?^\s*END_FUNCTION_BLOCK\b", text)
-                    if m.group(1).lower() in self.user_fbs]
+                spans = [(m.start(), m.end(), m.group(2).lower()) for m in re.finditer(
+                    r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION)\s+"?(\w+).*?^\s*END_\1\b', text)]
                 entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
                 for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
                     fb = next((n for a, b, n in spans if a <= m.start() < b), None)
@@ -586,7 +604,25 @@ class Program(object):
                 if mn in ("OSR", "OSF") and len(ops) > 1:
                     self.ote.add(norm(ops[1]))
 
+    def element_type(self, k):
+        root, _, indices = k.partition("[")
+        if root not in self.arrays or not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:,-?(?:0|[1-9]\d*))*\]", indices):
+            return None
+        bounds, dtype = self.arrays[root]
+        parts = indices[:-1].split(",")
+        if len(parts) != len(bounds) or any(i == "-0" or not lo <= int(i) <= hi
+                                             for i, (lo, hi) in zip(parts, bounds)):
+            return None
+        if dtype in INT_RANGES or dtype in REAL_TYPES or dtype == "BOOL":
+            return dtype
+        return None
+
     def type_of(self, k):
+        if "[" in k and k.partition("[")[0] in self.arrays:
+            dtype = self.element_type(k)
+            if not dtype:
+                raise NotRun("invalid array element: %s" % k)
+            return dtype
         t = self.types.get(k)
         if t:
             return t
@@ -1492,6 +1528,19 @@ class Sim(object):
 # Scenarios, mapping, comparison
 # --------------------------------------------------------------------------
 
+def milliseconds(value):
+    # Decimal text gives identical boundaries for event, duration and export.
+    return Fraction(str(value))
+
+
+def scan_count(sc):
+    return milliseconds(sc["duration_ms"]) // milliseconds(sc["scan_ms"]) + 1
+
+
+def event_cycle(at_ms, scan):
+    return max(0, -(-milliseconds(at_ms) // milliseconds(scan)))
+
+
 def load_scenarios(path):
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
@@ -1501,7 +1550,7 @@ def load_scenarios(path):
         s.setdefault("events", [])
         s.setdefault("initial", {})
         if "duration_ms" not in s:
-            s["duration_ms"] = max([e["at_ms"] for e in s["events"]] + [0]) + 1000
+            s["duration_ms"] = max([milliseconds(e["at_ms"]) for e in s["events"]] + [0]) + 1000
     return sc
 
 
@@ -1567,6 +1616,11 @@ def scalar(v):
 
 
 def known_signal(prog, key):
+    if "[" in key:
+        return prog.element_type(key) is not None
+    if (key in prog.fb_kind or key in prog.instances or key in prog.timers or key in prog.counters
+            or prog.types.get(key) in ("TIMER", "COUNTER", "ARRAY")):
+        return False
     base, _, member = key.rpartition(".")
     kind = prog.fb_kind.get(base)
     if kind:
@@ -1575,7 +1629,7 @@ def known_signal(prog, key):
         outputs = {"TON": ("q", "et"), "TOF": ("q", "et"), "TP": ("q", "et"),
                    "CTU": ("q", "cv"), "CTD": ("q", "cv"), "CTUD": ("qu", "qd", "cv")}
         return member in FB_POSITIONAL[kind] or member in outputs.get(kind, ("q",))
-    if key in prog.declared or key in prog.types or key in ("s:fs", "s:1/15"):
+    if key in prog.declared or key in prog.types or (prog.platform == "rockwell" and key in ("s:fs", "s:1/15")):
         return True
     # Text ladder has no declarations. Require an actual operand, even for
     # syntactically valid SLC addresses (type_of infers those from spelling).
@@ -1596,6 +1650,9 @@ def run_scenario(prog, sc, rename=None):
     observe = sc.get("observe", [])
     if not isinstance(observe, list) or not observe:
         return None, NotRun("observe must list at least one signal")
+    if (not all(isinstance(n, str) and n.strip() for n in observe) or
+            len({norm(n) for n in observe}) != len(observe)):
+        return None, NotRun("observe must contain distinct signal names")
     if sim.scan_ms <= 0 or sc["duration_ms"] < 0:
         return None, NotRun("invalid scan period or duration")
     names = set(observe).union(sc.get("initial", {}))
@@ -1619,11 +1676,13 @@ def run_scenario(prog, sc, rename=None):
             else:
                 sim.set_input(k, to_target_input(sim, k, v, r[1] if r else None))
         events = sorted(sc.get("events", []), key=lambda e: e["at_ms"])
+        cycles = [event_cycle(ev["at_ms"], sc["scan_ms"]) for ev in events]
         ei = 0
-        steps = int(sc["duration_ms"] // sc["scan_ms"]) + 1
+        steps = scan_count(sc)
+        period = milliseconds(sc["scan_ms"])
         for n in range(steps):
-            sim.now = n * sc["scan_ms"]
-            while ei < len(events) and events[ei]["at_ms"] <= sim.now:
+            sim.now = n * period.numerator if period.denominator == 1 else float(n * period)
+            while ei < len(events) and cycles[ei] <= n:
                 ev = events[ei]
                 if ev.get("power_cycle"):
                     sim.power_cycle()
@@ -1668,7 +1727,11 @@ def cmd_run(args):
         if err:
             r.update(verdict="not run", reason=err.reason, where=err.where)
         else:
-            r.update(verdict="ran", changes=compress(trace, sc["scan_ms"]),
+            # Hash every sample before compressing the human-readable preview.
+            digests = {name: hashlib.sha256(json.dumps(values, separators=(",", ":"),
+                                                       allow_nan=False).encode()).hexdigest()
+                       for name, values in trace.items()}
+            r.update(verdict="ran", scans=scan_count(sc), trace_sha256=digests, changes=compress(trace, sc["scan_ms"]),
                      final=dict((k, v[-1] if v else None) for k, v in trace.items()))
         res["scenarios"].append(r)
     return res
@@ -1766,7 +1829,7 @@ def cmd_compare(args):
                 reasons.append("target: %s%s" % (et.reason, " at %s" % et.where if et.where else ""))
             r.update(verdict="not run", reason="; ".join(reasons))
         elif not ts or not tt or any(not trace.get(name) or
-                                     len(trace[name]) != int(sc["duration_ms"] // sc["scan_ms"]) + 1
+                                     len(trace[name]) != scan_count(sc)
                                      for trace in (ts, tt) for name in sc["observe"]):
             r.update(verdict="not run", reason="missing or unequal traces")
         else:

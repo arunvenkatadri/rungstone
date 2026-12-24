@@ -2335,6 +2335,11 @@ def parse_iec_text(path_, text, ctx, fmt):
     lead = ""
     if starts:
         lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
+    # A fully parsed leading global list is a declaration, not unread logic.
+    # Keep the warning for any extra text or unsupported declaration syntax.
+    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*:\s*[a-z_]\w*\s*;\s*)+END_VAR", lead):
+        if len(globals_) == lead.count(";"):
+            lead = ""
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
     elif lead:
