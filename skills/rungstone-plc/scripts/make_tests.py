@@ -72,11 +72,12 @@ def interface(r):
 
 def lit(v, t):
     t = t.upper().split("[")[0].split("(")[0]
+    v = sim.coerce(v, t)
     if t == "BOOL":
         return "TRUE" if v else "FALSE"
     if t in ("REAL", "LREAL"):
         x = float(v)
-        return repr(x) if "e" not in repr(x) else "%.9g" % x
+        return repr(x)
     if t == "TIME":
         return "T#%dms" % int(v)
     if t.startswith("STRING"):

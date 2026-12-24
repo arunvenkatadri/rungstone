@@ -462,6 +462,85 @@ END_CONTROLLER
             self.assertEqual(tr, {"Ready": [expected, expected], "Enabled": [True, True]})
         self.assertIsNotNone(self.prog("ambiguous.xml", xml).load_error)
 
+    def test_indexed_prescan_and_initial_values(self):
+        from pathlib import Path
+        src = Path(FIX, "timers_hmi", "Fill_Station.L5X").read_text()
+        tags = """<Tag Name="Index" DataType="DINT" TagType="Base"/>
+<Tag Name="Shots" DataType="BOOL" Dimensions="3" TagType="Base"/>
+<Tag Name="Flags" DataType="DINT" Dimensions="3" TagType="Base">
+<Data Format="Decorated"><Array DataType="DINT" Dimensions="3">
+<Element Index="[2]" Value="1"/><Element Index="[1]" Value="8"/><Element Index="[0]" Value="0"/>
+</Array></Data></Tag>"""
+        src = src.replace("<Tags/>", "<Tags>" + tags + "</Tags>").replace("XIC(Start_PB)", "XIC(Flags[1].3)")
+        src = src.replace("ONS(Start_OS)", "ONS(Shots[Index])").replace("OTE(Fill_Valve)", "OTE(Flags[Index].4)")
+        src = src.replace("</Programs>", '<Program Name="Other" Disabled="true"><Tags>' +
+                          tags.replace('Value="8"', 'Value="0"') + '</Tags><Routines/></Program></Programs>')
+        p = self.prog("arrays.L5X", src, "MainRoutine")
+        initial = {"Index": 1, "Stop_PB": True}
+        sc = dict(observe=["Flags[1]", "Flags[1].3", "Shots[1]"], scan_ms=10, duration_ms=20,
+                  initial=initial, events=[dict(at_ms=10, power_cycle=True)])
+        tr, err = sim.run_scenario(p, sc)
+        self.assertIsNone(err)
+        self.assertEqual(tr, {"Flags[1]": [24]*3, "Flags[1].3": [True]*3, "Shots[1]": [True]*3})
+        tr, err = sim.run_scenario(p, dict(sc, initial={**initial, "Flags[1]": 0}))
+        self.assertEqual(tr["Flags[1]"], [0]*3)
+        for index in (-1, 3):
+            _, err = sim.run_scenario(p, dict(sc, initial=dict(initial, Index=index),
+                                               events=[dict(at_ms=0, power_cycle=True)]))
+            self.assertIn("invalid array element", err.reason)
+        for bad in ('Index="[1]"', 'Index="[3]"', 'Index="[bad]"'):
+            q = self.prog("bad.L5X", src.replace('Index="[2]"', bad), "MainRoutine")
+            self.assertIn("initializer", q.load_error.reason)
+
+    def test_l5k_array_initial_values(self):
+        src = """IE_VER := 2.6;
+CONTROLLER Station (ProcessorType := 1769-L33ER, Major := 33)
+ TAG
+  Flags : DINT[3] := [0,16#0000_0008,0];
+  Active : BOOL := 0;
+ END_TAG
+ PROGRAM MainProgram (Main := MainRoutine, Mode := 0, DisableFlag := 0)
+  ROUTINE MainRoutine
+   N: XIC(Flags[1].3)OTE(Active);
+  END_ROUTINE
+ END_PROGRAM
+END_CONTROLLER
+"""
+        p = self.prog("bits.L5K", src, "MainRoutine")
+        tr = self.run_sc(p, [dict(at_ms=10, set={"Flags[1]": 0})], ["Flags[1]", "Active"], 10)
+        self.assertEqual(tr, {"Flags[1]": [8, 0], "Active": [True, False]})
+        for value in ("[0,0]", "[0,unknown,0]", "[[0,8,0]]"):
+            q = self.prog("bad.L5K", src.replace("[0,16#0000_0008,0]", value), "MainRoutine")
+            self.assertIsNotNone(q.load_error)
+
+    def test_scaled_array_input_and_export_literals(self):
+        import make_tests
+        text = """FUNCTION_BLOCK Foo
+VAR_INPUT
+ Signal : DINT;
+END_VAR
+VAR_OUTPUT
+ Value : DINT;
+END_VAR
+Value := Signal;
+END_FUNCTION_BLOCK
+"""
+        p = self.prog("foo.st", text, "Foo")
+        sc = dict(id="A", initial={"Signal": 1.6}, scan_ms=10, duration_ms=60,
+                  events=[dict(at_ms=30, set={"Signal": -2.5})], observe=["Value"])
+        fb, ins, _, tests = make_tests.build(p.path, "Foo", [sc], [])
+        st = make_tests.render_plain(fb, ins, tests, p.path, False)
+        self.assertIn("Signal := 2;", st)
+        self.assertIn("Signal := -2;", st)
+        for fw in ("cfunit", "tcunit"):
+            self.assertIn("Signal := 2;", make_tests.method_body("Foo", tests[0], ins, fw))
+        for typ, key in [("INT", "Signal"), ("ARRAY[0..1] OF INT", "Signal[0]")]:
+            q = self.prog("wide.st", text.replace("Signal : DINT", "Signal : " + typ)
+                          .replace(":= Signal;", ":= " + key + ";"), "Foo")
+            trace = self.run_sc(q, [dict(at_ms=10, set={"Raw": -32769}), dict(at_ms=20, set={"Raw": 100})],
+                                ["Value"], 20, {"Raw": 32768}, rename={"Raw": (key.lower(), (0, 32767, 0, 32767))})
+            self.assertEqual(trace["Value"], [32767, -32768, 100])
+
     def test_elapsed_at_expiry(self):
         p = self.prog("Timer.st", """FUNCTION_BLOCK ClockTest
 VAR_INPUT

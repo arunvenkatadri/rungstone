@@ -572,6 +572,12 @@ class Program(object):
             if tags.attrib.get("TagType") == "Alias" or self.tag_scopes.get(norm(tags.attrib["Name"])) != scope:
                 continue
             name = tags.attrib.get("Name")
+            if self.types.get(norm(name)) == "ARRAY":
+                try:
+                    self._array_values(norm(name), pp.kids(tags, "Data"))
+                except (NotRun, ValueError, OverflowError, KeyError):
+                    self.load_error = NotRun("unsupported or invalid array initializer: %s" % name)
+                continue
             for data in tags:
                 if self.fmt == "rockwell-l5k" and pp.lname(data) == "Data" and data.text:
                     self.set_raw(norm(name), data.text.strip())
@@ -583,6 +589,56 @@ class Program(object):
                         self.set_raw(norm(name), el.attrib["Value"])
                     elif ln == "DataValueMember" and el.attrib.get("Value") is not None:
                         self.set_raw("%s.%s" % (norm(name), el.attrib["Name"].lower()), el.attrib["Value"])
+
+    def _array_values(self, key, data):
+        """Read one complete scalar array. Prefer indexed Decorated values over raw data."""
+        if not data:
+            return
+        bounds, dtype = self.arrays[key]
+        size = math.prod(hi - lo + 1 for lo, hi in bounds)
+        decorated = [d for d in data if d.attrib.get("Format") == "Decorated"]
+        if decorated:
+            if len(decorated) != 1 or len(decorated[0]) != 1:
+                raise ValueError
+            array = decorated[0][0]
+            if pp.lname(array) != "Array" or array.attrib.get("DataType", dtype).upper() != dtype:
+                raise ValueError
+            if "Dimensions" in array.attrib:
+                dims = [int(x) for x in array.attrib["Dimensions"].replace(",", " ").split()]
+                if dims != [hi - lo + 1 for lo, hi in bounds]:
+                    raise ValueError
+            entries = []
+            for element in array:
+                if pp.lname(element) != "Element" or len(element):
+                    raise ValueError
+                entries.append((norm(key + element.attrib["Index"]), element.attrib["Value"]))
+        else:
+            # Only unambiguous one-dimensional L5K literals are supported.
+            if len(data) != 1 or data[0].attrib.get("Format") != "L5K" or len(bounds) != 1:
+                raise ValueError
+            raw = (data[0].text or "").strip()
+            if not raw.startswith("[") or not raw.endswith("]"):
+                raise ValueError
+            entries = [("%s[%d]" % (key, i), value.strip())
+                       for i, value in enumerate(raw[1:-1].split(","), bounds[0][0])]
+        if len(entries) != size or size <= 0:
+            raise ValueError
+        values = {}
+        for element, literal in entries:
+            if not element.startswith(key + "[") or element in values or self.element_type(element) != dtype:
+                raise ValueError
+            if dtype == "BOOL" and literal.upper() in ("TRUE", "FALSE"):
+                value = literal.upper() == "TRUE"
+            else:
+                value = parse_number(literal)
+            if value is None or (isinstance(value, float) and not math.isfinite(value)):
+                raise ValueError
+            if dtype in INT_RANGES and isinstance(value, float):
+                raise ValueError
+            if dtype == "BOOL" and value not in (0, 1):
+                raise ValueError
+            values[element] = coerce(value, dtype)
+        self.init.update(values)
 
     def set_raw(self, k, val):
         v = parse_number(val.replace("_", "")) if not val.startswith("2#") else int(val[2:].replace("_", ""), 2)
@@ -832,7 +888,7 @@ class Sim(object):
         p = self.p
         if p.platform == "rockwell":
             for k in p.ote:
-                self.set(k, False)
+                self.set(self.key(k), False)
             for k, kind in p.timers.items():
                 if "#" in k:
                     continue
@@ -850,7 +906,7 @@ class Sim(object):
                     self.store[k + ".en"] = False
                     self.store[k + ".tt"] = False
             for k, kind in p.ons.items():
-                self.set(k, kind != "OSF")
+                self.set(self.key(k), kind != "OSF")
             for k, kind in p.counters.items():
                 self.store[k + (".cu" if kind == "CTU" else ".cd")] = True
         else:
@@ -1692,7 +1748,7 @@ def to_target_input(sim, k, v, conv):
     """Scenario value -> target input. A converted analog reading is clamped to the target type's
     range, like an input card that cannot report below 0 or above full scale (no wrap-around)."""
     x = to_target(v, conv)
-    t = (sim.p.types.get(k) or "").upper()
+    t = sim.p.type_of(k)
     if conv is not None and t in INT_RANGES:
         lo, hi = INT_RANGES[t]
         x = min(max(x, lo), hi)
