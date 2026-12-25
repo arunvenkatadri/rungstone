@@ -166,7 +166,11 @@ def index(projects):
     added to its key, "Main [old/Main.st]", so no definition silently replaces another."""
     getters = (
         lambda pr: [(rid(r), r) for r in pr.get("routines", [])],
-        lambda pr: [((t.get("scope") or "") + "::" + (t.get("name") or ""), t) for t in pr.get("tags", [])],
+        # a global is matched by where its list is in full (a PLCopen list named with its place only when another
+        # list of its name is in the file: parse_project.po_global_places), so it keeps its identity when such a
+        # list is added or removed; it is shown with the scope its own version gives it
+        lambda pr: [(("global:" + t["place"] if t.get("place") else (t.get("scope") or "")) + "::" + (t.get("name") or ""), t)
+                    for t in pr.get("tags", [])],
         lambda pr: [(d.get("name"), d) for d in pr.get("data_types", [])],
         lambda pr: [("%s (%s)" % (t.get("name"), t["source"]) if t.get("source") else t.get("name"), t)
                     for t in pr.get("tasks", [])],
@@ -554,24 +558,35 @@ def io_index(projects):
     return out
 
 
-def decl_index(objs):
-    """Declarations by "KIND name"; a name declared in two files gets the file added, as in index()."""
+def decl_index(objs, names=None):
+    """Declarations by "KIND name"; a name declared in two files gets the file added, as in index(). An object
+    with a place (a PLCopen global list: parse_project.po_global_places) is keyed by it, so it is matched across
+    versions by where it is; names, when given, gets the name each key is shown with."""
     objs = [o for o in objs or [] if not o.get("excluded") and o.get("declaration")]
     files_of = {}
     for o in objs:
-        files_of.setdefault("%s %s" % (o["kind"], o["name"]), set()).add(o.get("_file"))
+        files_of.setdefault("%s %s" % (o["kind"], o.get("place") or o["name"]), set()).add(o.get("_file"))
     out = {}
     for o in objs:
-        k = "%s %s" % (o["kind"], o["name"])
+        base = "%s %s" % (o["kind"], o.get("place") or o["name"])
+        k = base
         if len(files_of[k]) > 1:
             k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
-        out[unique_key(out, k)] = o["declaration"]
+        k = unique_key(out, k)
+        out[k] = o["declaration"]
+        if names is not None:
+            names[k] = o["name"] + k[len(base):]
     return out
 
 
 def diff_declarations(old_objs, new_objs, context):
     """Line diffs of declarations present in both versions (initial values, comments, pragmas included)."""
-    a, b = decl_index(old_objs), decl_index(new_objs)
+    shown_a, shown_b = {}, {}
+    a = decl_index(old_objs, shown_a)
+    b = decl_index(new_objs, shown_b)
+    # the name both versions give it; a list the two versions name differently (another list of its name was
+    # added or removed) is shown with where it is, which both share
+    shown = dict((k, shown_b[k] if shown_a.get(k) == shown_b.get(k) else k.split(" ", 1)[1]) for k in shown_b)
     out = []
     for k in sorted(set(a) & set(b)):
         x, y = a[k], b[k]
@@ -587,7 +602,7 @@ def diff_declarations(old_objs, new_objs, context):
                           "new": [{"number": j + 1, "text": y[j]} for j in range(j1, j2)],
                           "context_before": [{"number": i + 1, "text": x[i]} for i in range(max(0, i1 - context), i1)]})
         kind, name = k.split(" ", 1)
-        out.append({"object": name, "kind": kind, "hunks": hunks})
+        out.append({"object": shown.get(k, name), "kind": kind, "hunks": hunks})
     return out
 
 
@@ -755,13 +770,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             v["data_type"] = type_text(v["data_type"])
         return v
     for k in sorted(set(tn) - set(to)):
-        res["tags"]["added"].append(dict(name=k.split("::", 1)[1], scope=k.split("::", 1)[0], **tag_view(tn[k])))
+        res["tags"]["added"].append(dict(name=k.split("::", 1)[1], scope=tn[k].get("scope") or "", **tag_view(tn[k])))
     for k in sorted(set(to) - set(tn)):
-        res["tags"]["removed"].append(dict(name=k.split("::", 1)[1], scope=k.split("::", 1)[0], **tag_view(to[k])))
+        res["tags"]["removed"].append(dict(name=k.split("::", 1)[1], scope=to[k].get("scope") or "", **tag_view(to[k])))
     for k in sorted(set(to) & set(tn)):
         a, b = tag_view(to[k]), tag_view(tn[k])
         if a != b:
-            res["tags"]["changed"].append({"name": k.split("::", 1)[1], "scope": k.split("::", 1)[0],
+            res["tags"]["changed"].append({"name": k.split("::", 1)[1], "scope": tn[k].get("scope") or "",
                                            "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in set(a).union(b)
                                                        if a.get(f) != b.get(f)}})
     for k in sorted(set(dtn) - set(dto), key=str):

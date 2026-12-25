@@ -18,6 +18,12 @@ a `globalVars` list named `GVL_Cell` that declares `Jam_Limit` (4 in West, 6 in 
 `Shared_east.xml` change one of the two to 9. Before the fix both lists had the scope `global:GVL_Cell`, so one
 replaced the other: the West change gave exit 0 and no change at all.
 
+`Single_east.xml` is `Shared_before.xml` with resource `West` left out, so East's `GVL_Cell` is the only list of
+that name (scope `global:GVL_Cell`). `Single_east_west_added.xml` adds West's list back and changes East's
+`Jam_Limit` 6 -> 9; `Single_east_changed.xml` is `Single_east.xml` with that change, the mirror (West removed while
+East changes) when compared with `Shared_before.xml`. Before the fix, adding or removing the second list re-named
+the first, so East's variable was listed as removed and added and its 6 -> 9 was not shown.
+
 `Twin_before.xml` holds a program `P` with three LD networks; two of them drive coil `X`. In `Twin_rewired.xml`
 the second `X` is fed by contact `D` instead of `B` and its executionOrderId goes 20 -> 35 (and `Y` 30 -> 25).
 Before the fix the rewired coil lost its stored value when it was matched to its old self and read "position in

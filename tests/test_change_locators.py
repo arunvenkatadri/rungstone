@@ -151,6 +151,43 @@ class GlobalsWithTheirPlace(unittest.TestCase):
         self.assertEqual(sorted(t["scope"] for pr in json.loads(out)["projects"] for t in pr["tags"]),
                          ["global:Cells/East/GVL_Cell", "global:Cells/West/GVL_Cell"])
 
+    def changes(self, a, b):
+        rc, out = cli("diff", os.path.join(F, a), os.path.join(F, b), "--json")
+        res = json.loads(out[:out.rindex("}") + 1])
+        tags = dict((k, sorted((t["name"], t["scope"]) for t in res["tags"][k])) for k in ("added", "removed", "changed"))
+        decls = [(d["object"], [(h["old"][0]["text"].strip(), h["new"][0]["text"].strip()) for h in d["hunks"]])
+                 for d in res["declarations"]]
+        return rc, tags, decls
+
+    def test_a_list_keeps_its_identity_when_one_of_its_name_is_added(self):
+        # East's GVL_Cell is alone (scope global:GVL_Cell); the new version adds West's GVL_Cell, which names both
+        # with their place, and changes East 6 -> 9. The change to East is reported, and East is not re-added
+        for cmd in ("diff", "review", "what-changed"):
+            rc, out = cli(cmd, os.path.join(F, "Single_east.xml"), os.path.join(F, "Single_east_west_added.xml"))
+            self.assertEqual(rc, 1, cmd)
+            self.assertIn("9", out)
+        rc, tags, decls = self.changes("Single_east.xml", "Single_east_west_added.xml")
+        self.assertEqual(tags, {"added": [("Jam_Limit", "global:Cells/West/GVL_Cell")], "removed": [], "changed": []})
+        self.assertEqual(decls, [("Cells/East/GVL_Cell", [("Jam_Limit : INT := 6;", "Jam_Limit : INT := 9;")])])
+
+    def test_a_list_keeps_its_identity_when_one_of_its_name_is_removed(self):
+        # the mirror: both lists, then West removed while East changes 6 -> 9
+        rc, tags, decls = self.changes("Shared_before.xml", "Single_east_changed.xml")
+        self.assertEqual(rc, 1)
+        self.assertEqual(tags, {"added": [], "removed": [("Jam_Limit", "global:Cells/West/GVL_Cell")], "changed": []})
+        self.assertEqual(decls, [("Cells/East/GVL_Cell", [("Jam_Limit : INT := 6;", "Jam_Limit : INT := 9;")])])
+
+    def test_adding_or_removing_the_other_list_alone(self):
+        rc, tags, decls = self.changes("Single_east.xml", "Shared_before.xml")
+        self.assertEqual((rc, tags, decls), (1, {"added": [("Jam_Limit", "global:Cells/West/GVL_Cell")], "removed": [],
+                                                  "changed": []}, []))
+        rc, tags, decls = self.changes("Shared_before.xml", "Single_east.xml")
+        self.assertEqual((rc, tags, decls), (1, {"added": [], "removed": [("Jam_Limit", "global:Cells/West/GVL_Cell")],
+                                                  "changed": []}, []))
+        rc, out = cli("parse", os.path.join(F, "Single_east.xml"), "--json")
+        (t,) = [t for pr in json.loads(out)["projects"] for t in pr["tags"]]
+        self.assertEqual((t["scope"], t["place"]), ("global:GVL_Cell", "Cells/East/GVL_Cell"))
+
     def test_one_name_stated_twice_in_a_file_is_never_dropped(self):
         # two lists with one name in one resource: an export Rungstone cannot tell apart by place; each is still
         # compared, the second numbered after the first, so a change to either is reported
