@@ -608,6 +608,14 @@ The guidance in `skills/*/references/` is written in our own words, and the alar
 published values, which a site's alarm philosophy may override. No text from these standards is reproduced; get
 them from ISA, IEC or EEMUA.
 
+## Rungstone Pro
+
+Rungstone stays free and open source under the MIT license, and every feature in this repository stays in it.
+Teams that want a self-hosted shared workbench with engineer sign-off can use Rungstone Pro, at $1,500 per site
+per year: [Rungstone Pro](PRO_URL_TODO).
+
+<!-- PRO_URL TODO: the buy page does not exist yet. Replace PRO_URL_TODO above with its address. -->
+
 ## Trademarks
 
 Product and company names used in this project, including the vendor and product names of the PLC, HMI, SCADA
