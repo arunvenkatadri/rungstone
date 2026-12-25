@@ -2202,6 +2202,7 @@ def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=Non
 
 
 CONFIG_RE = re.compile(r"^[ \t]*CONFIGURATION\b.*?^[ \t]*END_CONFIGURATION\b[^\n]*", re.I | re.M | re.S)
+RESOURCE_RE = re.compile(r"^[ \t]*RESOURCE\s+(\w+)\b.*?^[ \t]*END_RESOURCE\b[^\n]*", re.I | re.M | re.S)
 TASK_DECL_RE = re.compile(r"^\s*TASK\s+(\w+)\s*\(([^)]*)\)", re.I | re.M)
 TASK_PROG_RE = re.compile(r"^\s*PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?(\w+)\s*(?:WITH\s+(\w+)\s*)?:\s*(\w+)", re.I | re.M)
 
@@ -2225,10 +2226,16 @@ def parse_configuration(project, text):
             t["programs"].append(pm.group(3))
         project["tasks"].extend(compact(t) for t in tasks.values())
         cname = re.match(r"\s*CONFIGURATION\s+(\w+)", block, re.I)
-        for _, d in parse_decls(block):
-            t = dict(d)
-            t["scope"] = "global:" + (cname.group(1) if cname else "CONFIGURATION")
-            project["tags"].append(t)
+        config = cname.group(1) if cname else "CONFIGURATION"
+        # a resource's globals are named with their resource (global:Plant/CPU1), the configuration's own with the
+        # configuration: the same name in two resources is two variables
+        parts = [(config + "/" + r.group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
+        parts.append((config, RESOURCE_RE.sub(lambda r: re.sub(r"[^\n]", " ", r.group(0)), block)))
+        for where, text_ in parts:
+            for _, d in parse_decls(text_):
+                t = dict(d)
+                t["scope"] = "global:" + where
+                project["tags"].append(t)
         return re.sub(r"[^\n]", " ", block)
     return CONFIG_RE.sub(take, text)
 
@@ -2629,6 +2636,40 @@ def po_codesys_meta(pou, iface):
     return meta
 
 
+def po_global_containers(root):
+    """{id(globalVars element): the scope name of its variables}. A named list (a CODESYS GVL, which CODESYS
+    exports inside a resource's addData) is its name, the name code qualifies its variables with (GVL_IO.bPump).
+    A nameless list is the configuration and resource it is declared in, joined with "/" (Plant/CPU1, or Plant for
+    the configuration's own globals): the same name in two resources is two variables. "" for a nameless list
+    outside any configuration. A list name the file uses in more than one place gets that place before it
+    (Plant/CPU1/GVL_Cell and Plant/CPU2/GVL_Cell): two lists are never one."""
+    found = []
+
+    def walk(el, where):
+        n = lname(el)
+        if n in ("configuration", "resource"):
+            where = where + [el.attrib.get("name") or "(unnamed %s)" % n]
+        elif n == "globalVars":
+            found.append((el, el.attrib.get("name"), "/".join(where)))
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, where)
+    walk(root, [])
+    places_of = {}
+    for _, name, where in found:
+        if name:
+            places_of.setdefault(name, set()).add(where)
+    out = {}
+    for el, name, where in found:
+        if not name:
+            out[id(el)] = where
+        elif len(places_of[name]) > 1 and where:
+            out[id(el)] = where + "/" + name
+        else:
+            out[id(el)] = name
+    return out
+
+
 def parse_plcopen(path_, root, ctx):
     project = new_project(path_, "plcopen-xml")
     hdr = kid(root, "fileHeader")
@@ -2711,8 +2752,11 @@ def parse_plcopen(path_, root, ctx):
         methods = sorted(m.attrib.get("name") for m in descendants(itf, "Method") if m.attrib.get("name"))
         project["routines"].append(compact({"id": itf.attrib["name"], "program": None, "name": itf.attrib["name"],
                                             "kind": "interface", "methods": methods, "extends": meta.get("extends")}))
+    places = po_global_containers(root)
     for gv in descendants(root, "globalVars"):
-        scope = "global:" + (gv.attrib.get("name") or "")
+        # a variable of a configuration or resource is named with it (global:Plant/CPU1): the same name in two
+        # resources is two variables, never one
+        scope = "global:" + places[id(gv)] if places.get(id(gv)) else "global"
         gv_attrs = po_attributes(gv)
         for v in kids(gv, "variable"):
             project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "data_type": po_type(v),

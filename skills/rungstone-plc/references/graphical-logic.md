@@ -48,7 +48,13 @@ listed as a gap, and so is an operand it cannot render exactly.
   qualifier, conditions, execution order), and wires added or removed. Given a folder for drawings, `diff_exports.py` also writes a
   side-by-side drawing per changed network with removed elements in red, added in green and changed in amber.
   Execution order is compared as the relative order of the elements both versions have, so renumbering is not a
-  change. For each output, coil and block whose input now comes from a different expression (a rewired pin, a
+  change; an element that now runs at another place is reported with the `executionOrderId` values the export
+  stores (`execution order 80 -> 90`), and one whose own stored value is the same but which others moved around
+  by its position, with that stored value named. In a PLCopen LD body, which holds several networks with no
+  element of its own for each, every element and wire change names its network: a connected group of elements
+  and wires, numbered from 1 in the export's document order of its first element (a connector joins its
+  continuations' network). The body's text items are numbered by network too (`network 1.3` is body 1, network
+  3; `1.3.2` its second statement), and the JSON lists the export's `localId`s of each network a change touches. For each output, coil and block whose input now comes from a different expression (a rewired pin, a
   parallel leg, a dropped condition) the diff gives the old and new expression. The review asks about each of
   those, each removed or added condition, each changed parameter or preset, each sequence, jump or execution order
   change, and always asks for a comparison in the vendor software when graphical logic changed, because rules can

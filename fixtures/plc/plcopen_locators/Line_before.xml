@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="Rungstone fixtures" productName="hand-written" productVersion="1" creationDateTime="2026-12-24T08:00:00" />
+  <contentHeader name="Mixing_Line" modificationDateTime="2026-12-24T08:00:00">
+    <coordinateInfo><fbd><scaling x="1" y="1" /></fbd><ld><scaling x="1" y="1" /></ld><sfc><scaling x="1" y="1" /></sfc></coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes />
+    <pous>
+      <pou name="Line" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="Start"><type><BOOL /></type></variable>
+            <variable name="Stop"><type><BOOL /></type></variable>
+            <variable name="Run"><type><BOOL /></type></variable>
+            <variable name="Level_OK"><type><BOOL /></type></variable>
+            <variable name="Guard"><type><BOOL /></type></variable>
+            <variable name="Pump"><type><BOOL /></type></variable>
+            <variable name="Drain"><type><BOOL /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <LD>
+            <leftPowerRail localId="100" height="40" width="10"><position x="10" y="20" /><connectionPointOut formalParameter="none" /></leftPowerRail>
+            <contact localId="101" height="20" width="30"><position x="60" y="20" /><connectionPointIn><connection refLocalId="100" /></connectionPointIn><connectionPointOut /><variable>Start</variable></contact>
+            <contact localId="102" negated="true" height="20" width="30"><position x="140" y="20" /><connectionPointIn><connection refLocalId="101" /></connectionPointIn><connectionPointOut /><variable>Stop</variable></contact>
+            <coil localId="103" executionOrderId="10" height="20" width="30"><position x="300" y="20" /><connectionPointIn><connection refLocalId="102" /></connectionPointIn><connectionPointOut /><variable>Run</variable></coil>
+            <rightPowerRail localId="199" height="40" width="10"><position x="400" y="20" /><connectionPointIn><connection refLocalId="103" /></connectionPointIn></rightPowerRail>
+            <leftPowerRail localId="200" height="40" width="10"><position x="10" y="100" /><connectionPointOut formalParameter="none" /></leftPowerRail>
+            <contact localId="201" height="20" width="30"><position x="60" y="100" /><connectionPointIn><connection refLocalId="200" /></connectionPointIn><connectionPointOut /><variable>Run</variable></contact>
+            <contact localId="202" height="20" width="30"><position x="140" y="100" /><connectionPointIn><connection refLocalId="201" /></connectionPointIn><connectionPointOut /><variable>Level_OK</variable></contact>
+            <coil localId="203" storage="set" executionOrderId="20" height="20" width="30"><position x="300" y="100" /><connectionPointIn><connection refLocalId="202" /></connectionPointIn><connectionPointOut /><variable>Pump</variable></coil>
+            <rightPowerRail localId="299" height="40" width="10"><position x="400" y="100" /><connectionPointIn><connection refLocalId="203" /></connectionPointIn></rightPowerRail>
+            <leftPowerRail localId="300" height="40" width="10"><position x="10" y="180" /><connectionPointOut formalParameter="none" /></leftPowerRail>
+            <contact localId="301" negated="true" height="20" width="30"><position x="60" y="180" /><connectionPointIn><connection refLocalId="300" /></connectionPointIn><connectionPointOut /><variable>Run</variable></contact>
+            <coil localId="302" storage="reset" executionOrderId="30" height="20" width="30"><position x="300" y="180" /><connectionPointIn><connection refLocalId="301" /></connectionPointIn><connectionPointOut /><variable>Pump</variable></coil>
+            <rightPowerRail localId="399" height="40" width="10"><position x="400" y="180" /><connectionPointIn><connection refLocalId="302" /></connectionPointIn></rightPowerRail>
+          </LD>
+        </body>
+      </pou>
+      <pou name="Calc" pouType="program">
+        <interface>
+          <localVars>
+            <variable name="Run_Latch"><type><BOOL /></type></variable>
+            <variable name="Start"><type><BOOL /></type></variable>
+            <variable name="Stop"><type><BOOL /></type></variable>
+            <variable name="Guard"><type><BOOL /></type></variable>
+            <variable name="Alarm"><type><BOOL /></type></variable>
+            <variable name="Run"><type><BOOL /></type></variable>
+            <variable name="Run_Prev"><type><BOOL /></type></variable>
+            <variable name="Level"><type><REAL /></type></variable>
+            <variable name="Starts"><type><INT /></type></variable>
+          </localVars>
+        </interface>
+        <body>
+          <ST><xhtml xmlns="http://www.w3.org/1999/xhtml">Run_Latch := (Start OR Run_Latch) AND NOT Stop AND Guard;
+IF Level > 100.0 THEN
+    Alarm := TRUE;
+END_IF;
+IF Run AND NOT Run_Prev THEN
+    Starts := Starts + 1;
+END_IF;
+Run_Prev := Run;</xhtml></ST>
+        </body>
+      </pou>
+    </pous>
+  </types>
+  <instances>
+    <configurations>
+      <configuration name="Plant">
+        <resource name="CPU1">
+          <task name="Main" interval="T#10ms" priority="1"><pouInstance name="LineInst" typeName="Line" /></task>
+          <globalVars>
+            <variable name="Level_Sensor" address="%IW2"><type><INT /></type></variable>
+            <variable name="Flush"><type><BOOL /></type></variable>
+          </globalVars>
+        </resource>
+        <globalVars>
+          <variable name="Line_Speed"><type><INT /></type><initialValue><simpleValue value="40" /></initialValue></variable>
+        </globalVars>
+      </configuration>
+    </configurations>
+  </instances>
+</project>

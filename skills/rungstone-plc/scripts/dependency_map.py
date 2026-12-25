@@ -260,7 +260,9 @@ def build_index(projects):
             name = t.get("name") or ""
             scope = t.get("scope", "")
             if scope.startswith("global:") and scope != "global:":
+                # a list named with its place (Plant/CPU1/GVL_Cell) is still GVL_Cell in code (GVL_Cell.x)
                 idx.gvls.add(scope.split(":", 1)[1].lower())
+                idx.gvls.add(scope.rsplit("/", 1)[-1].split(":", 1)[-1].lower())
             if scope.startswith("program:"):
                 key = "program:%s.%s" % (scope.split(":", 1)[1], name)
             else:
