@@ -1439,6 +1439,35 @@ def to_markdown(res):
     return "\n".join(L) + "\n"
 
 
+# the formats whose declarations the text view (plc_text.py) reads and diff_exports.diff_declarations compares
+DECLARATION_FORMATS = ("plcopen-xml", "beckhoff-twincat", "beckhoff-twincat-plcproj", "beckhoff-twincat-system",
+                       "iec-st", "siemens-scl", "siemens-stl")
+
+
+def saved_parse_not_read(pr, path_):
+    """A saved parse (parse_project JSON) holds less than the export it was made from: no declaration text, no
+    Rockwell tag data and no SimaticML start values. What it lacks is recorded as not read (parse_project.mark_not_read), so the comparison's
+    coverage is partial, the report says so at its top, and the command exits at least 1, as for any input not
+    read: a comparison of saved parses never passes as complete."""
+    src = os.path.basename(str(pr.get("file") or "?"))
+    fmt = str(pr.get("format") or "")
+    if fmt in DECLARATION_FORMATS:
+        pp.mark_not_read(pr, "%s declarations" % src,
+                         "read from a saved parse (%s), which holds no declaration text: initial values, comments and "
+                         "pragmas written in declarations are not compared; compare the exports themselves to see "
+                         "them." % os.path.basename(path_))
+    if fmt.startswith("rockwell") and "_tag_data" not in pr:
+        pp.mark_not_read(pr, "%s tag data" % src,
+                         "read from a saved parse (%s), which holds no tag data: tag values are not compared; compare "
+                         "the exports themselves to see them." % os.path.basename(path_))
+    if fmt == "siemens-simaticml" and "_tag_data" not in pr:
+        pp.mark_not_read(pr, "%s start values" % src,
+                         "read from a saved parse (%s), which holds no start values: the start values of data blocks, "
+                         "block interfaces and PLC data types are not compared; compare the exports themselves to see "
+                         "them." % os.path.basename(path_))
+    return pr
+
+
 def load_projects(files, allow, listing_only=False, consult=None, unknown=False):
     """The projects of files (exports, or parse_project JSON). consult: more projects, already parsed, read only to
     decide which data types are withheld as safety-related across the whole project (git mode reads only changed
@@ -1452,7 +1481,7 @@ def load_projects(files, allow, listing_only=False, consult=None, unknown=False)
                 d = json.loads(pp.read_text(f))
                 if d.get("tool") == "rungstone/parse_project":
                     for pr in d["projects"]:
-                        pr["_saved"] = f   # read from a saved parse: no declaration text (diff_exports says so)
+                        saved_parse_not_read(pr, f)
                     projects.extend(d["projects"])
                     continue
             except ValueError:

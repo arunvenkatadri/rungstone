@@ -1,8 +1,11 @@
-"""Comparing two saved parses (rungstone parse --json) names what a saved parse does not hold.
+"""Comparing saved parses (rungstone parse --json) fails closed.
 
-A saved parse has no declaration text, so an initial value, comment or pragma written in a declaration cannot be
-compared from it. Found by an independent review (December 2026); the fixtures in fixtures/plc/plcopen_saved/ were
-written for Rungstone (README there)."""
+A saved parse has no declaration text, no Rockwell tag data and no SimaticML start values, so an initial value,
+comment, pragma, tag value or start value changed only there cannot be compared from it. Each side read from a
+saved parse records what it lacks as not read: the comparison's coverage is partial, its report starts with "Not
+everything was analysed", and diff, review and what-changed exit 1, also with --exit-zero (the exit code contract
+in docs/no-ai-mode.md). Found by an independent review (December 2026); the fixtures in fixtures/plc/plcopen_saved/
+were written for Rungstone (README there)."""
 import json
 import os
 import subprocess
@@ -12,70 +15,113 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 F = os.path.join(ROOT, "fixtures", "plc", "plcopen_saved")
+COMMANDS = ("diff", "review", "what-changed")
 
 
 def cli(*args):
     p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "rungstone")] + list(args), capture_output=True,
-                       text=True, cwd=ROOT, timeout=120)
-    return p.returncode, p.stdout + p.stderr
+                       text=True, cwd=ROOT, timeout=300)
+    return p.returncode, p.stdout, p.stderr
 
 
 def as_json(out):
     return json.loads(out[out.index("{"):out.rindex("}") + 1])
 
 
-class SavedParse(unittest.TestCase):
+def save(tmp, src, name):
+    rc, out, err = cli("parse", src, "--json")
+    assert rc == 0, err
+    p = os.path.join(tmp, name)
+    with open(p, "w") as f:
+        f.write(out)
+    return p
+
+
+class SavedPlcopen(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.saved = []
-        for side in ("before", "after"):
-            rc, out = cli("parse", os.path.join(F, "Dosing_%s.xml" % side), "--json")
-            p = os.path.join(cls.tmp.name, "%s.json" % side)
-            with open(p, "w") as f:
-                f.write(out)
-            cls.saved.append(p)
+        cls.exports = [os.path.join(F, "Dosing_%s.xml" % s) for s in ("before", "after")]
+        cls.saved = [save(cls.tmp.name, x, os.path.basename(x)[:-4] + ".json") for x in cls.exports]
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_exports_show_the_initial_value(self):
-        rc, out = cli("diff", os.path.join(F, "Dosing_before.xml"), os.path.join(F, "Dosing_after.xml"), "--json")
+    def test_exports_show_the_initial_value_and_are_complete(self):
+        rc, out, err = cli("diff", *(self.exports + ["--json"]))
         self.assertEqual(rc, 1)
-        (d,) = as_json(out)["declarations"]
+        res = as_json(out)
+        self.assertEqual(res["coverage"]["status"], "complete")
+        (d,) = res["declarations"]
         self.assertEqual([(h["old"][0]["text"].strip(), h["new"][0]["text"].strip()) for h in d["hunks"]],
                          [("Max_Shots : INT := 12;", "Max_Shots : INT := 20;")])
+        rc, out, err = cli("diff", *(self.exports + ["--exit-zero"]))
+        self.assertEqual(rc, 0)   # everything was read: --exit-zero applies
 
-    def test_saved_parses_say_declarations_were_not_read(self):
-        rc, out = cli("diff", *(self.saved + ["--json"]))
-        res = as_json(out)
-        self.assertEqual(res["declarations"], [])
-        notes = [x for x in res["not_compared"] if "declarations were not read" in x]
-        self.assertEqual([n.split(":", 1)[0] for n in notes],
-                         ["In the old version, Dosing_before.xml", "In the new version, Dosing_after.xml"])
-        for n, s in zip(notes, ("before.json", "after.json")):
-            self.assertIn("a parse_project JSON, %s" % s, n)
-            self.assertIn("initial value", n)
+    def test_every_command_fails_closed(self):
+        for cmd in COMMANDS:
+            for extra in ([], ["--json"], ["--exit-zero"], ["--json", "--exit-zero"]):
+                rc, out, err = cli(cmd, *(self.saved + extra))
+                self.assertEqual(rc, 1, (cmd, extra, err, out[:400]))
+                self.assertIn("not everything was analysed", err, (cmd, extra))
+
+    def test_coverage_is_partial_with_each_side_counted(self):
         for cmd in ("diff", "review"):
-            rc, out = cli(cmd, *self.saved)
-            self.assertEqual(out.count("declarations were not read"), 2, (cmd, out[:600]))
+            rc, out, err = cli(cmd, *(self.saved + ["--json"]))
+            res = as_json(out)
+            self.assertEqual(res["coverage"]["status"], "partial", cmd)
+            self.assertEqual(res["coverage"]["items_not_read"], 2, cmd)
+            items = sorted((side, x["file"], x["item"]) for side, xs in res["not_read"].items() for x in xs)
+            self.assertEqual(items, [("new", "Dosing_after.xml", "Dosing_after.xml declarations"),
+                                     ("old", "Dosing_before.xml", "Dosing_before.xml declarations")], cmd)
+            for x in res["not_read"]["old"] + res["not_read"]["new"]:
+                self.assertIn("saved parse", x["reason"])
+                self.assertIn("initial values", x["reason"])
+        rc, out, err = cli("diff", *self.saved)
+        self.assertIn("**Not everything was analysed.** 2 file(s) or object(s) were not read", out)
 
-    def test_what_changed_counts_them_as_read_in_part(self):
-        rc, out = cli("what-changed", *self.saved)
-        self.assertEqual(rc, 1, out[:800])   # something could not be compared: a person looks
+    def test_what_changed_lists_both_as_read_in_part(self):
+        rc, out, err = cli("what-changed", *self.saved)
         self.assertIn("Could not read or compare: **2** item(s) (0 file(s) not read, 2 read in part", out)
-        self.assertEqual(out.count("which holds no declaration text (initial values, comments, pragmas)"), 2)
-        self.assertNotIn("declarations were not read", out)   # listed once, under Read in part
-        rc, out = cli("what-changed", *(self.saved + ["--json"]))
-        gaps = [g for g in as_json(out)["gaps"] if "saved parse" in g["why"]]
-        self.assertEqual([(g["kind"], g["side"]) for g in gaps], [("partly_read", "before"), ("partly_read", "after")])
+        rc, out, err = cli("what-changed", *(self.saved + ["--json"]))
+        res = as_json(out)
+        gaps = [g for g in res["gaps"] if "saved parse" in g["why"] and g["kind"] != "never_compared"]
+        self.assertEqual(sorted((g["kind"], g["side"]) for g in gaps),
+                         [("partly_read", "after"), ("partly_read", "before")])
 
     def test_one_saved_side_is_named_alone(self):
-        rc, out = cli("diff", self.saved[0], os.path.join(F, "Dosing_after.xml"), "--json")
-        notes = [x for x in as_json(out)["not_compared"] if "declarations were not read" in x]
-        self.assertEqual(len(notes), 1)
-        self.assertTrue(notes[0].startswith("In the old version"))
+        rc, out, err = cli("diff", self.saved[0], self.exports[1], "--json", "--exit-zero")
+        self.assertEqual(rc, 1)
+        res = as_json(out)
+        self.assertEqual(res["coverage"]["items_not_read"], 1)
+        self.assertEqual([x["file"] for x in res["not_read"]["old"]], ["Dosing_before.xml"])
+        self.assertEqual(res["not_read"]["new"], [])
+
+
+class SavedTagValues(unittest.TestCase):
+    """Rockwell tag data and SimaticML start values are not in a saved parse either."""
+
+    def check(self, before, after, what):
+        with tempfile.TemporaryDirectory() as d:
+            saved = [save(d, before, "a.json"), save(d, after, "b.json")]
+            rc, out, err = cli("diff", *(saved + ["--json", "--exit-zero"]))
+        self.assertEqual(rc, 1, err)
+        res = as_json(out)
+        self.assertEqual(res["coverage"]["status"], "partial")
+        items = res["not_read"]["old"] + res["not_read"]["new"]
+        self.assertEqual(len(items), 2)
+        for x in items:
+            self.assertTrue(x["item"].endswith(what), x)
+            self.assertIn("saved parse", x["reason"])
+
+    def test_rockwell(self):
+        self.check(os.path.join(ROOT, "fixtures", "plc", "tag_data", "v1", "Mixer.L5X"),
+                   os.path.join(ROOT, "fixtures", "plc", "tag_data", "v2", "Mixer.L5X"), " tag data")
+
+    def test_simaticml(self):
+        s = os.path.join(ROOT, "fixtures", "plc", "siemens_db_start_values")
+        self.check(os.path.join(s, "DB_Line_before.xml"), os.path.join(s, "DB_Line_plain.xml"), " start values")
 
 
 if __name__ == "__main__":

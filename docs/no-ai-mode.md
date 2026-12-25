@@ -152,11 +152,19 @@ Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind i
 `lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they
 return 0 whenever they ran, so a gate built on a script's exit code passes on input that was not analysed.
 
-A saved parse (`parse --json` output given to `diff`, `review` or `what-changed` in place of an export) holds less
-than the export: no declaration text and no Rockwell tag data. Initial values, comments and pragmas written in
-TwinCAT, PLCopen, ST, SCL and STL declarations, and Rockwell tag values, are then not compared on that side.
-`diff` and `review` name each such side under *Not compared*; `what-changed` lists it under *Read in part* with
-what it lacks, and so exits 1. Compare the exports themselves to see those changes.
+A saved parse (`parse --json` output given to `diff`, `review`, `what-changed` or `changelog-draft` in place of
+an export) holds less than the export: no declaration text, no Rockwell tag data and no SimaticML start values.
+What a side read from one lacks is not read, and is treated as any other input not read: each such side is listed
+under *Not read* (in `--json`, `not_read`, with `coverage` `partial` and `items_not_read` counting it; in
+`what-changed`, under *Read in part*), the report starts with **Not everything was analysed**, and the exit code is
+at least 1, also with `--exit-zero`. Compare the exports themselves to see changes to initial values, comments,
+pragmas, tag values and start values.
+
+The table above can be read two ways for a saved parse: the file itself is read in full, yet part of what the
+export held is not in it. Rungstone takes the reading that fails closed: "everything given was analysed" (exit 0)
+means everything the comparison covers was there to compare, so a side that lacks part of it counts as input
+not read. `what-changed` and `changelog-draft` follow the same rule: anything listed as not read or read in part
+gives at least 1, also with `--exit-zero`.
 
 Errors go to standard error as `rungstone COMMAND: error: ...`; results go to standard output (or the `-o`
 file), so `--json` output can be piped straight into another program.
@@ -377,7 +385,7 @@ program, and the controller tags as one item, is compared by a fingerprint of it
 and exits 3, with the safety changes listed.
 
 `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
-compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
+compare it: each side is listed under *Not read* and the comparison exits at least 1 (see Exit codes). Forced values (`ForceData`) are not read: a change there is listed
 under *Changed, not read by Rungstone* (below).
 
 ### Start values in a Siemens SimaticML export
@@ -402,8 +410,8 @@ entry per block or type, member by member:
   safety function), and those of such a PLC data type, are compared by fingerprint only and listed as a
   safety-related change. F-blocks and blocks excluded by name are not read at all.
 
-`parse --json` leaves start values out, as it leaves out Rockwell tag data; `diff` of two saved parse results says
-so under *Not compared*.
+`parse --json` leaves start values out, as it leaves out Rockwell tag data; in a `diff` of two saved parse results
+each side is listed under *Not read* and the comparison exits at least 1 (see Exit codes).
 
 ### What the fingerprint folds
 

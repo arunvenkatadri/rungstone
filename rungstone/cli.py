@@ -369,6 +369,19 @@ def cmd_review(a):
     return covered(ATTENTION if res.get("questions") and not a.exit_zero else OK, res)
 
 
+def report_not_read(rc, res):
+    """A what-changed report's exit code once what was not read is counted: at least 1 when any input, or any
+    part of it, was not read, also with --exit-zero (the exit code contract: --exit-zero never hides input that
+    was not read)."""
+    g = (res or {}).get("summary", {}).get("gaps", {})
+    n = (g.get("not_read") or 0) + (g.get("partly_read") or 0)
+    if n:
+        sys.stderr.write("rungstone: not everything was analysed: %d file(s) or part(s) were not read or were read "
+                         "only in part (see Could not read or compare)\n" % n)
+        return max(rc, ATTENTION)
+    return rc
+
+
 def report_has_findings(res):
     """A what-changed report needs a person when anything changed, anything needs attention, or anything could
     not be read or compared."""
@@ -409,7 +422,7 @@ def cmd_what_changed(a):
     if page_error:   # the text report is out in full; the page is not
         sys.stderr.write("rungstone what-changed: internal error: %s\n" % page_error)
         return INTERNAL
-    return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
+    return report_not_read(ATTENTION if report_has_findings(res) and not a.exit_zero else OK, res)
 
 
 def cmd_changelog_draft(a):
@@ -459,7 +472,7 @@ def cmd_changelog_draft(a):
         sys.stderr.write("wrote %s\n" % a.output)
     else:
         emit(a, md, data)
-    return ATTENTION if report_has_findings(res) and not a.exit_zero else OK
+    return report_not_read(ATTENTION if report_has_findings(res) and not a.exit_zero else OK, res)
 
 
 def cmd_deps(a):

@@ -30,7 +30,8 @@ Rungstone" with its path in the file.
 
 Not compared: HMI files, device configuration other than TwinCAT I/O links, and
 CODESYS I/O mapping other than AT addresses. Initial values written in declarations (TwinCAT, PLCopen, ST and SCL
-source) are compared.
+source) are compared when the export itself is given; a saved parse holds no declaration text, and what it lacks is
+recorded as not read (dependency_map.saved_parse_not_read).
 
 Usage:
   python3 diff_exports.py OLD NEW [--md report.md] [-o out.json] [--context 1] [--svg-dir DIR]
@@ -950,7 +951,9 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "held in Decorated or String form and every part of it is read, otherwise by a fingerprint "
                            "of the data as written (data changed, values not compared in detail). The start values a "
                            "SimaticML export writes for a data block, a block's interface or a PLC data type are "
-                           "compared under Tag data value by value; what logic reads them is not traced.",
+                           "compared under Tag data value by value; what logic reads them is not traced. All of these "
+                           "are compared only where the export itself is given: a saved parse (parse --json) holds no "
+                           "declaration text and no tag data, and each side read from one is listed under Not read.",
                            "Interfaces in a CODESYS PLCopen XML export (held in vendor data Rungstone does not read; "
                            "TwinCAT .TcIO interfaces are compared).",
                            "TwinCAT project options and other .plcproj settings (ProjectExtensions, PropertyGroup "
@@ -970,29 +973,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             for g in dm.pp.decl_gaps(pr):
                 res["not_compared"].append("In the %s version, %s, %s." % (
                     side, os.path.basename(str(pr.get("file") or "?")), g))
-    # a saved parse (parse --json) holds no declaration text: what Declarations compares for these formats
-    # (initial values, comments, pragmas) is not there to compare
-    for side, projects in (("old", old_projects), ("new", new_projects)):
-        for pr in projects:
-            if saved_note(side, pr):
-                res["not_compared"].append(saved_note(side, pr))
     return res
-
-
-def saved_note(side, pr):
-    """The Not compared line for a project read from a saved parse in a format whose declarations are compared,
-    else None."""
-    if not pr.get("_saved") or str(pr.get("format") or "") not in DECLARATION_FORMATS:
-        return None
-    return ("In the %s version, %s: declarations were not read (the input is a parse_project JSON, %s, which holds no "
-            "declaration text), so a change to an initial value, a comment or a pragma written in a declaration there "
-            "is not shown. Compare the exports themselves to see them." % (
-                side, os.path.basename(str(pr.get("file") or "?")), os.path.basename(pr["_saved"])))
-
-
-# the formats whose declarations the text view (plc_text.py) reads and diff_declarations compares
-DECLARATION_FORMATS = ("plcopen-xml", "beckhoff-twincat", "beckhoff-twincat-plcproj", "beckhoff-twincat-system",
-                       "iec-st", "siemens-scl", "siemens-stl")
 
 
 # TwinCAT's element names for graphical implementations, as engineers know them
