@@ -24,11 +24,11 @@ Safety logic is excluded from both versions and its content never compared: a fi
 its file's bytes) says only whether it changed. If anything safety-related was added, removed or changed,
 say so and hand it to the safety team.
 
-Rockwell tag data is compared under Tag data (tag_data.py), and every other part of a Rockwell export is
+Rockwell tag data and SimaticML start values are compared under Tag data (tag_data.py), and every other part of a Rockwell export is
 accounted for (l5x_parts.py): a part Rungstone does not read that differs is listed under "Changed, not read by
 Rungstone" with its path in the file.
 
-Not compared: SimaticML DB start values, HMI files, device configuration other than TwinCAT I/O links, and
+Not compared: HMI files, device configuration other than TwinCAT I/O links, and
 CODESYS I/O mapping other than AT addresses. Initial values written in declarations (TwinCAT, PLCopen, ST and SCL
 source) are compared.
 
@@ -749,7 +749,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         # dimensions (array size), usage (Input/Output/InOut of a program tag) and external access (what an HMI or
         # another controller may read or write) are part of a tag's declaration
         v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
-                                   "dimensions", "usage", "external_access")
+                                   "dimensions", "usage", "external_access", "value")
              if t.get(k) is not None}
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])
@@ -943,13 +943,14 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "TwinCAT objects other than POUs, GVLs, DUTs, interfaces and tasks (visualizations, text "
                            "lists and the like), and object files a .plcproj does not list (folder and git mode read "
                            "only the listed ones; skipped files are named in the file list).",
-                           "Tag values held outside declarations in exports other than Rockwell's: the start values "
-                           "of DBs in a TIA SimaticML export. Initial values written in declarations (TwinCAT, PLCopen, "
-                           "ST and SCL source, including SCL DB start values) are compared under Declarations. Rockwell "
-                           "tag data (.L5X and .L5K tags, AOI defaults, module tags) is compared under Tag data: value "
-                           "by value where it is held in Decorated or String form and every part of it is read, "
-                           "otherwise by a fingerprint of the data as written (data changed, values not compared in "
-                           "detail).",
+                           "Tag values held outside declarations other than Rockwell tag data and TIA SimaticML start "
+                           "values. Initial values written in declarations (TwinCAT, PLCopen, ST and SCL source, "
+                           "including SCL DB start values) are compared under Declarations. Rockwell tag data (.L5X and "
+                           ".L5K tags, AOI defaults, module tags) is compared under Tag data: value by value where it is "
+                           "held in Decorated or String form and every part of it is read, otherwise by a fingerprint "
+                           "of the data as written (data changed, values not compared in detail). The start values a "
+                           "SimaticML export writes for a data block, a block's interface or a PLC data type are "
+                           "compared under Tag data value by value; what logic reads them is not traced.",
                            "Interfaces in a CODESYS PLCopen XML export (held in vendor data Rungstone does not read; "
                            "TwinCAT .TcIO interfaces are compared).",
                            "TwinCAT project options and other .plcproj settings (ProjectExtensions, PropertyGroup "

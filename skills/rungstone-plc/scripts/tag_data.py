@@ -324,6 +324,11 @@ def on_drop(summaries):
     fingerprint of any other element it drops (so l5x_parts.py still sees a change in one)."""
     def keep(el):
         summaries[el] = summarize(el) if lname(el) in DATA_ELEMENTS else {"fp": fingerprint(el)}
+        if lname(el) == "StartValue":
+            # a SimaticML start value (parse_project.sml_start_values): its text and whether it held elements,
+            # which streaming removes (its attributes stay on the element)
+            summaries[el]["text"] = el.text
+            summaries[el]["kids"] = [lname(c) for c in el if isinstance(c.tag, str)]
     return keep
 
 
@@ -787,10 +792,11 @@ def compare(old_projects, new_projects, dm, gm):
     safety = []
     for side, projects in (("old", old_projects), ("new", new_projects)):
         for pr in projects:
-            if str(pr.get("format") or "").startswith("rockwell") and "_tag_data" not in pr:
+            if str(pr.get("format") or "").startswith(("rockwell", "siemens-simaticml")) and "_tag_data" not in pr:
+                what = "tag data was" if str(pr.get("format")).startswith("rockwell") else "start values were"
                 sec["not_compared"].append(
-                    "In the %s version, %s: tag data was not read (a parse_project JSON or an input without it), so a "
-                    "change to a tag value there is not shown." % (side, os.path.basename(str(pr.get("file") or "?"))))
+                    "In the %s version, %s: %s not read (a parse_project JSON or an input without it), so a change to "
+                    "a value there is not shown." % (side, os.path.basename(str(pr.get("file") or "?")), what))
     # tags added or removed are in the tag table; module tags and AOI defaults have no other place
     for side, here, there in (("old", a, b), ("new", b, a)):
         for k in sorted(here, key=str):
@@ -820,7 +826,13 @@ def compare(old_projects, new_projects, dm, gm):
             continue
         uk = (rb["scope"].lower(), rb["name"].lower())
         entry = {"name": rb["name"], "scope": rb["scope"], "where": rb["where"], "data_type": rb.get("data_type")}
-        if rb["scope"].startswith("aoi:"):
+        if rb.get("start_values"):
+            # a SimaticML start value: what reads it is not traced (scan_logic follows Rockwell tag scopes), so its
+            # use is said as not determined, never as none found
+            usage(entry, [], False, 0)
+            entry["usage_note"] = mt.Own("uses of a block's or data type's start values are not traced in a TIA "
+                                         "export")
+        elif rb["scope"].startswith("aoi:"):
             # an AOI default: the AOI's own logic is what uses it
             aoi = rb["scope"][4:].upper()
             usage(entry, lg.aoi_uses.get((aoi, rb["name"].lower()), []), aoi not in lg.aoi_failed, 0)
@@ -852,7 +864,8 @@ def compare(old_projects, new_projects, dm, gm):
                 edits, running = [], []
                 for p, va, vb in changes:
                     leaf = vb or va
-                    why = running_reason(rb, uk, p, leaf, va, vb, lg, aois)
+                    # a start value is what a block is set up with, never a value the controller wrote
+                    why = None if rb.get("start_values") else running_reason(rb, uk, p, leaf, va, vb, lg, aois)
                     item = {"member": rb["name"] + p, "old": va[0] if va else None, "new": vb[0] if vb else None,
                             "what": describe(rb, p, leaf)}
                     if why:
@@ -932,13 +945,18 @@ def attention(sec):
             continue
         if e.get("edits"):
             more = e["counts"]["edits"] - min(4, len(e["edits"]))
-            why = mt.Said("Tag data changed: %s%s. %s.", edits(e["edits"][:4]),
+            why = mt.Said("%s: %s%s. %s.", mt.Own(changed_label(e)), edits(e["edits"][:4]),
                           mt.Own(" and %d more" % more if more > 0 else ""), ctx)
         else:
             why = ("The data of tag %s changed and its values were not compared in detail (%s). %s: compare its "
                    "values in the vendor tool." % (code(e["name"]), e["why"], ctx))
         out.append({"where": mt.Said("%s (tag data)", "%s %s" % (e["scope"], e["name"])), "why": why})
     return out
+
+
+def changed_label(e):
+    """How a changed entry is introduced: a SimaticML block's or type's start values, or tag data."""
+    return "Start values changed" if e.get("where") == "start values" else "Tag data changed"
 
 
 def counts(sec):
@@ -948,7 +966,7 @@ def counts(sec):
 
 
 ONLY_WHERE = ("tag", "module input tag", "module output tag", "module configuration tag", "AOI default",
-              "AOI local tag default")
+              "AOI local tag default", "start values")
 
 
 def usage_md(e):
