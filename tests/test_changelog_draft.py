@@ -483,7 +483,7 @@ class DraftCli(unittest.TestCase):
         code, saved, _ = rs("changelog-draft", "--report", js, "--date", "2026-12-20")
         self.assertEqual(code, 1)
         self.assertEqual(direct, saved)
-        self.assertEqual(rs("changelog-draft", self.before, self.after, "--exit-zero")[0], 0)
+        self.assertEqual(rs("changelog-draft", self.before, self.after, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
 
     def test_new_file_only(self):
         out = os.path.join(self.tmp, "notes", "draft.md")
@@ -541,10 +541,10 @@ class DraftCli(unittest.TestCase):
         # a folder that holds PLC exports but is not an input of this run is an ordinary folder
         other = os.path.join(self.tmp, "other")
         shutil.copytree(os.path.join(FIX, "codesys_diff"), other)
-        self.assertEqual(rs("changelog-draft", "--report", js, "-o", os.path.join(other, "z.md"), "--exit-zero")[0], 0)
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", os.path.join(other, "z.md"), "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
         # the input's own .rungstone/ folder is allowed, as for what-changed
         ok = os.path.join(a, ".rungstone", "reports", "draft.md")
-        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
         self.assertTrue(os.path.isfile(ok))
 
     @unittest.skipUnless(HAS_GIT, "git not installed")
@@ -586,10 +586,10 @@ class DraftCli(unittest.TestCase):
                                 os.path.join(other, ".rungstone", "reports", "d.md"),
                                 os.path.join(exports, "new", "d.md"), os.path.join(a, ".rungstone", "d.md"))):
             with self.subTest(ok):
-                self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+                self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
                 self.assertTrue(os.path.isfile(ok))
                 ok2 = ok[:-3] + "-2.md"
-                self.assertEqual(rs("changelog-draft", b, a, "-o", ok2, "--exit-zero")[0], 0)
+                self.assertEqual(rs("changelog-draft", b, a, "-o", ok2, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
                 self.assertTrue(os.path.isfile(ok2))
 
     def test_stray_export_like_files_above_change_nothing(self):
@@ -601,7 +601,7 @@ class DraftCli(unittest.TestCase):
             self.keep(os.path.join("above", "deep", n))
         js = self.saved_report()
         ok = os.path.join(base, "deep", "repo", ".rungstone", "reports", "d.md")
-        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
         self.assertTrue(os.path.isfile(ok))
 
     def test_write_without_directory_descriptors(self):
@@ -681,7 +681,7 @@ class DraftCli(unittest.TestCase):
         self.assertEqual(rs("changelog-draft", "--report", js, "-o", t)[0], 3)
         self.assertFalse(os.path.exists(t))
         ok = os.path.join(repo, ".rungstone", "reports", "d.md")
-        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 0)
+        self.assertEqual(rs("changelog-draft", "--report", js, "-o", ok, "--exit-zero")[0], 1)   # ai_change holds parts not read: --exit-zero never hides them
 
     @unittest.skipUnless(HAS_GIT, "git not installed")
     def test_path_that_matches_nothing_is_an_input_error(self):

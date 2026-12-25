@@ -40,9 +40,14 @@ for c in $revs; do
     0|1) draft="$out/$short-changelog-draft.md"
          if [ -e "$draft" ]; then
            echo "$short: kept the existing $draft"
-         elif ! python3 "$tool" changelog-draft --git "$c~1" "$c" --path "$exports" -o "$draft" --exit-zero; then
-           echo "$short: changelog-draft failed" >&2
-           status=1
+         else
+           # 0 or 1: the draft is written (1 when part of the input was not read, which --exit-zero never hides)
+           python3 "$tool" changelog-draft --git "$c~1" "$c" --path "$exports" -o "$draft" --exit-zero
+           dcode=$?
+           if [ "$dcode" -gt 1 ]; then
+             echo "$short: changelog-draft failed (exit $dcode)" >&2
+             status=1
+           fi
          fi
          echo "$short: $(git log -1 --format=%s "$c") -> $out/$short.md (exit $code)" ;;
     *) echo "$short: rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)" >&2

@@ -375,11 +375,7 @@ def report_not_read(rc, res):
     was not read)."""
     g = (res or {}).get("summary", {}).get("gaps", {})
     n = (g.get("not_read") or 0) + (g.get("partly_read") or 0)
-    if n:
-        sys.stderr.write("rungstone: not everything was analysed: %d file(s) or part(s) were not read or were read "
-                         "only in part (see Could not read or compare)\n" % n)
-        return max(rc, ATTENTION)
-    return rc
+    return max(rc, ATTENTION) if n else rc   # the report lists them under Could not read or compare
 
 
 def report_has_findings(res):

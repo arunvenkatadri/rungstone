@@ -593,7 +593,7 @@ class SameOutput(Base):
         code, out, _ = rs("what-changed", BEFORE, AFTER, "--json")
         self.assertEqual(json.loads(out)["tool"], "rungstone/change_report")
         code, _, _ = rs("what-changed", BEFORE, AFTER, "--exit-zero")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)   # ai_change holds parts not read: --exit-zero never hides them
 
 
 @unittest.skipUnless(HAS_GIT, "git not installed")
