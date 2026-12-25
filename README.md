@@ -113,7 +113,8 @@ no promise about how any provider handles, keeps or uses your data. Check your p
 - Use an enterprise or business plan whose terms your company has reviewed and approved.
 - Use Claude Code through Amazon Bedrock or Google Cloud Vertex AI, where your company already has an
   agreement. Your data then goes to that cloud provider instead of Anthropic, under your agreement with it.
-  Rungstone has not been tested in that setup.
+  Rungstone has not been tested in that setup yet. For Amazon Bedrock, the setup steps and what AWS says it
+  does with your data are in [docs/use-your-own-bedrock.md](docs/use-your-own-bedrock.md).
 - Share only what you are cleared to share. Check customer contracts, NDAs, site rules and export-control
   obligations (for example defense, nuclear or other controlled work) first, and leave out files you may not
   share.
