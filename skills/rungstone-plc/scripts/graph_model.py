@@ -2254,9 +2254,52 @@ def describe(nets, net):
     return "\n".join(p + t for p, t in rows), refs
 
 
-def describe_lines(nets, net):
+def ld_networks(net):
+    """{element id: network number} for a ladder (LD) body that holds several networks, as a PLCopen LD body does:
+    a network is a connected group of elements and wires (a connector and the continuations of the same name join
+    theirs), numbered from 1 in the export's document order of its first element. A comment belongs to the
+    network of the element it is attached to, and to none when it is attached to nothing. {} for anything that
+    is not an LD body."""
+    if not net or net.get("language") != "LD" or net.get("kind") not in (None, "body"):
+        return {}
+    nodes = net.get("nodes", [])
+    up = dict((n["id"], n["id"]) for n in nodes)
+
+    def find(i):
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+
+    def join(i, j):
+        if i in up and j in up:
+            up[find(i)] = find(j)
+    for w in net.get("wires", []):
+        join(w["from"][0], w["to"][0])
+    named = {}
+    for n in nodes:
+        if n["kind"] in ("connector", "continuation") and n.get("name"):
+            named.setdefault(n["name"].lower(), []).append(n["id"])
+    for ids in named.values():
+        for i in ids[1:]:
+            join(ids[0], i)
+    out, num = {}, {}
+    for n in nodes:
+        if n["kind"] == "comment":
+            continue
+        r = find(n["id"])
+        num.setdefault(r, len(num) + 1)
+        out[n["id"]] = num[r]
+    for n in nodes:
+        if n["kind"] == "comment" and n.get("attached_to") in out:
+            out[n["id"]] = out[n["attached_to"]]
+    return out
+
+
+def describe_lines(nets, net, with_node=False):
     """[(statement text, refs)] for one network: each statement with the references of the elements that feed
-    it (its input cone up to the next block that is a statement of its own) and of the element itself."""
+    it (its input cone up to the next block that is a statement of its own) and of the element itself.
+    with_node: [(statement text, refs, id of the element the statement is about)]."""
     d = Describer(nets)
     lines = d.chart(net) if net.get("kind") == "chart" else d.statements(net)
     by_id = dict((n["id"], n) for n in net.get("nodes", []))
@@ -2273,13 +2316,13 @@ def describe_lines(nets, net):
                 cone += cone_of(n["id"], into, by_id, "condition")
             sub = {"nodes": [by_id[x] for x in cone], "wires": [w for w in net.get("wires", []) if w["to"][0] in cone],
                    "language": net.get("language")}
-            out.append((text, refs_of(sub, names) if n["kind"] != "step" else []))
+            out.append((text, refs_of(sub, names) if n["kind"] != "step" else []) + ((n["id"],) if with_node else ()))
             continue
         cone = [n["id"]] + cone_of(n["id"], into, by_id)
         sub = {"nodes": [by_id[x] for x in cone], "language": net.get("language"),
                "wires": [w for w in net.get("wires", []) if w["to"][0] in cone or w["from"][0] in cone]}
         mine = [r for r in refs_of(sub, names) if r in all_refs]
-        out.append((text, mine))
+        out.append((text, mine) + ((n["id"],) if with_node else ()))
     return out
 
 

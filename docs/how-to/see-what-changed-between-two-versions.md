@@ -53,6 +53,7 @@ Rungstone does not read safety logic; it compares the files' bytes only, to say 
 - 2: tJam(IN := bMotorRun AND bJamSensor, PT := T#3S);
 + 2: tJam(IN := bMotorRun AND bJamSensor, PT := T#5S);
 ```
+- line 2: `T#3S` -> `T#5S`
 
 **Changed line 9-10** (writes: `bHorn`, `bMotorRun`)
 ```diff

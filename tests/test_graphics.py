@@ -305,8 +305,10 @@ class DiffTests(unittest.TestCase):
         cond = {e["element"]: e["changes"] for e in sfc["elements"]["changed"]}
         self.assertEqual(cond["transition T_Full"]["condition"], {"old": "Level >= 80.0", "new": "Level >= 85.0"})
         cfc = self.graph_of(res, "CFC_Mix")[0]
-        orders = {e["element"]: e["changes"]["order"] for e in cfc["elements"]["changed"]}
+        # reported with the executionOrderId values the export stores (2 and 3 here), not Rungstone's positions
+        orders = {e["element"]: e["changes"]["execution order"] for e in cfc["elements"]["changed"]}
         self.assertEqual(orders, {"block tMix": {"old": 2, "new": 3}, "output Mixing": {"old": 3, "new": 2}})
+        self.assertFalse([e for e in cfc["elements"]["changed"] if "order" in e["changes"]])
         self.assertEqual(cfc["wires"], {"added": [], "removed": []})
         for c in res["routines"]["changed"]:
             self.assertNotIn("content_digest", c.get("meta") or {})
@@ -371,7 +373,7 @@ class ReviewTests(unittest.TestCase):
         text = json.dumps(qs)
         self.assertIn("`Stop` was removed from this body", text)
         self.assertIn("Parameter `PT` of block tDelay changed (T#5S -> T#3S)", text)
-        self.assertIn("The execution order of block tMix changed (position 2 -> 3", text)
+        self.assertIn("The execution order the export stores for block tMix changed (2 -> 3)", text)
         self.assertIn("What drives coil Motor (input in) changed: `(Start OR Motor) AND NOT Stop` before, `(Start OR Motor)` now", text)
         self.assertIn("step Drain was added to the sequence", text)
         self.assertIn("The condition of transition T_Full changed", text)

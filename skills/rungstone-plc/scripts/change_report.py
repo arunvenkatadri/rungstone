@@ -815,6 +815,7 @@ def routine_body(c, graph=False):
                                       " (writes: %s)" % mt.codes(h["writes"]) if h.get("writes") else "")]
         out += mt.block((de.code(h["old"], "-") if h["old"] else []) + (de.code(h["new"], "+") if h["new"] else []),
                         "diff")
+        out += de.detail_md(h)
     return out + [""]
 
 

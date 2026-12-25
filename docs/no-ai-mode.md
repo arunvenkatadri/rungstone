@@ -167,6 +167,36 @@ A CI step that fails a merge request when a PLC change adds a high-severity find
 python3 -m rungstone check plc/ --fail-on high -o check.md
 ```
 
+## Where diff, review and what-changed place a change
+
+- **A changed ST line** (ST and SCL sources, ST routines and POUs) is shown whole, before and after, and under it
+  each changed part of it is named, token by token: `NOT Stop removed (with the AND joining it)`,
+  `100.0 -> 105.0`, `NOT Run_Prev -> Run_Prev`. A `NOT` added or removed is told with the operand it applies to,
+  and a term added or removed whole without the operator that joins it, which is named apart. Changes a few
+  tokens apart are one change. A line changed in more than half of its tokens is said as rewritten. Lines are
+  paired in order only when a change holds as many old lines as new ones; otherwise only the whole lines are
+  shown.
+- **A change in a PLCopen LD body** names the network it is in: `added contact Guard (network 2)`,
+  `wire removed (network 3): ...`, and `network 2 added: every element in it is new`. A network is a connected
+  group of elements and wires, numbered from 1 in the export's document order of its first element. The body's
+  statements in the text part are numbered by network (`network 1.2` is body 1, network 2; `1.2.1` and `1.2.2`
+  when the network writes two outputs). The JSON gives each changed element's `network` (and `network_before`
+  when it moved to another one) and `network_ids`, the export's `localId`s of each network a change touches.
+- **An execution order change** in a PLCopen FBD, LD or CFC body is reported with the `executionOrderId` values
+  the export stores (`execution order 80 -> 90`). The order is compared as positions among the elements both
+  versions have, so renumbering every element alike is not a change. An element whose stored value is the same
+  but which now stands at another position because others moved is reported by its position, counted from 1,
+  with its stored value named.
+- **A global variable** of a PLCopen export is named with where it is declared: a nameless `globalVars` list of
+  a resource with its configuration and resource (`global:Plant/CPU1`), one of a configuration with the
+  configuration (`global:Plant`), a named list (a CODESYS GVL) with its name (`global:GVL_IO`). An IEC text
+  `CONFIGURATION` gives a resource's `VAR_GLOBAL` the same `Plant/CPU1` scope. The same name declared in two
+  resources is two variables. A list name used in more than one place of the file is named with its place too
+  (`global:Plant/CPU1/GVL_Cell`, `global:Plant/CPU2/GVL_Cell`); so when a version adds or removes the second
+  list of that name, the first one's variables are listed as removed under the old name and added under the
+  new one. When one file states a name twice where Rungstone cannot tell the two apart (two lists of one name
+  in one resource), the second is compared as `GVL_Cell (2)`, in document order, and never replaces the first.
+
 ## Tag data in diff, review and what-changed
 
 A Rockwell export keeps each tag's values next to its declaration: a timer's preset, a counter's preset, a
@@ -346,10 +376,34 @@ program, and the controller tags as one item, is compared by a fingerprint of it
 *Safety-related content changed* when it differs. As nothing else is read, such a run says **Nothing was analysed**
 and exits 3, with the safety changes listed.
 
-Not covered: the start values of DBs in a Siemens SimaticML export are not compared (a change only there is not
-seen; *Not compared* says so). `parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
+`parse --json` leaves tag data out, so a `diff` of two saved parse results cannot
 compare it and says so under *Not compared*. Forced values (`ForceData`) are not read: a change there is listed
 under *Changed, not read by Rungstone* (below).
+
+### Start values in a Siemens SimaticML export
+
+A TIA Portal SimaticML export writes the start value of each member of a data block, of a block's interface and of
+a PLC data type as a `<StartValue>` element. `diff`, `review` and `what-changed` compare them under *Tag data*, one
+entry per block or type, member by member:
+
+- every `<StartValue>` at any depth is read: plain members (`DB_Line.FillSetpoint`), members of structures and
+  UDT members (`DB_Line.Conveyor.Speed`, `DB_Line.Pump.MinFlow`), array elements (`DB_Line.Steps[1]`,
+  `DB_Line.Grid[1,0]`) and the elements of an array of structures (`DB_Line.Stations[2].Enabled`);
+- a start value that appears or goes is a change, shown as `(none)` on the side that has none;
+- the value is the element's text as written together with its attributes (`120 [ConstantName=LINE_SPEED]`), so
+  a change to a start value's constant or `Informative` marking is a change too. A `<StartValue>` that holds
+  elements is not read, and their fingerprint is part of the value, so a change there still shows;
+- an index whose place in the path is not certain (arrays nested in arrays) is written as it is in the export,
+  `(element path 1,2)`, rather than placed on a member;
+- what logic reads a start value is not traced, so each one's use is said as not determined, and each changed
+  block or type is an attention item in `what-changed` and a question in `review`. Each counts as a change
+  (`diff` exits 1);
+- start values under a member whose data type is withheld or excluded as safety-related (or whose name suggests a
+  safety function), and those of such a PLC data type, are compared by fingerprint only and listed as a
+  safety-related change. F-blocks and blocks excluded by name are not read at all.
+
+`parse --json` leaves start values out, as it leaves out Rockwell tag data; `diff` of two saved parse results says
+so under *Not compared*.
 
 ### What the fingerprint folds
 

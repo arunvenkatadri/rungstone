@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Document>
+  <Engineering version="V18" />
+  <SW.Blocks.GlobalDB ID="0">
+    <AttributeList>
+      <Interface><Sections xmlns="http://www.siemens.com/automation/Openness/SW/Interface/v5">
+  <Section Name="Static">
+    <Member Name="FillSetpoint" Datatype="Real" Remanence="Retain">
+      <StartValue>42.5</StartValue>
+    </Member>
+    <Member Name="Conveyor" Datatype="Struct">
+      <Member Name="Speed" Datatype="Int">
+        <StartValue>120</StartValue>
+      </Member>
+      <Member Name="Limits" Datatype="Struct">
+        <Member Name="MaxTorque" Datatype="Real">
+          <StartValue>15.0</StartValue>
+        </Member>
+        <Member Name="Ramp" Datatype="Struct">
+          <Member Name="Accel" Datatype="Struct">
+            <Member Name="Time" Datatype="Time">
+              <StartValue>T#2S</StartValue>
+            </Member>
+          </Member>
+        </Member>
+      </Member>
+      <Member Name="JamDelay" Datatype="Time" />
+    </Member>
+    <Member Name="RecipeSteps" Datatype="Array[0..3] of Int">
+      <Subelement Path="0">
+        <StartValue>10</StartValue>
+      </Subelement>
+      <Subelement Path="1">
+        <StartValue>20</StartValue>
+      </Subelement>
+      <Subelement Path="2">
+        <StartValue>30</StartValue>
+      </Subelement>
+    </Member>
+    <Member Name="Grid" Datatype="Array[0..1, 0..1] of Bool">
+      <Subelement Path="1,0">
+        <StartValue>true</StartValue>
+      </Subelement>
+    </Member>
+    <Member Name="Stations" Datatype="Array[1..2] of Struct">
+      <Member Name="Enabled" Datatype="Bool">
+        <Subelement Path="1">
+          <StartValue>true</StartValue>
+        </Subelement>
+        <Subelement Path="2">
+          <StartValue>false</StartValue>
+        </Subelement>
+      </Member>
+    </Member>
+    <Member Name="Pump" Datatype="&quot;UDT_Pump&quot;">
+      <Sections>
+        <Section Name="None">
+          <Member Name="MinFlow" Datatype="Real">
+            <StartValue>3.0</StartValue>
+          </Member>
+        </Section>
+      </Sections>
+    </Member>
+    <Member Name="CipEnabled" Datatype="Bool">
+      <StartValue>true</StartValue>
+    </Member>
+  </Section>
+</Sections></Interface>
+      <MemoryLayout>Optimized</MemoryLayout>
+      <Name>DB_Line</Name>
+      <Number>12</Number>
+      <ProgrammingLanguage>DB</ProgrammingLanguage>
+    </AttributeList>
+  </SW.Blocks.GlobalDB>
+</Document>

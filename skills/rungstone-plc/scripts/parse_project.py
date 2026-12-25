@@ -1397,8 +1397,152 @@ def sml_stl(sl, problems=None):
     return "\n".join(lines), refs
 
 
-def parse_simaticml(path_, root, ctx):
+SML_ARRAY_RE = re.compile(r"^\s*array\s*\[", re.I)
+# where a SimaticML interface holds its start values, by kind of block or type (the scope of their record)
+SML_START_SCOPES = {"SW.Blocks.GlobalDB": "data block", "SW.Blocks.InstanceDB": "instance data block",
+                    "SW.Blocks.ArrayDB": "array data block", "SW.Blocks.FB": "function block",
+                    "SW.Blocks.FC": "function", "SW.Blocks.OB": "organization block",
+                    "SW.Types.PlcStruct": "PLC data type"}
+
+
+def sml_start_values(iface, summaries=None):
+    """Every <StartValue> under a SimaticML <Interface>, at any depth: [(path, value, types)]. path is the member
+    path as SCL writes it (.Conveyor.Speed, .Steps[2], .Stations[1].Enabled); value is the text as written, with
+    the element's attributes (ConstantName, Informative ...) and any child elements it holds, so a change to any of
+    them is a change of the value; types are the data types named along the path (for safety withholding).
+
+    sml_members stops listing members four levels down; this walk does not stop, so a start value deep in a
+    structure is still compared. An element the walk does not know (other than a comment) is kept in the path as
+    <Name>, so two start values never merge into one."""
+    out = []
+
+    def place(chain):
+        parts = []
+        for i, (k, text, dt) in enumerate(chain):
+            if k == "m":
+                parts.append([".%s" % text, ""])
+            elif k == "x":
+                parts.append([".<%s>" % text, ""])
+            else:
+                arrays = [j for j in range(i) if chain[j][0] == "m" and SML_ARRAY_RE.match(chain[j][2] or "")]
+                if len(arrays) == 1:
+                    # TIA writes the index of an array of structures at each leaf member: Stations[1].Enabled
+                    parts[arrays[0]][1] += "[%s]" % text
+                elif not arrays and parts:
+                    parts[-1][1] += "[%s]" % text
+                else:
+                    # no member to put it on, or arrays nested in arrays: the index path as written, not placed
+                    parts.append([" (element path %s)" % text, ""])
+        return "".join(a + b for a, b in parts)
+
+    def value(el):
+        sm = (summaries or {}).get(el)
+        text = sm.get("text") if sm else el.text
+        kids = sm.get("kids") if sm else [lname(c) for c in el if isinstance(c.tag, str)]
+        v = text if text is not None else ""
+        extra = ["%s=%s" % (k.split("}", 1)[-1], el.attrib[k]) for k in sorted(el.attrib)]
+        if kids:
+            fp = sm["fp"] if sm else tag_data.fingerprint(el)
+            extra.append("holds %s, not read (fingerprint %s)" % (", ".join("<%s>" % n for n in kids), fp))
+        return v + (" [%s]" % "; ".join(extra) if extra else "")
+
+    def walk(el, chain):
+        for c in el:
+            if not isinstance(c.tag, str):
+                continue
+            n = lname(c)
+            if n == "StartValue":
+                types = set(t.upper() for _k, _t, dt in chain if dt for t in type_names(dt.replace('"', "")))
+                out.append((place(chain), value(c), types))
+            elif n == "Member":
+                walk(c, chain + [("m", c.attrib.get("Name", ""), c.attrib.get("Datatype", ""))])
+            elif n == "Subelement":
+                walk(c, chain + [("i", c.attrib.get("Path", ""), None)])
+            elif n in ("Sections", "Section"):
+                walk(c, chain)   # a structured member's own sections (a UDT member) belong to that member
+            elif n not in ("Comment", "AttributeList"):
+                walk(c, chain + [("x", n, None)])
+    walk(iface, [])
+    return out
+
+
+def sml_start_record(name, scope, iface, summaries, ctx):
+    """The tag data record (tag_data.py) of the start values one SimaticML block or PLC data type holds. A block or
+    type with none still gets one, so start values that appear or go are seen. A start value under a member whose
+    data type has a name suggesting a safety function is kept in a separate safety-rated record (fingerprint only);
+    withhold_across moves the start values of types withheld later the same way (start_value_safety)."""
+    vals = sml_start_values(iface, summaries) if iface is not None else []
+    plain, held = [], []
+    for path, v, types in vals:
+        hit = ctx.name_is_suspected(*sorted(types)) if types else None
+        (held if hit else plain).append((path, v, types, hit))
+    recs = [_start_rec(name, scope, plain)]
+    if held:
+        recs.append(_start_rec(name, scope, held, "a member's data type has a name suggesting a safety function "
+                                                  "(%s)" % held[0][3]))
+    return recs
+
+
+def _start_rec(name, scope, vals, safety=None):
+    values, types = {}, {}
+    for path, v, ts, *_ in vals:
+        key, n = path, 1
+        while key in values:   # the same place twice: each is compared, none hides the other
+            n += 1
+            key = "%s #%d" % (path, n)
+        values[key] = (v, None, None, None, None)
+        types[key] = ts
+    fp = tag_data.fingerprint_text("\0".join("%s\1%s" % (k, values[k][0]) for k in values))
+    rec = {"name": name, "scope": scope if not safety else scope + " (safety-rated part)", "where": "start values",
+           "data_type": None, "formats": {"StartValue": fp}, "start_values": True}
+    if safety:
+        rec["safety"] = safety
+    else:
+        rec["values"], rec["values_format"], rec["_path_types"] = values, "StartValue", types
+    return rec
+
+
+def start_value_safety(projects):
+    """The end of withholding for SimaticML start values (sml_start_record): the start values of a PLC data type
+    withheld as safety-related, and those under a member whose type is withheld or excluded in any file of the run,
+    are kept by fingerprint only, in a safety-rated record of their own."""
+    held = set()
+    for pr in projects:
+        held |= set((d.get("name") or "").upper() for d in pr.get("data_types") or [] if d.get("safety"))
+        held |= set((e.get("name") or "").split("/")[-1].upper() for e in pr.get("excluded_safety") or [])
+    held.discard("")
+    for pr in projects:
+        recs = pr.get("_tag_data")
+        if not recs:
+            continue
+        out = []
+        for rec in recs:
+            types = rec.pop("_path_types", None)
+            if types is None:
+                out.append(rec)
+                continue
+            if rec["scope"] == "PLC data type" and rec["name"].upper() in held:
+                tag_data.make_safety(rec, "the start values of a data type withheld as safety-related")
+                out.append(rec)
+                continue
+            moved = [k for k, ts in types.items() if ts & held]
+            if not moved:
+                out.append(rec)
+                continue
+            keep = [(k, v[0], types[k]) for k, v in rec["values"].items() if k not in moved]
+            gone = [(k, rec["values"][k][0], types[k]) for k in moved]
+            reason = "under a member whose data type (%s) is withheld or excluded as safety-related" % sorted(
+                set(t for k in moved for t in types[k] & held))[0]
+            main = _start_rec(rec["name"], rec["scope"], keep)
+            main.pop("_path_types", None)
+            out += [main, _start_rec(rec["name"], rec["scope"], gone, reason)]
+        pr["_tag_data"] = out
+
+
+def parse_simaticml(path_, root, ctx, summaries=None):
+    """summaries: elements summarised while streaming a big file (their content is gone), see tag_data.on_drop."""
     project = new_project(path_, "siemens-simaticml")
+    project["_tag_data"] = []   # start values (sml_start_record), compared under Tag data
     eng = kid(root, "Engineering")
     project["target"] = compact({"tia_version": eng.attrib.get("version") if eng is not None else None})
     for blk in list(root):
@@ -1419,8 +1563,10 @@ def parse_simaticml(path_, root, ctx):
                     "description": ml_text(t, "Comment"), "source": "plc tag table"}))
             for t in descendants(blk, "SW.Tags.PlcUserConstant"):
                 tal = kid(t, "AttributeList")
+                # its value is compared (diff_exports tag_view): a start value written with ConstantName takes it
                 project["tags"].append(compact({"name": text_of(kid(tal, "Name")), "scope": "constant",
-                                                "data_type": text_of(kid(tal, "DataTypeName")), "constant": True}))
+                                                "data_type": text_of(kid(tal, "DataTypeName")), "constant": True,
+                                                "value": text_of(kid(tal, "Value"))}))
             continue
 
         iface = path(al, "Interface") if al is not None else None
@@ -1431,6 +1577,7 @@ def parse_simaticml(path_, root, ctx):
                     sections.append((s.attrib["Name"], sml_members(s)))
 
         if kind == "SW.Types.PlcStruct":
+            project["_tag_data"] += sml_start_record(name or "", SML_START_SCOPES[kind], iface, summaries, ctx)
             members = [m for _, ms in sections for m in ms]
             e = compact({"name": name, "description": ml_text(blk, "Comment"), "members": members})
             e["_source"] = blk   # withhold_safety_types: the whole element, and the types it names
@@ -1458,6 +1605,12 @@ def parse_simaticml(path_, root, ctx):
             if (text_of(kid(al, "IsKnowHowProtected")) or "").lower() == "true":
                 ev.append("know-how protected (usually supplied by a vendor or OEM)")
             flag_third_party(project, "block", name, ev)
+            if kind in SML_START_SCOPES:
+                project["_tag_data"] += sml_start_record(name or "", SML_START_SCOPES[kind], iface, summaries, ctx)
+            elif iface is not None and any(lname(d) == "StartValue" for d in iface.iter() if isinstance(d.tag, str)):
+                mark_not_read(project, "%s start values" % name,
+                              "%s holds start values in a kind of block (%s) whose start values Rungstone does not "
+                              "compare, so a change to one is not shown." % (name, kind))
 
         if kind in ("SW.Blocks.GlobalDB", "SW.Blocks.InstanceDB", "SW.Blocks.ArrayDB"):
             inst_of = text_of(kid(al, "InstanceOfName")) if al is not None else None
@@ -2049,6 +2202,7 @@ def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=Non
 
 
 CONFIG_RE = re.compile(r"^[ \t]*CONFIGURATION\b.*?^[ \t]*END_CONFIGURATION\b[^\n]*", re.I | re.M | re.S)
+RESOURCE_RE = re.compile(r"^[ \t]*RESOURCE\s+(\w+)\b.*?^[ \t]*END_RESOURCE\b[^\n]*", re.I | re.M | re.S)
 TASK_DECL_RE = re.compile(r"^\s*TASK\s+(\w+)\s*\(([^)]*)\)", re.I | re.M)
 TASK_PROG_RE = re.compile(r"^\s*PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?(\w+)\s*(?:WITH\s+(\w+)\s*)?:\s*(\w+)", re.I | re.M)
 
@@ -2072,10 +2226,16 @@ def parse_configuration(project, text):
             t["programs"].append(pm.group(3))
         project["tasks"].extend(compact(t) for t in tasks.values())
         cname = re.match(r"\s*CONFIGURATION\s+(\w+)", block, re.I)
-        for _, d in parse_decls(block):
-            t = dict(d)
-            t["scope"] = "global:" + (cname.group(1) if cname else "CONFIGURATION")
-            project["tags"].append(t)
+        config = cname.group(1) if cname else "CONFIGURATION"
+        # a resource's globals are named with their resource (global:Plant/CPU1), the configuration's own with the
+        # configuration: the same name in two resources is two variables
+        parts = [(config + "/" + r.group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
+        parts.append((config, RESOURCE_RE.sub(lambda r: re.sub(r"[^\n]", " ", r.group(0)), block)))
+        for where, text_ in parts:
+            for _, d in parse_decls(text_):
+                t = dict(d)
+                t["scope"] = "global:" + where
+                project["tags"].append(t)
         return re.sub(r"[^\n]", " ", block)
     return CONFIG_RE.sub(take, text)
 
@@ -2476,6 +2636,40 @@ def po_codesys_meta(pou, iface):
     return meta
 
 
+def po_global_containers(root):
+    """{id(globalVars element): the scope name of its variables}. A named list (a CODESYS GVL, which CODESYS
+    exports inside a resource's addData) is its name, the name code qualifies its variables with (GVL_IO.bPump).
+    A nameless list is the configuration and resource it is declared in, joined with "/" (Plant/CPU1, or Plant for
+    the configuration's own globals): the same name in two resources is two variables. "" for a nameless list
+    outside any configuration. A list name the file uses in more than one place gets that place before it
+    (Plant/CPU1/GVL_Cell and Plant/CPU2/GVL_Cell): two lists are never one."""
+    found = []
+
+    def walk(el, where):
+        n = lname(el)
+        if n in ("configuration", "resource"):
+            where = where + [el.attrib.get("name") or "(unnamed %s)" % n]
+        elif n == "globalVars":
+            found.append((el, el.attrib.get("name"), "/".join(where)))
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, where)
+    walk(root, [])
+    places_of = {}
+    for _, name, where in found:
+        if name:
+            places_of.setdefault(name, set()).add(where)
+    out = {}
+    for el, name, where in found:
+        if not name:
+            out[id(el)] = where
+        elif len(places_of[name]) > 1 and where:
+            out[id(el)] = where + "/" + name
+        else:
+            out[id(el)] = name
+    return out
+
+
 def parse_plcopen(path_, root, ctx):
     project = new_project(path_, "plcopen-xml")
     hdr = kid(root, "fileHeader")
@@ -2558,8 +2752,11 @@ def parse_plcopen(path_, root, ctx):
         methods = sorted(m.attrib.get("name") for m in descendants(itf, "Method") if m.attrib.get("name"))
         project["routines"].append(compact({"id": itf.attrib["name"], "program": None, "name": itf.attrib["name"],
                                             "kind": "interface", "methods": methods, "extends": meta.get("extends")}))
+    places = po_global_containers(root)
     for gv in descendants(root, "globalVars"):
-        scope = "global:" + (gv.attrib.get("name") or "")
+        # a variable of a configuration or resource is named with it (global:Plant/CPU1): the same name in two
+        # resources is two variables, never one
+        scope = "global:" + places[id(gv)] if places.get(id(gv)) else "global"
         gv_attrs = po_attributes(gv)
         for v in kids(gv, "variable"):
             project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "data_type": po_type(v),
@@ -3616,6 +3813,8 @@ def withhold_across(projects, why=None, final=True, unknown=False):
                 left[i] = (n, info)
         if left:
             pr["_type_info"] = left
+    if final:
+        start_value_safety(projects)
     return projects
 
 
@@ -3769,7 +3968,7 @@ def _parse_file(p, ctx):
         if rn == "RSLogix5000Content":
             return parse_l5x(p, root, ctx, summaries)
         if rn == "Document" and any(lname(c).startswith("SW.") for c in root):
-            return parse_simaticml(p, root, ctx)
+            return parse_simaticml(p, root, ctx, summaries)
         if rn == "project" and "plcopen" in (root.tag + text[:500]).lower():
             return parse_plcopen(p, root, ctx)
         if rn == "FBType":
