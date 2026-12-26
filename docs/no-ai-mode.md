@@ -200,9 +200,10 @@ python3 -m rungstone check plc/ --fail-on high -o check.md
   configuration (`global:Plant`), a named list (a CODESYS GVL) with its name (`global:GVL_IO`). An IEC text
   `CONFIGURATION` gives a resource's `VAR_GLOBAL` the same `Plant/CPU1` scope. The same name declared in two
   resources is two variables. A list name used in more than one place of the file is named with its place too
-  (`global:Plant/CPU1/GVL_Cell`, `global:Plant/CPU2/GVL_Cell`); so when a version adds or removes the second
-  list of that name, the first one's variables are listed as removed under the old name and added under the
-  new one. When one file states a name twice where Rungstone cannot tell the two apart (two lists of one name
+  (`global:Plant/CPU1/GVL_Cell`, `global:Plant/CPU2/GVL_Cell`). Across two versions a list is matched by where
+  it is in full (configuration, resource and name), so when a version adds or removes the second list of a name,
+  the first keeps its identity: its own changes are reported, shown with the scope the new version gives it (a
+  declaration the two versions name differently is shown with its full place). When one file states a name twice where Rungstone cannot tell the two apart (two lists of one name
   in one resource), the second is compared as `GVL_Cell (2)`, in document order, and never replaces the first.
 
 ## Tag data in diff, review and what-changed

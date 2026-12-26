@@ -2676,6 +2676,26 @@ def po_global_containers(root):
     return out
 
 
+def po_global_places(root):
+    """{id(globalVars element): where the list is, in full}: its configuration and resource, then its name when it
+    has one (Plant/CPU1/GVL_Cell), whatever other lists the file holds. A list's identity across two versions: the
+    name po_global_containers gives depends on whether another list of that name is in the same file, so a list
+    keeps this place when a list of its name is added or removed elsewhere (diff_exports matches by it)."""
+    out = {}
+
+    def walk(el, where):
+        n = lname(el)
+        if n in ("configuration", "resource"):
+            where = where + [el.attrib.get("name") or "(unnamed %s)" % n]
+        elif n == "globalVars":
+            out[id(el)] = "/".join(where + ([el.attrib["name"]] if el.attrib.get("name") else []))
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, where)
+    walk(root, [])
+    return out
+
+
 def parse_plcopen(path_, root, ctx):
     project = new_project(path_, "plcopen-xml")
     hdr = kid(root, "fileHeader")
@@ -2759,13 +2779,17 @@ def parse_plcopen(path_, root, ctx):
         project["routines"].append(compact({"id": itf.attrib["name"], "program": None, "name": itf.attrib["name"],
                                             "kind": "interface", "methods": methods, "extends": meta.get("extends")}))
     places = po_global_containers(root)
+    full = po_global_places(root)
     for gv in descendants(root, "globalVars"):
         # a variable of a configuration or resource is named with it (global:Plant/CPU1): the same name in two
         # resources is two variables, never one
         scope = "global:" + places[id(gv)] if places.get(id(gv)) else "global"
+        # where the list is in full, when its scope name leaves part of that out (a named list in a resource)
+        place = full.get(id(gv)) if full.get(id(gv)) and full.get(id(gv)) != places.get(id(gv)) else None
         gv_attrs = po_attributes(gv)
         for v in kids(gv, "variable"):
-            project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "data_type": po_type(v),
+            project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "place": place,
+                                            "data_type": po_type(v),
                                             "address": v.attrib.get("address"), "description": po_doc(v),
                                             "retain": gv.attrib.get("retain") == "true" or gv.attrib.get("persistent") == "true" or None,
                                             "persistent": gv.attrib.get("persistent") == "true" or None,

@@ -317,9 +317,11 @@ def plcopen_objects(root):
                 slang, sbody = po_body_lines(pp.kid(sub, "body"))
                 out.append(obj(sub_name.upper(), "%s.%s" % (name, sub.attrib.get("name")),
                                po_interface(pp.kid(sub, "interface")), sbody, slang, parent=name))
-    places = pp.po_global_containers(root)
+    places, full = pp.po_global_containers(root), pp.po_global_places(root)
     for gv in pp.descendants(root, "globalVars"):
         out.append(obj("GVL", places.get(id(gv)) or "(global)", po_section(gv, "VAR_GLOBAL")))
+        if full.get(id(gv)) and full[id(gv)] != places.get(id(gv)):
+            out[-1]["place"] = full[id(gv)]   # its identity across versions (parse_project.po_global_places)
     for task in pp.descendants(root, "task"):
         t = {"interval": task.attrib.get("interval"), "priority": task.attrib.get("priority"),
              "programs": [pi.attrib.get("typeName") for pi in pp.descendants(task, "pouInstance")]}
