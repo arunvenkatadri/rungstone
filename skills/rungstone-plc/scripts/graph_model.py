@@ -6,6 +6,8 @@ The readers below turn ladder, FBD, CFC and SFC/GRAPH content into the same stru
   network  {"number", "kind" (rung|sheet|network|body|chart|condition|operation), "language",
             "title"?, "comment"?, "coords" (True when the export holds element positions),
             "order" ("export" when the export defines execution order, else absent),
+            "ids" ("export" when each node id is the id the export stores with the element: a PLCopen
+            localId, an L5X FBD ID; else absent),
             "nodes": [...], "wires": [...], "gaps": [...]}
   node     {"id" (the export's own id), "kind", ...}  kinds: left_rail, right_rail, contact, coil,
             block, in_var, out_var, inout_var, connector, continuation, label, jump, return,
@@ -921,7 +923,7 @@ def l5x_fbd_graphs(content):
         return nets
     stray = ["the FBD routine holds <%s>, which is not read" % lname(c) for c in kids(content) if lname(c) != "Sheet"]
     for k, sheet in enumerate(kids(content, "Sheet")):
-        net = Net(to_int(sheet.attrib.get("Number")) or k + 1, "sheet", "FBD", coords=True)
+        net = Net(to_int(sheet.attrib.get("Number")) or k + 1, "sheet", "FBD", coords=True, ids="export")
         net.source(sheet, *([c for c in kids(content) if lname(c) != "Sheet"] if k == 0 else []))
         for msg in stray if k == 0 else ():
             net.gap(msg)
@@ -1733,6 +1735,7 @@ def plcopen_graph(body, language, number=1, extra=None, depth=0):
                     spin = "out"
             net.pin(src, spin, "out", derived=True)
             net.wire(ref, spin, lid, pin, points=po_points(c))
+    net.d["ids"] = "export"   # localIds, as the export stores them
     net.d["order"] = order_status(net.d["nodes"])
     if net.d["order"] is None:
         del net.d["order"]

@@ -168,7 +168,10 @@ def normalize(net):
     if net.get("order") != "export":
         for v in views.values():
             v.pop("order", None)
-    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params, "stored_order": stored}
+    # what each element is with its connections, whether or not it has a twin (aligned_twins)
+    shape = dict((n["id"], "%s [%s]" % (base[n["id"]], ", ".join(sorted(ctx.get(n["id"], []))))) for n in nodes)
+    return {"key": key, "views": views, "pos": pos, "wires": wire_keys, "params_of": params, "stored_order": stored,
+            "shape": shape}
 
 
 def stored_positions(stored):
@@ -286,15 +289,16 @@ def rename(b, pairs):
                       for i, w in b["wires"].items())
 
 
-def same_twins(a, b):
+def same_twins(a, b, fixed=()):
     """Twins with the same connections are numbered (#1, #2) in document order, so two such twins that changed
     places (the legs of a branch swapped) would be compared each with the other's old self and read as changed,
     an XIC "inverted" to XIO and back. Within one numbered group present on both sides, a new twin whose view is
-    exactly an old twin's view takes that twin's key. Returns {new key: old key} for the renamed ones."""
+    exactly an old twin's view takes that twin's key. Elements in fixed (matched by their stored id, same_ids) are
+    left as they are. Returns {new key: old key} for the renamed ones."""
     groups = {}
     for side, net in (("a", a), ("b", b)):
         for k in net["views"]:
-            if re.search(r" #\d+$", k):
+            if re.search(r" #\d+$", k) and k not in fixed:
                 groups.setdefault(re.sub(r" #\d+$", "", k), {"a": [], "b": []})[side].append(k)
     pairs = {}
     for stem, g in groups.items():
@@ -330,14 +334,83 @@ def same_twins(a, b):
     return pairs
 
 
-def same_elements(a, b):
+def same_ids(old, new, a, b):
+    """Twins (elements with the same kind and operand, the same connections) are numbered in document order, so a
+    network inserted in front of the others, holding twins of theirs, takes their numbers: each old element would
+    be compared with the new one and read as rewired. Where both exports store their own element ids (net "ids")
+    and every id the two versions share names the same kind of element with the same operand on both sides (ids
+    kept, not renumbered), an element takes the key of the old element with its id; a new element whose key an old
+    element took gets a number no old element has. Returns ({new key: final key} for the renamed ones, the keys
+    of the elements matched by id)."""
+    ka, kb = a["key"], b["key"]
+    trusted = bool(old and new and old.get("ids") == "export" and new.get("ids") == "export")
+    both = [i for i in kb if i in ka] if trusted else []
+    if not both or any(base_of(ka[i]) != base_of(kb[i]) for i in both):
+        final = aligned_twins(ka, kb, a.get("shape") or {}, b.get("shape") or {})
+        if not final:
+            return {}, set()
+        both = list(final)
+    else:
+        final = dict((i, ka[i]) for i in both)
+    fixed = set(final.values())
+    if all(kb[i] == final[i] for i in both):
+        return {}, fixed
+    used = set(final.values())
+    old_keys = set(ka.values())
+    for i, k in kb.items():
+        if i in final:
+            continue
+        if k in used:   # an old element's key, taken by the old element itself: this one is new
+            stem, n = re.sub(r" #\d+$", "", k), 1
+            while "%s #%d" % (stem, n) in used or "%s #%d" % (stem, n) in old_keys:
+                n += 1
+            k = "%s #%d" % (stem, n)
+        final[i] = k
+        used.add(k)
+    if len(set(final.values())) != len(final):
+        return {}, set()   # never let two elements share a key
+    pairs = dict((kb[i], final[i]) for i in kb if kb[i] != final[i])
+    if pairs:
+        rename(b, pairs)
+    return pairs, fixed
+
+
+def aligned_twins(ka, kb, shape_a, shape_b):
+    """{new id: old key} for twins paired by where they stand: the elements of each side in document order, each
+    by what it is with its connections (its shape), aligned as two sequences, so a run of elements put in front
+    of (or between) twins of theirs is what was added and the twins after it stay themselves. Only twins (keys
+    with a number on either side) are paired; {} when the alignment pairs none differently from their numbers."""
+    ia, ib = list(ka), list(kb)
+    sa = [shape_a.get(i, ka[i]) for i in ia]
+    sb = [shape_b.get(i, kb[i]) for i in ib]
+    out = {}
+    sm = difflib.SequenceMatcher(a=sa, b=sb, autojunk=False)
+    for blk in sm.get_matching_blocks():
+        for k in range(blk.size):
+            i, j = ia[blk.a + k], ib[blk.b + k]
+            if re.search(r" #\d+$", ka[i]) or re.search(r" #\d+$", kb[j]):
+                out[j] = ka[i]
+    if all(kb[j] == k for j, k in out.items()):
+        return {}
+    return out
+
+
+def chain(first, then):
+    """{original key: final key} of two renamings done one after the other."""
+    out = dict((k, then.get(v, v)) for k, v in first.items())
+    done = set(first.values())
+    out.update((k, v) for k, v in then.items() if k not in done and k not in out)
+    return out
+
+
+def same_elements(a, b, fixed=()):
     """Twins (elements with the same kind and operand) are told apart by their connections, so a twin whose
     neighbour changed gets a new key and would read as removed and added although it is the same element, with
     the same instruction and operands. Such a pair is given one key: the new side takes the old key, so the
     element is compared as itself (unchanged, or changed in its own fields) and only its connections that
     changed are reported, as connections. Pairs are made within one base key: same view first, in document
     order, then the rest in order. Returns {new key: old key} for the renamed ones."""
-    renamed = same_twins(a, b)
+    renamed = same_twins(a, b, fixed)
     gone = [k for k in a["views"] if k not in b["views"]]
     new = [k for k in b["views"] if k not in a["views"]]
     if not gone or not new:
@@ -406,7 +479,8 @@ def diff_network(old, new, old_nets=None, new_nets=None, aliases=None):
     (a rewired pin, a contact added in parallel, a condition dropped), the old and new expression per pin."""
     a = normalize(old) if old else {"key": {}, "views": {}, "pos": {}, "wires": {}}
     b = normalize(new) if new else {"key": {}, "views": {}, "pos": {}, "wires": {}}
-    renamed = same_elements(a, b)
+    by_id, fixed = same_ids(old, new, a, b)
+    renamed = chain(by_id, same_elements(a, b, fixed))
     if rll_net(old) and rll_net(new):
         perm = swapped_views(a, b)
         if perm:

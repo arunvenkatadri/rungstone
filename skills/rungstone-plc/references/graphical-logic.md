@@ -67,3 +67,8 @@ listed as a gap, and so is an operand it cannot render exactly.
 - Diagrams are redrawings, not the vendor editor view: placement, routing and styling differ. Check anything
   important in the vendor software.
 - No graphical files are written for import into a vendor editor.
+- Elements are matched across versions by what they are (kind, operand, connections). Twins, elements alike in
+  all of that, are matched by the element id the export stores (a PLCopen localId, an L5X FBD ID) when every id
+  both versions share names the same kind of element with the same operand; otherwise by where they stand in the
+  body, so a network put in front of copies of itself reads as that network added. When the ids were renumbered,
+  which twin is which is Rungstone's reading of the export, not something the export states.
