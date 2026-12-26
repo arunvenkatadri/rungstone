@@ -42,6 +42,7 @@ Usage:
 import argparse
 import csv
 import datetime as _dt
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -61,7 +62,7 @@ LABEL = "simulated, not hardware-tested"
 APPROXIMATIONS = [
     "Fixed scan time; every task/program runs once per scan in listed order (periodic task rates and priorities not modelled).",
     "Asynchronous Logix I/O updates are not modelled: inputs change only between scans (image-table behaviour).",
-    "Bits of words are separate signals (writing N7:0 does not change N7:0/3; Word.5 is independent of Word).",
+    "Text ladder bits are separate signals (writing N7:0 does not change N7:0/3). Typed Logix bits share the word.",
     "REAL to integer stores round to nearest with ties to even; SLC DIV rounds half away from zero.",
     "Timers advance by elapsed simulated time since the instruction last executed; first true scan keeps ACC/ET at 0.",
     "Analog values are whatever the scenario writes; module filtering, update times and over/under-range flags are not modelled.",
@@ -74,6 +75,9 @@ IEC_FBS = {"TON", "TOF", "TP", "R_TRIG", "F_TRIG", "CTU", "CTD", "CTUD", "TON_TI
            "CTU_INT", "CTU_DINT", "CTD_INT", "CTD_DINT", "CTUD_INT", "CTUD_DINT"}
 FB_POSITIONAL = {"TON": ["in", "pt"], "TOF": ["in", "pt"], "TP": ["in", "pt"], "R_TRIG": ["clk"], "F_TRIG": ["clk"],
                  "CTU": ["cu", "r", "pv"], "CTD": ["cd", "ld", "pv"], "CTUD": ["cu", "cd", "r", "ld", "pv"]}
+FB_OUTPUTS = {"TON": ("q", "et"), "TOF": ("q", "et"), "TP": ("q", "et"),
+              "R_TRIG": ("q",), "F_TRIG": ("q",), "CTU": ("q", "cv"), "CTD": ("q", "cv"),
+              "CTUD": ("qu", "qd", "cv")}
 INT_RANGES = {"SINT": (-128, 127), "INT": (-32768, 32767), "DINT": (-2 ** 31, 2 ** 31 - 1), "LINT": (-2 ** 63, 2 ** 63 - 1),
               "USINT": (0, 255), "BYTE": (0, 255), "UINT": (0, 65535), "WORD": (0, 65535), "UDINT": (0, 2 ** 32 - 1),
               "DWORD": (0, 2 ** 32 - 1), "ULINT": (0, 2 ** 64 - 1), "LWORD": (0, 2 ** 64 - 1),
@@ -273,9 +277,59 @@ class Program(object):
         self.load_error = None
         self.routines = dict((r["id"].lower(), r) for r in pr.get("routines", []))
         self.compiled = {}
+        self.operands = set()
+        self.arrays = {}
+        self.declared = set()  # includes untyped aliases
         self.ote, self.timers, self.ons, self.counters = set(), {}, {}, {}
+        try:
+            self.entries = self.pick_entries(entry)
+            self.startup = self.pick_startup()
+        except NotRun as e:
+            self.entries, self.startup = [], []
+            self.load_error = e
+        programs = {(self.routines[rid].get("program") or "").lower() for rid in self.entries}
+        self.tag_scopes = {}
+        self.local_names = set()
+        self.startup_scopes = {}
+        self.private_names = set()
+        self.global_keys = {}
+        scoped = fmt in ("iec-st", "plcopen-xml") or self.startup
+        if scoped:
+            for rid in self.entries:
+                for sec in self.routines[rid].get("interface", []):
+                    if self.is_external(sec["section"]):
+                        continue
+                    for member in sec["members"]:
+                        key = norm(member["name"])
+                        if key in self.local_names:
+                            self.load_error = NotRun("ambiguous local: %s" % key)
+                        self.local_names.add(key)
+        selected = {}
         for t in pr.get("tags", []):
-            self.declare(t.get("name"), t.get("data_type"), t.get("retain"))
+            scope = (t.get("scope") or "").lower()
+            if scope.startswith("program:") and scope[8:] not in programs:
+                continue
+            key = norm(t["name"])
+            if scope.startswith("global:"):
+                self.global_keys[key] = "@global:" + key if key in self.local_names else key
+            if key in self.local_names and key not in self.global_keys:
+                continue
+            previous = self.tag_scopes.get(key)
+            if previous is not None and (scoped or fmt in ("rockwell-l5x", "rockwell-l5k")):
+                if {previous, scope} & {"controller"} and previous != scope and len(programs) == 1:
+                    if scope == "controller":
+                        continue
+                else:
+                    self.load_error = NotRun("ambiguous tag: %s" % key)
+            self.tag_scopes[key] = scope
+            selected[key] = t
+        for t in selected.values():
+            dtype = t.get("data_type")
+            dims = str(t.get("dimensions") or "")
+            if dims and dims != "0" and re.fullmatch(r"[0-9, ]+", dims):
+                bounds = ",".join("0..%d" % (int(n) - 1) for n in re.findall(r"\d+", dims))
+                dtype = "ARRAY[%s] OF %s" % (bounds, dtype or "UNKNOWN")
+            self.declare(self.global_keys.get(norm(t["name"]), t.get("name")), dtype, t.get("retain"))
             if t.get("usage") == "Input":
                 self.decl_inputs.add(norm(t["name"]))
         # user function blocks that are instantiated somewhere: their variables live per instance (inst.member)
@@ -285,23 +339,59 @@ class Program(object):
                    for sec in r.get("interface", []) for m in sec["members"])
         used.update((t.get("data_type") or "").strip('"').lower() for t in pr.get("tags", []))
         self.user_fbs = dict((n, r) for n, r in self.user_fbs.items() if n in used)
-        self.fb_init, self.instances = {}, {}
-        # instantiated FBs first, so a POU's own variables win where names repeat
-        for r in sorted(pr.get("routines", []), key=lambda r: r["name"].lower() not in self.user_fbs):
+        if fmt == "iec-st":
+            for fb in self.user_fbs:
+                if sum(r["name"].lower() == fb for r in pr["routines"]) != 1:
+                    self.load_error = NotRun("ambiguous function block type: %s" % fb)
+        self.fb_init, self.instances, self.instance_scopes = {}, {}, {}
+        # Instance locals are declared below under their instance paths only.
+        for rid in self.entries:
+            r = self.routines[rid]
+            if self.fmt == "iec61499-fbt" and r.get("kind") == "algorithm":
+                r = self.routines[r["program"].lower()]  # interface belongs to the enclosing BasicFB
+            seen = set()
             for sec in r.get("interface", []):
                 s = sec["section"].upper()
                 for m in sec["members"]:
-                    self.declare(m["name"], m.get("data_type"), m.get("retain") or "RETAIN" in s)
+                    key = norm(m["name"])
+                    if scoped and key in seen:
+                        self.load_error = NotRun("ambiguous entry declaration: %s" % key)
+                    seen.add(key)
+                    if scoped and self.is_external(s):
+                        self.global_keys.setdefault(key, key)
+                        if key in self.local_names or (key in self.types and self.types[key] != (m.get("data_type") or "").upper()):
+                            self.load_error = NotRun("conflicting external: %s" % key)
+                    self.declare(m["name"], m.get("data_type"), m.get("retain"))
                     if r["name"].lower() in self.user_fbs:
                         continue
                     if "INPUT" in s or (m.get("address") or "").upper().startswith("%I"):
                         self.decl_inputs.add(norm(m["name"]))
-        try:
-            self.entries = self.pick_entries(entry)
-            self.startup = self.pick_startup()
-        except NotRun as e:
-            self.entries, self.startup = [], []
-            self.load_error = e
+        # Each startup POU sees its own private storage and explicit shared
+        # declarations. A local in Main is never an implicit startup variable.
+        for n, rid in enumerate(self.startup):
+            if rid in self.startup_scopes:
+                self.load_error = NotRun("ambiguous startup routine: %s" % rid)
+            bindings = self.startup_scopes[rid] = {
+                key: dest for key, dest in self.global_keys.items() if key in self.tag_scopes}
+            seen = set()
+            for sec in self.routines[rid].get("interface", []):
+                for m in sec["members"]:
+                    key = norm(m["name"])
+                    dtype = (m.get("data_type") or "").upper()
+                    if key in seen:
+                        self.load_error = NotRun("ambiguous startup declaration: %s" % key)
+                    seen.add(key)
+                    if self.is_external(sec["section"]):
+                        if self.types.get(self.global_keys.get(key)) != dtype:
+                            self.load_error = NotRun("unresolved startup external: %s" % key)
+                        else:
+                            bindings[key] = self.global_keys[key]
+                        continue
+                    dest = bindings[key] = "@startup%d:%s" % (n, key)
+                    self.private_names.add(key)
+                    self.declare(dest, dtype, m.get("retain"))
+                    if dtype not in INT_RANGES and dtype not in REAL_TYPES and dtype != "BOOL" and dest not in self.arrays:
+                        self.load_error = NotRun("unsupported startup type: %s" % dtype)
         not_read = pp.not_read_items([pr])
         stl = [r["id"] for r in pr.get("routines", []) if r.get("language") == "STL"
                or any(n.get("language") == "STL" for n in r.get("networks") or [])]
@@ -324,6 +414,8 @@ class Program(object):
         if self.platform == "rockwell" and self.load_error is None:
             for rid in list(self.routines):
                 r = self.routines[rid]
+                if r.get("program") and r["program"].lower() not in programs:
+                    continue
                 if r.get("rungs"):
                     try:
                         self.compile_routine(rid)
@@ -334,8 +426,16 @@ class Program(object):
         if not name:
             return
         k = norm(name)
+        self.declared.add(k)
         dt = (dtype or "").upper().strip('"')
-        if dt in ("TIMER", "FBD_TIMER"):
+        array = re.fullmatch(r"ARRAY\s*\[([^]]+)\]\s*OF\s+(.+)", dt)
+        if array:
+            ranges = [re.fullmatch(r"\s*(-?\d+)\s*\.\.\s*(-?\d+)\s*", dim)
+                      for dim in array.group(1).split(",")]
+            if all(ranges):
+                self.arrays[k] = (tuple((int(m[1]), int(m[2])) for m in ranges), array.group(2))
+            self.types[k] = "ARRAY"
+        elif dt in ("TIMER", "FBD_TIMER"):
             for m, t in TIMER_MEMBERS.items():
                 self.types["%s.%s" % (k, m)] = t
             self.types[k] = "TIMER"
@@ -355,11 +455,15 @@ class Program(object):
         if retain:
             self.retain.add(k)
 
+    @staticmethod
+    def is_external(section):
+        return section.upper().startswith("VAR_EXTERNAL") or section.lower() in ("externalvars", "globalvars")
+
     def fb_members(self, fb):
         """(name, type, section, retain) of an FB's own variables; VAR_EXTERNAL stays global."""
         return [(norm(m["name"]), m.get("data_type"), sec["section"].upper(), m.get("retain"))
                 for sec in self.user_fbs[fb].get("interface", []) for m in sec["members"]
-                if not sec["section"].upper().startswith("VAR_EXTERNAL")]
+                if not self.is_external(sec["section"])]
 
     def add_instance(self, k, fb, depth):
         """Declare the variables of user FB instance k as k.member, with the FB's initial values."""
@@ -367,9 +471,27 @@ class Program(object):
             raise NotRun("user FB instances nested deeper than 16 (recursive FB types?)")
         self.instances[k] = fb
         self.types[k] = fb.upper()
+        # Resolve references once from the FB declaration, never from its caller.
+        bindings = self.instance_scopes[k] = {
+            key: dest for key, dest in self.global_keys.items() if key in self.tag_scopes}
+        seen = set()
+        for section in self.user_fbs[fb].get("interface", []):
+            for member in section["members"]:
+                name = norm(member["name"])
+                if name in seen:
+                    self.load_error = NotRun("ambiguous declaration in %s: %s" % (fb, name))
+                seen.add(name)
+                if self.is_external(section["section"]):
+                    dest = self.global_keys.get(name)
+                    dtype = (member.get("data_type") or "").upper()
+                    if not dest or not dtype or self.types.get(dest) != dtype:
+                        self.load_error = NotRun("unresolved or conflicting external in %s: %s" % (fb, name))
+                    else:
+                        bindings[name] = dest
         for name, dtype, sec, retain in self.fb_members(fb):
-            mk = "%s.%s" % (k, name)
-            self.declare(mk, dtype, retain or "RETAIN" in sec)
+            mk = bindings[name] = "%s.%s" % (k, name)
+            self.private_names.add(name)
+            self.declare(mk, dtype, retain)
             if name in self.fb_init.get(fb, {}):
                 self.init[mk] = coerce(self.fb_init[fb][name], self.types.get(mk))
             sub = (dtype or "").strip('"').lower()
@@ -380,9 +502,13 @@ class Program(object):
     def pick_entries(self, entry):
         rs = self.pr.get("routines", [])
         if entry:
-            for r in rs:
-                if r["id"].lower() == entry.lower() or r["name"].lower() == entry.lower():
-                    return [r["id"].lower()]
+            matches = [r for r in rs if r["id"].lower() == entry.lower()]
+            if not matches:
+                matches = [r for r in rs if r["name"].lower() == entry.lower()]
+            if len(matches) > 1:
+                raise NotRun("ambiguous entry %s" % entry)
+            if matches:
+                return [matches[0]["id"].lower()]
             raise NotRun("entry %s not found" % entry)
         if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
             progs = []
@@ -426,35 +552,77 @@ class Program(object):
         return bool(re.search(r"(?i)startup|^ob_?100$|cold.?start", r.get("name", "")))
 
     def pick_startup(self):
-        return [r["id"].lower() for r in self.pr.get("routines", []) if self.is_startup(r) and r.get("lines")]
+        return [r["id"].lower() for r in self.pr.get("routines", []) if self.is_startup(r)
+                and (r.get("lines") or r.get("networks")) and r["id"].lower() not in self.entries]
 
     # ---- initial values (read for simulation only; never placed in context) ----
     def read_initial_values(self):
         try:
             if self.fmt in ("rockwell-l5x", "rockwell-l5k"):
-                root = safe_xml.fromstring(pp.read_text(self.path))
+                text = pp.read_text(self.path)
+                if self.fmt == "rockwell-l5k":
+                    root, _ = pp.l5k_source.to_l5x_tree(text, pp.SAFETY_MODULE_RE)
+                else:
+                    root = safe_xml.fromstring(text)
                 self._l5x_values(root)
             elif self.fmt == "plcopen-xml":
                 root = safe_xml.fromstring(pp.read_text(self.path))
-                for v in root.iter():
-                    if pp.lname(v) != "variable" or not v.attrib.get("name"):
+                for owner in root.iter():
+                    section = pp.lname(owner)
+                    if section == "pou":
+                        fb = owner.attrib["name"].lower()
+                        interface = pp.kid(owner, "interface")
+                        groups = [] if interface is None else list(interface)
+                    elif section == "globalVars":
+                        fb, groups = None, [owner]
+                    else:
                         continue
-                    for sv in v.iter():
-                        if pp.lname(sv) == "simpleValue" and sv.attrib.get("value") is not None:
-                            self.set_init(v.attrib["name"], sv.attrib["value"])
+                    for group in groups:
+                        if fb and pp.lname(group) in ("externalVars", "globalVars"):
+                            continue
+                        for v in pp.kids(group, "variable"):
+                            key = norm(v.attrib["name"])
+                            initial = pp.kid(v, "initialValue")
+                            if fb in self.startup_scopes and initial is not None and len(initial) != 1:
+                                self.load_error = NotRun("ambiguous startup initializer: %s" % key)
+                                continue
+                            sv = pp.kid(initial, "simpleValue") if initial is not None else None
+                            if sv is None or "value" not in sv.attrib:
+                                if initial is not None and (fb in self.startup_scopes or (self.startup and not fb)):
+                                    self.load_error = NotRun("unsupported startup initializer: %s" % key)
+                                continue
+                            raw = sv.attrib["value"]
+                            if fb in self.startup_scopes:
+                                self._startup_init(fb, key, raw)
+                                continue
+                            if fb:
+                                try:
+                                    self.fb_init.setdefault(fb, {})[key] = eval_const(raw)
+                                except NotRun:
+                                    continue
+                                if fb not in self.entries:
+                                    continue
+                            elif key not in self.tag_scopes:
+                                continue
+                            self.set_init(key if fb else self.global_keys.get(key, key), raw)
             elif self.fmt == "iec61499-fbt":
                 root = safe_xml.fromstring(pp.read_text(self.path))
                 for v in root.iter():
                     if pp.lname(v) == "VarDeclaration" and v.attrib.get("Name") and v.attrib.get("InitialValue"):
                         self.set_init(v.attrib["Name"], v.attrib["InitialValue"])
-            elif self.fmt in ("siemens-scl", "iec-st", "beckhoff-twincat"):
-                text = pp.read_text(self.path)
-                spans = [(m.start(), m.end(), m.group(1).lower()) for m in re.finditer(
-                    r"(?ims)^\s*FUNCTION_BLOCK\s+(\w+).*?^\s*END_FUNCTION_BLOCK\b", text)
-                    if m.group(1).lower() in self.user_fbs]
+            elif self.fmt == "iec-st":
+                self._st_initial_values(pp.strip_comments(pp.read_text(self.path)))
+            elif self.fmt in ("siemens-scl", "beckhoff-twincat"):
+                text = pp.strip_comments(pp.read_text(self.path))
+                spans = [(m.start(), m.end(), m.group(2).lower()) for m in re.finditer(
+                    r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION|ORGANIZATION_BLOCK)\s+"?(\w+).*?^\s*END_\1\b', text)]
                 entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
                 for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
                     fb = next((n for a, b, n in spans if a <= m.start() < b), None)
+                    key = norm(m.group(1))
+                    if fb in self.startup_scopes:
+                        self._startup_init(fb, key, m.group(2).strip())
+                        continue
                     if fb:
                         try:
                             self.fb_init.setdefault(fb, {})[norm(m.group(1))] = eval_const(m.group(2).strip())
@@ -462,25 +630,96 @@ class Program(object):
                             pass
                         if fb not in entry_names:
                             continue
-                    self.set_init(m.group(1), m.group(2).strip())
-        except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError):
-            pass
+                    self.set_init(key if fb else self.global_keys.get(key, key), m.group(2).strip())
+        except (NotRun, safe_xml.ParseError, safe_xml.UnsafeXMLError, ValueError, OverflowError):
+            if self.startup:
+                self.load_error = NotRun("could not load startup declarations")
+
+    def _st_initial_values(self, text):
+        # Read the same declarations as the parser, including inline VAR blocks.
+        headers = [(0, None)] + [(m.start(), norm(m.group(2))) for m in pp.BLOCK_START_RE.finditer(text)]
+        for i, (start, owner) in enumerate(headers):
+            stop = headers[i + 1][0] if i + 1 < len(headers) else len(text)
+            for section, decl in pp.parse_decls(text[start:stop], keep_text=True):
+                key = norm(decl["name"])
+                _, marker, value = decl.get("_text", "").partition(":=")
+                if not marker:
+                    if decl.get("gap") and owner in self.startup_scopes:
+                        self.load_error = NotRun("incomplete startup declaration: %s" % key)
+                    continue
+                raw = value.strip().rstrip(";").strip()
+                if self.is_external(section) and (owner in self.user_fbs or owner in self.entries):
+                    self.load_error = NotRun("invalid external initializer: %s" % key)
+                elif section.startswith("VAR_GLOBAL"):
+                    self.set_init(self.global_keys.get(key, key), raw)
+                elif owner in self.startup_scopes:
+                    self._startup_init(owner, key, raw)
+                elif owner:
+                    if owner in self.user_fbs:
+                        try:
+                            self.fb_init.setdefault(owner, {})[key] = eval_const(raw)
+                        except NotRun:
+                            self.load_error = NotRun("unsupported instance initializer: %s" % key)
+                    if owner in self.entries:
+                        self.set_init(key, raw)
+
+    def _startup_init(self, rid, key, raw):
+        dest = self.startup_scopes[rid].get(key)
+        if not dest or not dest.startswith("@startup"):
+            self.load_error = NotRun("invalid startup initializer: %s" % key)
+            return
+        self.set_init(dest, raw)
 
     def set_init(self, name, raw):
         raw = raw.strip()
+        k = norm(name)
+        if k in self.arrays:
+            bounds, dtype = self.arrays[k]
+            try:
+                if len(bounds) != 1 or not raw.startswith("[") or not raw.endswith("]"):
+                    raise ValueError
+                lo, hi = bounds[0]
+                values = raw[1:-1].split(",")
+                if len(values) != hi - lo + 1:
+                    raise ValueError
+                for i, item in enumerate(values, lo):
+                    self.init["%s[%d]" % (k, i)] = coerce(eval_const(item.strip()), dtype)
+            except (NotRun, ValueError, OverflowError):
+                self.load_error = NotRun("unsupported array initializer: %s" % k)
+            return
         try:
             v = eval_const(raw)
-        except NotRun:
-            return
-        k = norm(name)
-        self.init[k] = coerce(v, self.types.get(k))
+            if k.startswith("@startup") and (not isinstance(v, (int, float)) or
+                                             (isinstance(v, float) and not math.isfinite(v))):
+                raise ValueError
+            self.init[k] = coerce(v, self.types.get(k))
+        except (NotRun, ValueError, OverflowError):
+            if k.startswith("@startup") or k in self.global_keys.values() or k in self.global_keys:
+                self.load_error = NotRun("unsupported initializer: %s" % k)
 
     def _l5x_values(self, root):
-        for tags in root.iter():
-            if pp.lname(tags) != "Tag" or tags.attrib.get("TagType") == "Alias":
+        for owner in root.iter():
+            if pp.lname(owner) not in ("Controller", "Program"):
+                continue
+            scope = "controller" if pp.lname(owner) == "Controller" else "program:" + owner.attrib["Name"].lower()
+            group = pp.kid(owner, "Tags")
+            if group is not None:
+                self._tag_values(group, scope)
+
+    def _tag_values(self, group, scope):
+        for tags in pp.kids(group, "Tag"):
+            if tags.attrib.get("TagType") == "Alias" or self.tag_scopes.get(norm(tags.attrib["Name"])) != scope:
                 continue
             name = tags.attrib.get("Name")
+            if self.types.get(norm(name)) == "ARRAY":
+                try:
+                    self._array_values(norm(name), pp.kids(tags, "Data"))
+                except (NotRun, ValueError, OverflowError, KeyError):
+                    self.load_error = NotRun("unsupported or invalid array initializer: %s" % name)
+                continue
             for data in tags:
+                if self.fmt == "rockwell-l5k" and pp.lname(data) == "Data" and data.text:
+                    self.set_raw(norm(name), data.text.strip())
                 if pp.lname(data) != "Data" or data.attrib.get("Format") != "Decorated":
                     continue
                 for el in data.iter():
@@ -489,6 +728,56 @@ class Program(object):
                         self.set_raw(norm(name), el.attrib["Value"])
                     elif ln == "DataValueMember" and el.attrib.get("Value") is not None:
                         self.set_raw("%s.%s" % (norm(name), el.attrib["Name"].lower()), el.attrib["Value"])
+
+    def _array_values(self, key, data):
+        """Read one complete scalar array. Prefer indexed Decorated values over raw data."""
+        if not data:
+            return
+        bounds, dtype = self.arrays[key]
+        size = math.prod(hi - lo + 1 for lo, hi in bounds)
+        decorated = [d for d in data if d.attrib.get("Format") == "Decorated"]
+        if decorated:
+            if len(decorated) != 1 or len(decorated[0]) != 1:
+                raise ValueError
+            array = decorated[0][0]
+            if pp.lname(array) != "Array" or array.attrib.get("DataType", dtype).upper() != dtype:
+                raise ValueError
+            if "Dimensions" in array.attrib:
+                dims = [int(x) for x in array.attrib["Dimensions"].replace(",", " ").split()]
+                if dims != [hi - lo + 1 for lo, hi in bounds]:
+                    raise ValueError
+            entries = []
+            for element in array:
+                if pp.lname(element) != "Element" or len(element):
+                    raise ValueError
+                entries.append((norm(key + element.attrib["Index"]), element.attrib["Value"]))
+        else:
+            # Only unambiguous one-dimensional L5K literals are supported.
+            if len(data) != 1 or data[0].attrib.get("Format") != "L5K" or len(bounds) != 1:
+                raise ValueError
+            raw = (data[0].text or "").strip()
+            if not raw.startswith("[") or not raw.endswith("]"):
+                raise ValueError
+            entries = [("%s[%d]" % (key, i), value.strip())
+                       for i, value in enumerate(raw[1:-1].split(","), bounds[0][0])]
+        if len(entries) != size or size <= 0:
+            raise ValueError
+        values = {}
+        for element, literal in entries:
+            if not element.startswith(key + "[") or element in values or self.element_type(element) != dtype:
+                raise ValueError
+            if dtype == "BOOL" and literal.upper() in ("TRUE", "FALSE"):
+                value = literal.upper() == "TRUE"
+            else:
+                value = parse_number(literal)
+            if value is None or (isinstance(value, float) and not math.isfinite(value)):
+                raise ValueError
+            if dtype in INT_RANGES and isinstance(value, float):
+                raise ValueError
+            if dtype == "BOOL" and value not in (0, 1):
+                raise ValueError
+            values[element] = coerce(value, dtype)
+        self.init.update(values)
 
     def set_raw(self, k, val):
         v = parse_number(val.replace("_", "")) if not val.startswith("2#") else int(val[2:].replace("_", ""), 2)
@@ -554,6 +843,7 @@ class Program(object):
             if not ops:
                 continue
             k = norm(ops[0]) if ops else None
+            self.operands.update(norm(op) for op in ops if parse_number(op) is None)
             if mn == "OTE":
                 self.ote.add(k)
             elif mn in ("TON", "TOF", "RTO"):
@@ -582,7 +872,40 @@ class Program(object):
                 if mn in ("OSR", "OSF") and len(ops) > 1:
                     self.ote.add(norm(ops[1]))
 
+    def element_type(self, k):
+        root, _, indices = k.partition("[")
+        if root not in self.arrays or not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:,-?(?:0|[1-9]\d*))*\]", indices):
+            return None
+        bounds, dtype = self.arrays[root]
+        parts = indices[:-1].split(",")
+        if len(parts) != len(bounds) or any(i == "-0" or not lo <= int(i) <= hi
+                                             for i, (lo, hi) in zip(parts, bounds)):
+            return None
+        if dtype in INT_RANGES or dtype in REAL_TYPES or dtype == "BOOL":
+            return dtype
+        return None
+
+    def word_bit(self, k):
+        if self.fmt not in ("rockwell-l5x", "rockwell-l5k") or "." not in k:
+            return None
+        word, _, bit = k.rpartition(".")
+        if not re.fullmatch(r"0|[1-9][0-9]?", bit):
+            return None
+        dtype = self.element_type(word) if "[" in word else self.types.get(word)
+        if dtype in INT_RANGES and dtype != "TIME":
+            lo, hi = INT_RANGES[dtype]
+            if int(bit) < (hi - lo).bit_length():
+                return word, 1 << int(bit)
+        return None
+
     def type_of(self, k):
+        if self.word_bit(k):
+            return "BOOL"
+        if "[" in k and k.partition("[")[0] in self.arrays:
+            dtype = self.element_type(k)
+            if not dtype:
+                raise NotRun("invalid array element: %s" % k)
+            return dtype
         t = self.types.get(k)
         if t:
             return t
@@ -628,12 +951,16 @@ class Sim(object):
         self.first_scan = True
         self.where = None
         self.call_depth = 0
-        self.scope = None  # (instance key, member names) while a user FB body runs
+        self.startup_scope = None
+        self.scope = None  # declaration name -> storage key in the active user FB
 
     # ---- store ----
     def get(self, k):
         if k in ("s:fs", "s:1/15"):
             return self.first_scan
+        bit = self.p.word_bit(k)
+        if bit:
+            return bool(self.get(bit[0]) & bit[1])
         if k in self.store:
             return self.store[k]
         t = self.p.type_of(k)
@@ -644,6 +971,12 @@ class Sim(object):
         return 0
 
     def set(self, k, v):
+        bit = self.p.word_bit(k)
+        if bit:
+            word, mask = bit
+            old = self.get(word)
+            self.set(word, old | mask if v else old & ~mask)
+            return
         t = self.p.type_of(k)
         if isinstance(v, bool) and t is None:
             self.store[k] = v
@@ -659,7 +992,11 @@ class Sim(object):
         try:
             if self.first_scan:
                 for rid in self.p.startup:
-                    self.run_routine(rid)
+                    self.startup_scope = self.p.startup_scopes[rid]
+                    try:
+                        self.run_routine(rid)
+                    finally:
+                        self.startup_scope = None
             for rid in self.p.entries:
                 self.run_routine(rid)
         except TND:
@@ -695,7 +1032,7 @@ class Sim(object):
         p = self.p
         if p.platform == "rockwell":
             for k in p.ote:
-                self.store[k] = False
+                self.set(self.key(k), False)
             for k, kind in p.timers.items():
                 if "#" in k:
                     continue
@@ -713,7 +1050,7 @@ class Sim(object):
                     self.store[k + ".en"] = False
                     self.store[k + ".tt"] = False
             for k, kind in p.ons.items():
-                self.store[k] = kind != "OSF"
+                self.set(self.key(k), kind != "OSF")
             for k, kind in p.counters.items():
                 self.store[k + (".cu" if kind == "CTU" else ".cd")] = True
         else:
@@ -812,11 +1149,11 @@ class Sim(object):
         return c
 
     def _base_ms(self, k):
-        return self.p.timers.get(k + "#base", 0.001) * 1000.0
+        return milliseconds(self.p.timers.get(k + "#base", 0.001)) * 1000
 
     def _advance(self, k, base_ms, pre):
         last = self.store.get(k + ".__last", self.now)
-        delta = self.now - last + self.store.get(k + ".__frac", 0.0)
+        delta = self.now - last + self.store.get(k + ".__frac", 0)
         acc = int(self.get(k + ".acc"))
         units = int(delta // base_ms)
         self.store[k + ".__frac"] = delta - units * base_ms
@@ -837,7 +1174,7 @@ class Sim(object):
                 if en_prev:
                     acc = self._advance(k, base_ms, pre)
                 else:
-                    self.store[k + ".__frac"] = 0.0
+                    self.store[k + ".__frac"] = 0
                     acc = int(self.get(k + ".acc"))
                 self.set(k + ".en", True)
                 done = acc >= pre
@@ -849,19 +1186,19 @@ class Sim(object):
                 for m in ("en", "tt", "dn"):
                     self.set(k + "." + m, False)
                 self.set(k + ".acc", 0)
-                self.store[k + ".__frac"] = 0.0
+                self.store[k + ".__frac"] = 0
         elif kind == "TOF":
             if c:
                 self.set(k + ".en", True)
                 self.set(k + ".dn", True)
                 self.set(k + ".tt", False)
                 self.set(k + ".acc", 0)
-                self.store[k + ".__frac"] = 0.0
+                self.store[k + ".__frac"] = 0
             else:
                 if self.get(k + ".dn"):
                     if en_prev:
                         acc = int(self.get(k + ".acc"))
-                        self.store[k + ".__frac"] = 0.0
+                        self.store[k + ".__frac"] = 0
                     else:
                         acc = self._advance(k, base_ms, pre)
                     if acc >= pre:
@@ -929,7 +1266,7 @@ class Sim(object):
             for m in ("en", "tt", "dn", "cu", "cd", "ov", "un"):
                 if (k + "." + m) in self.store or m in ("dn",):
                     self.set(k + "." + m, False)
-            self.store[k + ".__frac"] = 0.0
+            self.store[k + ".__frac"] = 0
         return c
 
     def _store(self, dest, v):
@@ -1119,9 +1456,22 @@ class Sim(object):
                 raise NotRun("a member of a function result is not simulated", self.where)
             else:
                 parts.append("[" + ",".join(str(int(self.evaluate(x))) for x in v) + "]")
-        if self.scope and lv[1] and lv[1][0][0] == "n" and norm(lv[1][0][1]) in self.scope[1]:
-            return self.scope[0] + "." + "".join(parts)
-        return "".join(parts)
+        if self.scope is not None:
+            if parts[0] in self.scope:
+                parts[0] = self.scope[parts[0]]
+            elif self.p.fmt in ("iec-st", "plcopen-xml"):
+                raise NotRun("undeclared function block variable: %s" % parts[0], self.where)
+        elif self.startup_scope is not None:
+            if parts[0] not in self.startup_scope:
+                raise NotRun("undeclared startup variable: %s" % parts[0], self.where)
+            parts[0] = self.startup_scope[parts[0]]
+        elif parts[0] in self.p.private_names and parts[0] not in self.p.declared:
+            raise NotRun("private variable: %s" % parts[0], self.where)
+        key = "".join(parts)
+        if self.p.fmt == "iec-st" and parts[0] in self.p.instances and len(parts) > 1:
+            if key not in self.p.declared and self.p.type_of(key) is None:
+                raise NotRun("undeclared instance member: %s" % key, self.where)
+        return key
 
     def evaluate(self, e):
         t = e[0]
@@ -1357,7 +1707,7 @@ class Sim(object):
             raise NotRun("FB call nesting deeper than 32 (recursion?)", self.where)
         try:
             _, body, linenos, rid_disp = c
-            self.scope, self.st_linenos, self.st_rid = (inst, names), linenos, rid_disp
+            self.scope, self.st_linenos, self.st_rid = self.p.instance_scopes[inst], linenos, rid_disp
             try:
                 self.exec_stmts(body)
             except Return:
@@ -1368,9 +1718,23 @@ class Sim(object):
         for n, lv in in_out.items():
             if lv is not None:
                 self.assign(lv, self.get(inst + "." + n))
-        for a in args:
-            if a[0] == "out" and a[2] is not None:
-                self.assign(a[2], self.get(inst + "." + a[1]))
+        outputs = {n for n, _, sec, _ in members if sec.startswith("VAR_OUTPUT") or sec == "OUTPUTVARS"}
+        self.copy_outputs(inst, fb, outputs, args)
+
+    def copy_outputs(self, inst, kind, outputs, args):
+        """Copy output associations in the caller's scope after executing the block."""
+        seen = set()
+        for arg in args:
+            if arg[0] != "out":
+                continue
+            _, name, dest = arg
+            if name not in outputs:
+                raise NotRun("%s has no output %s" % (kind, name), self.where)
+            if name in seen:
+                raise NotRun("duplicate output %s on %s" % (name, kind), self.where)
+            seen.add(name)
+            if dest is not None:
+                self.assign(dest, self.get(inst + "." + name))
 
     def call_fb(self, lv, args, line):
         parts = lv[1]
@@ -1479,14 +1843,25 @@ class Sim(object):
             else:
                 self.set(inst + ".qu", cv >= pv)
                 self.set(inst + ".qd", cv <= 0)
-        for a in args:
-            if a[0] == "out" and a[2] is not None:
-                self.assign(a[2], self.get(inst + "." + a[1]))
+        self.copy_outputs(inst, kind, FB_OUTPUTS[kind], args)
 
 
 # --------------------------------------------------------------------------
 # Scenarios, mapping, comparison
 # --------------------------------------------------------------------------
+
+def milliseconds(value):
+    # Decimal text gives identical boundaries for event, duration and export.
+    return Fraction(str(value))
+
+
+def scan_count(sc):
+    return milliseconds(sc["duration_ms"]) // milliseconds(sc["scan_ms"]) + 1
+
+
+def event_cycle(at_ms, scan):
+    return max(0, -(-milliseconds(at_ms) // milliseconds(scan)))
+
 
 def load_scenarios(path):
     with open(path, encoding="utf-8") as f:
@@ -1497,7 +1872,7 @@ def load_scenarios(path):
         s.setdefault("events", [])
         s.setdefault("initial", {})
         if "duration_ms" not in s:
-            s["duration_ms"] = max([e["at_ms"] for e in s["events"]] + [0]) + 1000
+            s["duration_ms"] = max([milliseconds(e["at_ms"]) for e in s["events"]] + [0]) + 1000
     return sc
 
 
@@ -1542,7 +1917,7 @@ def to_target_input(sim, k, v, conv):
     """Scenario value -> target input. A converted analog reading is clamped to the target type's
     range, like an input card that cannot report below 0 or above full scale (no wrap-around)."""
     x = to_target(v, conv)
-    t = (sim.p.types.get(k) or "").upper()
+    t = sim.p.type_of(k)
     if conv is not None and t in INT_RANGES:
         lo, hi = INT_RANGES[t]
         x = min(max(x, lo), hi)
@@ -1562,6 +1937,34 @@ def scalar(v):
     return v
 
 
+def known_signal(prog, key):
+    if key.startswith("@"):
+        return False
+    if prog.word_bit(key):
+        return True
+    if "[" in key:
+        return prog.element_type(key) is not None
+    if (key in prog.fb_kind or key in prog.instances or key in prog.timers or key in prog.counters
+            or prog.types.get(key) in ("TIMER", "COUNTER", "ARRAY")):
+        return False
+    base, _, member = key.rpartition(".")
+    kind = prog.fb_kind.get(base)
+    if kind:
+        # The store shares a type table across IEC FBs. Only the inputs and
+        # outputs belonging to this FB are meaningful observations.
+        return member in FB_POSITIONAL[kind] or member in FB_OUTPUTS[kind]
+    if key in prog.declared or key in prog.types or (prog.platform == "rockwell" and key in ("s:fs", "s:1/15")):
+        return True
+    # Text ladder has no declarations. Require an actual operand, even for
+    # syntactically valid SLC addresses (type_of infers those from spelling).
+    if prog.fmt == "ladder-text":
+        if key in prog.operands:
+            return True
+        return ((base in prog.timers and member in TIMER_MEMBERS) or
+                (base in prog.counters and member in COUNTER_MEMBERS))
+    return False
+
+
 def run_scenario(prog, sc, rename=None):
     """Return (trace dict name->list of values per scan, None) or (None, NotRun)."""
     if prog.load_error:
@@ -1569,6 +1972,20 @@ def run_scenario(prog, sc, rename=None):
     rename = rename or {}
     sim = Sim(prog, sc.get("scan_ms", 10))
     observe = sc.get("observe", [])
+    if not isinstance(observe, list) or not observe:
+        return None, NotRun("observe must list at least one signal")
+    if (not all(isinstance(n, str) and n.strip() for n in observe) or
+            len({norm(n) for n in observe}) != len(observe)):
+        return None, NotRun("observe must contain distinct signal names")
+    if sim.scan_ms <= 0 or sc["duration_ms"] < 0:
+        return None, NotRun("invalid scan period or duration")
+    names = set(observe).union(sc.get("initial", {}))
+    for event in sc.get("events", []):
+        names.update(event.get("set") or {})
+    for name in sorted(names):
+        key = rename[name][0] if name in rename else norm(name)
+        if not known_signal(prog, key):
+            return None, NotRun("unknown signal: %s" % key)
     keys = []
     for name in observe:
         r = rename.get(name)
@@ -1583,11 +2000,13 @@ def run_scenario(prog, sc, rename=None):
             else:
                 sim.set_input(k, to_target_input(sim, k, v, r[1] if r else None))
         events = sorted(sc.get("events", []), key=lambda e: e["at_ms"])
+        cycles = [event_cycle(ev["at_ms"], sc["scan_ms"]) for ev in events]
         ei = 0
-        steps = int(sc["duration_ms"] // sc["scan_ms"]) + 1
+        steps = scan_count(sc)
+        period = milliseconds(sc["scan_ms"])
         for n in range(steps):
-            sim.now = n * sc["scan_ms"]
-            while ei < len(events) and events[ei]["at_ms"] <= sim.now:
+            sim.now = n * period.numerator if period.denominator == 1 else n * period
+            while ei < len(events) and cycles[ei] <= n:
                 ev = events[ei]
                 if ev.get("power_cycle"):
                     sim.power_cycle()
@@ -1632,7 +2051,11 @@ def cmd_run(args):
         if err:
             r.update(verdict="not run", reason=err.reason, where=err.where)
         else:
-            r.update(verdict="ran", changes=compress(trace, sc["scan_ms"]),
+            # Hash every sample before compressing the human-readable preview.
+            digests = {name: hashlib.sha256(json.dumps(values, separators=(",", ":"),
+                                                       allow_nan=False).encode()).hexdigest()
+                       for name, values in trace.items()}
+            r.update(verdict="ran", scans=scan_count(sc), trace_sha256=digests, changes=compress(trace, sc["scan_ms"]),
                      final=dict((k, v[-1] if v else None) for k, v in trace.items()))
         res["scenarios"].append(r)
     return res
@@ -1646,9 +2069,15 @@ def compare_traces(sc, ts, tt, tol):
         for name in sc.get("observe", []):
             a, b = ts[name][i], tt[name][i]
             if isinstance(a, bool) or isinstance(b, bool):
-                same = int(a) == int(b)  # tolerance never applies to discrete signals
+                same = a == b  # tolerance never applies to discrete signals
             elif isinstance(a, (int, float)) and isinstance(b, (int, float)):
-                same = abs(a - b) <= tol
+                if not tol or a == b:
+                    same = a == b
+                elif type(a) is not type(b):
+                    x = a if isinstance(a, float) else b
+                    same = math.isfinite(x) and abs(Fraction(a) - Fraction(b)) <= tol
+                else:
+                    same = abs(a - b) <= tol
             else:
                 same = a == b
             if not same:
@@ -1729,6 +2158,10 @@ def cmd_compare(args):
             if et:
                 reasons.append("target: %s%s" % (et.reason, " at %s" % et.where if et.where else ""))
             r.update(verdict="not run", reason="; ".join(reasons))
+        elif not ts or not tt or any(not trace.get(name) or
+                                     len(trace[name]) != scan_count(sc)
+                                     for trace in (ts, tt) for name in sc["observe"]):
+            r.update(verdict="not run", reason="missing or unequal traces")
         else:
             first, diffs = compare_traces(sc, ts, tt, args.tolerance)
             r["scans"] = len(next(iter(ts.values()))) if ts else 0

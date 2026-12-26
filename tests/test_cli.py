@@ -195,7 +195,7 @@ class DepsTests(CliBase):
 class SimulateTests(CliBase):
     def test_run(self):
         sim = os.path.join(FIX, "timers_hmi", "sim")
-        args = ("simulate", "run", "--program", os.path.join(sim, "Fill_Station.st"),
+        args = ("simulate", "run", "--program", os.path.join(FIX, "timers_hmi", "Fill_Station.L5X"),
                 "--scenarios", os.path.join(sim, "scenarios.json"))
         out, _ = self.ok(*args)
         self.assertIn("simulated, not hardware-tested", out)

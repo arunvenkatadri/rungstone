@@ -2093,7 +2093,7 @@ def parse_decls(text, keep_text=False):
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
-                                          "retain": "RETAIN" in section or None,
+                                          "retain": section.endswith("_RETAIN") and not section.endswith("_NON_RETAIN") or None,
                                           "persistent": "PERSISTENT" in section or None,
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None,
@@ -2495,6 +2495,12 @@ def parse_iec_text(path_, text, ctx, fmt):
     lead = ""
     if starts:
         lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
+    # A fully parsed leading global list is a declaration, not unread logic.
+    # Keep the warning for any extra text or unsupported declaration syntax.
+    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*:\s*[a-z_]\w*\s*"
+                                    r"(?::=\s*(?:TRUE|FALSE|[+-]?\d+(?:\.\d+)?)\s*)?;\s*)+END_VAR", lead):
+        if len(globals_) == lead.count(";"):
+            lead = ""
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
     elif lead:

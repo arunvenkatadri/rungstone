@@ -498,7 +498,7 @@ def runs(fx, tmp, repo=None):
         out.append(("tests", ["tests", "--program", pal, "--entry", entry, "--scenarios",
                               j(fx, "codesys_palletizer", "tests", "scenarios_layercounter.json"), "--framework",
                               "plain", "--out", j(tmp, "tests-out-%d" % len(entry))]))
-    out.append(("simulate", ["simulate", "run", "--program", j(fx, "timers_hmi", "sim", "Fill_Station.st"),
+    out.append(("simulate", ["simulate", "run", "--program", j(fx, "timers_hmi", "Fill_Station.L5X"),
                              "--scenarios", j(fx, "timers_hmi", "sim", "scenarios.json")]))
     out.append(("simulate", ["simulate", "compare", "--source", j(fx, "iec61499_fill", "Fill_61131.st"),
                              "--target", j(fx, "iec61499_fill", "Fill_61499.st"), "--mapping",
