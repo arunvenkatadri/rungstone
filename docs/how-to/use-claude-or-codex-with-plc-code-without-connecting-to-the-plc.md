@@ -33,8 +33,8 @@ Python are trimmed, and `<repo>` stands for the folder of the copy):
 | Self-test: diff | ok | exit 0 |
 | Self-test: diff (graphical, SVG) | ok | exit 0 |
 | Self-test: review | ok | exit 0 |
-| Self-test: what-changed (mixed, with gaps) | ok | exit 0 |
-| Self-test: changelog-draft | ok | exit 0 |
+| Self-test: what-changed (mixed, with gaps) | ok | exit 1 |
+| Self-test: changelog-draft | ok | exit 1 |
 | Self-test: deps | ok | exit 0 |
 | Self-test: simulate run | ok | exit 0 |
 | Self-test: simulate compare | ok | exit 0 |
@@ -50,7 +50,9 @@ No AI model is used. Each command ran in this Python process with its socket cal
 ````
 
 `git-setup --check` exits 1 in the self-test because the copy is not set up for readable `git diff`; the
-self-test expects that.
+self-test expects that. `what-changed` and `changelog-draft` exit 1 although they run with `--exit-zero`: the
+fixture they compare holds TwinCAT graphical bodies Rungstone does not read, and `--exit-zero` never hides input
+that was not read.
 
 ## In Claude Code or Codex
 
