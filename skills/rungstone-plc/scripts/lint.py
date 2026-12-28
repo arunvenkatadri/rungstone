@@ -188,11 +188,11 @@ ASSIGN_RE = re.compile(r"(?<![\w.#\]%])(%[IQM][XBWDL]?\d+(?:\.\d+)*|#?[A-Za-z_]\
 # the scan), or a jump (JMP / GOTO label). Matched only as a statement, never as a name (door.Exit, a variable Return).
 # EXIT and CONTINUE are not here: both writes are outside any loop, so a loop between them ends before the second
 # write whatever its EXIT or CONTINUE does.
-LEAVE_RE = re.compile(r"(?:^|[;:]|\b(?:THEN|ELSE|DO)\b)\s*(?:RETURN\s*;|(?:RET|TND)\s*\(|(?:JMP|GOTO)\s+[A-Za-z_]\w*\s*;)",
+LEAVE_RE = re.compile(r"(?:^[^\S\n]*|(?:[;:]|\b(?:THEN|ELSE|DO)\b)\s*)(?:RETURN\s*;|(?:RET|TND)\s*\(|(?:JMP|GOTO)\s+[A-Za-z_]\w*\s*;)",
                       re.I | re.M)
 # paths that exclude each other (a TRY and its CATCH, the arms of #if/#else): the two writes may never both run.
 # An IF, CASE or loop between them counts only through what is inside it: a read, a call or a RETURN.
-BRANCH_RE = re.compile(r"\b(__TRY|__CATCH|__FINALLY|__ENDTRY)\b|^\s*#\s*(if|ifdef|ifndef|else|elif|endif)\b", re.I | re.M)
+BRANCH_RE = re.compile(r"\b(__TRY|__CATCH|__FINALLY|__ENDTRY)\b|^[^\S\n]*#\s*(if|ifdef|ifndef|else|elif|endif)\b", re.I | re.M)
 CALL_RE = re.compile(r"((?:THIS\^\.|SUPER\^\.)?[A-Za-z_][\w.]*)\s*\(", re.I)
 # standard operators, functions and keywords that may stand before a parenthesis (IF (a OR b) THEN, FOR i := 0 TO (n)):
 # none can read a variable that is not passed to it
@@ -293,7 +293,8 @@ REF_RE = re.compile(r"(?<![\w.#\"'%:])(THIS\^|SUPER\^|#?[A-Za-z_]\w*(?::(?:\d+|[
                     r"((?:\s*\^?\s*\.\s*(?:[A-Za-z_]\w*|%[XBWDL]?\d+|\d+))*)(?=(\s*\()?)", re.I)
 CTRL_RE = re.compile(r"\b(IF|ELSIF|ELSE|CASE|FOR|WHILE|REPEAT|END_IF|END_CASE|END_FOR|END_WHILE|END_REPEAT|RETURN|EXIT|"
                      r"JMP|GOTO)\b", re.I)
-SET_RESET_RE = re.compile(r"(?:^|(?<=[;\n])|(?<=\bTHEN)|(?<=\bELSE)|(?<=\bDO))\s*(#?[A-Za-z_][\w.]*)\s*(S=|R=|REF=)", re.I)
+SET_RESET_RE = re.compile(r"(?:(?:\A|(?<=;)|(?<=\bTHEN)|(?<=\bELSE)|(?<=\bDO))\s*|(?<=\n)[^\S\n]*)"
+                          r"(#?[A-Za-z_][\w.]*)\s*(S=|R=|REF=)", re.I)
 # Operand roles of the Logix instructions modelled here, one letter per operand: s a source (read), d a destination
 # (written), m read and written (counts as a read), p a destination written in part (neither a read nor a whole
 # write), n not a data operand (a routine, label, class or attribute name, a preset shown in the rung). An operand

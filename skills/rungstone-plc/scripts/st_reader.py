@@ -19,6 +19,15 @@ class NotRun(Exception):
         self.where = where
 
 
+class NestedTooDeep(NotRun):
+    """A statement or expression with more levels of nesting than this reader can follow."""
+
+
+def nested_too_deep(parser):
+    line = parser.peek().line
+    return NestedTooDeep("nested too deeply for this reader to follow", line)
+
+
 def parse_time_literal(s):
     body = s.split("#", 1)[1].replace("_", "").lower()
     neg = body.startswith("-")
@@ -651,11 +660,15 @@ def strip_comments(text, keep_length=False):
 def read_statements(text):
     """(known, unknown, samples) for an ST/SCL body read by this reader, the one simulate.py runs: known is
     the number of statements it read, unknown the number it could not read (each skipped to its ';'), samples
-    the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL."""
+    the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL. Raises
+    NestedTooDeep for a body nested too deeply to read."""
     text = REGION_LINE_RE.sub("", strip_comments(text))
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
     p = Parser(tokenize(text, tolerant=True), recover=True)
-    p.stmts(set())
+    try:
+        p.stmts(set())
+    except RecursionError:
+        raise nested_too_deep(p) from None
     return p.known, p.unknown, p.samples
 
 
@@ -672,7 +685,10 @@ def parse_st(text, logix=False):
     # REGION / END_REGION carry free text; drop those lines
     text = REGION_LINE_RE.sub("", text)
     p = Parser(tokenize(text, logix))
-    body = p.stmts(set())
+    try:
+        body = p.stmts(set())
+    except RecursionError:
+        raise nested_too_deep(p) from None
     if not p.at("eof"):
         raise NotRun("parse error near %r" % p.peek().val, p.peek().line)
     return body
@@ -680,7 +696,10 @@ def parse_st(text, logix=False):
 
 def parse_expr(text, logix=True):
     p = Parser(tokenize(text, logix))
-    e = p.expr()
+    try:
+        e = p.expr()
+    except RecursionError:
+        raise nested_too_deep(p) from None
     if not p.at("eof"):
         raise NotRun("cannot parse expression %r" % text)
     return e

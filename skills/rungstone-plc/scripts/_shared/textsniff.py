@@ -45,16 +45,16 @@ STL_OPS = {
     "UD", "A(", "AN(", "O(", "ON(", "X(", "XN(", "U(", "UN(", ")",
 }
 STL_ARITH_RE = re.compile(r"^(?:[+\-*/]|MOD|==|<>|>=|<=|>|<)[IDR]?$")
-STL_BLOCK_RE = re.compile(r"^\s*(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b(.*)$", re.I | re.M)
+STL_BLOCK_RE = re.compile(r"^[^\S\n]*(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b(.*)$", re.I | re.M)
 STL_LABEL_RE = re.compile(r"^[A-Za-z_]\w{0,3}\s*:(?!=)\s*")
 
 
 def _code_section(chunk):
     """Text between BEGIN and the block's END_ keyword (None when there is no BEGIN)."""
-    m = re.search(r"^\s*BEGIN\b", chunk, re.I | re.M)
+    m = re.search(r"^[^\S\n]*BEGIN\b", chunk, re.I | re.M)
     if not m:
         return None
-    e = re.search(r"^\s*END_(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b", chunk[m.end():], re.I | re.M)
+    e = re.search(r"^[^\S\n]*END_(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b", chunk[m.end():], re.I | re.M)
     return chunk[m.end():m.end() + e.start()] if e else chunk[m.end():]
 
 
@@ -83,7 +83,7 @@ def is_stl_source(text):
         if code is None:
             continue
         clean = COMMENT_RE.sub("", code)
-        if re.search(r"^\s*NETWORK\s*$", clean, re.I | re.M):
+        if re.search(r"^[^\S\n]*NETWORK\s*$", clean, re.I | re.M):
             return True
         stmts = [s for s in (x.strip() for x in clean.split(";")) if s and not re.match(r"^TITLE\s*=", s, re.I)]
         if stmts and sum(1 for s in stmts if stl_statement(s)) * 2 >= len(stmts):
@@ -91,14 +91,14 @@ def is_stl_source(text):
     return False
 
 
-L5K_RE = re.compile(r"^\s*IE_VER\s*:=\s*[\d.]+\s*;", re.M)
+L5K_RE = re.compile(r"^[^\S\n]*IE_VER\s*:=\s*[\d.]+\s*;", re.M)
 
 
 def is_l5k(text):
     """Rockwell Logix ASCII export: IE_VER := n.n; and a CONTROLLER ... END_CONTROLLER component."""
     head = text[:20000]
-    return bool(L5K_RE.search(head)) or (bool(re.search(r"^\s*CONTROLLER\s+\w+", head, re.M))
-                                         and bool(re.search(r"^\s*END_CONTROLLER\b", text, re.M)))
+    return bool(L5K_RE.search(head)) or (bool(re.search(r"^[^\S\n]*CONTROLLER\s+\w+", head, re.M))
+                                         and bool(re.search(r"^[^\S\n]*END_CONTROLLER\b", text, re.M)))
 
 
 # IEC 61131-3 Instruction List operators (with the N and C modifiers and the "(" deferral). Checked against the
@@ -151,7 +151,7 @@ _ST_COMMENTS_RE = linear_re.SpanRegex(r"<<paren>>|<<slash>>|//[^\n]*|\{[^{}]*\}"
 
 
 # IEC 61131-3 textual SFC (INITIAL_STEP / STEP / TRANSITION FROM ... TO ... / ACTION inside a POU body).
-SFC_TEXT_RE = re.compile(r"^\s*(INITIAL_STEP|STEP)\s+\w+\s*:|^\s*TRANSITION\b[^\n]*\bFROM\b", re.I | re.M)
+SFC_TEXT_RE = re.compile(r"^[^\S\n]*(INITIAL_STEP|STEP)\s+\w+\s*:|^[^\S\n]*TRANSITION\b[^\n]*\bFROM\b", re.I | re.M)
 
 
 def is_sfc_text(body):
@@ -161,7 +161,7 @@ def is_sfc_text(body):
 # S7-200 (STEP 7-Micro/WIN) statement list: "Network 1 // title" lines and one instruction per line with no ';'.
 # Form checked against the S7-200 Programmable Controller System Manual, Edition 08/2008, A5E00307987-04 (the STL
 # examples in the instruction set chapter: "Network1 //...", "LD I0.0", "A I0.1", "= Q0.0", "S Q0.3, 1").
-S7200_NETWORK_RE = re.compile(r"^\s*Network\s+\d+\b", re.I | re.M)
+S7200_NETWORK_RE = re.compile(r"^[^\S\n]*Network\s+\d+\b", re.I | re.M)
 S7200_OPS = {"LD", "LDN", "A", "AN", "O", "ON", "=", "S", "R", "NOT", "LPS", "LRD", "LPP", "LDS", "EU", "ED", "ALD",
              "OLD", "TON", "TOF", "TONR", "CTU", "CTD", "CTUD", "CALL", "MOVB", "MOVW", "MOVD", "MOVR", "JMP", "LBL",
              "ENI", "ATCH", "CRET", "RET", "END", "STOP", "LDI", "LDNI", "AI", "ANI", "OI", "ONI", "SI", "RI"}

@@ -29,6 +29,34 @@ SINGLE_QUOTED = Span("'", r"(?:[^'$]|\$(?s:.))*'")
 DOUBLE_QUOTED = Span('"', r'(?:[^"$]|\$(?s:.))*"')
 
 
+def block_regex(words, name="", tail=""):
+    """The SpanRegex of blocks written WORD name ... END_WORD, each keyword first on its line, for each of the words.
+    name: the pattern after the word that every such block has. tail: a pattern of what may follow it."""
+    spans = {}
+    for w in words:
+        end = r".*?^[^\S\n]*END_%s\b" % w
+        # the end is looked for first: without one, no other way to read the tail is tried
+        spans[w.lower()] = Span(r"^[^\S\n]*%s%s\b" % (w, name), ("(?=%s)%s" % (end, tail) if tail else "") + end)
+    return SpanRegex("|".join("<<%s>>" % w.lower() for w in words), re.S | re.M | re.I, **spans)
+
+
+def before_end(inner):
+    """The text of a block up to the white space above its end keyword: to the end of its last line that is not
+    blank."""
+    cut = inner.find("\n", len(inner.rstrip()))
+    return inner if cut < 0 else inner[:cut + 1]
+
+
+def first_blank_line(text, pos):
+    """The start of the first of the blank lines just above pos, where only white space stands before pos on its
+    line; the start of that line when there are none."""
+    i = pos
+    while i and text[i - 1].isspace():
+        i -= 1
+    cut = text.find("\n", i, pos)
+    return 0 if i == 0 else pos if cut < 0 else cut + 1
+
+
 class SpanRegex(object):
     """A compiled pattern in which <<name>> stands for the span given as name=Span(...).
 

@@ -533,7 +533,7 @@ def build_ladder(sc, routines, name, attrs):
 
 def build_st(sc, routines, name, attrs, unread, program=None):
     body = sc.skip_to_end("ST_ROUTINE")
-    if re.search(r"^\s*LOGIC\b", body, re.I | re.M):
+    if re.search(r"^[^\S\n]*LOGIC\b", body, re.I | re.M):
         unread.append((name, "ST", "has online edits (LOGIC blocks for the original, test and pending edits); "
                                    "which of them runs is not known from the file, so it was not read."))
         if program is not None:
@@ -697,10 +697,10 @@ def to_l5x_tree(text, safety_re):
     "programs": [names]}."""
     text = strip_comments(text)
     notes = {"unread": [], "guardlogix": False, "ie_ver": None, "programs": [], "program_text": {}, "tag_text": []}
-    m = re.search(r"^\s*IE_VER\s*:=\s*([\d.]+)\s*;", text, re.M)
+    m = re.search(r"^[^\S\n]*IE_VER\s*:=\s*([\d.]+)\s*;", text, re.M)
     if m:
         notes["ie_ver"] = m.group(1)
-    m = re.search(r"^\s*CONTROLLER\b", text, re.M)
+    m = re.search(r"^[^\S\n]*CONTROLLER\b", text, re.M)
     if not m:
         raise L5KError("no CONTROLLER component found")
     sc = Scanner(text)

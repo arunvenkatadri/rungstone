@@ -93,7 +93,7 @@ def reserved(name):
 FORBIDDEN = [
     (re.compile(r"\{"), "pragma", "{...} pragmas: MatIEC passes them through as C code. Remove them."),
     (re.compile(r"\bEXTENDS\b|\bIMPLEMENTS\b", re.I), "oop", "EXTENDS/IMPLEMENTS: no inheritance or interfaces; flatten."),
-    (re.compile(r"^\s*(METHOD|PROPERTY|INTERFACE)\b", re.I | re.M), "oop", "METHOD/PROPERTY/INTERFACE: not supported; use FB inputs/outputs."),
+    (re.compile(r"^[^\S\n]*(METHOD|PROPERTY|INTERFACE)\b", re.I | re.M), "oop", "METHOD/PROPERTY/INTERFACE: not supported; use FB inputs/outputs."),
     (re.compile(r"\b(THIS|SUPER)\s*\^", re.I), "oop", "THIS^/SUPER^: not supported."),
     (re.compile(r"\bPOINTER\s+TO\b|\bADR\s*\(", re.I), "pointer", "POINTER TO / ADR(): use REF_TO / REF() or array indexing."),
     (re.compile(r"\bREFERENCE\s+TO\b|__ISVALIDREF", re.I), "pointer", "REFERENCE TO: use VAR_IN_OUT or REF_TO."),
