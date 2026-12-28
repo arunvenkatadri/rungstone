@@ -58,6 +58,7 @@ import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
@@ -369,9 +370,12 @@ def written_after_top(items, scl=False):
 
 # ST tokens for line_detail: comments and strings whole, typed literals (T#5S, 16#FF, INT#3), numbers, operands
 # with their members and indexes (Tank.Level, Steps[i + 1]), then operators
-ST_TOKEN_RE = re.compile(r"\(\*[\s\S]*?\*\)|//.*|'(?:\$.|[^'$])*'|\"(?:\$.|[^\"$])*\"|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
-                         r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
-                         r"|:=|<=|>=|<>|=>|\*\*|\S")
+ST_TOKEN_RE = linear_re.SpanRegex(
+    r"<<paren>>|//.*|<<single>>|<<double>>|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
+    r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
+    r"|:=|<=|>=|<>|=>|\*\*|\S", paren=linear_re.PAREN_COMMENT,
+    single=linear_re.Span("'", r"(?:\$.|[^'$])*'", body=r"(?:\$.|[^'$])*"),
+    double=linear_re.Span('"', r'(?:\$.|[^"$])*"', body=r'(?:\$.|[^"$])*'))
 ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE",
             "FOR", "TO", "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN",
             "EXIT", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "CONTINUE", "JMP"}
@@ -490,6 +494,14 @@ def detail_md(h):
     return out
 
 
+def line_opcodes(a, b):
+    """difflib's opcodes for two lists of lines. Equal lists are one equal block; difflib finds the same, but takes
+    time that grows with the square of the number of lines when a line is repeated thousands of times."""
+    if a == b:
+        return [("equal", 0, len(a), 0, len(b))] if a else []
+    return difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes()
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
@@ -500,9 +512,8 @@ def diff_routine(old, new, context, known_types):
     code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
     over_a = written_after_top(a, scl) if kind == "line" else {}
     over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
-    sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    for op, i1, i2, j1, j2 in line_opcodes([norm(x[1]) for x in a], [norm(x[1]) for x in b]):
         if op == "equal":
             # comment-only changes on otherwise equal items
             for k in range(i2 - i1):

@@ -47,6 +47,7 @@ import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes throug
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import linear_re  # noqa: E402
 from _shared import textsniff  # noqa: E402
 from _shared import mdtext  # noqa: E402  (text from an export put into Markdown)  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
@@ -1725,7 +1726,7 @@ def decl_meta(text):
     if m:
         line_end = text.find("\n", m.start())
         header = text[m.start():line_end if line_end >= 0 else len(text)].strip()
-        out["header"] = re.sub(r"\s*(//.*|\(\*.*?\*\))\s*$", "", header)
+        out["header"] = strip_end_comment(header)
         for em in HEADER_OOP_RE.finditer(out["header"]):
             if em.group(1):
                 out["extends"] = [x.strip() for x in em.group(1).split(",")]
@@ -1778,11 +1779,29 @@ def enum_values(text):
     return out
 
 
+def strip_end_comment(header):
+    """One line, with no white space at its ends, without the comment that ends it."""
+    if header.endswith("*)"):
+        m = re.search(r"//.*|\(\*.*\*\)$", header)
+    else:
+        m = re.search(r"//.*", header)
+    return header[:m.start()].rstrip() if m else header
+
+
+VAR_SECTION_RE = linear_re.SpanRegex("<<section>>", re.I | re.M, section=linear_re.Span(
+    r"^\s*VAR\w*\b", r"[\s\S]*?^\s*END_VAR\b"))
+VAR_GLOBAL_SECTION_RE = linear_re.SpanRegex("<<section>>", re.I | re.M, section=linear_re.Span(
+    r"^\s*VAR_GLOBAL\b", r"[\s\S]*?^\s*END_VAR\b"))
+
+
 # One scanner for IEC / SCL declaration text. At each point the earliest of a (* comment *), a // comment, a
 # {pragma}, a 'string' or a "quoted name" (SCL names, IEC WSTRING) wins, so // or (* inside a quoted name or a
 # string is not a comment, and a quote inside a comment opens nothing.
-CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
-                           r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
+LINE_SPANS = {"single": linear_re.Span("'", r"(?:[^'$\n]|\$[^\n])*'", body=r"(?:[^'$\n]|\$[^\n])*"),
+              "double": linear_re.Span('"', r'(?:[^"$\n]|\$[^\n])*"', body=r'(?:[^"$\n]|\$[^\n])*')}
+CODE_TOKEN_RE = linear_re.SpanRegex(r"(?P<comment><<paren>>|<<slash>>|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
+                                    r"|(?P<string><<single>>)|(?P<name><<double>>)", paren=linear_re.PAREN_COMMENT,
+                                    slash=linear_re.SLASH_COMMENT, **LINE_SPANS)
 
 
 def _blank(s):
@@ -2089,7 +2108,7 @@ def parse_decls(text, keep_text=False):
             struct_stack.append(sm.group(1))
             continue
         # strings in an initial value may hold ; or : (s : STRING := 'a;b';): match with them blanked
-        dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
+        dm = DECL_RE.match(line) or DECL_RE.match(LINE_STRING_RE.sub(lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
@@ -2101,6 +2120,7 @@ def parse_decls(text, keep_text=False):
     return out
 
 
+LINE_STRING_RE = linear_re.SpanRegex("<<single>>", single=LINE_SPANS["single"])
 DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
 
 
@@ -2118,7 +2138,7 @@ def decl_scan(text):
     return -1, depth
 
 
-SCAN_TOKEN_RE = re.compile(r"\(\*|/\*|//|\{|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|[()\[\];]")
+SCAN_TOKEN_RE = linear_re.SpanRegex(r"\(\*|/\*|//|\{|<<single>>|<<double>>|[()\[\];]", **LINE_SPANS)
 SCAN_CLOSE = {"(*": "*)", "/*": "*/", "{": "}"}
 
 
@@ -2130,7 +2150,7 @@ class DeclScan:
         self.depth, self.mode, self.size, self.end = 0, None, 0, -1
 
     def feed(self, line):
-        i = 0
+        i, scan = 0, SCAN_TOKEN_RE.scanner(line)
         while i < len(line) and self.end < 0:
             if self.mode:
                 j = line.find(SCAN_CLOSE[self.mode], i)
@@ -2143,7 +2163,7 @@ class DeclScan:
                     break
                 i, self.mode = j + len(SCAN_CLOSE[self.mode]), None
                 continue
-            m = SCAN_TOKEN_RE.search(line, i)
+            m = scan.search(i)
             if not m:
                 break
             t, i = m.group(0), m.end()
@@ -2201,8 +2221,11 @@ def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=Non
     return False
 
 
-CONFIG_RE = re.compile(r"^[ \t]*CONFIGURATION\b.*?^[ \t]*END_CONFIGURATION\b[^\n]*", re.I | re.M | re.S)
-RESOURCE_RE = re.compile(r"^[ \t]*RESOURCE\s+(\w+)\b.*?^[ \t]*END_RESOURCE\b[^\n]*", re.I | re.M | re.S)
+CONFIG_RE = linear_re.SpanRegex("<<block>>", re.I | re.M | re.S, block=linear_re.Span(
+    r"^[ \t]*CONFIGURATION\b", r".*?^[ \t]*END_CONFIGURATION\b[^\n]*"))
+RESOURCE_RE = linear_re.SpanRegex("<<block>>", re.I | re.M | re.S, block=linear_re.Span(
+    r"^[ \t]*RESOURCE\s+\w+\b", r".*?^[ \t]*END_RESOURCE\b[^\n]*"))
+RESOURCE_NAME_RE = re.compile(r"\s*RESOURCE\s+(\w+)", re.I)
 TASK_DECL_RE = re.compile(r"^\s*TASK\s+(\w+)\s*\(([^)]*)\)", re.I | re.M)
 TASK_PROG_RE = re.compile(r"^\s*PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?(\w+)\s*(?:WITH\s+(\w+)\s*)?:\s*(\w+)", re.I | re.M)
 
@@ -2229,7 +2252,7 @@ def parse_configuration(project, text):
         config = cname.group(1) if cname else "CONFIGURATION"
         # a resource's globals are named with their resource (global:Plant/CPU1), the configuration's own with the
         # configuration: the same name in two resources is two variables
-        parts = [(config + "/" + r.group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
+        parts = [(config + "/" + RESOURCE_NAME_RE.match(r.group(0)).group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
         parts.append((config, RESOURCE_RE.sub(lambda r: re.sub(r"[^\n]", " ", r.group(0)), block)))
         for where, text_ in parts:
             for _, d in parse_decls(text_):
@@ -4021,8 +4044,8 @@ def _parse_file(p, ctx):
     # or a global variable list exported as text (VAR_GLOBAL ... END_VAR with no header)
     if (BLOCK_START_RE.search(text) and (
             re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD)\b", text, re.I)
-            or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M))) \
-            or re.search(r"^\s*VAR_GLOBAL\b(?:.|\n)*?^\s*END_VAR\b", text, re.I | re.M):
+            or VAR_SECTION_RE.search(text))) \
+            or VAR_GLOBAL_SECTION_RE.search(text):
         if textsniff.is_stl_source(text):
             return parse_iec_text(p, text, ctx, "siemens-stl")
         fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"

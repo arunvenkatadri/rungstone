@@ -29,7 +29,8 @@ XHTML = "http://www.w3.org/1999/xhtml"
 
 
 def split_comment(line):
-    m = re.search(r"\(\*(.*?)\*\)\s*$", line)
+    # with no closer at the end of the line there is no match, and looking for it from each opener takes long
+    m = re.search(r"\(\*(.*?)\*\)\s*$", line) if line.rstrip().endswith("*)") else None
     if m:
         return line[:m.start()].rstrip(), m.group(1).strip()
     return line.rstrip(), None

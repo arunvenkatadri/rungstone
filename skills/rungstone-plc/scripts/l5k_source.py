@@ -49,6 +49,7 @@ file, is read as standard and the output says the type was not recognised.
 import re
 import xml.etree.ElementTree as ET  # Element building only; nothing is parsed as XML here
 
+from _shared import linear_re
 from tag_data import l5k_fold
 
 KNOWN_SKIP = {"CONFIG", "TREND", "CONNECTION", "COORDINATE_SYSTEM"}
@@ -121,11 +122,14 @@ ESC = {"$": "$", "'": "'", "Q": '"', "q": '"', '"': '"', "L": "\n", "l": "\n", "
        "P": "\f", "p": "\f", "R": "\r", "r": "\r", "T": "\t", "t": "\t"}
 
 
+QUOTED_RE = linear_re.SpanRegex("<<double>>|<<single>>", double=linear_re.DOUBLE_QUOTED, single=linear_re.SINGLE_QUOTED)
+
+
 def unquote(value):
     """Text of one or more adjacent quoted strings ("a" "b"), with $ escapes resolved."""
     out = []
-    for m in re.finditer(r'"((?:\$.|[^"$])*)"|\'((?:\$.|[^\'$])*)\'', value, re.S):
-        s = m.group(1) if m.group(1) is not None else m.group(2)
+    for m in QUOTED_RE.finditer(value):
+        s = m.group(0)[1:-1]
         i, buf = 0, []
         while i < len(s):
             if s[i] == "$" and i + 1 < len(s):
@@ -668,8 +672,8 @@ def type_note(ptype):
 
 
 DECL_RE = re.compile(r"^[ \t]*(PROGRAM|ROUTINE|ST_ROUTINE|FBD_ROUTINE|SFC_ROUTINE)[ \t]+[^\s(;]+", re.M)
-AOI_BLOCK_RE = re.compile(r"^[ \t]*ADD_ON_INSTRUCTION_DEFINITION\b.*?^[ \t]*END_ADD_ON_INSTRUCTION_DEFINITION\b",
-                          re.M | re.S)
+AOI_BLOCK_RE = linear_re.SpanRegex("<<aoi>>", re.M | re.S, aoi=linear_re.Span(
+    r"^[ \t]*ADD_ON_INSTRUCTION_DEFINITION\b", r".*?^[ \t]*END_ADD_ON_INSTRUCTION_DEFINITION\b"))
 
 
 def check_complete(text, programs, routines):

@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
 import parse_project as pp  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
+from _shared import textsniff  # noqa: E402
 from portability import strip_code  # noqa: E402
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -609,7 +610,7 @@ class Reach:
 
     def reads_globals(self, r, text, cvars):
         """True if the body reads a variable it does not declare that may be a global (an in-out may stand for it)."""
-        if re.search(r'"[^"\n]+"(?!\s*\()', re.sub(r"\(\*.*?\*\)|//[^\n]*", "", self.body(r) or "", flags=re.S)):
+        if re.search(r'"[^"\n]+"(?!\s*\()', textsniff.COMMENT_RE.sub("", self.body(r) or "")):
             return True     # an SCL "PLC tag" or "DB".member
         code = "\n".join(code_of(text.splitlines()))
         for m in REF_RE.finditer(code):

@@ -24,7 +24,12 @@ Every function only reads the text it is given.
 
 import re
 
-COMMENT_RE = re.compile(r"//[^\n]*|\(\*.*?\*\)", re.S)
+if __package__:
+    from . import linear_re
+else:   # imported from its own folder, as the tests of shared/py do
+    import linear_re
+
+COMMENT_RE = linear_re.SpanRegex(r"//[^\n]*|<<paren>>", paren=linear_re.PAREN_COMMENT)
 
 # STEP 7 STL mnemonics, English (international) and German (SIMATIC), as the first word of a statement.
 # Only used to tell an STL code section from SCL; the STL reader is skills/rungstone-plc/scripts/stl_source.py.
@@ -141,7 +146,8 @@ def is_il_body(lines):
 
 # Structured Text and SCL: the evidence that a body is ST/SCL comes from the ST/SCL reader itself
 # (skills/rungstone-plc/scripts/st_reader.py), not from patterns here. Comments, for the SFC check below.
-_ST_COMMENTS_RE = re.compile(r"\(\*.*?\*\)|/\*.*?\*/|//[^\n]*|\{[^{}]*\}", re.S)
+_ST_COMMENTS_RE = linear_re.SpanRegex(r"<<paren>>|<<slash>>|//[^\n]*|\{[^{}]*\}", paren=linear_re.PAREN_COMMENT,
+                                      slash=linear_re.SLASH_COMMENT)
 
 
 # IEC 61131-3 textual SFC (INITIAL_STEP / STEP / TRANSITION FROM ... TO ... / ACTION inside a POU body).

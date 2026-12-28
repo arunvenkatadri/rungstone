@@ -8,6 +8,8 @@ refused as "not ST".
 
 import re
 
+from _shared import linear_re
+
 REAL_TYPES = {"REAL", "LREAL"}
 
 class NotRun(Exception):
@@ -55,33 +57,37 @@ KEYWORDS = {"IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE", "
             "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN", "EXIT", "CONTINUE", "AND", "OR", "XOR",
             "NOT", "MOD", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "JMP", "GOTO", "__TRY", "__CATCH", "__FINALLY", "__ENDTRY"}
 
-_TOK_RE_ST = re.compile(r"""
+_TOK_SPANS = {"paren": linear_re.PAREN_COMMENT, "slash": linear_re.SLASH_COMMENT, "string": linear_re.SINGLE_QUOTED}
+
+_TOK_RE_ST = linear_re.SpanRegex(r"""
  (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
+|(?P<comment><<paren>>|<<slash>>|//[^\n]*)
 |(?P<dt>(?i:(?:LTOD|TOD|TIME_OF_DAY|LDT|DT|DATE_AND_TIME|LDATE|DATE|D)\#[0-9][0-9:._-]*))
 |(?P<time>(?i:(?:LTIME|TIME|LT|T)\#[-+]?[0-9a-z_.]+))
 |(?P<based>(?i:(?:[A-Z_]+\#)?(?:16\#[0-9A-F_]+|8\#[0-7_]+|2\#[01_]+)))
 |(?P<typed>(?i:[A-Z_]+\#[-+]?[0-9][0-9._eE+-]*))
 |(?P<enum>[A-Za-z_]\w*\#[A-Za-z_]\w*)
 |(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<tstr>(?i:W?STRING)\#(?:'(?:[^'$]|\$.)*'|"(?:[^"$]|\$.)*"))
-|(?P<str>'(?:[^'$]|\$.)*')
+|(?P<tstr><<typed_single>>|<<typed_double>>)
+|(?P<str><<string>>)
 |(?P<qsym>\#?"[^"]+")
 |(?P<addr>%[A-Za-z]{0,3}\d+(?:\.\d+)*)
 |(?P<ident>\#?[A-Za-z_]\w*)
 |(?P<op>:=|=>|<>|<=|>=|\*\*|\.\.|[()\[\],;:.+\-*/=<>&^])
-""", re.X | re.S)
+""", re.X | re.S,
+    typed_single=linear_re.Span(r"(?i:W?STRING)\#'", linear_re.SINGLE_QUOTED.rest),
+    typed_double=linear_re.Span(r'(?i:W?STRING)\#"', linear_re.DOUBLE_QUOTED.rest), **_TOK_SPANS)
 
-_TOK_RE_LOGIX = re.compile(r"""
+_TOK_RE_LOGIX = linear_re.SpanRegex(r"""
  (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
+|(?P<comment><<paren>>|<<slash>>|//[^\n]*)
 |(?P<slc>(?:ST|MG|PD|[IOSBTCRNFLAD])\d{0,3}:\d+(?:\.\d+)?(?:/\d+)?(?:[./](?:ACC|PRE|DN|EN|TT|CU|CD|OV|UN|LEN|POS))?)
 |(?P<based>(?:16\#[0-9A-Fa-f_]+|8\#[0-7_]+|2\#[01_]+))
 |(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<str>'(?:[^'$]|\$.)*')
+|(?P<str><<string>>)
 |(?P<ident>\\?[A-Za-z_]\w*(?::\d+)?(?::[IOCS])?)
 |(?P<op>:=|<>|<=|>=|\*\*|[()\[\],;:.+\-*/=<>&])
-""", re.X | re.S)
+""", re.X | re.S, **_TOK_SPANS)
 
 
 # statement keywords that real code also uses as variable names (a member Exit, a variable Return)
@@ -105,12 +111,12 @@ class Tok(object):
 def tokenize(text, logix=False, tolerant=False):
     """Tokens of an ST/SCL (or, with logix, a Logix ST/CPT) text. A character no token starts with raises
     NotRun, or with tolerant becomes a "bad" token that no statement accepts (read_statements)."""
-    rx = _TOK_RE_LOGIX if logix else _TOK_RE_ST
+    scan = (_TOK_RE_LOGIX if logix else _TOK_RE_ST).scanner(text)
     out = []
     pos, line = 0, 0
     n = len(text)
     while pos < n:
-        m = rx.match(text, pos)
+        m = scan.match(pos)
         if not m and tolerant:
             out.append(Tok("bad", text[pos], line))
             line += text[pos] == "\n"

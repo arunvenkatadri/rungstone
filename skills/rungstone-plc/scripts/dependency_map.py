@@ -43,7 +43,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
-from _shared import ignition, safe_xml  # noqa: E402
+from _shared import ignition, linear_re, safe_xml  # noqa: E402
 from _shared import aveva  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
@@ -478,14 +478,21 @@ def _empty_str(m):
     return (q * 2 + " " * len(m.group(0)))[:len(m.group(0))]
 
 
+PAREN_COMMENT_RE = linear_re.SpanRegex("<<paren>>", paren=linear_re.PAREN_COMMENT)
+SLASH_COMMENT_RE = linear_re.SpanRegex("<<slash>>", slash=linear_re.SLASH_COMMENT)
+# strings: a $ before a line break is not an escape here
+SINGLE_QUOTED_RE = linear_re.SpanRegex("<<q>>", q=linear_re.Span("'", r"(?:[^'$]|\$.)*'", body=r"(?:[^'$]|\$.)*"))
+DOUBLE_QUOTED_RE = linear_re.SpanRegex("<<q>>", q=linear_re.Span('"', r'(?:[^"$]|\$.)*"', body=r'(?:[^"$]|\$.)*'))
+
+
 def strip_st(text, siemens):
     """Blank out comments, strings and typed literals. Keeps every character position (and line break)."""
-    text = re.sub(r"\(\*.*?\*\)", _blank, text, flags=re.S)
-    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.S)
+    text = PAREN_COMMENT_RE.sub(_blank, text)
+    text = SLASH_COMMENT_RE.sub(_blank, text)
     text = re.sub(r"//[^\n]*", _blank, text)
-    text = re.sub(r"'(?:[^'$]|\$.)*'", _empty_str, text)
+    text = SINGLE_QUOTED_RE.sub(_empty_str, text)
     if not siemens:
-        text = re.sub(r'"(?:[^"$]|\$.)*"', _empty_str, text)
+        text = DOUBLE_QUOTED_RE.sub(_empty_str, text)
     text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", _zero, text, flags=re.I)
     text = re.sub(r"\b\w+#[\w.]+", _zero, text)  # typed literals 16#FF, INT#5
     return REGION_TITLE_RE.sub(lambda m: m.group(1) + " " * len(m.group(2)), text)

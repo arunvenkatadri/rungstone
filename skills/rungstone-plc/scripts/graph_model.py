@@ -35,6 +35,8 @@ import math
 import hashlib
 import re
 
+from _shared import linear_re
+
 SCHEMA = "rungstone/graph@1"
 
 
@@ -1787,9 +1789,12 @@ ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "TRUE", "FALSE", "IF", "THEN", "EL
 IDENT_RE = re.compile(r'"[^"]+"(?:\.[A-Za-z_]\w*)*|#?[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*(?:\[[^\]]*\])?')
 
 
+CONDITION_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>", re.S | re.M, paren=linear_re.PAREN_COMMENT)
+
+
 def condition_reads(text):
     """Identifiers read by a transition condition (an expression: everything in it is read)."""
-    text = re.sub(r"//.*$|\(\*.*?\*\)", " ", text or "", flags=re.S | re.M)
+    text = CONDITION_COMMENT_RE.sub(" ", text or "")
     text = re.sub(r"'[^']*'", " ", text)
     text = re.sub(r"\b(?:L?T|L?TIME|TOD|DT|D|DATE|S5T)#\S+", " ", text, flags=re.I)
     out = []
