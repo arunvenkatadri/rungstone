@@ -659,16 +659,16 @@ class Parser(object):
 REGION_LINE_RE = re.compile(r"(?im)^[ \t]*(END_)?REGION\b[^\n]*$")
 
 
-def blank_comments(text):
+def blank_comments(text, unclosed=None):
     """text with every comment and pragma (as strip_comments) replaced by spaces of the same length, line
-    breaks kept: positions in the result are positions in text."""
-    return strip_comments(text, keep_length=True)
+    breaks kept: positions in the result are positions in text. unclosed: as strip_comments."""
+    return strip_comments(text, keep_length=True, unclosed=unclosed)
 
 
-def strip_comments(text, keep_length=False):
+def strip_comments(text, keep_length=False, unclosed=None):
     """text with (* *) and /* */ comments (nested, as CODESYS allows), (/* */) documentation comments, //
     line comments and {pragmas} blanked; line breaks are kept. Strings are skipped over. An unterminated
-    comment runs to the end, as a compiler reads it."""
+    comment runs to the end, as a compiler reads it; unclosed: a list, given where such a comment or pragma opens."""
     def blank(i, j):
         if keep_length:
             return re.sub(r"[^\n]", " ", text[i:j])
@@ -685,6 +685,8 @@ def strip_comments(text, keep_length=False):
         elif text.startswith("(/*", i):
             # TIA Portal documentation comment (/* ... */)
             j = text.find("*/)", i + 3)
+            if j < 0 and unclosed is not None:
+                unclosed.append(i)
             j = n if j < 0 else j + 3
             out.append(blank(i, j))
             i = j
@@ -698,6 +700,8 @@ def strip_comments(text, keep_length=False):
                     depth, j = depth - 1, j + 2
                 else:
                     j += 1
+            if depth and unclosed is not None:
+                unclosed.append(i)
             out.append(blank(i, j))
             i = j
         elif two == "//":
@@ -708,6 +712,8 @@ def strip_comments(text, keep_length=False):
         elif c == "{" and text[i + 1:i + 2] != "{":
             # a pragma; "{{" opens embedded C code (OpenPLC), which is not ST and is left for the reader to refuse
             j = text.find("}", i)
+            if j < 0 and unclosed is not None:
+                unclosed.append(i)
             j = n if j < 0 else j + 1
             out.append(blank(i, j))
             i = j

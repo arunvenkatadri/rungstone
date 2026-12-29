@@ -733,6 +733,11 @@ def to_l5x_tree(text, safety_re):
     while True:
         w = sc.peek_word()
         if w == "END_CONTROLLER":
+            rest = re.sub(r"^\s*END_CONTROLLER\b", "", sc.t[sc.i:])
+            if rest.strip(" \t\r\n\f\v;\ufeff\x1a"):
+                notes["unread"].append((None, "text after END_CONTROLLER", None,
+                                        "Text after the end of the controller (from line %d): no reader takes it, so it "
+                                        "was not read and a change in it is not found." % sc.line()))
             break
         if w is None:
             raise L5KError("line %d: END_CONTROLLER expected" % sc.line())

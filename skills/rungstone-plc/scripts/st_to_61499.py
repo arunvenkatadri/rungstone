@@ -28,7 +28,7 @@ from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import linear_re  # noqa: E402
-from st_to_plcopen import read_sections, split_blocks  # noqa: E402
+from st_to_plcopen import read_sections, split_blocks, split_pou  # noqa: E402
 
 TYPE_DEFAULT = {"BOOL": "FALSE", "REAL": "0.0", "LREAL": "0.0", "TIME": "T#0s", "STRING": "''", "WSTRING": '""'}
 
@@ -56,10 +56,8 @@ def find_pou(text, entry):
 
 
 def split_vars(inner, warnings, name):
-    lines = inner.splitlines()
-    last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
-    sections = read_sections(lines[:last_end + 1], warnings, name)
-    body = "\n".join(lines[last_end + 1:]).strip("\n")
+    decl_lines, body = split_pou(inner, warnings, name)
+    sections = read_sections(decl_lines, warnings, name)
     ins, outs, internal = [], [], []
     for sec in sections:
         for v in sec["vars"]:
