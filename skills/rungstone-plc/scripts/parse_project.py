@@ -2248,7 +2248,8 @@ def _split_lists(text):
             else:
                 emit("\n".join(h + tail for h in heads))
             pos = base + after
-            at = max(after, m.end())
+            # from the ; or STRUCT that ends this one: another list may follow on the same line
+            at = after - (6 if struct else 1 if part[after - 1] == ";" else 0)
         if budget < 0 or not end:
             break
         sec = SECTION_HEAD_RE.search(masked, end.end())

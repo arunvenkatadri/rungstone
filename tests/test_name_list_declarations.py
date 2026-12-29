@@ -282,6 +282,14 @@ class EveryPlace(unittest.TestCase):
                 asked = questions(put(t, "v1", "ST VAR", x), put(t, "v2", "ST VAR", y))
                 self.assertEqual(re.findall(r"Initial value of `([^`]*)`", asked), want)
 
+    def test_lists_on_one_line(self):
+        self.assertEqual(pp.split_name_lists("VAR\na, b : INT := 1; c, d : INT := 2; e, f : BOOL;\nEND_VAR").split(),
+                         "VAR a : INT := 1; b : INT := 1; c : INT := 2; d : INT := 2; e : BOOL; f : BOOL; END_VAR".split())
+        self.assertEqual(pp.split_name_lists("VAR\ns : STRUCT a, b : INT; END_STRUCT;\nEND_VAR").split(),
+                         "VAR s : STRUCT a : INT; b : INT; END_STRUCT; END_VAR".split())
+        self.assertEqual([d["name"] for _, d in pp.parse_decls("VAR\np, q : STRUCT a, b : INT; END_STRUCT;\nEND_VAR")],
+                         ["p", "p.a", "p.b", "q", "q.a", "q.b"])
+
     def test_the_default_of_a_type(self):
         text = "TYPE\n E : (r := 1, s := 2) INT := %s;\n L : INT := 3;\nEND_TYPE\n"
         with tempfile.TemporaryDirectory() as t:
