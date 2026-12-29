@@ -274,8 +274,14 @@ def init(d, name=None):
     return proj
 
 
+def project(d):
+    """project.json, for a caller about to add to it. A state folder without one (an empty .rungstone, or the file
+    was deleted) is initialised first; files already in the folder are kept."""
+    return load(d, "project.json") or init(d)
+
+
 def add_source(d, path, fmt=None):
-    proj = load(d, "project.json")
+    proj = project(d)
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.dirname(d)))
     entry = {"path": rel, "sha256": sha256(path), "format": fmt, "added": now()}
     proj["sources"] = [s for s in proj["sources"] if s["path"] != entry["path"]] + [entry]
@@ -293,7 +299,7 @@ def selected_sources(proj):
 
 
 def set_selected(d, paths):
-    proj = load(d, "project.json")
+    proj = project(d)
     have = set(s["path"] for s in proj["sources"])
     unknown = [p for p in paths if p not in have]
     if unknown:
@@ -305,7 +311,7 @@ def set_selected(d, paths):
 
 def add_output(d, path, workflow=None):
     """Record a generated deliverable (translated code, tag table) so the workbench and export can show it."""
-    proj = load(d, "project.json")
+    proj = project(d)
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.dirname(d)))
     entry = {"path": rel, "sha256": sha256(path), "workflow": workflow, "added": now()}
     proj["outputs"] = [o for o in proj.get("outputs", []) if o["path"] != rel] + [entry]
@@ -313,7 +319,7 @@ def add_output(d, path, workflow=None):
 
 
 def remove_source(d, rel):
-    proj = load(d, "project.json")
+    proj = project(d)
     before = len(proj["sources"])
     proj["sources"] = [s for s in proj["sources"] if s["path"] != rel]
     if "selected" in proj:
@@ -684,7 +690,7 @@ def main(argv=None):
         print(json.dumps({"outputs": load(d, "project.json").get("outputs", [])}))
         return 0
     if args.cmd == "select":
-        proj = load(d, "project.json")
+        proj = project(d)
         paths = [] if args.none else ([s["path"] for s in proj["sources"]] if args.all else args.paths)
         unknown = set_selected(d, paths)
         if unknown:

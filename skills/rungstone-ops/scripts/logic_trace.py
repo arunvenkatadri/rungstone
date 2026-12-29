@@ -70,18 +70,29 @@ def collect(projects):
 
 
 def resolve_tag(name, sym, refs):
+    """(tag, how, others) for a requested name. A name without its scope that several scopes declare (two programs
+    each with a Level) is "ambiguous": no tag, and the candidates in others. A global tag named exactly as asked is
+    the match, with the scoped tags of the same name in others."""
     key = dm.norm_path(name)
     bases = set(r["base"] for r in refs).union(sym.sym)
+    scoped = sorted(b for b in bases if b != key and b.split(".")[-1] == key)
     if key in bases:
-        return key, "exact"
-    for b in bases:
-        if b.split(".")[-1] == key:
-            return b, "exact (scoped)"
+        return key, "exact", scoped
+    if len(scoped) == 1:
+        return scoped[0], "exact (scoped)", []
+    if scoped:
+        return None, "ambiguous", scoped
     n = norm(name)
-    cands = [b for b in bases if norm(b.split(".")[-1]) == n or norm((sym.sym.get(b) or {}).get("display")) == n]
+    cands = sorted(b for b in bases if norm(b.split(".")[-1]) == n or norm((sym.sym.get(b) or {}).get("display")) == n)
     if len(cands) == 1:
-        return cands[0], "inferred (normalised name match)"
-    return None, "not found"
+        return cands[0], "inferred (normalised name match)", []
+    if n and cands:
+        return None, "ambiguous", cands
+    return None, "not found", []
+
+
+def shown_names(bases, sym):
+    return [(sym.sym.get(b) or {}).get("display") or b for b in bases]
 
 
 def info_for(base, sym):
@@ -175,14 +186,26 @@ def main(argv=None):
         out["notes"].append("Not read, so not traced: %s. A writer or reader in them is missing from every trace "
                             "below." % "; ".join("%s%s" % (x["file"], "" if x["item"] in (None, x["file"]) else " " + x["item"])
                                                  for x in not_read))
+    ambiguous = 0
     for tag in a.tag:
-        base, how = resolve_tag(tag, sym, refs)
+        base, how, others = resolve_tag(tag, sym, refs)
+        if how == "ambiguous":
+            names = shown_names(others, sym)
+            ambiguous += 1
+            out["traces"].append({"requested": tag, "match": how, "candidates": names,
+                                  "hint": "%d PLC tags match this name, so none was traced; ask again with the scope, "
+                                          "for example --tag \"%s\"" % (len(names), names[0])})
+            continue
         if base is None:
             out["traces"].append({"requested": tag, "match": how,
                                   "hint": "no PLC tag matches; check the historian-to-PLC tag naming"})
             continue
         t = info_for(base, sym)
         t.update(requested=tag, match=how)
+        if others:
+            t["also_named"] = shown_names(others, sym)
+            t["also_named_note"] = ("only the tag named exactly as asked was traced; these tags in other scopes have "
+                                    "the same name, and code in their scope uses them instead")
         if t.get("safety"):
             t["writers"] = []
         else:
@@ -192,6 +215,11 @@ def main(argv=None):
                     " (some of the supplied files or blocks were not read; see not_read)" if not_read else "")
         t["read_in"] = sorted(set(r["where"] for r in refs if r["base"] == base and r["access"] == "read"))
         out["traces"].append(t)
+    if ambiguous:
+        out["coverage"]["tags_ambiguous"] = ambiguous
+        if out["coverage"]["status"] == "complete":
+            out["coverage"]["status"] = "partial"
+        out["notes"].append("%d requested name(s) match several tags and were not traced; see candidates." % ambiguous)
     sys.stdout.write(json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")
 
 

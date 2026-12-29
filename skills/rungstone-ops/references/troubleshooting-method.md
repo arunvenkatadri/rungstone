@@ -58,7 +58,9 @@ say where.
 
 Run `logic_trace.py --plc <project> --tag <stopped signal>`. It returns every rung
 that writes the signal, what each condition requires (XIC = must be 1, XIO = must
-be 0), and recursively what writes those conditions. Then:
+be 0), and recursively what writes those conditions. If it answers `"match": "ambiguous"`,
+several programs have a tag of that name: pick the right one from `candidates` with the
+engineer and ask again with its scope (`Filler.Level`). Then:
 
 1. Walk the trace with the data: for each condition on the run rung, did the data
    show it go to the wrong state at the trip? The first one that did is the path.

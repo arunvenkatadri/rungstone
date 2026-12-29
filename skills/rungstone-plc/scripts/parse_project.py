@@ -310,6 +310,9 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
+UNENDED_NOT_READ = ("%d block(s) in this body are never ended (%s), so which statements belong to them is not known: "
+                    "these blocks were not read, and the statements in them were read as if they stood outside. Check "
+                    "the source.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
 BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
@@ -2460,7 +2463,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             # Positive evidence: the body is analysed only when the ST/SCL reader (st_reader, the one simulate.py
             # runs) reads its statements, so a body the reader can read is never refused here.
             body_text = "\n".join(b["text"] for b in body)
-            profiled = body_text
+            profiled, skipped = body_text, 0
             if body_start == 0 and kind != "BODY":
                 # no declarations, so the body runs from the block header: leave the header and its block
                 # attribute lines out of the statement count
@@ -2470,7 +2473,7 @@ def parse_iec_text(path_, text, ctx, fmt):
                 rest = rest[1:]
                 while rest and HEADER_ATTR_RE.match(rest[0]):
                     rest = rest[1:]
-                profiled = "\n".join(rest)
+                profiled, skipped = "\n".join(rest), len(body) - len(rest)
             known, unknown, samples = st_reader.read_statements(profiled)
             if not st_reader.reads_as_st(profiled):
                 lang = entry["language"]
@@ -2479,6 +2482,11 @@ def parse_iec_text(path_, text, ctx, fmt):
                 entry.pop("lines", None)
                 mark_not_read(project, name, NOT_ST_NOT_READ % (lang, lang, unknown, known + unknown,
                                                                 "; ".join("'%s'" % x for x in samples)))
+            unended = st_reader.unended_in(profiled)
+            if unended:
+                shown = ["%s at line %d" % (kw, body[skipped + line]["number"]) for kw, line in unended[:5]]
+                mark_not_read(project, "%s unended blocks" % name, UNENDED_NOT_READ % (
+                    len(unended), ", ".join(shown) + (" and %d more" % (len(unended) - 5) if len(unended) > 5 else "")))
         project["routines"].append(compact(entry))
     unit = UNIT_RE.search(search)
     if unit and re.search(r"^\s*IMPLEMENTATION\b", text, re.I | re.M):

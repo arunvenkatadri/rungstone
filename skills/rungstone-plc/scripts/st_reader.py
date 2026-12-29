@@ -84,6 +84,11 @@ _TOK_RE_LOGIX = re.compile(r"""
 """, re.X | re.S)
 
 
+# what ends each block; UNTIL and the parts inside a block (ELSE, __CATCH) are the parser's
+BLOCK_ENDS = {"IF": "END_IF", "CASE": "END_CASE", "FOR": "END_FOR", "WHILE": "END_WHILE", "REPEAT": "END_REPEAT",
+              "__TRY": "__ENDTRY"}
+
+
 # statement keywords that real code also uses as variable names (a member Exit, a variable Return)
 NAME_LIKE_STATEMENTS = ("RETURN", "EXIT", "CONTINUE")
 
@@ -134,9 +139,27 @@ def tokenize(text, logix=False, tolerant=False):
     return out
 
 
+def unended_blocks(toks):
+    """The positions of the tokens that open a block nothing after them ends (an IF with no END_IF left for it),
+    in order. An end keyword ends the last open block of its kind."""
+    openers = dict((end, []) for end in BLOCK_ENDS.values())
+    for i, tk in enumerate(toks):
+        if tk.kind != "kw" or (i and toks[i - 1].kind == "op" and toks[i - 1].val == "."):
+            continue   # a member named like a keyword (x.For) is a name
+        if tk.val in BLOCK_ENDS:
+            openers[BLOCK_ENDS[tk.val]].append(i)
+        elif openers.get(tk.val):
+            openers[tk.val].pop()
+    return sorted(i for left in openers.values() for i in left)
+
+
 class Parser(object):
     """Recursive-descent reader of ST/SCL statements. With recover, a statement it cannot read is counted
-    (unknown, samples) and skipped to its ';' instead of stopping the read; known counts the statements read."""
+    (unknown, samples) and skipped to its ';' instead of stopping the read; known counts the statements read.
+
+    A block that cannot be read is skipped only to its first ';', and the statements inside it are then read on
+    their own, so with recover each statement is read once and remembered (seen): reading it again for every block
+    around it doubled the time per block. A block nothing ends (unended) is not entered at all."""
 
     def __init__(self, toks, recover=False):
         self.t = toks
@@ -145,6 +168,9 @@ class Parser(object):
         self.known = 0
         self.unknown = 0
         self.samples = []
+        self.unended = unended_blocks(toks) if recover else []
+        self.never_ends = set(self.unended)
+        self.seen = {}   # position -> what reading the statement there gave (stmts)
 
     def peek(self, k=0):
         return self.t[min(self.i + k, len(self.t) - 1)]
@@ -181,13 +207,28 @@ class Parser(object):
             if not self.recover:
                 s = self.stmt()
             else:
-                start, known = self.i, self.known
-                try:
-                    s = self.stmt()
-                except NotRun:
+                # what is counted inside a block counts only when the block itself is read; read here and not in a
+                # method of its own, which would cost a call per level of nesting
+                start = self.i
+                if start not in self.seen:
+                    outside = self.known, self.unknown, self.samples
+                    self.known, self.unknown, self.samples = 0, 0, []
+                    try:
+                        if start in self.never_ends:
+                            raise NotRun("%s is never ended" % tk.val, tk.line)
+                        s = self.stmt()
+                        self.seen[start] = (self.i, s, self.known, self.unknown, self.samples)
+                    except NotRun:
+                        self.seen[start] = None
+                    self.known, self.unknown, self.samples = outside
+                got = self.seen[start]
+                if got is None:
                     self.skip_statement(start, stop)
-                    self.known = known
                     continue
+                self.i, s, known, unknown, samples = got
+                self.known += known
+                self.unknown += unknown
+                self.samples = (self.samples + samples)[:3]
             if s is not None:
                 out.append(s)
                 self.known += 1
@@ -646,11 +687,23 @@ def read_statements(text):
     """(known, unknown, samples) for an ST/SCL body read by this reader, the one simulate.py runs: known is
     the number of statements it read, unknown the number it could not read (each skipped to its ';'), samples
     the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL."""
+    p = read_body(text)
+    return p.known, p.unknown, p.samples
+
+
+def read_body(text):
+    """The Parser that has read an ST/SCL body, skipping what it cannot read (read_statements)."""
     text = REGION_LINE_RE.sub("", strip_comments(text))
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
     p = Parser(tokenize(text, tolerant=True), recover=True)
     p.stmts(set())
-    return p.known, p.unknown, p.samples
+    return p
+
+
+def unended_in(text):
+    """[(keyword, line)] for the blocks of an ST/SCL body that nothing ends; the first line is 0."""
+    toks = read_body(text)
+    return [(toks.t[i].val, toks.t[i].line) for i in toks.unended]
 
 
 def reads_as_st(text, max_unknown=0.1):

@@ -919,6 +919,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             resolved = [base + ("." + mem if mem else "")] if base != tag.split(".")[0] or not mem else []
             cands = [tag] + resolved + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
             rd = next((readers[c] for c in cands if readers.get(c)), [])
+            scoped = ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ())) if "%s.%s" % (o, tag) in idx.sym]
+            if len(scoped) > 1:
+                # the same local name changed in several blocks (Mixer.Level and Filler.Level): the readers of each
+                rd = sorted(set(rd).union(*(readers.get(c) or [] for c in scoped)))
             member = tag[len(tag.split(".")[0]):]
             if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
                 # fell back to the base name: keep readers of the whole thing or of this member only

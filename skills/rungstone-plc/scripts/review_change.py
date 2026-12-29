@@ -633,7 +633,8 @@ def review_logic(rv, res, outputs):
             rv.ask("interlock", r, "The STL logic of `%s` changed (network %s), and none of Rungstone's rules raised "
                    "a question about it. They do not cover every STL change, such as a contact inverted (A to AN) "
                    "or a jump changed. Has someone checked the change statement by statement?"
-                   % (r, ", ".join(nets) or "?"), snippet(c["hunks"][0]))
+                   % (r, ", ".join(nets) or "?"),
+                   snippet(next(h for h in c["hunks"] if h["op"] != "comment")))
 
 
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"

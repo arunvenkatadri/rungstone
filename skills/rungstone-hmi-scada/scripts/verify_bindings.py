@@ -446,6 +446,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     hashes = input_hashes(args.hmi, args.program or (args.plc[0] if args.plc else None)) if args.simulate else None
     inv = parse_hmi.parse_paths(args.hmi)
+    parse_hmi.exit_if_nothing_read(inv, "verify_bindings")
     model = PlcModel(args.plc, args.tagmap) if (args.plc or args.tagmap) else None
     res = verify(inv, model, args.target)
     res["inventory_summary"] = inv["summary"]
