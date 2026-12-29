@@ -497,8 +497,10 @@ def attention_items(res, questions):
         w = "%s %s" % (d["kind"], d["object"])
         if w in asked:
             continue
-        hit = sorted(set(n for h in d["hunks"] for x in (h.get("old") or []) + (h.get("new") or [])
-                         for n in [rc.decl_name(x.get("text"))] if n and attention_name(n)))
+        names = set(rc.decl_name(x.get("text")) for h in d["hunks"] for x in (h.get("old") or []) + (h.get("new") or []))
+        for _, old, new in rc.changed_declarations(d["hunks"]):   # every name of a list written over several lines
+            names |= set(n.strip('"') for n in list(old) + list(new) if old.get(n) != new.get(n))
+        hit = sorted(n for n in names if n and attention_name(n))
         if hit:
             add(w, "The declaration of %s changed; the name%s read%s like a stop, interlock, permissive, guard or "
                 "bypass signal." % (", ".join("`%s`" % n for n in hit), "s" if len(hit) > 1 else "",

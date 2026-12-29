@@ -296,12 +296,14 @@ def plcopen_objects(root):
         lines.append("END_TYPE")
         out.append(obj("DUT", dt.attrib.get("name"), lines))
         out[-1]["_el"] = dt
+        out[-1]["_owner"] = id(dt)
     for pou in pp.descendants(root, "pou"):
         name = pou.attrib.get("name")
         iface = pp.kid(pou, "interface")
         meta = pp.po_codesys_meta(pou, iface)
         lang, body = po_body_lines(pp.kid(pou, "body"))
         out.append(obj("POU", name, [po_header(name, pou.attrib.get("pouType"), meta)] + po_interface(iface), body, lang))
+        out[-1]["_owner"] = id(pou)
         for prop in pp.descendants(pou, "Property"):
             for acc_name in ("GetAccessor", "SetAccessor"):
                 acc = pp.kid(prop, acc_name)
@@ -320,13 +322,40 @@ def plcopen_objects(root):
     places, full = pp.po_global_containers(root), pp.po_global_places(root)
     for gv in pp.descendants(root, "globalVars"):
         out.append(obj("GVL", places.get(id(gv)) or "(global)", po_section(gv, "VAR_GLOBAL")))
+        out[-1]["_owner"] = id(gv)
         if full.get(id(gv)) and full[id(gv)] != places.get(id(gv)):
             out[-1]["place"] = full[id(gv)]   # its identity across versions (parse_project.po_global_places)
     for task in pp.descendants(root, "task"):
         t = {"interval": task.attrib.get("interval"), "priority": task.attrib.get("priority"),
              "programs": [pi.attrib.get("typeName") for pi in pp.descendants(task, "pouInstance")]}
         out.append(obj("TASK", task.attrib.get("name"), body=task_lines(t)))
+    add_plain_copies(root, out)
     return out
+
+
+def add_plain_copies(root, objs):
+    """Each object gets "plain", [(name, lines)]: the plain-text copies of declarations a CODESYS export holds in it
+    (diff_exports compares them; no view prints them). A copy in a named part of an object (a method, a property) is
+    named with it. One outside every object goes to the first object that is not withheld (objects())."""
+    owners = dict((o.pop("_owner"), o) for o in objs if "_owner" in o)
+    left = []
+
+    def walk(el, owner, names):
+        if id(el) in owners:
+            owner = owners[id(el)]
+            names = [owner["name"] or ""]
+        elif el.attrib.get("name") and pp.lname(el) != "data":
+            names = names + [el.attrib["name"]]
+        elif pp.lname(el) in ("GetAccessor", "SetAccessor"):
+            names = names + [pp.lname(el)[:3]]
+        for text in pp.po_plain_text(el):
+            (owner.setdefault("plain", []) if owner is not None else left).append((".".join(names), clean(text)))
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, owner, names)
+    walk(root, None, [])
+    if left and objs:
+        objs[0]["_loose_plain"] = left
 
 
 # --------------------------------------------------------------------------
@@ -402,6 +431,11 @@ def objects(path_, ctx=None):
             o["fingerprint"] = fingerprint(o)
             o["excluded"] = reason
             o["declaration"], o["body"] = [], []
+            o.pop("plain", None)
+    loose = [x for o in objs for x in o.pop("_loose_plain", [])]
+    keep = next((o for o in objs if not o.get("excluded")), None)
+    if loose and keep is not None:
+        keep.setdefault("plain", []).extend(loose)
     return fmt, _done(objs)
 
 

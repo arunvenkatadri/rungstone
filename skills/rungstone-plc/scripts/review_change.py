@@ -779,13 +779,12 @@ def review_timers(rv, w, h, ev):
 def review_declarations(rv, res):
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
-        for h in d["hunks"]:
-            olds, news = decl_texts(h["old"]), decl_texts(h["new"])
+        for h, olds, news in changed_declarations(d["hunks"]):
             ev = snippet(h)
             for n in sorted(set(olds).intersection(news)):
-                a, b = init_of(olds[n]), init_of(news[n])
+                a, b = olds[n][0], news[n][0]
                 if a != b and (a is not None or b is not None):
-                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n], re.I) else "type"
+                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n][1], re.I) else "type"
                     rv.ask(cat, w, "Initial value of `%s` changed (%s -> %s). When does the new value take effect on the "
                            "running machine (a download, a cold start, never for a PERSISTENT/RETAIN value), and does "
                            "anything rely on the old one?" % (n, a or "none", b or "none"), ev)
@@ -797,20 +796,25 @@ def review_declarations(rv, res):
                            "cycle?" % (q, "added" if q in text_new else "removed"), ev)
 
 
-def decl_texts(lines):
-    """{name: its declaration's text} for the declaration lines of a hunk; a, b : INT := 1; gives a and b."""
-    text = de.dm.pp.split_name_lists("VAR\n" + "\n".join(x["text"] for x in lines) + "\nEND_VAR")
-    return {decl_name(x): x for x in text.split("\n") if decl_name(x)}
+def changed_declarations(hunks):
+    """(hunk, old, new) for each hunk of a declaration part: {name: (start value, declaration)} of the declarations
+    the hunk's lines belong to, read whole: in a list over several lines the change is on one line only."""
+    pp = de.dm.pp
+    whole = [pp.DeclText(x) if x is not None else None for x in (getattr(hunks, "old", None), getattr(hunks, "new", None))]
+    at = 0   # new lines minus old lines, up to this hunk: where an added or removed line stands on the other side
+    for h in hunks:
+        out = []
+        n_old, n_new = len(h["old"]), len(h["new"])
+        i = h["old"][0]["number"] - 1 if n_old else h["new"][0]["number"] - 1 - at
+        for text, first, n, side in ((whole[0], i, n_old, "old"), (whole[1], i + at, n_new, "new")):
+            out.append(pp.start_values(text.around(first, first + n) if text else "\n".join(x["text"] for x in h[side])))
+        at += n_new - n_old
+        yield h, out[0], out[1]
 
 
 def decl_name(text):
     m = re.match(r"^\s*([A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:", text or "")
     return m.group(1) if m else None
-
-
-def init_of(text):
-    m = re.search(r":=\s*([^;]*);", text or "")
-    return m.group(1).strip() if m else None
 
 
 def type_question(name, old, new):

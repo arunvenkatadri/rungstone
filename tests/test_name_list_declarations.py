@@ -17,7 +17,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 sys.path.insert(0, SCRIPTS)
 
+import diff_exports as de  # noqa: E402
 import parse_project as pp  # noqa: E402
+import review_change  # noqa: E402
 import simulate as sim  # noqa: E402
 import st_to_plcopen  # noqa: E402
 
@@ -63,6 +65,12 @@ PLACES = {
     "TwinCAT data type": ("D.TcDUT", TC % ('<DUT Name="D" Id="{1}"><Declaration><![CDATA[TYPE D :\nSTRUCT\n%s\n'
                                            ' z : BOOL;\nEND_STRUCT\nEND_TYPE\n]]></Declaration></DUT>')),
 }
+
+
+def questions(old, new):
+    """The text of the questions review asks about two files (in this process)."""
+    (po, oo), (pn, on) = de.load_side([old], [])[:2], de.load_side([new], [])[:2]
+    return "\n".join(str(x["question"]) for x in review_change.review(de.compare(po, pn, 1, oo, on))["questions"])
 
 
 def put(folder, side, place, decl):
@@ -236,6 +244,159 @@ class EveryPlace(unittest.TestCase):
                 for n in names:
                     self.assertIn(text % n, out)
                 self.assertEqual(cli("what-changed", a, b)[0], 1)
+
+
+    def test_start_value_questions_in_every_place(self):
+        """A list over several lines, and a declaration with a pragma, an attribute or a comment beside its name, get
+        the question each name written plainly gets."""
+        forms = [("a,\nb : INT := 1;", "ab"), ("a, // first\nb // second\n : INT := 1;", "ab"), ("a, b : INT\n := 1;", "ab"),
+                 ("a,\nb,\nc : INT := 1; // three", "abc"), ("a (* x; y : INT := 1; *),\nb : INT := 1;", "ab"),
+                 ("{attribute 'x' := '3'} a : INT := 1;", "a"), ("a { ExternalWritable := 'False'} : INT := 1;", "a"),
+                 ("a (* note *) : INT := 1;", "a"), ("a :\n INT := 1;", "a")]
+        with tempfile.TemporaryDirectory() as t:
+            for i, place in enumerate(PLACES):
+                for j, (x, names) in enumerate(forms):
+                    d = os.path.join(t, "%d_%d" % (i, j))
+                    y = x.replace("INT := 1;", "INT := 2;").replace("\n := 1;", "\n := 2;").replace("INT := 2; *", "INT := 1; *")
+                    with self.subTest(place=place, form=x):
+                        asked = questions(put(d, "v1", place, x), put(d, "v2", place, y))
+                        self.assertEqual(sorted(re.findall(r"Initial value of `([^`]*)` changed \(1 -> 2\)", asked)), list(names))
+
+    def test_attention_names_of_a_list_over_several_lines(self):
+        x = "bEStop,\nbOther : BOOL := TRUE;\nbGuard : BOOL;"
+        with tempfile.TemporaryDirectory() as t:
+            out = cli("what-changed", put(t, "v1", "ST VAR", x), put(t, "v2", "ST VAR", x.replace("TRUE", "FALSE")))[1]
+        attention = out[out.lower().index("attention"):]
+        self.assertIn("bEStop", attention)
+        self.assertNotIn("bGuard", attention)
+
+    def test_no_question_about_a_neighbour(self):
+        for x, y, want in (
+                ("a : INT := 1; b : INT := 5;", "a : INT := 2; b : INT := 5;", ["a"]),
+                ("a : INT := 1;\nb : INT := 5;", "a : INT := 1;\nc : INT := 7;\nb : INT := 5;", []),
+                ("a,\nb : INT := 5;", "a,\nc,\nb : INT := 5;", []), ("a : INT\nb : INT := 1;", "a : INT\nb : INT := 2;", ["b"]),
+                ("a : ARRAY[0..1] OF INT := [1,\n2];", "a : ARRAY[0..1] OF INT := [1,\n3];", ["a"]),
+                ("a : TON(PT := T#1s);", "a : TON(PT := T#2s);", ["a"]),
+                ("e : (r, s) := r;", "e : (r, s) := s;", ["e"]), ("e : (r := 1, s := 2);", "e : (r := 1, s := 3);", [])):
+            with self.subTest(old=x, new=y), tempfile.TemporaryDirectory() as t:
+                asked = questions(put(t, "v1", "ST VAR", x), put(t, "v2", "ST VAR", y))
+                self.assertEqual(re.findall(r"Initial value of `([^`]*)`", asked), want)
+
+    def test_the_default_of_a_type(self):
+        text = "TYPE\n E : (r := 1, s := 2) INT := %s;\n L : INT := 3;\nEND_TYPE\n"
+        with tempfile.TemporaryDirectory() as t:
+            ps = [os.path.join(t, n) for n in ("a.st", "b.st")]
+            for p, v in zip(ps, "rs"):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text % v)
+            asked = questions(*ps)
+        self.assertEqual(re.findall(r"Initial value of `([^`]*)` changed \((.*?)\)", asked), [("E", "r -> s")])
+
+    def test_nonzero_start_value_beside_an_attribute(self):
+        for x, want in (("a { ExternalWritable := False} : INT := 2;", True), ("a { X := 5} : INT := 0;", None),
+                        ("a { X := 5} : INT;", None), ("a (* := 5 *) : INT := 0;", None)):
+            self.assertEqual(pp.parse_decls("VAR\n" + x + "\nEND_VAR")[0][1].get("nonzero_init"), want, x)
+
+
+class NestedComments(unittest.TestCase):
+    """(* a (* b *) c *) is one comment, as CODESYS and TwinCAT read it."""
+
+    def test_every_name_is_read_and_nothing_is_left(self):
+        for text, names in (("(* doc (* nested *) *)\na : INT;", "a"), ("a : INT; (* doc (* nested *) *)\nb : INT;", "ab"),
+                            ("(* old (* x *)\n text\n*)\na : INT;", "a"), ("a (* x (* y *) *), b : INT;", "ab"),
+                            ("a : INT; (* 1 (* 2 (* 3 *) *)\n *)\nb : INT;", "ab"), ("a : STRING := '(* (*'; b : INT;", "ab"),
+                            ("a : INT; // (* (* *)\nb : INT;", "ab"), ("a : INT; /* x /* y */ */\nb : INT;", "ab"),
+                            ("a : INT; (* one (* two *)\nb : INT;", "ab")):   # not closed as nested: ends at the first *)
+            with self.subTest(text):
+                d = pp.parse_decls("VAR\n" + text + "\nEND_VAR")
+                self.assertEqual(("".join(x["name"] for _, x in d), d.unread), (names, 0))
+        d = pp.parse_decls("VAR\na : INT; (* doc (* nested *) *)\nEND_VAR")
+        self.assertEqual(d[0][1]["description"], "doc (* nested *)")
+
+    def test_coverage_in_every_place(self):
+        for place in PLACES:
+            with self.subTest(place=place), tempfile.TemporaryDirectory() as t:
+                pr = pp.parse_file(put(t, "v1", place, "(* doc (* nested *) *)\na, b : INT; (* doc (* nested *) *)"), pp.Ctx())
+                self.assertEqual(pr.get("not_read"), None)
+
+    def test_large(self):
+        for text in ("(* x (* y *) *)\na : INT;\n" * 8000, "(* " * 60000, "(* a *) *) " * 30000):
+            t = time.process_time()
+            pp.protect_nested(text)
+            self.assertLess(time.process_time() - t, 1)
+
+
+class SharedAddress(unittest.TestCase):
+    def test_names_of_a_list_with_one_address(self):
+        for x, warned in (("a, b AT %IX0.0 : BOOL;", True), ("a AT %IX0.0, b AT %IX0.1 : BOOL;", False),
+                          ("a AT %IX0.0, b : BOOL;", False), ("a, b AT %I* : BOOL;", False), ("a, b : BOOL;", False)):
+            for place in ("ST VAR", "ST global list", "TwinCAT global list", "TwinCAT POU", "ST configuration"):
+                with self.subTest(x, place=place), tempfile.TemporaryDirectory() as t:
+                    pr = pp.parse_file(put(t, "v1", place, x), pp.Ctx())
+                    said = [w for w in pr["warnings"] if "a, b" in w and "%IX0.0" in w]
+                    self.assertEqual(len(said), int(warned), pr["warnings"])
+                    self.assertEqual(pr.get("not_read"), None)
+
+
+class PlainTextCopy(unittest.TestCase):
+    """A CODESYS PLCopen export can hold each interface twice, as elements and as plain text."""
+    XML = ('<?xml version="1.0" encoding="utf-8"?>\n<project xmlns="http://www.plcopen.org/xml/tc6_0200"><types><dataTypes/>'
+           '<pous><pou name="FB_X" pouType="functionBlock"><interface><inputVars><variable name="a"><type><INT/></type>'
+           '<initialValue><simpleValue value="1"/></initialValue></variable><variable name="b"><type><BOOL/></type></variable>'
+           '</inputVars><addData><data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" '
+           'handleUnknown="implementation"><InterfaceAsPlainText><xhtml xmlns="http://www.w3.org/1999/xhtml">%s</xhtml>'
+           '</InterfaceAsPlainText></data></addData></interface><body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">;'
+           '</xhtml></ST></body></pou></pous></types></project>\n')
+    PLAIN = "FUNCTION_BLOCK FB_X\nVAR_INPUT\n\ta : INT := 1; // speed\n\tb : BOOL;\nEND_VAR\n"
+
+    def run_pair(self, old, new, command="diff", *more):
+        with tempfile.TemporaryDirectory() as t:
+            ps = []
+            for side, text in (("v1", old), ("v2", new)):
+                os.makedirs(os.path.join(t, side))
+                ps.append(os.path.join(t, side, "p.xml"))
+                with open(ps[-1], "w", encoding="utf-8") as f:
+                    f.write(text)
+            return cli(command, *(ps + list(more)))
+
+    def test_a_change_only_in_the_copy(self):
+        x = self.XML % self.PLAIN
+        for old, new in ((":= 1", ":= 2"), ("speed", "level"), ("\tb :", "\t{attribute 'q'}\n\tb :"), ("VAR_INPUT", "VAR_INPUT RETAIN")):
+            y = self.XML % self.PLAIN.replace(old, new)
+            with self.subTest(new=new):
+                rc, out = self.run_pair(x, y, "diff", "--json")
+                res = json.loads(out)
+                self.assertEqual((rc, len(res["declarations"])), (1, 1))
+                self.assertIn("plain-text copy", res["declarations"][0]["object"])
+                self.assertEqual(res["coverage"]["status"], "complete")
+        self.assertIn("Initial value of `a` changed (1 -> 2)", self.run_pair(x, x.replace(":= 1", ":= 2"), "review")[1])
+
+    def test_a_change_in_both_is_shown_once(self):
+        x = self.XML % self.PLAIN
+        for y in (x.replace(":= 1", ":= 2").replace('value="1"', 'value="2"'), x.replace("INT/", "DINT/").replace(": INT", ": DINT")):
+            res = json.loads(self.run_pair(x, y, "diff", "--json")[1])
+            self.assertEqual([d["object"] for d in res["declarations"]], ["FB_X"])
+        y = y.replace("\tb : BOOL;", "\tb : BOOL; // new note")
+        res = json.loads(self.run_pair(x, y, "diff", "--json")[1])
+        self.assertEqual(len(res["declarations"]), 2)
+
+    def test_copies_that_disagree(self):
+        for plain, word in ((self.PLAIN.replace("b : BOOL", "b : INT"), "`b`"), (self.PLAIN.replace("\tb :", "\tc :"), "`c`"),
+                            (self.PLAIN.replace("END_VAR", "\td, e : REAL;\nEND_VAR"), "`d`")):
+            with tempfile.TemporaryDirectory() as t:
+                p = os.path.join(t, "p.xml")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(self.XML % plain)
+                pr = pp.parse_file(p, pp.Ctx())
+                self.assertEqual(len(pr.get("not_read") or []), 1)
+                self.assertIn(word, pr["not_read"][0]["reason"])
+                self.assertEqual(pp.coverage([pr])["status"], "partial")
+
+    def test_a_withheld_block_shows_nothing_of_its_copy(self):
+        x = (self.XML % self.PLAIN.replace("b : BOOL", "b : SAFEBOOL")).replace("<BOOL/>", '<derived name="SAFEBOOL"/>')
+        rc, out = self.run_pair(x, x.replace("speed", "level"), "diff", "--json")
+        self.assertEqual(rc, 3)   # nothing else in the file to analyse
+        self.assertNotIn("level", out)
 
 
 class OtherCommands(unittest.TestCase):

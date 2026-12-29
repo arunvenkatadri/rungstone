@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import bisect
 import csv
 import hashlib
 import io
@@ -2016,18 +2017,157 @@ SECTION_HEAD_RE = re.compile(r"^[ \t]*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEM
 SECTION_END_RE = re.compile(r"\bEND_VAR\b", re.I)
 
 
+NEST_MARKS = {"(*": "\ue0f0\ue0f1", "*)": "\ue0f2\ue0f3", "/*": "\ue0f4\ue0f5", "*/": "\ue0f6\ue0f7"}
+NEST_BACK = {ord(b): a for k, v in NEST_MARKS.items() for a, b in zip(k, v)}
+NEST_SCAN_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|\(\*|/\*")
+
+
+def protect_nested(text):
+    """The text with the comment marks inside a nested comment, (* a (* b *) c *), written as private characters (same
+    length; unprotect() writes them back), so that every reader here takes it as the one comment CODESYS and TwinCAT
+    read. A comment that is not closed when read as nested stays as it is and ends at its first *)."""
+    pairs = {}
+    for o, c in (("(*", "*)"), ("/*", "*/")):
+        if text.count(o) < 2:
+            continue
+        stack, nested = [], False
+        for m in re.finditer("%s|%s" % (re.escape(o), re.escape(c)), text):
+            if m.group(0) == o:
+                stack.append(m.start())
+            elif stack:
+                nested = nested or len(stack) > 1
+                pairs[stack.pop()] = m.end()
+        if not nested:   # no comment here holds another
+            pairs = {k: v for k, v in pairs.items() if text[k:k + 2] != o}
+    if not pairs or "\ue0f0" <= max(text) and re.search("[\ue0f0-\ue0f7]", text):
+        return text
+    out, done, pos, none_left = [], 0, 0, set()
+    while True:
+        m = NEST_SCAN_RE.search(text, pos)
+        if not m:
+            break
+        pos, o = m.end(), m.group(0)
+        if o not in ("(*", "/*"):
+            continue
+        end = pairs.get(m.start())
+        if end is None:                # not closed as nested, or nothing nested in the text
+            j = -1 if o in none_left else text.find("*)" if o == "(*" else "*/", pos)
+            if j < 0:
+                none_left.add(o)
+            pos = j + 2 if j >= 0 else pos
+            continue
+        inner = text[pos:end - 2]
+        if o in inner:
+            c = "*)" if o == "(*" else "*/"
+            out += [text[done:pos], inner.replace(o, NEST_MARKS[o]).replace(c, NEST_MARKS[c])]
+            done = end - 2
+        pos = end
+    return "".join(out) + text[done:]
+
+
+def unprotect(text):
+    return text.translate(NEST_BACK) if text else text
+
+
 def split_name_lists(text):
     """The text with each declaration in a VAR section that names several variables written as one declaration per
     name (a, b : INT := 1; as a : INT := 1; and b : INT := 1;), so every reader sees them as it sees declarations
     written apart. A list of STRUCTs keeps its first name only (see _split_lists)."""
-    return _split_lists(text)[0]
+    return unprotect(_split_lists(protect_nested(text))[0])
+
+
+STATEMENT_RE = re.compile(
+    r'(?P<head>^[ \t]*VAR(?:_[A-Z_]+)?\b(?:[ \t]+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*(?:[^\n:;,]*$)?)'
+    r'|(?P<kw>\b(?:END_(?:STRUCT|UNION|VAR)|STRUCT|UNION)\b|^[ \t]*(?:BEGIN|TYPE)\b)'
+    r'|(?P<name>^[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*)(?:[ \t]*,[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*))*[ \t]*:(?!=))|[()\[\];]|:(?!=)',
+    re.I | re.M)
+STATEMENT_NAME_RE = re.compile(r'\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:', re.I)
+
+
+def statement_ends(masked):
+    """Offsets in masked declaration text at which a declaration ends or a section or structure begins or ends."""
+    out, depth, colon = [0], 0, False
+    for m in STATEMENT_RE.finditer(masked):
+        t = m.group(0)
+        if m.lastgroup in ("head", "kw"):
+            out.append(m.end())
+            depth, colon = 0, False
+        elif t in ("(", "["):
+            depth += 1
+        elif t in (")", "]"):
+            depth = max(0, depth - 1)
+        elif depth == 0 and t == ";":
+            out.append(m.end())
+            colon = False
+        elif depth == 0:
+            if m.lastgroup == "name" and colon:   # the declaration above has no ;
+                out.append(m.start())
+            colon = True
+    return out
+
+
+class DeclText:
+    """The lines of one declaration part, to find the whole declarations a range of its lines belongs to."""
+
+    def __init__(self, lines):
+        self.text = protect_nested("\n".join(lines))
+        self.masked = mask_code(self.text, names=True)
+        self.ends = statement_ends(self.masked)
+        self.lines = [0]
+        for l in lines:
+            self.lines.append(self.lines[-1] + len(l) + 1)
+
+    def around(self, first, last):
+        """The text of lines first to last (last not included), with the rest of a declaration that begins above them
+        or ends below them. Nothing for an empty range between two declarations."""
+        a, b = self.lines[first], min(self.lines[last], len(self.text))
+        k = bisect.bisect_right(self.ends, a) - 1
+        inside = bool(self.masked[self.ends[k]:a].strip())
+        a = self.ends[k] if inside else a
+        if first == last and not inside:
+            return ""
+        k = bisect.bisect_right(self.ends, b) - 1
+        if self.masked[max(a, self.ends[k]):b].strip() or first == last:
+            b = self.ends[k + 1] if k + 1 < len(self.ends) else len(self.text)
+        return self.text[a:b]
+
+
+def start_values(text):
+    """{name: (its start value or None, its declaration)} for each variable declared in a declaration text."""
+    text = _split_lists("VAR\n" + protect_nested(text) + "\nEND_VAR")[0]
+    ends = statement_ends(mask_code(text, names=True))
+    out = {}
+    for a, b in zip(ends, ends[1:]):
+        one = strip_comments(text[a:b])
+        m = STATEMENT_NAME_RE.match(one)
+        if not m:
+            continue
+        masked, value, depth, first = mask_code(one, names=True), None, 0, None
+        for t in re.finditer(r"[()\[\]]|:=", masked):
+            if t.group(0) in ("(", "["):
+                depth += 1
+            elif t.group(0) in (")", "]"):
+                depth -= 1
+            elif depth <= 0:
+                value = one[t.end():]
+                break
+            elif first is None:
+                first = t.start()
+        if value is None and first is not None and not re.match(r"\s*\(", masked[m.end():]):   # t : TON(PT := T#1s);
+            value = one[masked.rfind("(", 0, first):]
+        if value is not None:
+            value = re.sub(r"\s*\n\s*", " ", value.strip()[:-1].strip()) if value.strip().endswith(";") else None
+        out[m.group(1)] = (value, one)
+    return out
 
 
 def _split_lists(text):
-    """(text, {line index: [name, ...]}): split_name_lists(), and for each a, b : STRUCT head, which is written with
-    its first name, the other names (parse_decls gives each the same members)."""
+    """(text, {line index: [name, ...]}, [(names, address)]): split_name_lists(); for each a, b : STRUCT head, which
+    is written with its first name, the other names (parse_decls gives each the same members); and the lists whose
+    names all have the one address written after the last."""
+    shared = []
     if "," not in text:
-        return text, {}
+        return text, {}, shared
     masked = mask_code(text, names=True)
     out, others, pos, line = [], {}, 0, 0
     budget = 200000 + 8 * len(text)   # a list whose copies would pass this stays as it is, and is said as not read
@@ -2057,7 +2197,10 @@ def _split_lists(text):
                 w = re.match(r'"[^"]*"|\w+', text[base + i:base + j]).group(0)
                 names.append((w, " ".join(text[base + i + len(w):base + j].split())))
             if not any(a for _, a in names[:-1]):   # one address, after the last name, is every name's
-                names = [(n, names[-1][1]) for n, _ in names]
+                where = names[-1][1]
+                if where and "*" not in where:
+                    shared.append(([n for n, _ in names], where.split()[-1]))
+                names = [(n, where) for n, _ in names]
             heads = [n + (" " + a if a else "") for n, a in names]
             start, gap = m.start(1), " " if colon.end() - 1 > m.end() else ""
             struct = LIST_STRUCT_RE.match(part, colon.end())
@@ -2110,17 +2253,22 @@ def _split_lists(text):
             break
         sec = SECTION_HEAD_RE.search(masked, end.end())
     out.append(text[pos:])
-    return "".join(out), others
+    return "".join(out), others, shared
 
 
 class Decls(list):
     """The (section, decl) pairs parse_decls() read; unread: the number of lines in the VAR sections that hold code of
-    a form it does not read (nothing on them is in the list)."""
+    a form it does not read (nothing on them is in the list); shared: the lists of names with one address."""
     unread = 0
+    shared = ()
 
 
 def note_unread(project, where, decls):
-    """List the declaration lines parse_decls() could not read as not read."""
+    """List the declaration lines parse_decls() could not read as not read, and warn of names that share an address."""
+    for names, address in getattr(decls, "shared", ()):
+        said = SHARED_ADDRESS % (where, ", ".join(names), address)
+        if said not in project["warnings"]:
+            project["warnings"].append(said)
     n = getattr(decls, "unread", 0)
     said = {"item": "%s declarations" % where, "reason": UNREAD_DECLS % (n, "" if n == 1 else "s")}
     if n and said not in (project.get("not_read") or []):   # a text with no block header is read twice
@@ -2128,6 +2276,8 @@ def note_unread(project, where, decls):
     return decls
 
 
+SHARED_ADDRESS = ("%s: %s are declared in one list with the one address %s, so they are the same memory: writing one "
+                  "changes the others. Check that this is meant.")
 UNREAD_DECLS = ("%d declaration line%s of a form Rungstone does not read: what is declared there is not in the lists of "
                 "variables, tags or members, and is not checked.")
 
@@ -2192,7 +2342,9 @@ def parse_decls(text, keep_text=False):
 
     # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same), and
     # each name of a list on its own (a, b : BOOL;)
-    text, others_of = _split_lists("\n".join(raw.strip() for raw in decl_lines(text)))
+    kept = protect_nested(text)
+    has_nested = kept is not text and kept != text
+    text, others_of, out.shared = _split_lists("\n".join(raw.strip() for raw in decl_lines(kept)))
     lines_in, struct_open, max_decls = text.split("\n"), [], 100000 + len(text)
     code = mask_code(text).split("\n")
     k = 0
@@ -2277,6 +2429,8 @@ def parse_decls(text, keep_text=False):
                                           "_text": line if keep_text else None})))
     while struct_open:
         close_struct()
+    if has_nested:
+        out[:] = [(sec, dict((k, unprotect(v) if isinstance(v, str) else v) for k, v in d.items())) for sec, d in out]
     return out
 
 
@@ -2347,6 +2501,8 @@ def decl_open(text):
 
 def nonzero_literal_init(line):
     """True if a declaration line initialises to a non-zero numeric literal. Only this flag is kept, never the value."""
+    if "{" in line or "(*" in line or "/*" in line:   # a := in an attribute or a comment is no start value
+        line = strip_comments(line)
     m = re.search(r":=\s*([^;]*);", line)
     if not m:
         return False
@@ -2825,6 +2981,41 @@ def po_codesys_meta(pou, iface):
     return meta
 
 
+def po_plain_text(holder):
+    """The plain-text copies of a declaration that CODESYS writes beside the elements of holder (its addData)."""
+    return [text_of(d) or "" for ad in kids(holder, "addData") for d in kids(ad, "data")
+            if (d.attrib.get("name") or "").lower().endswith("/interfaceasplaintext")]
+
+
+PLAIN_DISAGREES = ("The export holds this interface twice, as XML elements and as plain text, and the two do not agree "
+                   "(%s). Rungstone lists the variables of the XML elements. Which of the two an import uses is for the "
+                   "vendor tool: check it there, or export again.")
+
+
+def po_check_plain(project, name, iface):
+    """List an interface as not read when its plain-text copy declares other names or types than its elements do."""
+    for text in po_plain_text(iface) if iface is not None else []:
+        decls = parse_decls(text)
+        plain = dict((d["name"].upper(), d) for _, d in decls if "." not in d["name"])
+        xml = dict(((v.get("name") or "").upper(), v) for s in po_vars(iface) for v in s["members"])
+
+        def simple(d):
+            t = (d.get("data_type") or "").upper()
+            return t if re.fullmatch(r"[A-Z_]\w*", t) else None
+        said = []
+        for what, names in (
+                ("only in the plain text", [plain[n]["name"] for n in plain if n not in xml]),
+                ("only in the elements", [xml[n]["name"] for n in xml if n and n not in plain]),
+                ("of another type", [xml[n]["name"] for n in xml if n in plain and simple(xml[n]) and simple(plain[n])
+                                     and simple(xml[n]) != simple(plain[n])])):
+            if names:
+                said.append("%s: %s%s" % (what, ", ".join("`%s`" % n for n in names[:8]),
+                                          " and %d more" % (len(names) - 8) if len(names) > 8 else ""))
+        if said:
+            mark_not_read(project, "%s plain-text interface" % name, PLAIN_DISAGREES % "; ".join(said))
+        note_unread(project, "%s plain-text interface" % name, decls)
+
+
 def po_global_containers(root):
     """{id(globalVars element): the scope name of its variables}. A named list (a CODESYS GVL, which CODESYS
     exports inside a resource's addData) is its name, the name code qualifies its variables with (GVL_IO.bPump).
@@ -2909,6 +3100,7 @@ def parse_plcopen(path_, root, ctx):
         raw = ET.tostring(pou, encoding="unicode")
         if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=pou):  # PLCopen XML: CODESYS-family, F_ is an ordinary prefix
             continue
+        po_check_plain(project, name, iface)
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
@@ -2939,6 +3131,7 @@ def parse_plcopen(path_, root, ctx):
                 b = kid(sub, "body")
                 if b is None or sub.attrib.get("name") is None:
                     continue
+                po_check_plain(project, "%s.%s" % (name, sub.attrib["name"]), kid(sub, "interface"))
                 slang, scontent = po_body(b)
                 sid = "%s.%s" % (name, sub.attrib.get("name"))
                 se = {"id": sid, "program": name, "name": sub.attrib.get("name"), "kind": sub_name.lower(), "language": slang}
@@ -3076,7 +3269,7 @@ def parse_61499(path_, root, ctx):
 
 def member_signature(decl):
     """One line for a METHOD or PROPERTY declaration: its header and its parameters, comments left out."""
-    body = strip_comments(decl or "")
+    body = strip_comments(protect_nested(decl or ""))
     head = next((" ".join(l.split()) for l in body.splitlines() if l.strip()), "")
     params = ["%s %s : %s" % (sec, d.get("name"), d.get("data_type")) for sec, d in parse_decls(body)]
     return head + (" (%s)" % "; ".join(params) if params else "")
@@ -3143,7 +3336,7 @@ def parse_twincat(path_, root, ctx):
                                                 "members_sig": twincat_itf_members(obj)}))
             for m in kids(obj, "Method") + kids(obj, "Property"):
                 note_unread(project, "%s.%s" % (name, m.attrib.get("Name")),
-                            parse_decls(strip_comments(text_of(kid(m, "Declaration")) or "")))
+                            parse_decls(strip_comments(protect_nested(text_of(kid(m, "Declaration")) or ""))))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
