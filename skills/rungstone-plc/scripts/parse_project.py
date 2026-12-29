@@ -312,6 +312,7 @@ NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not r
                    "export it in a form Rungstone reads.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
+INSTANCE_DB_RE = re.compile(r'^[ \t]*"([^"\n]+)"[ \t]*;?[ \t]*\r?$', re.M)
 BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
                            "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
@@ -2394,6 +2395,10 @@ def parse_iec_text(path_, text, ctx, fmt):
         if kind == "DATA_BLOCK":
             # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
             head = re.split(r"^\s*BEGIN\b", chunk, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
+            inst = INSTANCE_DB_RE.search(st_reader.strip_comments(head))
+            if inst and not decls:
+                # an instance data block names its function block instead of declaring variables
+                project.setdefault("instance_dbs", {})[name] = inst.group(1)
             for _, d in decls or parse_decls(struct_as_var(head)):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])

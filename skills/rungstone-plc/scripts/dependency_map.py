@@ -554,6 +554,16 @@ def refs_from_st(text, siemens, known_types, positions=False):
     return found if positions else [x[:3] for x in found]
 
 
+def scope_prefixes(fmt, r):
+    """The key prefixes a name used in routine r is looked up with, innermost scope first (Index.resolve)."""
+    if fmt in pp.LOGIX_FORMATS:
+        prog = r.get("program") or ""
+        return (["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []) + ["program:%s." % prog.lower(), ""]
+    if fmt.startswith("siemens"):
+        return [r["id"].lower() + ".", ""]
+    return [r["id"].lower() + "."] + ([r["program"].lower() + "."] if r.get("program") else []) + [""]
+
+
 def code_refs(projects):
     """Yield dicts describing every reference in PLC code."""
     aoi_params = {}
@@ -571,14 +581,7 @@ def code_refs(projects):
         siemens = fmt.startswith("siemens")
         for r in pr.get("routines", []):
             rid = r["id"]
-            if fmt in pp.LOGIX_FORMATS:
-                prog = r.get("program") or ""
-                prefixes = ["aoi:%s." % prog[4:].lower()] if prog.startswith("AOI:") else []
-                prefixes += ["program:%s." % prog.lower(), ""]
-            elif siemens:
-                prefixes = [rid.lower() + ".", ""]
-            else:
-                prefixes = [rid.lower() + "."] + ([r["program"].lower() + "."] if r.get("program") else []) + [""]
+            prefixes = scope_prefixes(fmt, r)
             items = [("rung", x) for x in r.get("rungs", [])] + [("line", x) for x in r.get("lines", [])] + \
                     [("network", x) for x in r.get("networks", [])]
             st_lines = [x for kind, x in items if kind == "line"]
@@ -636,7 +639,179 @@ def code_token_path(tok, siemens, prefixes):
         return norm_path(t[1:]), prefixes[:1]
     if siemens and t.startswith('"'):
         return norm_path(t), [""]
+    if t.startswith("\\") and any(p.startswith("program:") for p in prefixes):
+        return "program:" + norm_path(t[1:]), [""]   # Logix \Program.Parameter: a tag of that program
     return norm_path(t.lstrip("\\")), prefixes
+
+
+class Readers(object):
+    """Who reads a tag that changed logic writes. A write and a read meet when they name the same declared tag
+    (scopes resolved as in the dependency map, aliases and tags with an address followed to what they stand for) and
+    the same member, or one names the whole of what the other names a part of. A block's own variable (an AOI
+    parameter, a function block's output) also meets the reads of that member of its instances, and the reverse."""
+
+    def __init__(self, projects, old_projects=()):
+        self.idx = build_index(projects)
+        self.old = build_index(old_projects) if old_projects else self.idx
+        self.types, self.instance_dbs = {}, {}
+        for pr in projects:
+            for d in pr.get("data_types", []) or []:
+                self.add_type(d.get("name"), d.get("members"))
+            for a in pr.get("aois", []) or []:
+                self.add_type(a.get("name"), (a.get("parameters") or []) + (a.get("local_tags") or []))
+            for r in pr.get("routines", []) or []:
+                if r.get("interface"):
+                    self.add_type(r.get("id"), [m for sec in r["interface"] for m in sec.get("members") or []])
+                if r.get("instance_of"):
+                    self.instance_dbs[r["name"].lower()] = r["instance_of"].strip('"').lower()
+            for name, fb in (pr.get("instance_dbs") or {}).items():
+                self.instance_dbs[name.lower()] = fb.lower()
+        # base -> [(member, ref)], and block name -> [(member, ref)] for reads through an instance and inside it
+        self.by_base, self.through, self.inside = {}, {}, {}
+        for c in list(code_refs(projects)) + list(passed_outputs(projects)):
+            if c["access"] not in ("read", "unknown"):
+                continue
+            base, member = self.resolve(c["token"], c["siemens"], c["prefixes"])
+            ref = dict(c, base=base, member=member)
+            real, rest = self.real(base, member)
+            self.by_base.setdefault(real, []).append((rest, ref))
+            for owner, rest in self.owners(base, member):
+                self.through.setdefault(owner, []).append((rest, ref))
+            own = self.own(base, member)
+            if own:
+                self.inside.setdefault(own[0], []).append((own[1], ref))
+
+    def add_type(self, name, members):
+        if name:
+            self.types.setdefault(name.strip('"').lower(), {}).update(
+                (m["name"].lower(), self.type_name(m.get("data_type"))) for m in members or [] if m.get("name"))
+
+    @staticmethod
+    def type_name(text):
+        """The type a declaration names: X for "X", X[10] and ARRAY [0..9] OF X."""
+        t = re.sub(r"(?is)^\s*array\b.*\bof\b", "", text or "")
+        return re.sub(r"[\[(].*$", "", t).strip().strip('"').lower()
+
+    def resolve(self, token, siemens, prefixes):
+        path, prefixes = code_token_path(token, siemens, prefixes)
+        base, member = self.idx.resolve(path, prefixes)
+        return base, member.lower()
+
+    def real(self, base, member):
+        """(base, member) with aliases, and addresses a tag is declared at, followed to the end."""
+        for _ in range(8):
+            info = self.idx.sym.get(base) or {}
+            target = info.get("alias_for") or info.get("address")
+            if not target or "*" in target:   # %Q*: placed by the build, no address to compare
+                break
+            scope = info.get("scope") or ""
+            path = norm_path(target)
+            to, rest = self.idx.resolve(path, ([scope.lower() + "."] if scope.startswith("program:") else []) + [""])
+            if to == base:
+                break
+            base, member = to, ".".join(x for x in (rest.lower(), member) if x)
+        return base, member
+
+    def own(self, base, member):
+        """(block, its variable) for a variable declared inside a block, else None."""
+        scope = (self.idx.sym.get(base) or {}).get("scope") or ""
+        kind, _, block = scope.lower().partition(":")
+        if kind not in ("aoi", "local"):
+            return None
+        name = base[len("aoi:" if kind == "aoi" else "") + len(block) + 1:]
+        return block, ".".join(x for x in (name, member) if x)
+
+    def owners(self, base, member):
+        """[(block or data type, the rest of the member)] for each step down from an instance: m.f.q in a type U
+        whose f is an F gives (u, f.q) and (f, q)."""
+        out = []
+        head = base.split(".")[0]
+        if head in self.instance_dbs:
+            typ, member = self.instance_dbs[head], ".".join(x for x in (base[len(head) + 1:], member) if x)
+        else:
+            typ = self.type_name((self.idx.sym.get(base) or {}).get("data_type"))
+        while member and typ in self.types:
+            out.append((typ, member))
+            seg, _, member = member.partition(".")
+            typ = self.types[typ].get(seg)
+        return out
+
+    def of(self, writes, places=()):
+        """Sorted reader texts for writes [(token, siemens, prefixes, old)]; old: the write is in the version before,
+        so the name means what it was declared as there. A use whose direction is not known (an
+        instruction Rungstone does not have in its table) is listed as one that may read, unless it is in places
+        (the changed logic itself)."""
+        out = set()
+
+        def meet(refs, member, direct):
+            for rest, ref in refs:
+                if not (rest == member or not rest or not member or rest.startswith(member + ".") or
+                        member.startswith(rest + ".")):
+                    continue
+                if ref["access"] == "unknown" and ref["where"] in places:
+                    continue
+                text = ref["where"]
+                if direct and ref["base"] == base:
+                    text += " (.%s)" % ref["member"] if ref["member"] else ""
+                else:
+                    text += " (as %s)" % ref["token"]
+                out.add(text + (" (may read: %s)" % ref["instr"] if ref["access"] == "unknown" else ""))
+        for token, siemens, prefixes, old in writes:
+            base, member = self.resolve(token, siemens, prefixes)
+            if old:
+                was, rest = self.old.resolve(*code_token_path(token, siemens, prefixes))
+                if was in self.old.sym:
+                    base, member = was, rest.lower()
+            real, rest = self.real(base, member)
+            meet(self.by_base.get(real, ()), rest, True)
+            own = self.own(base, member)
+            if own:
+                meet(self.through.get(own[0], ()), own[1], False)
+            for owner, rest in self.owners(base, member):
+                meet(self.inside.get(owner, ()), rest, False)
+        return sorted(out)
+
+
+def passed_outputs(projects):
+    """Reads of a block's output in its own call: instance(q => x) in text, and an AOI call that passes the
+    parameter an operand."""
+    aois = dict((a["name"].upper(), [p for p in a.get("parameters", []) if p.get("required") and
+                                     p["name"] not in ("EnableIn", "EnableOut")])
+                for pr in projects for a in pr.get("aois", []) or [])
+    for pr in projects:
+        siemens = pr["format"].startswith("siemens")
+        for r in pr.get("routines", []) or []:
+            base = {"prefixes": scope_prefixes(pr["format"], r), "access": "read", "instr": "output-param"}
+            lines = r.get("lines") or []
+            if lines and "=>" in "".join(x["text"] for x in lines):
+                scl = siemens or r.get("language") == "SCL"
+                body = strip_st("\n".join(x["text"] for x in lines), scl)
+                offsets, pos = [], 0
+                for x in lines:
+                    offsets.append((pos, x["number"]))
+                    pos += len(x["text"]) + 1
+                opened = []   # the operand before each bracket still open: the instance of a call
+                last = None
+                for m in re.finditer(r"%s|=>|[();]" % ST_OPERAND_RE.pattern, body, ST_OPERAND_RE.flags):
+                    t = m.group(0)
+                    if t == "(":
+                        opened.append(last)
+                    elif t == ")":
+                        opened = opened[:-1]
+                    elif t == ";":
+                        opened = []
+                    elif t == "=>":
+                        if opened and opened[-1] and last:
+                            yield dict(base, where="%s line %s" % (r["id"], line_at(m.start(), offsets)),
+                                       token="%s.%s" % (opened[-1], last), siemens=scl)
+                    else:
+                        last = t
+            for x in r.get("rungs", []) or []:
+                for mn, ops in ladder_instructions(x.get("text") or "") if aois and not x.get("withheld") else ():
+                    for p, op in zip(aois.get(mn, ()), ops[1:]):
+                        if p.get("usage") in ("Output", "InOut"):
+                            yield dict(base, where="%s rung %s" % (r["id"], x.get("number")), siemens=False,
+                                       token="%s.%s" % (ops[0].strip(), p["name"]))
 
 
 # --------------------------------------------------------------------------

@@ -881,7 +881,7 @@ def reach_section(rr):
     if rr["affects"]:
         out += ["| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
         out += ["| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "),
-                                      Ts(a["read_by"], "; ") or "nothing else Rungstone read")
+                                      de.readers_md(a, "nothing else Rungstone read"))
                 for a in rr["affects"]]
         out.append("")
     if rr["removed_still_used"]:
