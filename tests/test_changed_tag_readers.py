@@ -51,7 +51,7 @@ def aoi(rung, required="false"):
 
 
 def st(body, decl="", kind="PROGRAM", name="P"):
-    return "%s %s\nVAR\n o, a, b : BOOL;\n %s\nEND_VAR\n%s\nEND_%s\n" % (kind, name, decl, body, kind)
+    return "%s %s\nVAR\n o : BOOL; a : BOOL; b : BOOL;\n %s\nEND_VAR\n%s\nEND_%s\n" % (kind, name, decl, body, kind)
 
 
 class Readers(unittest.TestCase):
@@ -148,11 +148,16 @@ class Readers(unittest.TestCase):
 
     def test_structured_text(self):
         self.check("m.Run", ["P line 7 (.run)"], [st("m.Run := %s;\no := m.Run;" % c, "m : U;") for c in "ab"], ".st")
-        fb = "FUNCTION_BLOCK F\nVAR_OUTPUT q : BOOL; END_VAR\nVAR a, b : BOOL; END_VAR\nq := %s;\nEND_FUNCTION_BLOCK\n"
+        fb = "FUNCTION_BLOCK F\nVAR_OUTPUT q : BOOL; END_VAR\nVAR a : BOOL; b : BOOL; END_VAR\nq := %s;\nEND_FUNCTION_BLOCK\n"
         self.check("q", ["P line 11 (as f.q)"], [fb % c + st("o := f.q;", "f : F;") for c in "ab"], ".st")
         self.check("q", ["P line 12 (as f.q)"], [fb % c + st("f(\n q => o);", "f : F;") for c in "ab"], ".st")
-        self.check("q", ["P line 11 (as fs.q)"], [fb % c + st("o := fs[2].q;".replace("[2]", ""), "fs : ARRAY [0..3] OF F;")
+        self.check("q", ["P line 11 (as fs[2].q)"], [fb % c + st("o := fs[2].q;", "fs : ARRAY [0..3] OF F;")
                                                   for c in "ab"], ".st")
+
+    def test_inherited_variables(self):
+        fbs = ("FUNCTION_BLOCK B\nVAR\n x : BOOL; a : BOOL; b : BOOL;\nEND_VAR\nx := %s;\nEND_FUNCTION_BLOCK\n"
+               "FUNCTION_BLOCK K EXTENDS B\nVAR\n o : BOOL;\nEND_VAR\no := x;\nEND_FUNCTION_BLOCK\n")
+        self.check("x", ["K line 11", "P line 18 (as k1.x)"], [fbs % c + st("o := k1.x;", "k1 : K;") for c in "ab"], ".st")
 
     def test_a_tag_and_its_address(self):
         gvl = "VAR_GLOBAL\n G AT %MX0.3 : BOOL;\nEND_VAR\n"

@@ -653,7 +653,7 @@ class Readers(object):
     def __init__(self, projects, old_projects=()):
         self.idx = build_index(projects)
         self.old = build_index(old_projects) if old_projects else self.idx
-        self.types, self.instance_dbs = {}, {}
+        self.types, self.instance_dbs, self.extends = {}, {}, {}
         for pr in projects:
             for d in pr.get("data_types", []) or []:
                 self.add_type(d.get("name"), d.get("members"))
@@ -662,6 +662,8 @@ class Readers(object):
             for r in pr.get("routines", []) or []:
                 if r.get("interface"):
                     self.add_type(r.get("id"), [m for sec in r["interface"] for m in sec.get("members") or []])
+                if r.get("extends"):
+                    self.extends[r["id"].lower()] = [x.lower() for x in r["extends"]]
                 if r.get("instance_of"):
                     self.instance_dbs[r["name"].lower()] = r["instance_of"].strip('"').lower()
             for name, fb in (pr.get("instance_dbs") or {}).items():
@@ -695,7 +697,20 @@ class Readers(object):
     def resolve(self, token, siemens, prefixes):
         path, prefixes = code_token_path(token, siemens, prefixes)
         base, member = self.idx.resolve(path, prefixes)
+        if base not in self.idx.sym and self.extends:
+            # not declared where it is used: a variable the block inherits (EXTENDS)
+            for block in [b for p in prefixes if p for b in self.lineage(p[:-1])[1:]]:
+                was, rest = self.idx.resolve(path, [block + "."])
+                if was in self.idx.sym:
+                    return was, rest.lower()
         return base, member.lower()
+
+    def lineage(self, block):
+        """The block and every block it extends, nearest first."""
+        out = [block]
+        for b in out:
+            out += [x for x in self.extends.get(b, ()) if x not in out]
+        return out
 
     def real(self, base, member):
         """(base, member) with aliases, and addresses a tag is declared at, followed to the end."""
@@ -731,9 +746,10 @@ class Readers(object):
         else:
             typ = self.type_name((self.idx.sym.get(base) or {}).get("data_type"))
         while member and typ in self.types:
-            out.append((typ, member))
+            family = self.lineage(typ)
+            out += [(t, member) for t in family]
             seg, _, member = member.partition(".")
-            typ = self.types[typ].get(seg)
+            typ = next((self.types[t][seg] for t in family if seg in self.types.get(t, ())), None)
         return out
 
     def of(self, writes, places=()):
