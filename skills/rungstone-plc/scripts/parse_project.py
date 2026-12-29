@@ -315,7 +315,11 @@ NESTED_NOT_READ = ("Code nested too deeply for Rungstone's %s reader to follow (
                    "Split the nested statement or expression into several to have it read.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
-INSTANCE_DB_RE = re.compile(r'^[ \t]*"([^"\n]+)"[ \t]*;?[ \t]*\r?$', re.M)
+# the block an instance data block names in place of variables: "FB_Mixer" on a line of its own, or as STEP 7
+# Classic writes it, FB_Mixer or FB 10, on its own line or after the data block's name
+INSTANCE_DB_RE = re.compile(r'''(?:^[ \t]*|\bDATA_BLOCK[ \t]+(?:"[^"\n]+"|DB[ \t]*\d+|\w+)[ \t]+)'''
+                            r'''(?!(?:DATA_BLOCK|STRUCT|UDT|VAR\w*|END_\w+|(?:NON_)?RETAIN|BEGIN|KNOW_HOW_PROTECT|READ_ONLY|'''
+                            r'''UNLINKED|NON_OPT\w*)\b)("[^"\n]+"|FB[ \t]*\d+|[A-Za-z_]\w*)[ \t]*;?[ \t]*\r?$''', re.M | re.I)
 BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
                            "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
@@ -2439,7 +2443,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             inst = INSTANCE_DB_RE.search(st_reader.strip_comments(head))
             if inst and not decls:
                 # an instance data block names its function block instead of declaring variables
-                project.setdefault("instance_dbs", {})[name] = inst.group(1)
+                project.setdefault("instance_dbs", {})[name] = inst.group(1).strip('"')
             for _, d in decls or parse_decls(struct_as_var(head)):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])

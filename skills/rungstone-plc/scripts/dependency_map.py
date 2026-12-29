@@ -36,6 +36,7 @@ import argparse
 import bisect
 import csv
 import io
+import itertools
 import json
 import os
 import re
@@ -507,7 +508,7 @@ REGION_TITLE_RE = re.compile(r"(?im)^([ \t]*(?:END_)?REGION\b)(?!\s*(?::=|[:.(,;
 # A member may be a bit number (wStatus.3 := TRUE writes bit 3 of wStatus, IEC 61131-3 bit access): without
 # it the write was read as wStatus written by nothing, then ".3" dropped, and a false read_never_written followed.
 ST_OPERAND_RE = re.compile(
-    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
+    r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQMiqm][XBWDLxbwdl]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
 
 
 SPACE_RE = re.compile(r"\s*")
@@ -659,40 +660,58 @@ class Readers(object):
     """Who reads a tag that changed logic writes. A write and a read meet when they name the same declared tag
     (scopes resolved as in the dependency map, aliases and tags with an address followed to what they stand for) and
     the same member, or one names the whole of what the other names a part of. A block's own variable (an AOI
-    parameter, a function block's output) also meets the reads of that member of its instances, and the reverse."""
+    parameter, a function block's output) also meets the reads of that member of its instances, and the reverse; and
+    what a block writes to its output or in-out goes on to the variable its calls bind there. An array is followed as
+    a whole: a reader of an element that is not known to be the written one is listed and says so."""
 
     def __init__(self, projects, old_projects=()):
         self.idx = build_index(projects)
         self.old = build_index(old_projects) if old_projects else self.idx
         self.types, self.instance_dbs, self.extends = {}, {}, {}
+        inouts = set()   # "block.variable" for each in-out: what is bound to it is written by the block
         for pr in projects:
             for d in pr.get("data_types", []) or []:
                 self.add_type(d.get("name"), d.get("members"))
             for a in pr.get("aois", []) or []:
                 self.add_type(a.get("name"), (a.get("parameters") or []) + (a.get("local_tags") or []))
+                inouts.update("%s.%s" % (a["name"], p["name"]) for p in a.get("parameters") or []
+                              if p.get("usage") == "InOut")
             for r in pr.get("routines", []) or []:
                 if r.get("interface"):
                     self.add_type(r.get("id"), [m for sec in r["interface"] for m in sec.get("members") or []])
+                    inouts.update("%s.%s" % (r["id"], m["name"]) for sec in r["interface"]
+                                  if re.match(r"(?i)(var_)?in_?out\b", sec["section"]) for m in sec.get("members") or [])
                 if r.get("extends"):
                     self.extends[r["id"].lower()] = [x.lower() for x in r["extends"]]
                 if r.get("instance_of"):
                     self.instance_dbs[r["name"].lower()] = r["instance_of"].strip('"').lower()
             for name, fb in (pr.get("instance_dbs") or {}).items():
                 self.instance_dbs[name.lower()] = fb.lower()
-        # base -> [(member, ref)], and block name -> [(member, ref)] for reads through an instance and inside it
+        inouts = set(x.lower() for x in inouts)
+        # base -> [(member, indexes, ref)], and block name -> [the same] for reads through an instance and inside it
         self.by_base, self.through, self.inside = {}, {}, {}
-        for c in list(code_refs(projects)) + list(passed_outputs(projects)):
-            if c["access"] not in ("read", "unknown"):
+        self.bound = {}   # "block.variable" -> [(token, siemens, prefixes, where)]: the variables calls bind to it
+        for c in itertools.chain(code_refs(projects), call_operands(projects)):
+            if c["access"] not in ("read", "unknown", "bind"):
                 continue
             base, member = self.resolve(c["token"], c["siemens"], c["prefixes"])
+            at = self.indexes(c["token"], c["siemens"], c["prefixes"], member)
+            real, rest, real_at = self.real(base, member, at)
+            owners = self.owners(base, member, at)
+            owners += [x for x in self.owners(real, rest, real_at) if x[:2] not in [y[:2] for y in owners]]
+            own = self.own(base, member, at)
+            if c.get("operand"):
+                for name in set("%s.%s" % x[:2] for x in owners + ([own] if own else [])):
+                    if c["access"] == "read" or name in inouts:
+                        self.bound.setdefault(name, []).append((c["operand"], c["siemens"], c["prefixes"], c["where"]))
+            if c["access"] == "bind":
+                continue
             ref = dict(c, base=base, member=member)
-            real, rest = self.real(base, member)
-            self.by_base.setdefault(real, []).append((rest, ref))
-            for owner, rest in self.owners(base, member):
-                self.through.setdefault(owner, []).append((rest, ref))
-            own = self.own(base, member)
+            self.by_base.setdefault(real, []).append((rest, real_at, ref))
+            for owner, rest, owner_at in owners:
+                self.through.setdefault(owner, []).append((rest, owner_at, ref))
             if own:
-                self.inside.setdefault(own[0], []).append((own[1], ref))
+                self.inside.setdefault(own[0], []).append(own[1:] + (ref,))
 
     def add_type(self, name, members):
         if name:
@@ -707,6 +726,11 @@ class Readers(object):
 
     def resolve(self, token, siemens, prefixes):
         path, prefixes = code_token_path(token, siemens, prefixes)
+        if ADDRESS_BIT_RE.match(path):
+            return one_address(path), ""
+        head = path.split(".", 2)
+        if len(head) > 1 and self.instance_dbs.get(head[1]) == head[0]:
+            path = path[len(head[0]) + 1:]   # FB_Mixer.DB_Mixer1: the classic call names the block, then its data
         base, member = self.idx.resolve(path, prefixes)
         if base not in self.idx.sym and self.extends:
             # not declared where it is used: a variable the block inherits (EXTENDS)
@@ -723,8 +747,19 @@ class Readers(object):
             out += [x for x in self.extends.get(b, ()) if x not in out]
         return out
 
-    def real(self, base, member):
-        """(base, member) with aliases, and addresses a tag is declared at, followed to the end."""
+    @staticmethod
+    def indexes(token, siemens, prefixes, member):
+        """{0: an index of the tag itself, 1: of the first step of member, ...} as written, for a[2].b[i]."""
+        if "[" not in token:
+            return {}
+        segs = re.split(r"\.(?![^\[\]]*\])", code_token_path(token, siemens, prefixes)[0])
+        first = len(segs) - 1 - len(steps(member))
+        return dict((n - first, ",".join("".join(x.split()) for x in re.findall(r"\[([^\]]*)\]", seg)))
+                    for n, seg in enumerate(segs) if "[" in seg and n >= first)
+
+    def real(self, base, member, at=()):
+        """(base, member, indexes) with aliases, and addresses a tag is declared at, followed to the end."""
+        at = dict(at)
         for _ in range(8):
             info = self.idx.sym.get(base) or {}
             target = info.get("alias_for") or info.get("address")
@@ -732,25 +767,30 @@ class Readers(object):
                 break
             scope = info.get("scope") or ""
             path = norm_path(target)
-            to, rest = self.idx.resolve(path, ([scope.lower() + "."] if scope.startswith("program:") else []) + [""])
+            scopes = ([scope.lower() + "."] if scope.startswith("program:") else []) + [""]
+            to, rest = self.idx.resolve(path, scopes)
             if to == base:
                 break
+            down, was = len(steps(rest)), at
+            at = self.indexes(target, False, scopes, rest)
+            for n, i in was.items():
+                at[n + down] = "%s,%s" % (at[n + down], i) if n + down in at else i
             base, member = to, ".".join(x for x in (rest.lower(), member) if x)
-        return base, member
+        return one_address(base), member, at
 
-    def own(self, base, member):
-        """(block, its variable) for a variable declared inside a block, else None."""
+    def own(self, base, member, at=()):
+        """(block, its variable, the indexes in it) for a variable declared inside a block, else None."""
         scope = (self.idx.sym.get(base) or {}).get("scope") or ""
         kind, _, block = scope.lower().partition(":")
         if kind not in ("aoi", "local"):
             return None
         name = base[len("aoi:" if kind == "aoi" else "") + len(block) + 1:]
-        return block, ".".join(x for x in (name, member) if x)
+        return block, ".".join(x for x in (name, member) if x), dict((n + 1, i) for n, i in dict(at).items())
 
-    def owners(self, base, member):
-        """[(block or data type, the rest of the member)] for each step down from an instance: m.f.q in a type U
-        whose f is an F gives (u, f.q) and (f, q)."""
-        out = []
+    def owners(self, base, member, at=()):
+        """[(block or data type, the rest of the member, the indexes in it)] for each step down from an instance:
+        m.f.q in a type U whose f is an F gives (u, f.q) and (f, q)."""
+        out, at, down = [], dict(at), len(steps(member))
         head = base.split(".")[0]
         if head in self.instance_dbs:
             typ, member = self.instance_dbs[head], ".".join(x for x in (base[len(head) + 1:], member) if x)
@@ -758,50 +798,107 @@ class Readers(object):
             typ = self.type_name((self.idx.sym.get(base) or {}).get("data_type"))
         while member and typ in self.types:
             family = self.lineage(typ)
-            out += [(t, member) for t in family]
+            gone = down - len(steps(member))
+            out += [(t, member, dict((n - gone, i) for n, i in at.items() if n > gone)) for t in family]
             seg, _, member = member.partition(".")
             typ = next((self.types[t][seg] for t in family if seg in self.types.get(t, ())), None)
         return out
 
     def of(self, writes, places=()):
-        """Sorted reader texts for writes [(token, siemens, prefixes, old)]; old: the write is in the version before,
-        so the name means what it was declared as there. A use whose direction is not known (an
+        """Reader texts, sorted, the uncertain array elements last, for writes [(token, siemens, prefixes, old, whole)]; old: the write is in the version
+        before, so the name means what it was declared as there; whole: a token with no index is the whole array (not
+        a token whose index is not known). A use whose direction is not known (an
         instruction Rungstone does not have in its table) is listed as one that may read, unless it is in places
         (the changed logic itself)."""
-        out = set()
+        out = {}
 
-        def meet(refs, member, direct):
-            for rest, ref in refs:
+        def meet(refs, member, at, whole, direct, call=None):
+            for rest, ref_at, ref in refs:
                 if not (rest == member or not rest or not member or rest.startswith(member + ".") or
                         member.startswith(rest + ".")):
                     continue
-                if ref["access"] == "unknown" and ref["where"] in places:
+                if ref["access"] == "unknown" and (ref["where"] in places or ref["where"] == call):
                     continue
                 text = ref["where"]
                 if direct and ref["base"] == base:
                     text += " (.%s)" % ref["member"] if ref["member"] else ""
                 else:
                     text += " (as %s)" % ref["token"]
-                out.add(text + (" (may read: %s)" % ref["instr"] if ref["access"] == "unknown" else ""))
-        for token, siemens, prefixes, old in writes:
+                text += " (may read: %s)" % ref["instr"] if ref["access"] == "unknown" else ""
+                far = other_element(at, ref_at, min(len(steps(rest)), len(steps(member))), whole)
+                note = far and " (%s%s)" % (far, "" if " (as " in text else ": " + ref["token"])
+                if text not in out or (out[text] and not note):   # the same line may also read the element written
+                    out[text] = note or ""
+        todo, done = [], set()
+        for token, siemens, prefixes, old, whole in writes:
             base, member = self.resolve(token, siemens, prefixes)
             if old:
                 was, rest = self.old.resolve(*code_token_path(token, siemens, prefixes))
                 if was in self.old.sym:
                     base, member = was, rest.lower()
-            real, rest = self.real(base, member)
-            meet(self.by_base.get(real, ()), rest, True)
-            own = self.own(base, member)
-            if own:
-                meet(self.through.get(own[0], ()), own[1], False)
-            for owner, rest in self.owners(base, member):
-                meet(self.inside.get(owner, ()), rest, False)
-        return sorted(out)
+            todo.append((base, member, self.indexes(token, siemens, prefixes, member), whole, True, None))
+        while todo:
+            base, member, at, whole, direct, call = todo.pop()
+            real, rest, real_at = self.real(base, member, at)
+            key = (real, rest, tuple(sorted(real_at.items())), direct, call)
+            if key in done:
+                continue
+            done.add(key)
+            meet(self.by_base.get(real, ()), rest, real_at, whole, direct, call)
+            owners = self.owners(base, member, at)
+            owners += [x for x in self.owners(real, rest, real_at) if x[:2] not in [y[:2] for y in owners]]
+            for owner, rest, owner_at in owners:
+                meet(self.inside.get(owner, ()), rest, owner_at, whole, False)
+            own = self.own(base, member, at)
+            if not own:
+                continue
+            meet(self.through.get(own[0], ()), own[1], own[2], whole, False)
+            name, _, rest = own[1].partition(".")
+            for token, siemens, prefixes, call in self.bound.get("%s.%s" % (own[0], name), ()):
+                # the block writes its output or in-out: the variable a call binds there is written too
+                base, member = self.resolve(token, siemens, prefixes)
+                down = len(steps(member))
+                at = self.indexes(token, siemens, prefixes, member)
+                for n, i in own[2].items():
+                    at[n - 1 + down] = "%s,%s" % (at[n - 1 + down], i) if n - 1 + down in at else i
+                todo.append((base, ".".join(x for x in (member, rest) if x), at, whole, False, call))
+        return [text + note for text, note in sorted(out.items(), key=lambda x: (x[1] != "", x[0]))]
 
 
-def passed_outputs(projects):
-    """Reads of a block's output in its own call: instance(q => x) in text, and an AOI call that passes the
-    parameter an operand."""
+def steps(member):
+    return member.split(".") if member else []
+
+
+# %QX0.1, %Q0.1 and %qx0.1 are one bit
+ADDRESS_BIT_RE = re.compile(r"%([iqm])x?(\d+(?:\.\d+)*)$", re.I)
+
+
+def one_address(path):
+    """One spelling for a bit address; any other name as it is."""
+    m = ADDRESS_BIT_RE.match(path)
+    return "%%%s%s" % (m.group(1).lower(), m.group(2)) if m else path
+
+
+def other_element(written, read, depth, whole):
+    """What to say when a read names an array element that is not known to be the written one, else None. written and
+    read: {step: index}, compared down to depth steps; whole: a written step with no index is the whole array."""
+    said = None
+    for n in range(depth + 1):
+        a, b = written.get(n), read.get(n)
+        if b is None or (a is None and whole):
+            continue   # one side is the whole array
+        if a is not None and re.match(r"[\d,]+$", a) and re.match(r"[\d,]+$", b):
+            if a != b:
+                return "another element"
+        else:
+            said = "may be another element"
+    return said
+
+
+def call_operands(projects):
+    """The variables calls bind to a block's outputs and in-outs: {"token": "instance.parameter", "operand": what is
+    bound to it, "access": ...}. "read" is a read of the block's output (instance(q => x) in text, an AOI call that
+    passes the parameter an operand); "bind" is instance(r := x), which is of interest for an in-out only."""
     aois = dict((a["name"].upper(), [p for p in a.get("parameters", []) if p.get("required") and
                                      p["name"] not in ("EnableIn", "EnableOut")])
                 for pr in projects for a in pr.get("aois", []) or [])
@@ -810,7 +907,7 @@ def passed_outputs(projects):
         for r in pr.get("routines", []) or []:
             base = {"prefixes": scope_prefixes(pr["format"], r), "access": "read", "instr": "output-param"}
             lines = r.get("lines") or []
-            if lines and "=>" in "".join(x["text"] for x in lines):
+            if any("=>" in x["text"] or ":=" in x["text"] for x in lines) and any("(" in x["text"] for x in lines):
                 scl = siemens or r.get("language") == "SCL"
                 body = strip_st("\n".join(x["text"] for x in lines), scl)
                 offsets, pos = [], 0
@@ -819,7 +916,7 @@ def passed_outputs(projects):
                     pos += len(x["text"]) + 1
                 opened = []   # the operand before each bracket still open: the instance of a call
                 last = None
-                for m in re.finditer(r"%s|=>|[();]" % ST_OPERAND_RE.pattern, body, ST_OPERAND_RE.flags):
+                for m in re.finditer(r"%s|=>|:=|[();]" % ST_OPERAND_RE.pattern, body, ST_OPERAND_RE.flags):
                     t = m.group(0)
                     if t == "(":
                         opened.append(last)
@@ -827,18 +924,23 @@ def passed_outputs(projects):
                         opened = opened[:-1]
                     elif t == ";":
                         opened = []
-                    elif t == "=>":
-                        if opened and opened[-1] and last:
+                    elif t in ("=>", ":="):
+                        after = SPACE_RE.match(body, m.end()).end()
+                        operand = ST_OPERAND_RE.match(body, after)
+                        # f(q => , e => ): nothing is bound, so nothing reads the output there
+                        if opened and opened[-1] and last and body[after:after + 1] not in ("", ",", ")", ";") and \
+                                (operand or t == "=>"):
                             yield dict(base, where="%s line %s" % (r["id"], line_at(m.start(), offsets)),
-                                       token="%s.%s" % (opened[-1], last), siemens=scl)
+                                       token="%s.%s" % (opened[-1], last), siemens=scl,
+                                       access="read" if t == "=>" else "bind", operand=operand and operand.group(0))
                     else:
                         last = t
             for x in r.get("rungs", []) or []:
                 for mn, ops in ladder_instructions(x.get("text") or "") if aois and not x.get("withheld") else ():
                     for p, op in zip(aois.get(mn, ()), ops[1:]):
-                        if p.get("usage") in ("Output", "InOut"):
+                        if p.get("usage") in ("Output", "InOut") and op.strip() not in ("", "?"):
                             yield dict(base, where="%s rung %s" % (r["id"], x.get("number")), siemens=False,
-                                       token="%s.%s" % (ops[0].strip(), p["name"]))
+                                       token="%s.%s" % (ops[0].strip(), p["name"]), operand=op.strip())
 
 
 # --------------------------------------------------------------------------

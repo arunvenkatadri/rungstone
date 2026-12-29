@@ -147,6 +147,20 @@ def item_refs(items, kind, language, known_types):
     return reads, writes
 
 
+def written_tokens(items, kind, language, known_types):
+    """{a name item_refs gives as written: [the tokens that write it, with their indexes and members]} for (number,
+    text, ...) items of a ladder or text routine. A network's names come from its graph, which does not keep indexes."""
+    text = "\n".join(x[1] or "" for x in items)
+    if kind not in ("rung", "line") or not text.strip():
+        return {}
+    ladder = kind == "rung" and language not in ("ST", "SCL")
+    out = {}
+    for t, a, _ in dm.refs_from_ladder(text, {}) if ladder else dm.refs_from_st(text, language == "SCL", known_types):
+        if a in ("write", "unknown") and t.lstrip("#") not in out.setdefault(t.lstrip("#").split("[")[0], []):
+            out[t.lstrip("#").split("[")[0]].append(t.lstrip("#"))
+    return out
+
+
 def own_writes(items, writes):
     """What the items themselves write: an STL statement item carries its own writes as a 5th element (its 4th
     holds what its whole network writes); for every other item, the writes item_refs gave."""
@@ -904,7 +918,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     written, shown, uses, places = {}, {}, {}, set()
     formats = dict((id(r), pr["format"]) for pr in old_projects + new_projects for r in pr.get("routines", []))
 
-    def wrote(tag, routine, place):
+    def wrote(tag, routine, place, tokens=None):
         key = tag.lower()
         shown.setdefault(key, tag)
         written.setdefault(key, set()).add(place)
@@ -912,16 +926,21 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         siemens = formats[id(r)].startswith("siemens") or r.get("language") == "SCL"
         for old in [side is ro for side in (ro, rn) if routine in side]:
             # a name means what the scope of the routine that writes it makes it mean, in the version it is written in
-            use = (tag, siemens, dm.scope_prefixes(formats[id(r)], r), old)
-            if use not in uses.setdefault(key, []):
-                uses[key].append(use)
+            for token in (tokens or {}).get(tag) or [tag]:
+                use = (token, siemens, dm.scope_prefixes(formats[id(r)], r), old, tag in (tokens or {}))
+                if use not in uses.setdefault(key, []):
+                    uses[key].append(use)
 
     for c in res["routines"]["changed"]:
         for h in c["hunks"]:
             nums = [x["number"] for x in (h["new"] or h["old"])]
-            places.update("%s %s %s" % (c["routine"], h["kind"], n) for n in nums)
+            # the readers name a routine by its program too (Main/Main), where the diff has one name for both
+            places.update("%s %s %s" % (name, h["kind"], n) for n in nums
+                          for name in set([c["routine"], (rn.get(c["routine"]) or ro[c["routine"]])["id"]]))
+            tokens = written_tokens([(x["number"], x.get("text")) for x in h["old"] + h["new"]], h["kind"],
+                                    c["language"], known_types) if h.get("writes") else {}
             for t in h.get("writes", []):
-                wrote(t, c["routine"], "%s %s %s" % (c["routine"], h["kind"], ",".join(str(n) for n in nums)))
+                wrote(t, c["routine"], "%s %s %s" % (c["routine"], h["kind"], ",".join(str(n) for n in nums)), tokens)
     # an element of a graphical network that writes a variable and was added, removed or changed (an execution
     # order change has no text change of its own): its readers are looked up too
     for c in res["routines"]["changed"]:
@@ -937,8 +956,11 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                     wrote(t, c["routine"], "%s network %s.%s" % (c["routine"], num, e["network"])
                           if e.get("network") is not None else "%s %s %s" % (c["routine"], d.get("kind") or "network", num))
     for c in res["routines"]["added"] + res["routines"]["removed"]:
+        r = rn.get(c["routine"]) or ro[c["routine"]]
+        kind, items = items_of(r)
+        tokens = written_tokens(items, kind, r.get("language"), known_types)
         for t in c["writes"]:
-            wrote(t, c["routine"], c["routine"])
+            wrote(t, c["routine"], c["routine"], tokens)
     if written:
         readers = dm.Readers(context_projects or new_projects, old_projects)
         for tag, srcs in sorted(written.items()):

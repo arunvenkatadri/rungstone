@@ -169,6 +169,99 @@ class Readers(unittest.TestCase):
                 'BEGIN\n#o := "P_DB".L;\nEND_FUNCTION_BLOCK\n')
         self.check("L", ['Q line 21 (as "P_DB".L)'], [text % c for c in "ab"], ".scl")
 
+    def test_an_output_left_unconnected_is_not_a_reader(self):
+        fb = "FUNCTION_BLOCK F\nVAR_OUTPUT q : BOOL; e : BOOL; END_VAR\nVAR a : BOOL; b : BOOL; END_VAR\nq := %s;\nEND_FUNCTION_BLOCK\n"
+        for call in ("f(q => , e => );", "f(e => o, q =>);", "f(q => (* none *) , e => o);"):
+            with self.subTest(call):
+                self.check("q", ["P line 12 (as f.q)"], [fb % c + st(call + "\no := f.q;", "f : F;") for c in "ab"], ".st")
+        self.check("Out", [], [l5x([], [("P", [tag("v", "V")], [routine("Main", ["V(v,a,?);"])])],
+                                   aois=aoi("%s(In)OTE(Out);" % c, "true")) for c in ("XIC", "XIO")])
+
+    def test_the_changed_rung_is_left_out_whatever_its_program_is_called(self):
+        """The diff names a routine called as its program by one name (Main), the readers by both (Main/Main)."""
+        for prog in ("Main", "P"):
+            self.check("L", ["%s/Main rung 1" % prog], [l5x([tag("L", "DINT")], [(prog, [], [routine("Main", [
+                "ZZZ(L,%d);" % n, "MOV(L,o);"])])]) for n in (1, 2)])
+
+    def test_an_aoi_instance_reached_through_an_alias(self):
+        def aois(tags):
+            return [l5x(tags, [("P", [], [routine("Main", ["V(vs[1]);"]), routine("Rd", ["XIC(VA.Out)OTE(o);"])])],
+                        aois=aoi("%s(In)OTE(Out);" % c)) for c in ("XIC", "XIO")]
+        vs = '<Tag Name="vs" TagType="Base" DataType="V" Dimensions="3"/>'
+        self.check("Out", ["P/Rd rung 0 (as VA.Out)"], aois([vs, tag("VA", alias="vs[1]")]))
+        self.check("VA.In", ["AOI:V/Logic rung 0 (as In)"], two([vs, tag("VA", alias="vs[1]")], [], "XIC(%s)OTE(VA.In);",
+                                                                "V(vs[1]);", aois=aoi("XIC(In)OTE(Out);")))
+
+    def test_what_a_block_writes_through_its_in_out_or_output(self):
+        fb = ("VAR_GLOBAL\n g : BOOL; h : BOOL;\nEND_VAR\nFUNCTION_BLOCK F\nVAR_IN_OUT r : BOOL; END_VAR\nVAR_INPUT i : BOOL; "
+              "END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nVAR a : BOOL; b : BOOL; END_VAR\n%s := %s;\nEND_FUNCTION_BLOCK\n")
+        body = "f(r := g, i := h, q => a);\no := g;\no := h;\no := a;"
+        self.check("r", ["P line 16 (as g)", "P line 17 (as g)"], [fb % ("r", c) + st(body, "f : F;") for c in "ab"], ".st")
+        self.check("q", ["P line 16 (as f.q)", "P line 19 (as a)"], [fb % ("q", c) + st(body, "f : F;") for c in "ab"], ".st")
+        self.check("i", [], [fb % ("i", c) + st(body, "f : F;") for c in "ab"], ".st")   # an input is a copy
+
+    def test_an_in_out_passed_on_by_an_outer_block(self):
+        text = ("VAR_GLOBAL\n g : BOOL;\nEND_VAR\nFUNCTION_BLOCK F\nVAR_IN_OUT r : BOOL; END_VAR\nVAR a : BOOL; b : BOOL; END_VAR\n"
+                "r := %s;\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK K\nVAR_IN_OUT s : BOOL; END_VAR\nVAR f : F; END_VAR\nf(r := s);\n"
+                "END_FUNCTION_BLOCK\n")
+        self.check("r", ["K line 12 (as s)", "P line 19 (as g)", "P line 20 (as g)"],
+                   [text % c + st("k(s := g);\no := g;", "k : K;") for c in "ab"], ".st")
+
+    def test_an_aoi_in_out(self):
+        aois = aoi("XIC(%s)OTE(Out);", "true").replace('Usage="Output"', 'Usage="InOut"')
+        self.check("Out", ["P/Main rung 0 (as v.Out)", "P/Main rung 1 (as L)"], [
+            l5x([tag("L"), tag("M"), tag("c")], [("P", [tag("v", "V")], [routine("Main", [
+                "V(v,a,L);", "XIC(L)OTE(o);", "XIC(M)OTE(o);"])])], aois=aois % c) for c in ("In", "c")])
+
+    def test_spellings_of_one_address(self):
+        gvl = "VAR_GLOBAL\n G AT %QX0.1 : BOOL;\nEND_VAR\n"
+        for name in ("%QX0.1", "%qx0.1", "%Q0.1", "%q0.1"):
+            self.check("G", ["P line 10 (as %s)" % name], [gvl + st("G := %s;\no := %s;" % (c, name)) for c in "ab"], ".st")
+        for name in ("%QX0.10", "%QX1.1", "%IX0.1", "%QB0"):
+            self.check("G", [], [gvl + st("G := %s;\no := %s;" % (c, name)) for c in "ab"], ".st")
+        scl = 'FUNCTION "P" : Void\nVAR_TEMP\n a : BOOL;\n b : BOOL;\n o : BOOL;\nEND_VAR\nBEGIN\n%%Q0.1 := #%s;\n#o := %%q0.1;\nEND_FUNCTION\n'
+        self.check("%Q0.1", ["P line 9"], [scl % c for c in "ab"], ".scl")
+
+    def test_classic_instance_data_block(self):
+        text = ("FUNCTION_BLOCK FB_M\nVAR_OUTPUT\n L : BOOL;\nEND_VAR\nVAR\n a : BOOL;\n b : BOOL;\nEND_VAR\nBEGIN\nL := %s;\n"
+                "END_FUNCTION_BLOCK\nDATA_BLOCK DB_M1 FB_M\nBEGIN\nEND_DATA_BLOCK\nORGANIZATION_BLOCK OB1\nVAR_TEMP\n o : BOOL;\n"
+                "END_VAR\nBEGIN\nFB_M.DB_M1(L => o);\no := DB_M1.L;\nEND_ORGANIZATION_BLOCK\n")
+        for t in (text, text.replace("DB_M1 FB_M\n", "DB_M1\nFB_M\n").replace("BEGIN\nEND_DATA", "BEGIN END_DATA")):
+            self.check("L", ["OB1 line 20 (as FB_M.DB_M1.L)", "OB1 line 21 (as DB_M1.L)"], [t % c for c in "ab"], ".scl")
+
+    def test_a_data_block_with_its_own_variables_is_no_instance(self):
+        text = ("FUNCTION_BLOCK FB_M\nVAR_OUTPUT\n L : BOOL;\nEND_VAR\nVAR\n a : BOOL;\n b : BOOL;\nEND_VAR\nBEGIN\nL := %s;\n"
+                "END_FUNCTION_BLOCK\nDATA_BLOCK DB_M1\nSTRUCT\n L : BOOL;\nEND_STRUCT\nBEGIN\nEND_DATA_BLOCK\nORGANIZATION_BLOCK OB1\n"
+                "VAR_TEMP\n o : BOOL;\nEND_VAR\nBEGIN\no := DB_M1.L;\nEND_ORGANIZATION_BLOCK\n")
+        self.check("L", [], [text % c for c in "ab"], ".scl")
+
+    def test_another_array_element_says_so(self):
+        """An array is followed as a whole (COP and the like read past the element they name): the entry says when the
+        element read is another one, or not known to be the same."""
+        arr = '<Tag Name="Arr" TagType="Base" DataType="DINT" Dimensions="9"/>'
+        for read, want in (("MOV(Arr[2],o);", "P/Rd rung 0"), ("COP(Arr,o,1);", "P/Rd rung 0"),
+                           ("MOV(Arr[5],o);", "P/Rd rung 0 (another element: Arr[5])"),
+                           ("MOV(Arr[k],o);", "P/Rd rung 0 (may be another element: Arr[k])"),
+                           ("MOV(E2,o);", "P/Rd rung 0 (as E2)"), ("MOV(E5,o);", "P/Rd rung 0 (as E5) (another element)")):
+            with self.subTest(read):
+                self.check("Arr", [want], [l5x([arr, tag("k", "DINT"), tag("E2", alias="Arr[2]"), tag("E5", alias="Arr[5]")], [
+                    ("P", [], [routine("Main", ["MOV(%s,Arr[2]);" % c]), routine("Rd", [read])])]) for c in "ab"])
+        self.check("s", ["P line 7 (.x)", "P line 8 (.x) (another element: s[2].x)"], [
+            st("s[1].x := %s;\no := s[1].x;\no := s[2].x;" % c, "s : ARRAY [0..3] OF U;") for c in "ab"], ".st")
+
+    def test_one_name_in_several_scopes(self):
+        """Level is a global, Mixer's own and Filler's own or the global: the readers of the one written, no other."""
+        own = "PROGRAM %s\nVAR\n Level : REAL;\n Out : REAL;\nEND_VAR\nLevel := %s;\nOut := Level;\nEND_PROGRAM\n"
+        uses = "PROGRAM %s\nVAR\n Out : REAL;\nEND_VAR\nLevel := %s;\nOut := Level;\nEND_PROGRAM\n"
+        gvl = "VAR_GLOBAL\n Level : REAL;\nEND_VAR\n"
+        for what, filler, values, want in (
+                ("a global and a local", uses, (("1.0", "2.0"), ("3.0", "4.0")), ["Filler line 17", "Mixer line 10"]),
+                ("the local only", uses, (("1.0", "2.0"), ("3.0", "2.0")), ["Mixer line 10"]),
+                ("the global only", uses, (("1.0", "2.0"), ("1.0", "4.0")), ["Filler line 17"]),
+                ("two locals", own, (("1.0", "2.0"), ("3.0", "4.0")), ["Filler line 18", "Mixer line 10"])):
+            with self.subTest(what):
+                self.check("Level", want, [gvl + own % ("Mixer", x) + filler % ("Filler", y) for x, y in values], ".st")
+
     def test_more_readers_than_are_listed_are_counted(self):
         v = [l5x([], [("P", [tag("L")], [routine("Main", ["XIC(%s)OTE(L);" % c]), routine("Rd", ["XIC(L)OTE(o);"] * 15)])])
              for c in "ab"]
