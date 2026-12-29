@@ -40,6 +40,7 @@ import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 CATEGORIES = [
@@ -80,10 +81,15 @@ SIZES = {"BOOL": 1, "SINT": 8, "USINT": 8, "BYTE": 8, "INT": 16, "UINT": 16, "WO
          "DWORD": 32, "REAL": 32, "TIME": 32, "LINT": 64, "ULINT": 64, "LWORD": 64, "LREAL": 64, "LTIME": 64}
 
 
+# a comment of one line: // to the end, or (* ... *) closed on the same line
+LINE_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>",
+                                      paren=linear_re.Span(r"\(\*", r"[^\n]*?\*\)", body=r"[^\n]*"))
+
+
 def idents(lines):
     out = set()
     for l in lines:
-        text = re.sub(r"//.*$|\(\*.*?\*\)", "", l.get("text") or "")
+        text = LINE_COMMENT_RE.sub("", l.get("text") or "")
         text = TIME_RE.sub(" ", text)
         for m in IDENT_RE.finditer(text):
             w = m.group(1)
@@ -649,7 +655,7 @@ def operand_forms(lines, scl=False):
     The joining operator is the AND/OR/XOR on its left, else the one on its right, else '' (an operand on its own)."""
     out = {}
     for x in lines:
-        text = re.sub(r"//.*$|\(\*.*?\*\)", "", x.get("text") or "")
+        text = LINE_COMMENT_RE.sub("", x.get("text") or "")
         text = TIME_RE.sub(" ", text)
         m = re.match(r"^\s*%s\s*:=" % de.plc_text.ST_NAME, text)
         if m:

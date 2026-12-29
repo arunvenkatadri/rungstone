@@ -45,7 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
-from _shared import ignition, safe_xml  # noqa: E402
+from _shared import ignition, linear_re, safe_xml  # noqa: E402
 from _shared import aveva  # noqa: E402
 from _shared import textdecode  # noqa: E402
 
@@ -505,30 +505,32 @@ def parse_script_file(path, text):
             ".js": "javascript"}.get(ext, "text")
     blocks = []
     if lang in ("vbscript", "vba", "vb"):
-        rx = re.compile(r"(?im)^\s*(?:private\s+|public\s+)?(sub|function)\s+(\w+)")
-        ends = re.compile(r"(?im)^\s*end\s+(sub|function)\b")
+        rx = re.compile(r"(?im)^[^\S\n]*(?:private\s+|public\s+)?(sub|function)\s+(\w+)")
+        ends = re.compile(r"(?im)^[^\S\n]*end\s+(sub|function)\b")
     elif lang == "python":
         rx = re.compile(r"(?m)^def\s+(\w+)()")
         ends = None
     else:
-        rx = re.compile(r"(?m)^\s*function\s+(\w+)()")
+        rx = re.compile(r"(?m)^[^\S\n]*function\s+(\w+)()")
         ends = None
     starts = list(rx.finditer(text))
     if not starts:
         blocks.append(("(file)", text, 1))
     else:
-        head = text[:starts[0].start()]
-        if head.strip() and re.search(r"[A-Za-z]", re.sub(r"(?m)^\s*('|#|//).*$", "", head)):
+        # a block's text starts at the blank lines above it, in Python at its def
+        begins = [m.start() if lang == "python" else linear_re.first_blank_line(text, m.start()) for m in starts]
+        head = text[:begins[0]]
+        if head.strip() and re.search(r"[A-Za-z]", re.sub(r"(?m)^[^\S\n]*('|#|//).*$", "", head)):
             blocks.append(("(module level)", head, 1))
         for i, m in enumerate(starts):
-            end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
-            body = text[m.start():end]
+            end = begins[i + 1] if i + 1 < len(starts) else len(text)
+            body = text[begins[i]:end]
             if ends:
                 e = ends.search(body)
                 if e:
                     body = body[:e.end()]
             nm = m.group(2) if lang in ("vbscript", "vba", "vb") else m.group(1)
-            blocks.append((nm, body, text.count("\n", 0, m.start()) + 1))
+            blocks.append((nm, body, text.count("\n", 0, begins[i]) + 1))
     out = []
     for nm, body, line in blocks:
         s = script_summary(body, nm, lang)

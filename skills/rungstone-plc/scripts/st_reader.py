@@ -8,6 +8,8 @@ refused as "not ST".
 
 import re
 
+from _shared import linear_re
+
 REAL_TYPES = {"REAL", "LREAL"}
 
 class NotRun(Exception):
@@ -15,6 +17,15 @@ class NotRun(Exception):
         Exception.__init__(self, reason)
         self.reason = reason
         self.where = where
+
+
+class NestedTooDeep(NotRun):
+    """A statement or expression with more levels of nesting than this reader can follow."""
+
+
+def nested_too_deep(parser):
+    line = parser.peek().line
+    return NestedTooDeep("nested too deeply for this reader to follow", line)
 
 
 def parse_time_literal(s):
@@ -55,33 +66,37 @@ KEYWORDS = {"IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE", "
             "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN", "EXIT", "CONTINUE", "AND", "OR", "XOR",
             "NOT", "MOD", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "JMP", "GOTO", "__TRY", "__CATCH", "__FINALLY", "__ENDTRY"}
 
-_TOK_RE_ST = re.compile(r"""
+_TOK_SPANS = {"paren": linear_re.PAREN_COMMENT, "slash": linear_re.SLASH_COMMENT, "string": linear_re.SINGLE_QUOTED}
+
+_TOK_RE_ST = linear_re.SpanRegex(r"""
  (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
+|(?P<comment><<paren>>|<<slash>>|//[^\n]*)
 |(?P<dt>(?i:(?:LTOD|TOD|TIME_OF_DAY|LDT|DT|DATE_AND_TIME|LDATE|DATE|D)\#[0-9][0-9:._-]*))
 |(?P<time>(?i:(?:LTIME|TIME|LT|T)\#[-+]?[0-9a-z_.]+))
 |(?P<based>(?i:(?:[A-Z_]+\#)?(?:16\#[0-9A-F_]+|8\#[0-7_]+|2\#[01_]+)))
 |(?P<typed>(?i:[A-Z_]+\#[-+]?[0-9][0-9._eE+-]*))
 |(?P<enum>[A-Za-z_]\w*\#[A-Za-z_]\w*)
 |(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<tstr>(?i:W?STRING)\#(?:'(?:[^'$]|\$.)*'|"(?:[^"$]|\$.)*"))
-|(?P<str>'(?:[^'$]|\$.)*')
+|(?P<tstr>(?=[WwSs])(?:<<typed_single>>|<<typed_double>>))
+|(?P<str><<string>>)
 |(?P<qsym>\#?"[^"]+")
 |(?P<addr>%[A-Za-z]{0,3}\d+(?:\.\d+)*)
 |(?P<ident>\#?[A-Za-z_]\w*)
 |(?P<op>:=|=>|<>|<=|>=|\*\*|\.\.|[()\[\],;:.+\-*/=<>&^])
-""", re.X | re.S)
+""", re.X | re.S,
+    typed_single=linear_re.Span(r"(?i:W?STRING)\#'", linear_re.SINGLE_QUOTED.rest),
+    typed_double=linear_re.Span(r'(?i:W?STRING)\#"', linear_re.DOUBLE_QUOTED.rest), **_TOK_SPANS)
 
-_TOK_RE_LOGIX = re.compile(r"""
+_TOK_RE_LOGIX = linear_re.SpanRegex(r"""
  (?P<ws>\s+)
-|(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)
+|(?P<comment><<paren>>|<<slash>>|//[^\n]*)
 |(?P<slc>(?:ST|MG|PD|[IOSBTCRNFLAD])\d{0,3}:\d+(?:\.\d+)?(?:/\d+)?(?:[./](?:ACC|PRE|DN|EN|TT|CU|CD|OV|UN|LEN|POS))?)
 |(?P<based>(?:16\#[0-9A-Fa-f_]+|8\#[0-7_]+|2\#[01_]+))
 |(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<str>'(?:[^'$]|\$.)*')
+|(?P<str><<string>>)
 |(?P<ident>\\?[A-Za-z_]\w*(?::\d+)?(?::[IOCS])?)
 |(?P<op>:=|<>|<=|>=|\*\*|[()\[\],;:.+\-*/=<>&])
-""", re.X | re.S)
+""", re.X | re.S, **_TOK_SPANS)
 
 
 # what ends each block; UNTIL and the parts inside a block (ELSE, __CATCH) are the parser's
@@ -111,11 +126,12 @@ def tokenize(text, logix=False, tolerant=False):
     """Tokens of an ST/SCL (or, with logix, a Logix ST/CPT) text. A character no token starts with raises
     NotRun, or with tolerant becomes a "bad" token that no statement accepts (read_statements)."""
     rx = _TOK_RE_LOGIX if logix else _TOK_RE_ST
+    match, unclosed = rx.first.match, rx.unclosed
     out = []
     pos, line = 0, 0
     n = len(text)
     while pos < n:
-        m = rx.match(text, pos)
+        m = match(text, pos)
         if not m and tolerant:
             out.append(Tok("bad", text[pos], line))
             line += text[pos] == "\n"
@@ -125,6 +141,10 @@ def tokenize(text, logix=False, tolerant=False):
             raise NotRun("cannot tokenize near %r" % text[pos:pos + 20], line)
         kind = m.lastgroup
         val = m.group(0)
+        if val in unclosed:     # an opener that is never closed: a Scanner reads the rest
+            scan = rx.scanner(text)
+            match, unclosed = lambda _, at: scan.match(at), ()
+            continue
         if kind not in ("ws", "comment"):
             if kind == "ident" and val.upper() in KEYWORDS:
                 kind = "kw"
@@ -686,24 +706,26 @@ def strip_comments(text, keep_length=False):
 def read_statements(text):
     """(known, unknown, samples) for an ST/SCL body read by this reader, the one simulate.py runs: known is
     the number of statements it read, unknown the number it could not read (each skipped to its ';'), samples
-    the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL."""
-    p = read_body(text)
+    the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL. Raises
+    NestedTooDeep for a body nested too deeply to read."""
+    p = Parser(body_tokens(text), recover=True)
+    try:
+        p.stmts(set())
+    except RecursionError:
+        raise nested_too_deep(p) from None
     return p.known, p.unknown, p.samples
 
 
-def read_body(text):
-    """The Parser that has read an ST/SCL body, skipping what it cannot read (read_statements)."""
+def body_tokens(text):
+    """The tokens of an ST/SCL body, with what no token starts with as "bad" ones (read_statements)."""
     text = REGION_LINE_RE.sub("", strip_comments(text))
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
-    p = Parser(tokenize(text, tolerant=True), recover=True)
-    p.stmts(set())
-    return p
+    return tokenize(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text), tolerant=True)
 
 
 def unended_in(text):
     """[(keyword, line)] for the blocks of an ST/SCL body that nothing ends; the first line is 0."""
-    toks = read_body(text)
-    return [(toks.t[i].val, toks.t[i].line) for i in toks.unended]
+    toks = body_tokens(text)
+    return [(toks[i].val, toks[i].line) for i in unended_blocks(toks)]
 
 
 def reads_as_st(text, max_unknown=0.1):
@@ -719,7 +741,10 @@ def parse_st(text, logix=False):
     # REGION / END_REGION carry free text; drop those lines
     text = REGION_LINE_RE.sub("", text)
     p = Parser(tokenize(text, logix))
-    body = p.stmts(set())
+    try:
+        body = p.stmts(set())
+    except RecursionError:
+        raise nested_too_deep(p) from None
     if not p.at("eof"):
         raise NotRun("parse error near %r" % p.peek().val, p.peek().line)
     return body
@@ -727,7 +752,10 @@ def parse_st(text, logix=False):
 
 def parse_expr(text, logix=True):
     p = Parser(tokenize(text, logix))
-    e = p.expr()
+    try:
+        e = p.expr()
+    except RecursionError:
+        raise nested_too_deep(p) from None
     if not p.at("eof"):
         raise NotRun("cannot parse expression %r" % text)
     return e
