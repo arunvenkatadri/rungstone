@@ -81,9 +81,25 @@ SIZES = {"BOOL": 1, "SINT": 8, "USINT": 8, "BYTE": 8, "INT": 16, "UINT": 16, "WO
          "DWORD": 32, "REAL": 32, "TIME": 32, "LINT": 64, "ULINT": 64, "LWORD": 64, "LREAL": 64, "LTIME": 64}
 
 
-# a comment of one line: // to the end, or (* ... *) closed on the same line
-LINE_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>",
-                                      paren=linear_re.Span(r"\(\*", r"[^\n]*?\*\)", body=r"[^\n]*"))
+# a comment of one line: // to the end, or (* ... *) or /* ... */ closed on the same line
+LINE_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>|<<slash>>",
+                                      paren=linear_re.Span(r"\(\*", r"[^\n]*?\*\)", body=r"[^\n]*"),
+                                      slash=linear_re.Span(r"/\*", r"[^\n]*?\*/", body=r"[^\n]*"))
+
+
+def code_hunk(h):
+    """The hunk as the code it changes: a line that a comment over several lines covers gives what is code in it
+    (diff_exports.code_in_comments), or nothing. Code commented out is code removed, and a hunk that changes only
+    such a comment is a comment change."""
+    if not any("code" in x for side in ("old", "new") for x in h.get(side) or []):
+        return h
+    out = dict(h)
+    for side in ("old", "new"):
+        out[side] = [dict(x, text=x["code"]) if "code" in x else x for x in h.get(side) or []
+                     if x.get("code", "x").strip()]
+    old, new = (any(LINE_COMMENT_RE.sub("", x["text"] or "").strip() for x in out[side]) for side in ("old", "new"))
+    out["op"] = h["op"] if old and new else "removed" if old else "added" if new else "comment"
+    return out
 
 
 def idents(lines):
@@ -579,6 +595,9 @@ def review_logic(rv, res, outputs):
                 continue
             w = where(r, h)
             ev = snippet(h)
+            h = code_hunk(h)
+            if h["op"] == "comment":
+                continue
             lang = (c.get("language") or "").upper()
             ids = stl_idents if lang == "STL" else rll_idents if lang == "RLL" else idents
             old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])

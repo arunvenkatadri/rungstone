@@ -29,7 +29,47 @@ if __package__:
 else:   # imported from its own folder, as the tests of shared/py do
     import linear_re
 
-COMMENT_RE = linear_re.SpanRegex(r"//[^\n]*|<<paren>>", paren=linear_re.PAREN_COMMENT)
+COMMENT_RE = linear_re.SpanRegex(r"//[^\n]*|<<paren>>|<<slash>>", paren=linear_re.PAREN_COMMENT,
+                                 slash=linear_re.SLASH_COMMENT)
+
+_COMMENT_START_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"[^\"\n]*\"|\(\*|/\*")
+_COMMENT_MARKS = {"(*": (re.compile(r"\(\*|\*\)"), "/*"), "/*": (re.compile(r"/\*|\*/"), "(*")}
+
+
+def settle_comments(text):
+    """Text of the same length in which a pattern that takes a comment from its opening mark to the first closing
+    one is right: a comment that holds another comment (nested, as CODESYS and TwinCAT allow), or the mark of the
+    other kind, is blanked whole, and so are a // comment and the inside of a string that hold such a mark. From a
+    comment that never closes on, the text stays as it is."""
+    out, done, pos = [], 0, 0
+    while True:
+        m = _COMMENT_START_RE.search(text, pos)
+        if not m:
+            break
+        mark, pos = m.group(0), m.end()
+        start, end = m.span()
+        if mark not in _COMMENT_MARKS:
+            if mark[0] == '"' or not ("(*" in mark or "/*" in mark):
+                continue
+            if mark[0] == "'":
+                start, end = start + 1, end - 1
+        else:
+            either, other = _COMMENT_MARKS[mark]
+            depth = deepest = 1
+            for k in either.finditer(text, pos):
+                depth += 1 if k.group(0) == mark else -1
+                deepest = max(depth, deepest)
+                if not depth:
+                    break
+            if depth:
+                break
+            pos = end = k.end()
+            if deepest == 1 and text.find(other, start + 2, end) < 0:
+                continue
+        out += [text[done:start], re.sub(r"[^\n]", " ", text[start:end])]
+        done = end
+    return "".join(out) + text[done:]
+
 
 # STEP 7 STL mnemonics, English (international) and German (SIMATIC), as the first word of a statement.
 # Only used to tell an STL code section from SCL; the STL reader is skills/rungstone-plc/scripts/stl_source.py.
@@ -82,7 +122,7 @@ def is_stl_source(text):
         code = _code_section(text[m.start():end])
         if code is None:
             continue
-        clean = COMMENT_RE.sub("", code)
+        clean = COMMENT_RE.sub("", settle_comments(code))
         if re.search(r"^[^\S\n]*NETWORK\s*$", clean, re.I | re.M):
             return True
         stmts = [s for s in (x.strip() for x in clean.split(";")) if s and not re.match(r"^TITLE\s*=", s, re.I)]
@@ -110,7 +150,7 @@ IL_LABEL_RE = re.compile(r"^[A-Za-z_]\w*\s*:\s*$")
 
 
 def _code_lines(lines):
-    text = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), "\n".join(lines))
+    text = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), settle_comments("\n".join(lines)))
     return [l.strip() for l in text.splitlines() if l.strip()]
 
 

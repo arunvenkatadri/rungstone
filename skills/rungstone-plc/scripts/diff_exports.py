@@ -133,6 +133,20 @@ def items_of(r):
     return "item", []
 
 
+def code_in_comments(items, scl):
+    """{index: code} for the lines of structured-text items that a comment over several lines covers, in whole or in
+    part: the line with everything that is not code blanked. Read on its own, such a line looks like code."""
+    texts = [x[1] for x in items]
+    if not any("(*" in t or "/*" in t for t in texts):
+        return {}
+    out = {}
+    for k, (text, code) in enumerate(zip(texts, plc_text.st_code_lines(texts, scl))):
+        alone, after = plc_text.st_code_lines([text, "x"], scl)
+        if code != alone or after != "x":
+            out[k] = code
+    return out
+
+
 def item_refs(items, kind, language, known_types):
     """Reads and writes of a run of items: from the graph where an item carries them, else from its text."""
     reads, writes = set(), set()
@@ -427,7 +441,7 @@ def line_detail(old_items, new_items):
         return []
     out = []
     for x, y in zip(old_items, new_items):
-        ma, mb = list(ST_TOKEN_RE.finditer(x["text"] or "")), list(ST_TOKEN_RE.finditer(y["text"] or ""))
+        ma, mb = [list(ST_TOKEN_RE.finditer(z.get("code", z["text"]) or "")) for z in (x, y)]
         ta, tb = [m.group(0) for m in ma], [m.group(0) for m in mb]
 
         def text(ms, i, j):   # the line's own text from token i to token j - 1, as written
@@ -541,11 +555,13 @@ def diff_routine(old, new, context, known_types):
     scl = (lang or "").upper() == "SCL"  # Siemens SCL: "..." is a name, not a string
     newly_twice = (assigned_twice(b, scl) - assigned_twice(a, scl)) if kind == "line" else set()
     branch_b = branch_numbers(b, scl) if kind == "line" else set()
+    in_a, in_b = (code_in_comments(a, scl), code_in_comments(b, scl)) if kind == "line" else ({}, {})
     code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
     over_a = written_after_top(a, scl) if kind == "line" else {}
     over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
     hunks = []
-    for op, i1, i2, j1, j2 in line_opcodes([norm(x[1]) for x in a], [norm(x[1]) for x in b]):
+    for op, i1, i2, j1, j2 in line_opcodes(*[[(norm(x[1]), norm(c[k]) if k in c else norm(x[1])) for k, x in enumerate(s)]
+                                               for s, c in ((a, in_a), (b, in_b))]):
         if op == "equal":
             # comment-only changes on otherwise equal items
             for k in range(i2 - i1):
@@ -554,10 +570,12 @@ def diff_routine(old, new, context, known_types):
                     hunks.append({"op": "comment", "kind": kind, "old": [{"number": a[i1 + k][0], "comment": ca}],
                                   "new": [{"number": b[j1 + k][0], "comment": cb}], "reads": [], "writes": []})
             continue
-        old_items = [{"number": x[0], "text": x[1]} for x in a[i1:i2]]
-        new_items = [{"number": x[0], "text": x[1]} for x in b[j1:j2]]
-        ro, wo = item_refs(a[i1:i2], kind, lang, known_types)
-        rn, wn = item_refs(b[j1:j2], kind, lang, known_types)
+        old_items = [dict({"number": x[0], "text": x[1]}, **({"code": in_a[k]} if k in in_a else {}))
+                     for k, x in enumerate(a[i1:i2], i1)]
+        new_items = [dict({"number": x[0], "text": x[1]}, **({"code": in_b[k]} if k in in_b else {}))
+                     for k, x in enumerate(b[j1:j2], j1)]
+        ro, wo = item_refs([(x[0], in_a.get(k, x[1])) + x[2:] for k, x in enumerate(a[i1:i2], i1)], kind, lang, known_types)
+        rn, wn = item_refs([(x[0], in_b.get(k, x[1])) + x[2:] for k, x in enumerate(b[j1:j2], j1)], kind, lang, known_types)
         before = [{"number": x[0], "text": x[1]} for x in a[max(0, i1 - context):i1]] if context else []
         hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op], "kind": kind,
                       "old": old_items, "new": new_items, "context_before": before,

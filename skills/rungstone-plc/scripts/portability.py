@@ -308,23 +308,25 @@ def strip_code(lines):
     """Blank out comments and string literals, keep line count (so line numbers stay right)."""
     out = []
     in_block = 0
+    marks = ()   # of the comment open now: (* *) or /* */
     for ln in lines:
         s = ln
         res = []
         i = 0
         while i < len(s):
             if in_block:
-                if s.startswith("*)", i):
+                if s.startswith(marks[1], i):
                     in_block -= 1
                     i += 2
-                elif s.startswith("(*", i):
+                elif s.startswith(marks[0], i):
                     in_block += 1
                     i += 2
                 else:
                     i += 1
                 res.append(" ")
                 continue
-            if s.startswith("(*", i):
+            if s.startswith(("(*", "/*"), i):
+                marks = ("(*", "*)") if s[i] == "(" else ("/*", "*/")
                 in_block += 1
                 i += 2
                 res.append("  ")

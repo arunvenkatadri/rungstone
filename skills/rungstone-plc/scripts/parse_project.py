@@ -4869,7 +4869,9 @@ def _parse_file(p, ctx):
             or VAR_GLOBAL_SECTION_RE.search(text):
         if textsniff.is_stl_source(text):
             return parse_iec_text(p, text, ctx, "siemens-stl")
-        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
+        s7 = re.compile(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_")   # not one in a comment
+        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or (s7.search(text) and s7.search(
+            textsniff.COMMENT_RE.sub(" ", textsniff.settle_comments(text)))) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
     if re.match(r"\s*LIBRARY\b", text) and re.search(r"^[^\S\n]*NumOfPOUs\s*:", text, re.M) and \
             re.search(r"^[^\S\n]*END_LIBRARY\b", text, re.M):

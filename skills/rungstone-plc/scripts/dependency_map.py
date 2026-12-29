@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
 from _shared import ignition, linear_re, safe_xml  # noqa: E402
-from _shared import aveva  # noqa: E402
+from _shared import aveva, textsniff  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 # --------------------------------------------------------------------------
@@ -489,7 +489,7 @@ DOUBLE_QUOTED_RE = linear_re.SpanRegex("<<q>>", q=linear_re.Span('"', r'(?:[^"$]
 
 def strip_st(text, siemens):
     """Blank out comments, strings and typed literals. Keeps every character position (and line break)."""
-    text = PAREN_COMMENT_RE.sub(_blank, text)
+    text = PAREN_COMMENT_RE.sub(_blank, textsniff.settle_comments(text))
     text = SLASH_COMMENT_RE.sub(_blank, text)
     text = re.sub(r"//[^\n]*", _blank, text)
     text = SINGLE_QUOTED_RE.sub(_empty_str, text)
