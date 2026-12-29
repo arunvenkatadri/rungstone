@@ -2224,6 +2224,10 @@ TEXT_NOT_READ = ("Text no reader takes%s: it is outside the blocks, declaration 
                  "block that is withheld as safety-related. Check it in the vendor tool.")
 
 
+# the names of the jump labels an SCL body uses, which the body itself shows
+LABEL_RE = re.compile(r"(?im)^[ \t]*LABEL\b[\w\s,;]*?\bEND_LABEL\b")
+
+
 def taken(text):
     return re.sub(r"[^\n]", "\0", text)
 
@@ -2247,6 +2251,7 @@ def take_sections(masked, kinds):
 def take_header(masked, head_end):
     """The masked text between a block's header and its body, with its header line, its known declaration sections
     and its other lines that are no code (attributes, the rest of a header) written over with \\0."""
+    masked = LABEL_RE.sub(lambda m: taken(m.group(0)), masked)
     eol = masked.find("\n", head_end)
     eol = len(masked) if eol < 0 else eol
     var = VAR_WORD_RE.search(masked, head_end, eol)
@@ -2870,7 +2875,8 @@ def po_global_places(root):
     return out
 
 
-PO_ANY = {"addData", "documentation"}
+# the last four are read wherever they are in the file
+PO_ANY = {"addData", "documentation", "globalVars", "pou", "dataType", "task"}
 PO_KNOWN = {"project": {"fileHeader", "contentHeader", "types", "instances"}, "types": {"dataTypes", "pous"},
             "instances": {"configurations"}, "configurations": {"configuration"},
             "configuration": {"resource", "globalVars"}, "resource": {"task", "globalVars"}, "task": {"pouInstance"},

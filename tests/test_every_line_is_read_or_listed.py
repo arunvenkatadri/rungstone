@@ -128,6 +128,11 @@ class ReadOrListed(unittest.TestCase):
         self.assertEqual(code[0], code[1])
         self.assertEqual(gaps, [])
 
+    def test_scl_labels_and_constants(self):
+        text = 'FUNCTION "A" : Void\nVAR_TEMP\n q : INT;\nEND_VAR\n%s\nBEGIN\n#q := 1;\nEND_FUNCTION\n'
+        self.assertEqual(self.parse(text % "LABEL\n a; b;\nEND_LABEL", "u.scl")[1], [])
+        self.assertEqual(self.parse(text % "CONST\n c := 7;\nEND_CONST", "u.scl")[1], ["u.scl line 6"])
+
     def test_the_converters_keep_or_name_the_code(self):
         text = "PROGRAM A\nVAR\n q : INT;\nEND_VAR\n%sVAR\n r : INT;\nEND_VAR %s\nr := 2;\nEND_PROGRAM\n"
         for conv in (lambda t: st_to_plcopen.convert(t), lambda t: [w := [], st_to_61499.split_vars(t.split("PROGRAM A")[1].split("END_PROGRAM")[0], w, "A"), w]):
