@@ -16,20 +16,22 @@ import plc_text
 import st_conditions
 
 NAME = plc_text.ST_NAME + r"(?:\.(?:\d+|%[XBWD]\d+)\b)?"   # with one bit or byte of it: wStatus.0, #w.%X3
-TOKEN_RE = re.compile(r"\d[\w#.]*|[A-Za-z_]+#[-+]?[\w.:\-]+|%s|\[:=\]|:=|=>|[<>=+\-*/:]=|<>|\S" % NAME)
+TOKEN_RE = re.compile(st_conditions.TEXT + r"|\d[\w#.]*|[A-Za-z_]+#[-+]?[\w.\-]+(?::\d[\w.\-]*)*|%s|\[:=\]|:=|=>|[<>=+\-*/:]=|<>|\S" % NAME)
 NAME_RE = re.compile(NAME + r"\Z")
 WORDS = frozenset("""IF THEN ELSE ELSIF END_IF AND OR XOR NOT MOD CASE OF END_CASE FOR TO BY DO END_FOR WHILE END_WHILE
     REPEAT UNTIL END_REPEAT RETURN EXIT CONTINUE TRUE FALSE AND_THEN OR_ELSE THIS SUPER BEGIN GOTO JMP""".split())
 INDEX_RE = re.compile(r"\[[^\]]*\]")
 OPENS = {"IF": "THEN", "CASE": "OF", "FOR": "DO", "WHILE": "DO", "REPEAT": None}
 ASSIGNS = (":=", "[:=]", "+=", "-=", "*=", "/=")
+SPACE_RE = re.compile(r"\s*([\[\],.+\-*/])\s*")
 REGION_RE = re.compile(r"^\s*(END_)?REGION\b.*$", re.I)
 NONE = frozenset()
 
 
 def plain(name):
-    """A name as the questions show it: without SCL's # and quotes."""
-    return name.replace("#", "").replace('"', "")
+    """A name as the questions show it: without SCL's # and quotes, and without spaces around an index."""
+    name = name.replace("#", "").replace('"', "")
+    return SPACE_RE.sub(r"\1", name) if "[" in name else name
 
 
 class Write(object):
@@ -69,7 +71,7 @@ def writes_of(items, scl=False, way=None):
     """[Write] of a body given as (line number, text, ...) items. way: a st_conditions.Way that follows the walk."""
     way = way or st_conditions.Way(st_conditions.Steps())
     toks = []
-    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items], scl)):
+    for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items], scl, strings=True)):
         if not REGION_RE.match(code):
             toks += [(m.group(0), x[0]) for m in TOKEN_RE.finditer(code)]
     out, stack, early, i, n = [], [], NONE, 0, len(toks)
@@ -79,6 +81,11 @@ def writes_of(items, scl=False, way=None):
         while j < n and toks[j][0].upper() not in words:
             j += 1
         return j
+
+    def nothing():
+        """A branch ends in which no write, call or jump was read."""
+        if stack and way.is_empty():
+            way.nothing(Write("", None, "", stack[-1][1].union(early), NONE, line))
     while i < n:
         w, line = toks[i][0].upper(), toks[i][1]
         around = stack[-1][1] if stack else NONE
@@ -91,19 +98,22 @@ def writes_of(items, scl=False, way=None):
         elif w == "ELSIF":
             j = until(i + 1, ("THEN", ";"))
             if stack and stack[-1][0] == "IF":
+                nothing()
                 stack[-1] = ("IF", around.union(names_of(toks[i + 1:j])))
                 way.elsif([t for t, _ in toks[i + 1:j]], line)
             i = j + 1
         elif w == "ELSE":
+            nothing()
             way.other(line)
             i += 1
         elif w in ends:
             # an end whose start is commented out closes nothing
             if any(k == ends[w] for k, _ in stack):
-                count = 1
-                while stack.pop()[0] != ends[w]:
-                    count += 1
-                way.close(count)
+                while True:
+                    nothing()
+                    way.close()
+                    if stack.pop()[0] == ends[w]:
+                        break
             i += 1
         elif w == "RETURN":
             early = early.union(around)
@@ -126,6 +136,9 @@ def writes_of(items, scl=False, way=None):
         elif w in WORDS or w == ";" or not NAME_RE.match(toks[i][0]):
             i += 1
         else:
+            start = i
+            while i + 1 < n and toks[i + 1][0] in ("^", "]"):     # p^ := x, a[b[1]] := x
+                i += 1
             after = toks[i + 1][0] if i + 1 < n else ""
             if after == "(" or after in ASSIGNS or after.upper() in ("S", "R", "REF") and i + 2 < n and toks[i + 2][0] == "=":
                 # a statement ends at its ; or, when that is missing, before the next block word
@@ -134,7 +147,8 @@ def writes_of(items, scl=False, way=None):
                     j += 1
                 call = after == "("
                 own = names_of(toks[i + 1 if call else i + 2:j])
-                out.append(Write(plain(toks[i][0]), call, " ".join(t for t, _ in toks[i:j]).upper(),
+                out.append(Write(plain("".join(t for t, _ in toks[start:i + 1])), call,
+                                 st_conditions.key(st_conditions.fine([t for t, _ in toks[start:j]])),
                                  around.union(early), own, line))
                 out[-1].always = not call and after not in ASSIGNS
                 way.write(out[-1], [t for t, _ in toks[i + (1 if call else 3 if out[-1].always else 2):j]])
@@ -211,6 +225,9 @@ def compare(old_items, new_items, scl=False, changed=((), ())):
         out["unguarded"] = sorted(unguarded, key=lambda x: (x["new_line"], x["target"]))
     if gone:
         out["writes_gone"] = sorted(gone, key=lambda x: (x["line"], x["target"]))
+    for side, way in ((old, ways[0]), (new, ways[1])):
+        if way.empty:
+            side["", None] = way.empty
     conditions = st_conditions.compare(steps, old, new, [w.lines for w in ways], changed)
     if conditions:
         out["conditions"] = conditions

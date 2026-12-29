@@ -59,12 +59,13 @@ ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]
 NOT_CODE_RE = re.compile(r"['\"{]|\(\*|/\*|//")   # what st_code_lines looks at closer
 
 
-def st_code_lines(lines, scl=False):
+def st_code_lines(lines, scl=False, strings=False):
     """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
     lines (nested, as CODESYS and TwinCAT allow), // comments, '...' literals ($ escapes kept inside), "..."
     literals in IEC structured text, and {...} pragmas or attributes. In SCL (scl=True) a double-quoted token
     is a name, not a string, and is kept. One string per input line, same count, so a caller can tokenise code
-    knowing that no keyword it finds comes from a comment, a string or a pragma."""
+    knowing that no keyword it finds comes from a comment, a string or a pragma. strings=True keeps the literals, all
+    written with single quotes, for a caller that reads them as one token."""
     out, depth, close = [], 0, None
     for line in lines:
         if not depth and not (line and NOT_CODE_RE.search(line)):
@@ -103,7 +104,14 @@ def st_code_lines(lines, scl=False):
                 j = i + 1
                 while j < n and line[j] != c:
                     j += 2 if line[j] == "$" else 1
-                buf.append(" " * (min(j + 1, n) - i))
+                if strings:
+                    text = line[i + 1:j]
+                    text = text if c == "'" else text.replace("'", "$'")
+                    if (len(text) - len(text.rstrip("$"))) % 2:     # the end of the line, after a $
+                        text += "$"
+                    buf.append("'%s'" % text)
+                else:
+                    buf.append(" " * (min(j + 1, n) - i))
                 i = j + 1
                 continue
             if c == "{":

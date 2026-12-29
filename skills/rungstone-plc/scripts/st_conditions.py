@@ -11,33 +11,75 @@ NOT, another branch, another number or CASE label do.
 Not followed: whether two comparisons can both be true, the values of variables, and the order of the statements.
 More than MAX_ATOMS different terms are compared as written.
 """
+import functools
 import re
 from collections import Counter
 
 MAX_ATOMS = 14
 MAX_DEPTH = 100          # brackets in brackets: a deeper expression is compared as written
 MAX_STEPS = 100          # of the steps that differ, the nearest to the write are kept
+MAX_TOGETHER = 12        # writes of one value to one target that are weighed together
 MAX_WALK = 400000        # steps walked back in one body before only the nearest are looked at
 COMPARES = ("=", "<>", "<", ">", "<=", ">=")
 BOOL_WORDS = frozenset(("AND", "&", "AND_THEN", "OR", "OR_ELSE", "XOR", "NOT"))
 LEVELS = ((("OR", "OR_ELSE"), "|"), (("XOR",), "^"), (("AND", "&", "AND_THEN"), "&"))
 TRUE, FALSE = ("1",), ("0",)
-WORD_RE = re.compile(r"[\w\"#\]]\Z")
+TEXT = r"'(?:\$.|[^'$])*'"
+WORD_RE = re.compile(r"[\w\"\]]\Z")
+PIECE_RE = re.compile(TEXT + r"""|"[^"]*"|[A-Za-z_]+\#[-+]?[\w.\-]+(?::\d[\w.\-]*)*|\d[\w\#]*(?:\.\d\w*)?|\w+|\.\.|:=|=>|<>|<=|>=|\S""")
+QUOTED_RE = re.compile(r'"([A-Za-z_]\w*)"\Z')
+# how strongly an operator binds; a bracket around something that binds more strongly changes nothing
+BINDS = {"OR": 0, "OR_ELSE": 0, "XOR": 0, "AND": 0, "AND_THEN": 0, "&": 0, "NOT": 0, "=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1,
+         ">=": 1, "+": 2, "-": 2, "*": 3, "/": 3, "MOD": 3, "**": 4}
+APART = (",", "[", "]", ":=", "..")
 
 
-def plain(name):
-    return name.replace("#", "").replace('"', "") if name[:1] in '#"' or ".#" in name or '."' in name else name
-
-
-def show(toks):
-    """Tokens as a question shows them."""
+@functools.lru_cache(1 << 16)
+def pieces(tok):
+    """One token of st_guards.py as its smallest parts: Out[ 3 ].Q is Out [ 3 ] . Q. Without SCL's # and quotes."""
     out = []
-    for i, t in enumerate(toks):
-        last = toks[i - 1] if i else ""
-        if i and t not in (")", ",", ";", "]") and last not in ("(", "[") and not (
-                t == "(" and WORD_RE.search(last) and last.upper() not in BOOL_WORDS):
+    for p in PIECE_RE.findall(tok):
+        m = QUOTED_RE.match(p)
+        if m and m.group(1).upper() not in BINDS:
+            p = m.group(1)
+        if p != "#":
+            out.append(p)
+    return tuple(out)
+
+
+def fine(toks):
+    """The smallest parts of a run of tokens, so that spaces and line breaks make no difference."""
+    out = []
+    for t in toks:
+        for p in pieces(t):
+            if p == "." and out and out[-1] == ".":
+                out[-1] = ".."
+            elif p == "*" and out and out[-1] == "*":
+                out[-1] = "**"
+            else:
+                out.append(p)
+    return out
+
+
+def upper(p):
+    return p if p[:1] == "'" else p.upper()
+
+
+def key(parts):
+    """The parts as one text to compare by: letter case counts only in a text constant."""
+    return " ".join(map(upper, parts))
+
+
+def show(parts):
+    """The parts as a question shows them."""
+    out, before, last = [], "", ""
+    for t in parts:
+        sign = last in ("-", "+") and (before.upper() in BINDS or before in ("", "(") + APART)
+        if last and t not in (")", ",", ";", "]", ".", "..") and last not in ("(", "[", ".", "..", "%") and not sign and not (
+                t in ("(", "[") and WORD_RE.search(last) and last.upper() not in BINDS):
             out.append(" ")
-        out.append(plain(t))
+        out.append(t)
+        before, last = last, t
     return "".join(out)
 
 
@@ -60,18 +102,46 @@ def joined(rpns, op):
 def split(units, words):
     out = [[]]
     for u in units:
-        if u[1] is None and u[0].upper() in words:
+        if u[1] is None and u[0] in words:
             out.append([])
         else:
             out[-1].append(u)
     return out
 
 
+def binds(units, i, side):
+    """How strongly the token at i holds the bracket on its right (side 1) or left (0). Nothing there: not at all."""
+    if not 0 <= i < len(units):
+        return -1
+    t = units[i][0]
+    if units[i][1] is not None or t not in BINDS:
+        return -1 if t in APART else 9
+    if t in ("-", "+") and side and (i == 0 or units[i - 1][1] is None and (units[i - 1][0] in BINDS or units[i - 1][0] in APART)):
+        return 5       # a sign
+    return BINDS[t]
+
+
+def text_of(units):
+    """Units as text, without the brackets that change nothing."""
+    out = []
+    for i, (t, rpn, least) in enumerate(units):
+        if rpn is not None and not (least > binds(units, i - 1, 1) and least >= binds(units, i + 1, 0)):
+            t = "( %s )" % t
+        out.append(t)
+    return " ".join(out)
+
+
+def weakest(units):
+    """How strongly the operator that joins the units binds; 8 for a single operand."""
+    return min([BINDS[u[0]] for i, u in enumerate(units) if u[1] is None and u[0] in BINDS] +
+               [-1 if u[1] is None and u[0] == "," else 8 for u in units])
+
+
 def compared(units, at):
     """The term of one comparison. > and >= are written with < so that both ways round are one term."""
     op = units[at][0]
     a, b = units[:at], units[at + 1:]
-    left, right = (" ".join(u[0] for u in x).upper() for x in (a, b))
+    left, right = text_of(a), text_of(b)
     if op in ("=", "<>"):
         for one, other, text in ((left, b, right), (right, a, left)):
             if one in ("TRUE", "FALSE"):
@@ -86,7 +156,7 @@ def compared(units, at):
 
 
 def reduce(units):
-    """The postfix form of units: (text, None) for a token, (text, postfix) for something in brackets."""
+    """The postfix form of units: (text, None, 0) for a token, (text inside, postfix, weakest()) for a bracket."""
     for words, op in LEVELS:
         parts = split(units, words)
         if len(parts) > 1:
@@ -95,40 +165,40 @@ def reduce(units):
     if len(at) == 1:
         return compared(units, at[0])
     n = 0
-    while n < len(units) and units[n][1] is None and units[n][0].upper() == "NOT":
+    while n < len(units) and units[n][1] is None and units[n][0] == "NOT":
         n += 1
     rest = units[n:]
     if len(rest) == 1 and rest[0][1] is not None:
         r = rest[0][1]
     else:
-        text = " ".join(u[0] for u in rest).upper()
+        text = text_of(rest)
         r = TRUE if text == "TRUE" else FALSE if text == "FALSE" else (("a", text),)
     return negated(r) if n % 2 else r
 
 
 def parse(toks):
-    """The postfix form of an expression given as tokens."""
-    toks = [plain(t) for t in toks]
+    """The postfix form of an expression given as parts."""
+    toks = [upper(t) for t in toks]
     depth = deepest = 0
     for t in toks:
         depth += (t == "(") - (t == ")")
         deepest = max(deepest, depth)
     if deepest > MAX_DEPTH or depth:
-        return (("a", " ".join(toks).upper()),)
+        return (("a", " ".join(toks)),)
     stack = [[]]
     for i, t in enumerate(toks):
         if t == "(":
             stack.append([])
         elif t == ")" and len(stack) > 1:
             inner = stack.pop()
-            text = "( %s )" % " ".join(u[0] for u in inner)
+            text = text_of(inner)
             last = stack[-1][-1] if stack[-1] else None
-            if last and last[1] is None and WORD_RE.search(last[0]) and last[0].upper() not in BOOL_WORDS:
-                stack[-1][-1] = (last[0] + text, None)     # a function and its inputs
+            if last and last[1] is None and WORD_RE.search(last[0]) and last[0] not in BINDS:
+                stack[-1][-1] = ("%s( %s )" % (last[0], text), None, 0)     # a function and its inputs
             else:
-                stack[-1].append((text, reduce(inner)))
+                stack[-1].append((text, reduce(inner), weakest(inner)))
         else:
-            stack[-1].append((t, None))
+            stack[-1].append((t, None, 0))
     return reduce(stack[0])
 
 
@@ -194,18 +264,18 @@ class Steps(object):
         self.ids, self.steps, self.chains, self.diffs, self.walked = {}, [], [(0, None)], {}, 0
 
     def step(self, kind, text, rpn, label=""):
-        key = (kind, text.upper(), rpn if kind != "skip" else (), label.upper())
-        if key not in self.ids:
-            self.ids[key] = len(self.steps)
+        k = (kind, text.upper(), rpn, label.upper())
+        if k not in self.ids:
+            self.ids[k] = len(self.steps)
             self.steps.append((kind, text, rpn, label))
-        return self.ids[key]
+        return self.ids[k]
 
     def add(self, chain, step):
-        key = (chain, step)
-        if key not in self.ids:
-            self.ids[key] = len(self.chains)
-            self.chains.append(key)
-        return self.ids[key]
+        k = (chain, step)
+        if k not in self.ids:
+            self.ids[k] = len(self.chains)
+            self.chains.append(k)
+        return self.ids[k]
 
     def of(self, chain):
         out = []
@@ -240,8 +310,8 @@ class Steps(object):
                     lb.append(s)
             self.diffs[a, b] = tuple(d[-MAX_STEPS:] for d in minus(la[::-1], lb[::-1]))
         out = self.diffs[a, b]
-        for key in todo:
-            self.diffs[key] = out
+        for k in todo:
+            self.diffs[k] = out
         return out
 
 
@@ -268,11 +338,12 @@ class Loop(object):
 
 class Frame(object):
     """An open IF, CASE or loop. base: the chain in front of the branch now read; now: the chain at this place."""
-    __slots__ = ("kind", "base", "now", "last", "head", "labels", "loop", "loops", "own")
+    __slots__ = ("kind", "base", "now", "last", "head", "chosen", "labels", "loop", "loops", "own", "count")
 
-    def __init__(self, kind, now, loops):
+    def __init__(self, kind, now, loops, count=0):
+        self.count = count      # how much was read when the branch began
         self.kind, self.base, self.now, self.loops = kind, now, now, loops
-        self.last, self.head, self.labels, self.loop, self.own = None, "", [], None, ()
+        self.last, self.head, self.chosen, self.labels, self.loop, self.own = None, "", "", [], None, ()
 
 
 class Way(object):
@@ -281,7 +352,7 @@ class Way(object):
     def __init__(self, steps):
         self.steps, self.frames = steps, [Frame("", 0, ())]
         self.pending, self.seen = Counter(), {}   # labels jumped to and not met yet; label: writes before it
-        self.lines, self.writes = {}, []
+        self.lines, self.writes, self.empty, self.count = {}, [], [], 0
 
     def _step(self, kind, text, rpn, line, label=""):
         s = self.steps.step(kind, text, rpn, label)
@@ -289,12 +360,12 @@ class Way(object):
         return s
 
     def _enter(self, f, step):
-        f.now = self.steps.add(f.base, step)
+        f.now, f.count = self.steps.add(f.base, step), self.count
         f.own = f.own + (step,)
 
     def open(self, kind, toks, line):
-        top = self.frames[-1]
-        f = Frame(kind, top.now, top.loops)
+        top, toks = self.frames[-1], fine(toks)
+        f = Frame(kind, top.now, top.loops, self.count)
         text = show(toks)
         if kind in ("FOR", "WHILE", "REPEAT"):
             f.loop = Loop()
@@ -305,9 +376,9 @@ class Way(object):
         elif kind == "WHILE":
             self._enter(f, self._step("on", "WHILE " + text, parse(toks), line))
         elif kind == "FOR":
-            self._enter(f, self._step("on", "FOR " + text, (("a", "FOR " + text.upper()),), line))
+            self._enter(f, self._step("on", "FOR " + text, (("a", "FOR " + key(toks)),), line))
         elif kind == "CASE":
-            f.head = text
+            f.head, f.chosen = text, key(toks)
         self.frames.append(f)
 
     def _not_last(self, f, line):
@@ -317,7 +388,7 @@ class Way(object):
             f.last = None
 
     def elsif(self, toks, line):
-        f = self.frames[-1]
+        f, toks = self.frames[-1], fine(toks)
         self._not_last(f, line)
         f.last, f.own = ("ELSIF " + show(toks), parse(toks)), ()
         self._enter(f, self._step("on", f.last[0], f.last[1], line))
@@ -327,23 +398,24 @@ class Way(object):
         f = self.frames[-1]
         if f.kind == "IF":
             self._not_last(f, line)
-            f.now, f.own = f.base, (self.steps.chains[f.base][1],) if f.base else ()
+            f.now, f.count, f.own = f.base, self.count, (self.steps.chains[f.base][1],) if f.base else ()
         elif f.kind == "CASE":
             f.own = ()
-            self._enter(f, self._step("on", "ELSE of CASE " + f.head, joined([negated(r) for r in f.labels], "&"), line))
+            self._enter(f, self._step("on", "ELSE of CASE %s after %s" % (f.head, ", ".join(t for t, _ in f.labels)),
+                                      joined([negated(r) for _, r in f.labels], "&"), line))
 
     def label(self, toks, line):
-        f = self.frames[-1]
+        f, toks = self.frames[-1], fine(toks)
         if f.kind == "CASE":
-            parts, sel = [[]], f.head.upper()
+            parts, sel = [[]], f.chosen
             for t in toks:
                 if t == ",":
                     parts.append([])
                 else:
-                    parts[-1].append(plain(t))
-            values = sorted(" ".join(p).upper() for p in parts if p)
+                    parts[-1].append(t)
+            values = sorted(key(p) for p in parts if p)
             rpn = joined([(("a", " = ".join(sorted((sel, v)))),) for v in values], "|") if values else TRUE
-            f.labels.append(rpn)
+            f.labels.append((show(toks), rpn))
             f.own = ()
             self._enter(f, self._step("on", "CASE %s OF %s" % (f.head, show(toks)), rpn, line))
             return
@@ -353,17 +425,26 @@ class Way(object):
                 g.base, g.now = self.steps.without(g.base, name), self.steps.without(g.now, name)
         self.seen[name] = len(self.writes)
 
-    def close(self, count):
-        del self.frames[-count:]
+    def close(self):
+        self.frames.pop()
+
+    def is_empty(self):
+        return self.count == self.frames[-1].count
+
+    def nothing(self, w):
+        """A branch without a write, call or jump: its condition is compared all the same."""
+        self.write(w, [])
+        self.empty.append(self.writes.pop())
 
     def until(self, toks, line):
         f = next((g for g in reversed(self.frames) if g.kind == "REPEAT"), None)
         if f:
+            toks = fine(toks)
             f.loop.chain = self.steps.add(f.loop.chain, self._step("on", "UNTIL " + show(toks), negated(parse(toks)), line))
 
     def jump(self, word, target, line):
         """RETURN, EXIT, CONTINUE, JMP or GOTO: what follows runs only when the way to the jump is not taken."""
-        first = 0
+        first, self.count = 0, self.count + 1
         if word in ("EXIT", "CONTINUE"):
             loops = [i for i, f in enumerate(self.frames) if f.loop]
             if not loops:
@@ -375,9 +456,10 @@ class Way(object):
             way.insert(0, ("on", "...", (("a", "@%d" % inside[-MAX_STEPS].base),), ""))
         texts = [re.sub(r"^(?:IF|ELSIF|WHILE) ", "", t) for _, t, _, _ in way]
         text = texts[0] if len(texts) == 1 else " AND ".join("(%s)" % t if " " in t else t for t in texts)
-        name = (word + " " + plain(target)).strip()
+        target = show(fine([target]))
+        name = (word + " " + target).strip()
         s = self._step("skip", "%s when %s" % (name, text) if text else name, negated(joined([w[2] for w in way], "&")),
-                       line, plain(target))
+                       line, target)
         if target and target.upper() in self.seen:      # back to a label: the writes in between run again
             for w in self.writes[self.seen[target.upper()]:]:
                 w.again = self.steps.add(w.again, s)
@@ -385,14 +467,15 @@ class Way(object):
         for f in self.frames[first:]:
             f.now = self.steps.add(f.now, s)
         if target:
-            self.pending[plain(target).upper()] += 1
+            self.pending[target.upper()] += 1
         for loop in self.frames[-1].loops if word == "RETURN" else self.frames[-1].loops[-1:] if word == "EXIT" else ():
             loop.chain = self.steps.add(loop.chain, s)
 
     def write(self, w, toks):
         """Keeps the way to w. toks: its expression, or the inputs of a call."""
-        w.path, w.loops, w.again, w.toks = self.frames[-1].now, self.frames[-1].loops, 0, toks
+        w.path, w.loops, w.again, w.toks = self.frames[-1].now, self.frames[-1].loops, 0, fine(toks)
         self.writes.append(w)
+        self.count += 1
 
 
 # ---- two versions ------------------------------------------------------------------------------------------------
@@ -418,11 +501,12 @@ def inputs(toks):
 class Compared(object):
     def __init__(self, steps, old, new):
         """old, new: {(target, is a call): [Write]} of the two versions."""
-        self.steps, self.sides, self.loops = steps, (old, new), {}
+        self.steps, self.loops = steps, {}
+        self.sides = [dict((key(fine([name])), ws) for (name, call), ws in side.items() if not call) for side in (old, new)]
 
     def own_name(self, name, side):
         """The expression of a variable written once in that version, on every scan; None otherwise."""
-        ws = self.sides[side].get((name, False), [])
+        ws = self.sides[side].get(name, [])
         return parse(ws[0].toks) if len(ws) == 1 and ws[0].path == 0 and ws[0].toks else None
 
     def relation(self, a, b):
@@ -449,7 +533,7 @@ class Compared(object):
 
     def path(self, x, y):
         """(steps gone, steps new, relation) of the way to a write; None when it is the same."""
-        gone, new = self.steps.diff(x.path, y.path)
+        gone, new = whole = self.steps.diff(x.path, y.path)
         form = lambda ss: joined([self.steps.steps[s][2] for s in ss], "&")  # noqa: E731
         r = "same"
         if gone or new:
@@ -464,12 +548,16 @@ class Compared(object):
                 self.loops[ends] = None if same else (la[-MAX_STEPS:], lb[-MAX_STEPS:])
             if self.loops[ends]:
                 la, lb = self.loops[ends]
+                if r == "same":      # an EXIT that is a CONTINUE now: the same for what follows it, not for the loop
+                    gone, new = whole
                 gone, new = (list(p) + [s for s in q if s not in p] for p, q in ((gone, la), (new, lb)))
                 r = r if r != "same" else ""
         return None if r == "same" else (gone, new, r)
 
     def own(self, x, y):
         """(old text, new text, relation) of what a write is given, or of the inputs of a call; None when the same."""
+        if x.call is None:
+            return None
         if not x.call:
             if not (x.always or y.always or is_condition(x.toks) or is_condition(y.toks)):
                 return None
@@ -479,15 +567,26 @@ class Compared(object):
         old, new, rs = [], [], []
         for k in list(a) + [k for k in b if k not in a]:
             p, q = a.get(k), b.get(k)
-            if p == q or not any(v and is_condition(v[1]) for v in (p, q)):
-                continue
             r = self.relation(parse(p[1]), parse(q[1])) if p and q else ""
             if r != "same":
                 rs.append(r)
                 for side, v in ((old, p), (new, q)):
                     if v:
-                        side.append(("%s := " % plain(v[0]) if v[0] else "") + show(v[1]))
+                        side.append(("%s := " % v[0] if v[0] else "") + show(v[1]))
         return (old, new, "") if rs else None
+
+
+    def same_together(self, before, after):
+        """Whether the writes of one value to one target run in the same cases in both versions, taken together: one
+        write split in two, two joined, or a copy that adds nothing."""
+        every = before + after
+        if not before or len(every) > MAX_TOGETHER or len(set((w.loops and tuple(l.chain for l in w.loops), w.again) for w in every)) > 1:
+            return False
+        ways = [Counter(self.steps.of(w.path)) for w in every]
+        shared = functools.reduce(lambda a, b: a & b, ways)
+        forms = [joined([self.steps.steps[s][2] for s in (w - shared).elements()], "&") for w in ways]
+        n = len(before)
+        return relation(joined(forms[:n], "|"), joined(forms[n:], "|")) == "same"
 
 
 def compare(steps, old, new, lines, changed):
@@ -495,13 +594,15 @@ def compare(steps, old, new, lines, changed):
     the writes whose condition or expression changed, together when the same change did it. old, new: the steps of the
     way that differ, as text; *_value: the expression, when that differs; cases: "more", "fewer" or "" (not known);
     lost: the names it no longer depends on; lines: the old and new lines of the steps. lines: for each version
-    {step: its lines}. changed: the numbers of the lines that differ."""
+    {step: its lines}. changed: the numbers of the lines that differ.
+    A write of a target the old version wrote too, but not here, is in a group with "added": True, where "new" is the
+    way to it."""
     c = Compared(steps, old, new)
     # of a step that stands in several places, the places the change touched
     lines = [dict((s, [n for n in ns if n in nums] or ns[:1]) for s, ns in side.items()) for side, nums in zip(lines, changed)]
     groups = {}
-    for key, before in old.items():
-        after = new.get(key, [])
+    for name, before in old.items():
+        after = new.get(name, [])
         same_key = lambda w: (w.text, w.path, tuple(l.chain for l in w.loops), w.again)  # noqa: E731
         same = Counter(map(same_key, before)) & Counter(map(same_key, after))
         rest = []
@@ -523,7 +624,21 @@ def compare(steps, old, new, lines, changed):
             else:
                 open_.append(w)
         used = set(id(y) for _, y in pairs)
-        pairs += zip(open_, [w for w in rest[1] if id(w) not in used])
+        free = [w for w in rest[1] if id(w) not in used]
+        pairs += zip(open_, free)
+        more = [] if name[1] is not False else free[len(open_):]
+        if more:
+            told = {}
+            for t in set(w.text for w in more):
+                told[t] = c.same_together([w for w in before if w.text == t], [w for w in after if w.text == t])
+            pairs = [(x, y) for x, y in pairs if x.text != y.text or not told.get(x.text)]
+            more = [w for w in more if not told[w.text]]
+        for w in more:
+            way = [steps.steps[s] for s in steps.of(w.path)[-MAX_STEPS:]]
+            way = [s[1] for s in way if s[0] == "on"]
+            g = groups.setdefault(("added", w.path, w.loops), {"writes": [], "old": [], "new": way, "lines": [set(), set()], "added": True})
+            g["lines"][1].add(w.line)
+            g["writes"].append({"target": w.target, "call": False, "line": w.line, "lost": [], "cases": ""})
         for x, y in pairs:
             way = c.path(x, y)
             own = c.own(x, y) if x.text != y.text else None
@@ -534,6 +649,8 @@ def compare(steps, old, new, lines, changed):
             was, now = text(gone), text(came)
             # the condition itself, whichever of its branches the write stands in
             raw = tuple(frozenset(re.sub(r"^ELSE of ", "", t) for t in ts) for ts in (was, now))
+            if x.call is None and (raw[0] == raw[1] or (raw, repr(own)) in groups):
+                continue        # an empty branch says nothing its condition's other branches do not
             if raw[0] == raw[1]:
                 raw = (tuple(was), tuple(now))
             g = groups.setdefault((raw, repr(own)), {"writes": [], "old": was, "new": now, "lines": [set(), set()]})
@@ -544,7 +661,7 @@ def compare(steps, old, new, lines, changed):
             for i, ss in ((0, gone), (1, came)):
                 g["lines"][i].update(n for s in ss for n in lines[i].get(s, ()))
             seen = set(v.upper() for v in y.guards.union(y.own))
-            lost = sorted(v for v in x.guards.union(x.own) if v.upper() not in seen and v.upper() != key[0])
+            lost = sorted(v for v in x.guards.union(x.own) if v.upper() not in seen and v.upper() != name[0])
             cases = r if way and not own else own[2] if own and not way else ""
             g["writes"].append({"target": y.target, "call": x.call, "line": y.line, "lost": lost,
                                 "cases": cases if cases in ("more", "fewer") else ""})

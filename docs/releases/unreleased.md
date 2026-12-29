@@ -26,9 +26,11 @@ nested comments.
 **Changed conditions.** `review` now asks when the condition a write or call depends on changes in structured text (ST,
 SCL, TwinCAT, and the ST in PLCopen and L5X files): a term added or removed, another operator or number, a `NOT`,
 another `THEN`, `ELSIF`, `ELSE` or `CASE` branch, a changed `CASE` label, a `RETURN`, `EXIT`, `CONTINUE`, `JMP` or `GOTO`
-added or removed before it, or a condition added to a stop. The question shows the condition before and after, and says
+added or removed before it, or a condition added to a stop. It also asks when the value given to an input of a call
+changes, such as two inputs swapped (`fbM(Enable := Guard, Run := Start)` to `fbM(Enable := Start, Run := Guard)`), and
+when a second write of the same target is added under another condition, which can act as a bypass. The question shows the condition before and after, and says
 when the write now runs in more or in fewer cases. A condition written in another way that means the same, such as
-nested `IF`s for an `AND`, raises none. Expect more questions than before, and exit code 1 where `review` gave 0. Ladder
+other spacing, brackets that change nothing, or nested `IF`s for an `AND`, raises none. Expect more questions than before, and exit code 1 where `review` gave 0. Ladder
 rungs already raised a question for these changes. `diff --json` has a new field for this in a changed routine,
 `conditions`.
 
@@ -96,11 +98,12 @@ output are new in every run.
 - `review` compares the conditions of structured text as they are written. It does not know the values of variables or
   which of two comparisons includes the other. These changes to structured text can raise no question, so read the
   `diff` as well:
-  - a second write of the same output added under another condition (`IF Bypass THEN Motor := TRUE; END_IF;` after
-    `IF Guard THEN Motor := TRUE; END_IF;`);
-  - a changed text constant in a condition (`Name = 'a'` to `Name = 'b'`);
-  - a changed number that is no part of a condition (`Limit := 80;` to `Limit := 800;`);
-  - statements put in another order, when each keeps its own condition.
+  - a changed number or text that is written and is no part of a condition or a call (`Limit := 80;` to `Limit := 800;`,
+    `Mode := 'AUTO';` to `Mode := 'MAN';`);
+  - statements put in another order, when each keeps its own condition;
+  - a change only in the number of spaces inside a text constant, which `diff` does not show either.
+- `review` can ask about a condition that means the same: a value written in another way (`80` to `080` or `INT#80`,
+  `BY 1` added to a `FOR`), or the order of the terms when more than 14 different ones are involved.
 - In SLC 500 ladder text `review` asks one general question about a changed rung (part of it was not read), and does
   not name the condition that changed.
 - A changed `.csv` that no reader recognises, anywhere in the compared folder or repository, is listed as not compared

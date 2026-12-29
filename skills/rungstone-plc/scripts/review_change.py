@@ -729,6 +729,9 @@ def review_unguarded(rv, r, c, asked):
                snippet((about or hunks)[0]) if hunks else [])
 
 
+SECOND_WRITE_RE = re.compile(r"`[^`]+` is now (?:assigned on more than one|written again inside|set to the constant)")
+
+
 def cut(old, new, width=160):
     """Two texts as a question shows them: long ones only around the first place where they differ."""
     if max(len(old), len(new)) <= width:
@@ -754,23 +757,54 @@ def target_list(names):
 
 def review_conditions(rv, r, c, asked):
     """Ask about each write whose condition changed (st_conditions.py): a term added, another operator, another
-    branch, a jump before it. Not when a question of this routine already names a condition the write lost, or
+    branch, a jump before it, a second write. Not when a question of this routine already names a condition the write lost, or
     when all that changed is a NOT or an AND/OR that a question about that line names (unless the write now runs in
     fewer cases where that question says OR)."""
-    lost_in = [(q["question"].split(" no longer appear")[0], q["question"]) for q in asked if " no longer appear" in q["question"]]
-    turned = [q for q in asked if " is now read " in q["question"] or " now joined with " in q["question"]]
+    lost_in, turned, second, times = {}, {}, {}, set()
+    for q in asked:
+        text = q["question"]
+        if " no longer appear" in text:
+            for x in re.findall(r"`([^`]+)`", text.split(" no longer appear")[0]):
+                lost_in.setdefault(x, []).append(text)
+        if " is now read " in text or " now joined with " in text:
+            turned.setdefault(q["where"], []).append(text)
+        if SECOND_WRITE_RE.match(text):
+            second.setdefault(q["where"], []).append(st_guards.plain(text.split("`")[1]))
+        if q["category"] == "timer":
+            times.add(q["where"])
     hunks = [h for h in c["hunks"] if h["op"] != "comment"]
-    lines_of = lambda h, side: set(x.get("number") for x in h.get(side) or [])  # noqa: E731
+    at = [{}, {}]
+    for i, h in enumerate(hunks):
+        for side, name in zip(at, ("old", "new")):
+            for x in h.get(name) or []:
+                side.setdefault(x.get("number"), i)
     for g in c.get("conditions") or []:
         ws = [w for w in g["writes"] if not any(
-            "`%s`" % x in names and (re.search(r"[`\s]%s[`,]" % re.escape(w["target"]), q) or "in a condition (" in q)
-            for x in w["lost"] for names, q in lost_in)]
-        about = [h for h in hunks if any(lines_of(h, side).intersection(g["lines"][i]) for i, side in enumerate(("old", "new")))]
+            re.search(r"[`\s]%s[`,]" % re.escape(w["target"]), q) or "in a condition (" in q
+            for x in w["lost"] for q in lost_in.get(x, ()))]
+        about = [hunks[i] for i in sorted(set(side[n] for side, ns in zip(at, g["lines"]) for n in ns if n in side))]
+        places = [where(r, h) for h in about]
+        if g.get("added"):
+            ws = [w for w in ws if not any(w["target"] in second.get(p, ()) for p in places)]
+            if ws:
+                one = len(set(w["target"] for w in ws)) == 1
+                rv.ask("interlock", "%s line %s" % (r, ws[0]["line"]),
+                       "%s %s now also written %s, besides the writes the old version had. On a scan where both run, the later one "
+                       "counts. Can that bypass an interlock or a stop? Is the change intended in every mode (auto, manual, "
+                       "fault, restart)?" % (
+                           target_list(w["target"] for w in ws), "is" if one else "are",
+                           "under " + steps_text([cut(t, "")[0] for t in g["new"][-4:]]) if g["new"] else "with no condition around it"),
+                       snippet((about or hunks)[0]) if hunks else [])
+            continue
         words = [set(re.findall(r"[\w.\[\]]+", " ".join(g[k] + g.get(k + "_value", [])).upper())).difference(
             BOOL_OPS, ("NOT", "TRUE", "FALSE")) for k in ("old", "new")]
-        known = [q["question"] for q in turned if any(where(r, h) == q["where"] for h in about)]
+        known = [q for p in places for q in turned.get(p, ())]
         if not ws or known and words[0] == words[1] and not (
                 any(w["cases"] == "fewer" for w in ws) and any("joined with OR" in q for q in known)):
+            continue
+        # a time of a timer call that a question about the timer names
+        if not g["old"] and not g["new"] and times.intersection(places) and [
+                TIME_RE.sub("T", t) for t in g["old_value"]] == [TIME_RE.sub("T", t) for t in g["new_value"]]:
             continue
         call = ws[0]["call"]
         ran = " or ".join(w for w, c_ in (("written", False), ("called", True)) if any(x["call"] == c_ for x in ws))
@@ -783,7 +817,9 @@ def review_conditions(rv, r, c, asked):
                 old, new = [[t] if t else [] for t in cut(old[0], new[0])]
             else:
                 old, new = [[t if len(t) <= 160 else t[:157] + "..." for t in ts if t] for ts in (old, new)]
-            said.append("The condition under which %s %s %s changed: %s before, %s now." % (
+            said.append("The condition of a block with no write or call that Rungstone reads changed: %s before, %s now." % (
+                steps_text(old), steps_text(new)) if call is None else
+                "The condition under which %s %s %s changed: %s before, %s now." % (
                 shown, "is" if one else "are", ran, steps_text(old), steps_text(new)))
         if "old_value" in g:
             pairs = [cut(a, b) for a, b in zip(g["old_value"], g["new_value"])] if len(g["old_value"]) == len(g["new_value"]) else None
@@ -791,7 +827,7 @@ def review_conditions(rv, r, c, asked):
             said.append("The %s %s changed: %s before, %s now." % (
                 "inputs of the call of" if call else "expression written to", shown, old, new))
         value = "old_value" in g
-        for cases in ("more", "fewer"):
+        for cases in ("more", "fewer") if call is not None else ():
             of = [w["target"] for w in ws if w["cases"] == cases]
             if of:
                 both = len(set(w["cases"] for w in ws)) > 1

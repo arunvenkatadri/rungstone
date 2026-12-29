@@ -22,14 +22,14 @@ import st_guards  # noqa: E402
 BOOLS = ("Start", "Guard", "Bypass", "Door", "Fault", "Stop", "Manual", "Motor", "Lamp", "Perm")
 INTS = ("Level", "High", "State", "i")
 VARS = "VAR\n" + "".join(" %s : BOOL;\n" % n for n in BOOLS) + "".join(" %s : INT;\n" % n for n in INTS) + \
-    " Tm : TON;\n Out : ARRAY[0..9] OF BOOL;\nEND_VAR\n"
+    " sMode : STRING;\n fbM : FB_Motor;\n Tm : TON;\n Out : ARRAY[0..9] OF BOOL;\nEND_VAR\n"
 KINDS = ("u.st", "u.scl", "u.TcPOU")
-ASKED = re.compile(r"The (condition under which|expression written|inputs of the call)")
+ASKED = re.compile(r"The (condition under which|expression written|inputs of the call|condition of a block)|.* now also written")
 
 
 def body(text, kind):
     if kind == "u.scl":
-        text = re.sub(r"\b(%s|Tm|Out)\b" % "|".join(BOOLS + INTS), r"#\1", text)
+        text = re.sub(r"(?<!')\b(%s|Tm|Out|sMode|fbM)\b" % "|".join(BOOLS + INTS), r"#\1", text)
         return 'FUNCTION_BLOCK "P"\n%sBEGIN\n%s\nEND_FUNCTION_BLOCK\n' % (VARS, text)
     if kind == "u.TcPOU":
         return ('<?xml version="1.0"?>\n<TcPlcObject><POU Name="P"><Declaration><![CDATA[PROGRAM P\n%s]]></Declaration>'
@@ -138,7 +138,7 @@ class ConditionChanged(Case):
         text = "CASE State OF\n 1: %s;\n 2, 3: %s;\nELSE\n %s;\nEND_CASE;"
         w = "Motor := TRUE"
         self.asks(text % (w, "", ""), text % ("", w, ""), "`CASE State OF 1`", "`CASE State OF 2, 3`")
-        self.asks(text % (w, "", ""), text % ("", "", w), "`ELSE of CASE State`")
+        self.asks(text % (w, "", ""), text % ("", "", w), "`ELSE of CASE State after 1, 2, 3`")
 
     def test_a_changed_case_label(self):
         for a, b in (("1", "2"), ("1, 2", "1, 3"), ("1..4", "1..5"), ("1", "1, 2")):
@@ -184,6 +184,82 @@ class ConditionChanged(Case):
         old = "IF Guard THEN\n Motor := TRUE;\n Lamp := TRUE;\nELSIF Door THEN\n Perm := TRUE;\nEND_IF;"
         self.asks(old, old.replace("Guard", "Guard OR Bypass"), "`Motor`", "`Lamp`", "`Perm`")
 
+    def test_a_changed_text_constant(self):
+        for a, b in (("'AUTO'", "'MAN'"), ("'AUTO'", "'auto'"), ("'AUTO'", "''"), ("'it$'s'", "'its'"),
+                     ("'// a'", "'// b'"), ("'x) OR (y'", "'x) AND (y'")):
+            self.asks(under("sMode = " + a), under("sMode = " + b), "`IF sMode = %s`" % a, "`IF sMode = %s`" % b)
+            self.asks("Motor := sMode = %s;" % a, "Motor := sMode = %s;" % b, "`Motor`")
+        self.asks(under('sMode = "AUTO"'), under('sMode = "MAN"'), "`Motor`", kinds=("u.st", "u.TcPOU"))
+        self.asks("WHILE sMode = 'A' DO\n Out[i] := TRUE;\nEND_WHILE;", "WHILE sMode = 'B' DO\n Out[i] := TRUE;\nEND_WHILE;", "'B'")
+        self.asks(under("Guard AND sMode = 'A'", "RETURN;") + "\nMotor := TRUE;", under("Guard AND sMode = 'B'", "RETURN;") +
+                  "\nMotor := TRUE;", "`Motor`", "'B'")
+
+    def test_inputs_of_a_call_swapped_or_changed(self):
+        for a, b in (("Enable := Guard, Run := Start", "Enable := Start, Run := Guard"),
+                     ("A := Guard, B := Start, C := Door", "A := Start, B := Door, C := Guard"),
+                     ("Guard, Start", "Start, Guard"), ("Limit := 80", "Limit := 800"), ("Mode := 'A'", "Mode := 'B'"),
+                     ("Run := Start", "Run := Start, Force := Bypass"), ("Limit := Level + 5", "Limit := Level + 6"),
+                     ("Enable := Guard, Q => Lamp", "Enable := Guard AND Lamp, Q => Lamp")):
+            self.asks("fbM(%s);" % a, "fbM(%s);" % b, "The inputs of the call of `fbM` changed")
+        self.asks("fbM(Enable := Guard, Run := Start);", "fbM(Enable := Start, Run := Guard);", "`Enable := Guard`", "`Enable := Start`",
+                  "`Run := Start`", "`Run := Guard`")
+
+    def test_a_changed_preset_is_asked_about_once(self):
+        for kind in KINDS:
+            got = self.review(body("Tm(IN := Start, PT := T#5s);", kind), body("Tm(IN := Start, PT := T#9s);", kind), kind)
+            self.assertEqual(len([q for q in got if "T#9s" in q or ASKED.match(q)]), 1, got)
+
+    def test_a_second_write_under_another_condition(self):
+        old = under("Guard")
+        for more in (under("Bypass"), under("Bypass", "Motor := Start;"), "Lamp := Door;\n" + under("Bypass OR Manual"),
+                     under("Level > 5", under("Bypass"))):
+            self.asks(old, old + "\n" + more, "`Motor`", "Can that bypass an interlock or a stop?", "Bypass")
+            self.asks(old, more + "\n" + old, "`Motor`", "Bypass")
+        self.asks(old, old.replace("END_IF;", "ELSE\n  Motor := Door;\nEND_IF;"), "`Motor` is now also written", "`ELSE of IF Guard`")
+        stop = old + "\n" + under("Stop", "Motor := FALSE;")
+        self.asks(stop, stop + "\n" + under("Bypass"), "`IF Bypass`")
+        self.asks("CASE State OF\n 1: Motor := TRUE;\nEND_CASE;", "CASE State OF\n 1: Motor := TRUE;\n 5: Motor := TRUE;\nEND_CASE;",
+                  "`CASE State OF 5`")
+
+    def test_writes_added_in_one_block_are_asked_about_once(self):
+        old = under("Guard") + "\n" + under("Guard", "Lamp := TRUE;")
+        self.asks(old, old + "\n" + under("Bypass", "Motor := TRUE;\n  Lamp := TRUE;"), "`Motor`, `Lamp` are now also written")
+
+    def test_a_second_write_another_question_names_is_asked_about_once(self):
+        for old, more in ((under("Guard"), "Motor := TRUE;"), ("Motor := Start;", under("Bypass")), ("Motor := Start;", "Motor := Door;")):
+            for kind in KINDS:
+                got = self.review(body(old, kind), body(old + "\n" + more, kind), kind)
+                self.assertEqual(len([q for q in got if "Motor`" in q]), 1, got)
+
+    def test_a_typed_case_label(self):
+        text = "CASE State OF\n %s: Motor := TRUE;\nEND_CASE;"
+        self.asks(text % "eMode#Auto", text % "eMode#Man", "`CASE State OF eMode#Man`", kinds=("u.st", "u.TcPOU"))
+        self.asks(under("Tm.ET > TOD#10:00:00"), under("Tm.ET > TOD#11:00:00"), "TOD#11:00:00")
+
+    def test_a_write_through_a_pointer_or_a_nested_index(self):
+        for w, name in (("pOut^ := TRUE;", "pOut^"), ("Out[Tab[1]] := TRUE;", "Out[Tab[1]]"), ("pOut^.bRun := TRUE;", "bRun")):
+            self.asks(under("Guard", w), under("Guard OR Bypass", w), "`%s`" % name, kinds=("u.st", "u.TcPOU"))
+
+    def test_a_block_with_nothing_read_under_it(self):
+        for a, b in (("sMode = 'A'", "sMode = 'B'"), ("Guard", "Guard OR Bypass")):
+            self.asks(under(a, ";"), under(b, ";"), "The condition of a block", "`IF %s` before, `IF %s` now" % (a, b))
+            self.asks(under(a, "// later"), under(b, "// later"), "The condition of a block")
+        self.silent(under("Guard AND Door", ";"), under("Door AND (Guard)", ";"))
+        old = "IF Guard THEN\n Motor := TRUE;\nELSE\n ;\nEND_IF;"
+        self.asks(old, old.replace("Guard", "Guard OR Bypass"), "`Motor`")
+        for kind in KINDS:       # a lost name was asked about before
+            got = self.review(body(under("Guard AND Door", ";"), kind), body(under("Door", ";"), kind), kind)
+            self.assertEqual(len(got), 1, got)
+
+    def test_exit_and_continue_are_told_apart(self):
+        text = "FOR i := 0 TO 9 DO\n IF Fault THEN\n  %s;\n END_IF;\n Out[i] := TRUE;\nEND_FOR;"
+        self.asks(text % "EXIT", text % "CONTINUE", "`EXIT` when `Fault` before", "`CONTINUE` when `Fault` now")
+
+    def test_the_else_of_a_case_shows_its_labels(self):
+        text = "CASE State OF\n %s: Lamp := TRUE;\nELSE\n Motor := TRUE;\nEND_CASE;"
+        got = self.review(body(text % "1", "u.st"), body(text % "2", "u.st"), "u.st")
+        self.assertTrue([q for q in got if "`ELSE of CASE State after 1` before, `ELSE of CASE State after 2` now" in q], got)
+
     def test_one_of_several_equal_writes(self):
         old = under("Guard") + "\n" + under("Door") + "\n" + under("Start")
         self.asks(old, old.replace("Door", "Door OR Bypass"), "`IF Door OR Bypass`")
@@ -193,7 +269,7 @@ class ConditionChanged(Case):
         """The same jump stood in the body before: the lines shown are those of the one that was added."""
         jump = under("Fault", "RETURN;")
         old = "\n".join([jump, "Lamp := Door;", "Motor := TRUE;", "Perm := Door;"])
-        new = "\n".join([jump, "Lamp := Door;", "Lamp := Start;", jump, "Motor := TRUE;", "Start := Door;", "Perm := Door;"])
+        new = "\n".join([jump, "Lamp := Door;", "Stop := Start;", jump, "Motor := TRUE;", "Start := Door;", "Perm := Door;"])
         c = st_guards.compare(list(enumerate(old.split("\n"), 1)), list(enumerate(new.split("\n"), 1)), False, (set(), {5, 6, 7, 8, 10}))
         self.assertEqual([g["lines"] for g in c["conditions"]], [[[], [7]]])
 
@@ -206,6 +282,70 @@ class NothingChanged(Case):
                      ("Guard & Door", "Guard AND Door"), ("Guard", "guard")):
             self.silent(under(a), under(b))
             self.silent("Motor := %s;" % a, "Motor := %s;" % b)
+
+    def test_layout(self):
+        for a, b in (("Out[3]", "Out[ 3 ]"), ("Out[3]", "Out [3]"), ("Out[3]", "Out[\n 3\n]"), ("Out[i + 1]", "Out[i+1]"),
+                     ("Out[i]", "OUT[ I ]"), ("Out[i MOD 2]", "Out[ i  MOD  2 ]"), ("Out[(i)]", "Out[i]"),
+                     ("Tm.Q", "Tm . Q"), ("Tm.Q", "tm.q"), ("Level.3", "Level . 3"), ("Level>5", "Level > 5"),
+                     ("Level > -5", "Level>- 5"), ("Level >= 5", "Level>=5"), ("Level <> 5", "Level<>5"),
+                     ("Level > 16#FF", "Level > 16#ff"), ("Tm.ET > T#5s", "Tm.ET > t#5S"), ("Level > 1.5E3", "Level > 1.5e3"),
+                     ("sMode = 'A  b'", "sMode='A  b'"), ("sMode = 'A'", "SMODE = 'A'"),
+                     ("MAX(Level, High) > 5", "max( Level ,High )>5"), ("MAX(Level, High) > 5", "MAX(\n Level,\n High)\n > 5"),
+                     ("Guard AND Door", "guard\n\n AND\n\tDoor"), ("Guard AND NOT Door", "Guard and not(Door)")):
+            for w in ("Motor := TRUE;", "Out[ 3 ] := TRUE;", "fbM(Enable := Guard);", "RETURN;"):
+                tail = "\nLamp := TRUE;"
+                self.silent(under(a, w) + tail, under(b, w) + tail)
+            self.silent("Motor := %s;" % a, "Motor := %s;" % b)
+            self.silent("fbM(Enable := %s, Run := Start);" % a, "fbM( Run:=Start,\n Enable:=%s );" % b)
+            self.silent("WHILE %s DO\n Lamp := TRUE;\nEND_WHILE;" % a, "while %s do Lamp := TRUE; end_while;" % b)
+
+    def test_a_text_constant_without_its_end_gives_no_names(self):
+        for line in ("Msg := 'a$", "Msg := 'a$$", "Msg := 'a", 'Msg := "it\'s a"'):
+            got = st_guards.writes_of([(1, line), (2, ";")])
+            self.assertEqual([(w.target, sorted(w.own)) for w in got], [("Msg", [])], line)
+
+    def test_layout_of_blocks(self):
+        case = "CASE State OF\n %s: Motor := TRUE;\n ELSE Lamp := TRUE;\nEND_CASE;"
+        for a, b in (("3..5", "3 .. 5"), ("3..5", "3..\n5"), ("1,3..5", "1 , 3 .. 5"), ("1, 2", "2,\n 1"), ("16#A", "16#a"), ("-1", "- 1"),
+                     ("'A'", " 'A' ")):
+            self.silent(case % a, case % b)
+        loop = "FOR %s DO\n Out[i] := TRUE;\nEND_FOR;"
+        self.silent(loop % "i := 0 TO 9", loop % "i:=0  to\n 9")
+        self.silent("REPEAT\n i := i + 1;\nUNTIL i > 5\nEND_REPEAT;", "REPEAT i := i + 1; UNTIL i>5 END_REPEAT;")
+        self.silent("Out[3] := Guard AND Door;", "Out[ 3 ]:=Guard AND\n Door;")
+        self.silent("Out[3] := Guard;\nOut[4] := Door;", "Out [3] := Guard;\nOut[ 4] := Door;")
+
+    def test_brackets_that_change_nothing(self):
+        for a, b in (("Level < High", "(Level) < (High)"), ("Level < High", "((Level < High))"), ("Level + 5 < High", "(Level + 5) < High"),
+                     ("Level * 2 + 5 < High", "(Level * 2) + 5 < High"), ("Level + High + 5 > i", "(Level + High) + 5 > i"),
+                     ("Level + High * 2 > i", "Level + (High * 2) > i"), ("Level > -5", "Level > (-5)"),
+                     ("MAX(Level, High) > 5", "MAX((Level), (High)) > 5"), ("sMode = 'A'", "(sMode) = ('A')"),
+                     ("Guard AND Level < High", "(Guard) AND (Level < High)"), ("Guard OR Door AND Start", "Guard OR (Door AND Start)")):
+            self.silent(under(a), under(b))
+            self.silent("Motor := %s;" % a, "Motor := (%s);" % b)
+            self.silent("fbM(Enable := %s);" % a, "fbM(Enable := (%s));" % b)
+
+    def test_brackets_that_change_something(self):
+        for a, b in (("Level + High * 2 > 5", "(Level + High) * 2 > 5"), ("Level - High - 2 > 5", "Level - (High - 2) > 5"),
+                     ("Level - High + 2 > 5", "Level - (High + 2) > 5"), ("Level / High * 2 > 5", "Level / (High * 2) > 5"),
+                     ("-Level + High > 5", "-(Level + High) > 5")):
+            for x, y in ((a, b), (b, a)):
+                self.assertTrue([q for q in self.review(body(under(x), "u.st"), body(under(y), "u.st"), "u.st") if ASKED.match(q)], (x, y))
+
+    def test_a_write_split_joined_or_copied(self):
+        """The same value under conditions that come to the same."""
+        self.silent_one(under("Guard OR Door"), under("Guard") + "\n" + under("Door"))
+        self.silent_one(under("Guard"), under("Guard") + "\n" + under("Guard"))
+        self.silent_one(under("Guard"), "IF Guard THEN\n Lamp := Door;\n IF Start THEN\n Motor := TRUE;\n ELSE\n Motor := TRUE;\n END_IF;\nEND_IF;")
+        self.silent_one("CASE State OF\n 1, 2: Motor := TRUE;\nEND_CASE;", "CASE State OF\n 1: Motor := TRUE;\n 2: Motor := TRUE;\nEND_CASE;")
+
+    def silent_one(self, a, b):
+        for kind in KINDS:
+            got = self.review(body(a, kind), body(b, kind), kind)
+            self.assertFalse([q for q in got if ASKED.match(q)], got)
+
+    def test_a_write_of_something_new(self):
+        self.silent_one(under("Guard"), under("Guard") + "\n" + under("Bypass", "Lamp := TRUE;"))
 
     def test_the_same_condition_in_other_blocks(self):
         both = under("Guard AND Door")
@@ -236,6 +376,23 @@ class NothingChanged(Case):
 
 
 class Size(Case):
+    def test_many_changed_conditions(self):
+        """Time that grows with their number, not with its square."""
+        def asked_in(n):
+            old = "\n".join("IF Level = %d AND Out[%d] THEN\n Out[%d] := TRUE;\nEND_IF;\nLamp := Door;" % (i, i, i) for i in range(n))
+            new = old.replace("] THEN", "] OR Bypass THEN")
+            files = []
+            for side, text in (("a", old), ("b", new)):
+                files.append(os.path.join(self.tmp, side + ".st"))
+                with open(files[-1], "w", encoding="utf-8") as f:
+                    f.write(body(text, "u.st"))
+            res = de.run_inputs(files[0], files[1], [], 1)
+            t0 = time.process_time()
+            got = [q["question"] for q in rc.review(res)["questions"]]
+            self.assertEqual(len([q for q in got if ASKED.match(q)]), n)
+            return time.process_time() - t0
+        self.assertLess(asked_in(2400), 7 * asked_in(600) + 1)
+
     def test_long_bodies(self):
         """Thousands of early returns, branches and terms: compared in time that grows with the length."""
         n = 3000
