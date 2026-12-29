@@ -106,7 +106,12 @@ output are new in every run.
   - another instance in an array of function blocks called (`fbs[1](...)` to `fbs[2](...)`);
   - a second call of the same function block added, also when it writes an output that is already written elsewhere;
   - statements put in another order, when each keeps its own condition;
-  - a change only in the number of spaces inside a text constant, which `diff` does not show either.
+  - a change only in the number of spaces inside a text constant, which `diff` does not show either;
+  - a text used as the array index of what is written that changes only in letter case (`Tab['A'] := x;` to
+    `Tab['a'] := x;`);
+  - a conditional pragma (`{IF defined (SIM)}` to `{END_IF}`) around a declaration.
+- Conditional pragmas around code were checked in ST and TwinCAT files. In SCL only this project's own tests cover them,
+  and they were not checked in PLCopen XML or in the ST inside L5X files.
 - `review` can ask about a condition that means the same: a value written in another way (`80` to `080` or `INT#80`,
   `16#0A` to `10`, `1.0` to `1.00`, `T#1s` to `T#1000ms`, `BY 1` added to a `FOR`), or the order of the terms when
   more than 14 different ones are involved.
