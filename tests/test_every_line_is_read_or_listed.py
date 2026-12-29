@@ -133,6 +133,25 @@ class ReadOrListed(unittest.TestCase):
         self.assertEqual(self.parse(text % "LABEL\n a; b;\nEND_LABEL", "u.scl")[1], [])
         self.assertEqual(self.parse(text % "CONST\n c := 7;\nEND_CONST", "u.scl")[1], ["u.scl line 6"])
 
+    def test_a_no_break_space_is_blank(self):
+        self.assertEqual(self.parse(A + "\u00a0\n \u2003\u00a0 \n" + Z)[1], [])
+
+    def test_an_unclosed_comment_that_swallows_text(self):
+        for text, name, where in (("TYPE T :\nSTRUCT\n a : INT; (* open\nEND_STRUCT\nEND_TYPE\n" + GLOBALS, "u.st", "u.st lines 3-8"),
+                                  (A + "(* open\n" + Z, "u.st", "u.st lines 7-13"), (A + "/* open\n" + Z, "u.scl", "u.scl lines 7-13"),
+                                  (A + "{open\n" + Z, "u.st", "u.st lines 7-13")):
+            pr, gaps = self.parse(text, name)
+            self.assertIn(where, gaps)
+            self.assertEqual(pp.coverage([pr])["status"], "partial")
+        for text in (A + "(* a (* b *)\n", A + "(* a (* b *) c *)\n" + Z):
+            self.assertEqual(self.parse(text, "u.scl")[1], [])
+        with open(os.path.join(FX, "twincat_diff", "v1", "MAIN.TcPOU"), encoding="utf-8") as f:
+            pou = f.read()
+        self.assertEqual(self.parse(pou.replace("VAR\n", "VAR (* open\n", 1), "M.TcPOU")[1], ["MAIN declaration lines 2-5"])
+
+    def test_a_configuration_beside_an_interface(self):
+        self.assertEqual(self.parse(CONF + "INTERFACE I\nMETHOD m : INT\nEND_METHOD\nEND_INTERFACE\n" + A)[1], [])
+
     def test_the_converters_keep_or_name_the_code(self):
         text = "PROGRAM A\nVAR\n q : INT;\nEND_VAR\n%sVAR\n r : INT;\nEND_VAR %s\nr := 2;\nEND_PROGRAM\n"
         for conv in (lambda t: st_to_plcopen.convert(t), lambda t: [w := [], st_to_61499.split_vars(t.split("PROGRAM A")[1].split("END_PROGRAM")[0], w, "A"), w]):

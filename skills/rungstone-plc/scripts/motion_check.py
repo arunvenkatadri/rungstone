@@ -196,10 +196,10 @@ class Unit(object):
 
 
 def strip_comments(text):
-    text = re.sub(r"\(\*.*?\*\)", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
-    text = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    text = dm.PAREN_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+    text = dm.SLASH_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
     text = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
-    text = re.sub(r"'(?:[^'$]|\$.)*'", lambda m: "''" + " " * (len(m.group(0)) - 2), text)
+    text = dm.SINGLE_QUOTED_RE.sub(lambda m: "''" + " " * (len(m.group(0)) - 2), text)
     return text
 
 
