@@ -35,8 +35,8 @@ Rungstone does not read safety logic; it compares the files' bytes only, to say 
 | Tag written by changed logic | Changed in | Also read by |
 |---|---|---|
 | `bGreen` | `FB_StackLight` | nothing else |
-| `bHorn` | `FB_Conveyor line 9,10` | nothing else |
-| `bMotorRun` | `FB_Conveyor line 9,10` | `FB_Conveyor line 2` |
+| `bHorn` | `FB_Conveyor line 9,10` | `MAIN line 5 (as fbConveyor.bHorn)`; `MAIN line 9 (as fbConveyor.bHorn)` |
+| `bMotorRun` | `FB_Conveyor line 9,10` | `FB_Conveyor line 2`; `MAIN line 10 (as fbConveyor.bMotorRun)`; `MAIN line 4 (as fbConveyor.bMotorRun)`; `MAIN line 6 (as fbConveyor.bMotorRun)`; `MAIN line 7 (as fbConveyor.bMotorRun)` |
 | `bRed` | `FB_StackLight` | nothing else |
 | `fbLight` | `MAIN line 5,6` | nothing else |
 | `GVL_IO.bHorn` | `MAIN line 5,6` | nothing else |

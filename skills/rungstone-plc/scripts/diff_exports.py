@@ -69,6 +69,17 @@ SKIP_DIRS = dm.pp.SKIP_DIRS
 DROP_FORMATS = dm.pp.NOT_READ_FORMATS   # reported under "Not read", never compared
 
 
+READ_BY_CAP = 12   # readers listed per changed tag; the rest are counted in read_by_more
+
+
+def readers_md(a, nothing):
+    """The "also read by" cell of one entry of "affects"."""
+    if not a["read_by"]:
+        return nothing
+    more = a.get("read_by_more")
+    return mt.codes(a["read_by"], "; ", table=True) + ("; and %d more" % more if more else "")
+
+
 def norm(text):
     return re.sub(r"\s+", " ", (text or "").strip())
 
@@ -134,6 +145,20 @@ def item_refs(items, kind, language, known_types):
         reads.update(r)
         writes.update(w)
     return reads, writes
+
+
+def written_tokens(items, kind, language, known_types):
+    """{a name item_refs gives as written: [the tokens that write it, with their indexes and members]} for (number,
+    text, ...) items of a ladder or text routine. A network's names come from its graph, which does not keep indexes."""
+    text = "\n".join(x[1] or "" for x in items)
+    if kind not in ("rung", "line") or not text.strip():
+        return {}
+    ladder = kind == "rung" and language not in ("ST", "SCL")
+    out = {}
+    for t, a, _ in dm.refs_from_ladder(text, {}) if ladder else dm.refs_from_st(text, language == "SCL", known_types):
+        if a in ("write", "unknown") and t.lstrip("#") not in out.setdefault(t.lstrip("#").split("[")[0], []):
+            out[t.lstrip("#").split("[")[0]].append(t.lstrip("#"))
+    return out
 
 
 def own_writes(items, writes):
@@ -890,14 +915,32 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["safety"] += l5x_parts.safety_items(res["parts"])
 
     # what the changed writes reach: every other reader of those tags in the new version
-    written, shown, owners = {}, {}, {}
+    written, shown, uses, places = {}, {}, {}, set()
+    formats = dict((id(r), pr["format"]) for pr in old_projects + new_projects for r in pr.get("routines", []))
+
+    def wrote(tag, routine, place, tokens=None):
+        key = tag.lower()
+        shown.setdefault(key, tag)
+        written.setdefault(key, set()).add(place)
+        r = rn.get(routine) or ro[routine]
+        siemens = formats[id(r)].startswith("siemens") or r.get("language") == "SCL"
+        for old in [side is ro for side in (ro, rn) if routine in side]:
+            # a name means what the scope of the routine that writes it makes it mean, in the version it is written in
+            for token in (tokens or {}).get(tag) or [tag]:
+                use = (token, siemens, dm.scope_prefixes(formats[id(r)], r), old, tag in (tokens or {}))
+                if use not in uses.setdefault(key, []):
+                    uses[key].append(use)
+
     for c in res["routines"]["changed"]:
         for h in c["hunks"]:
+            nums = [x["number"] for x in (h["new"] or h["old"])]
+            # the readers name a routine by its program too (Main/Main), where the diff has one name for both
+            places.update("%s %s %s" % (name, h["kind"], n) for n in nums
+                          for name in set([c["routine"], (rn.get(c["routine"]) or ro[c["routine"]])["id"]]))
+            tokens = written_tokens([(x["number"], x.get("text")) for x in h["old"] + h["new"]], h["kind"],
+                                    c["language"], known_types) if h.get("writes") else {}
             for t in h.get("writes", []):
-                shown.setdefault(t.lower(), t)
-                owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
-                written.setdefault(t.lower(), set()).add("%s %s %s" % (c["routine"], h["kind"],
-                                                                       ",".join(str(x["number"]) for x in (h["new"] or h["old"]))))
+                wrote(t, c["routine"], "%s %s %s" % (c["routine"], h["kind"], ",".join(str(n) for n in nums)), tokens)
     # an element of a graphical network that writes a variable and was added, removed or changed (an execution
     # order change has no text change of its own): its readers are looked up too
     for c in res["routines"]["changed"]:
@@ -910,33 +953,22 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                     num = d["new"] if d.get("new") is not None else d.get("old")
                     # the same place the text items name (diff_routine numbers a ladder body's statements by
                     # network: body.network)
-                    place = "%s network %s.%s" % (c["routine"], num, e["network"]) if e.get("network") is not None \
-                        else "%s %s %s" % (c["routine"], d.get("kind") or "network", num)
-                    shown.setdefault(t.lower(), t)
-                    owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
-                    written.setdefault(t.lower(), set()).add(place)
+                    wrote(t, c["routine"], "%s network %s.%s" % (c["routine"], num, e["network"])
+                          if e.get("network") is not None else "%s %s %s" % (c["routine"], d.get("kind") or "network", num))
     for c in res["routines"]["added"] + res["routines"]["removed"]:
+        r = rn.get(c["routine"]) or ro[c["routine"]]
+        kind, items = items_of(r)
+        tokens = written_tokens(items, kind, r.get("language"), known_types)
         for t in c["writes"]:
-            shown.setdefault(t.lower(), t)
-            written.setdefault(t.lower(), set()).add(c["routine"])
+            wrote(t, c["routine"], c["routine"], tokens)
     if written:
-        dep = dm.analyse(context_projects or new_projects, [])
-        readers = {t["tag"].lower(): t.get("readers") or [] for t in dep["tags"]}
-        readers.update({t.get("key", "").lower(): t.get("readers") or [] for t in dep["tags"]})
-        # a name the map files under its base (GVL.bPump under GVL) carries the readers of the whole base
-        keyed = {t["tag"].lower(): (t.get("key") or t["tag"]).lower() for t in dep["tags"]}
-        idx = dm.build_index(context_projects or new_projects)
+        readers = dm.Readers(context_projects or new_projects, old_projects)
         for tag, srcs in sorted(written.items()):
-            # a qualified global (GVL_IO.bX) is filed under the variable itself: look there first
-            base, mem = idx.resolve(tag, [""])
-            resolved = [base + ("." + mem if mem else "")] if base != tag.split(".")[0] or not mem else []
-            cands = [tag] + resolved + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
-            rd = next((readers[c] for c in cands if readers.get(c)), [])
-            member = tag[len(tag.split(".")[0]):]
-            if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
-                # fell back to the base name: keep readers of the whole thing or of this member only
-                rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
-            res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
+            rd = readers.of(uses[tag], places)
+            row = {"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:READ_BY_CAP]}
+            if len(rd) > READ_BY_CAP:
+                row["read_by_more"] = len(rd) - READ_BY_CAP
+            res["affects"].append(row)
     # unchanged files (an unchanged GVL with AT %Q, an unchanged .tsproj) say what is an output: in git mode
     # they come in as context_projects
     res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written),
@@ -1106,7 +1138,7 @@ def to_markdown(res, old_name, new_name):
     if res["affects"]:
         out += ["## What the changes reach", "", "| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
         for a in res["affects"]:
-            out.append("| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "), Ts(a["read_by"], "; ") or "nothing else"))
+            out.append("| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "), readers_md(a, "nothing else")))
         out.append("")
     changed = res["routines"]["changed"]
     comment_only = [c for c in changed if c["hunks"] and all(h["op"] == "comment" for h in c["hunks"])
