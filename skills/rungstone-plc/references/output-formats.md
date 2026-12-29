@@ -205,6 +205,9 @@ the cases below count the first value as possibly read, so a real overwrite ther
 <Safety line: safety logic is not compared>
 ## In plain English   (one bullet per change: what it does on the machine)
 ## What the changes reach   | Tag | Changed in | Also read by |
+                      ((as X): read under the name X; (may read: XYZ): an instruction whose direction is not known;
+                      (another element: Arr[5]) or (may be another element: Arr[i]): arrays are followed as a
+                      whole, so this read may not be of the element that was written)
 ## Logic changes      (per POU/routine: ```diff blocks with the old and new rung/line)
 ## Tags and global variables / Data types / Tasks / I/O mapping
                       (data types: members and types, member order, enum values (implicit ones numbered), pragmas)
