@@ -58,7 +58,7 @@ Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, membe
 - 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, NC *)
 + 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, normally closed *)
 ```
-[... 12 lines trimmed ...]
+[... 13 lines trimmed ...]
 ````
 
 ```sh
@@ -82,7 +82,7 @@ Rungstone read this change and lists what an engineer would usually ask about it
 **Q1** (`Fill_Station.L5X: Controller/Modules/Module[DI_Card]`): 1 part(s) of `Controller/Modules/Module[DI_Card]` that Rungstone does not read changed: `Controller/Modules/Module[DI_Card]/Communications/Connections/Connection[InputData]/InputTag/Comments` (`changed`). What changed in them, and was it on purpose? Compare them in the vendor tool.
 
 ## Not looked at
-[... 11 lines trimmed ...]
+[... 12 lines trimmed ...]
 ````
 
 For your own project, the same commands take any two commits, tags or branches (`--git main feature`), or one
@@ -104,6 +104,8 @@ words, for example "Use Rungstone to review the PLC changes between 14eca2f~1 an
 
 - It reads only what is committed (or, with one revision, the files in the folder); binary projects (`.ACD`,
   `.ap*`, `.project`) in the repository are listed as not read.
+- Changed `.txt` and `.csv` files are named under "Not compared", not read: a repository holds many that are not PLC
+  code. If one is ladder text or an I/O list, give its two versions as files.
 - A repository that is a partial clone, whose config includes other files or sets `core.worktree`, or that
   borrows objects from elsewhere is refused. Git runs with every network transport refused and no command the
   repository configures. See [no-ai-mode.md](../no-ai-mode.md#what-no-network-connections-covers).

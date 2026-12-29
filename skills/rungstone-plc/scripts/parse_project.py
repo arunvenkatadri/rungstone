@@ -281,7 +281,9 @@ def coverage_md(cov):
         return []
     if cov["status"] == "none":
         read = cov["files"] - cov["files_not_read"]
-        if not read:
+        if not cov["files"]:
+            what = "The input holds no file Rungstone reads"
+        elif not read:
             what = "None of the %d input file(s) could be read" % cov["files"]
         else:
             what = "%d input file(s) were read, but no block in them could be read, so they gave no logic or tags " \
