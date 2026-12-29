@@ -57,6 +57,9 @@ ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]
 
 
 NOT_CODE_RE = re.compile(r"['\"{]|\(\*|/\*|//")   # what st_code_lines looks at closer
+# a pragma that decides whether code is compiled: {IF defined (SIM)}, {ELSE}, {END_IF}, {define SIM}
+CONDITIONAL_RE = re.compile(r"\{\s*\$?\s*(?:IFN?(?:DEF)?|ELSE?IF|ELSE|END_?IF|(?:UN)?DEF(?:INE)?)\b", re.I)
+PRAGMA_LINES = 20        # a pragma that decides over code is looked for this far
 
 
 def st_code_lines(lines, scl=False, strings=False):
@@ -65,14 +68,17 @@ def st_code_lines(lines, scl=False, strings=False):
     literals in IEC structured text, and {...} pragmas or attributes. In SCL (scl=True) a double-quoted token
     is a name, not a string, and is kept. One string per input line, same count, so a caller can tokenise code
     knowing that no keyword it finds comes from a comment, a string or a pragma. strings=True keeps the literals, all
-    written with single quotes, for a caller that reads them as one token."""
-    out, depth, close = [], 0, None
-    for line in lines:
+    written with single quotes, for a caller that reads them as one token, and the pragmas CONDITIONAL_RE finds, each as a
+    whole in the line it starts on."""
+    out, depth, close, ends = [], 0, None, (-1, 0)
+    for at, line in enumerate(lines):
         if not depth and not (line and NOT_CODE_RE.search(line)):
             out.append(line or "")
             continue
         buf, i, n = [], 0, len(line or "")
         line = line or ""
+        if at <= ends[0]:       # in a pragma of an earlier line
+            i = ends[1] if at == ends[0] else n
         while i < n:
             if depth:
                 if line.startswith(close, i):
@@ -116,6 +122,16 @@ def st_code_lines(lines, scl=False, strings=False):
                 continue
             if c == "{":
                 j = line.find("}", i)
+                if strings and CONDITIONAL_RE.match(line, i):
+                    last = at if j >= 0 else next((k for k in range(at + 1, min(len(lines), at + PRAGMA_LINES))
+                                                   if "}" in (lines[k] or "")), None)
+                    if last is not None:
+                        ends = (last, (lines[last] or "").index("}", i if last == at else 0) + 1)
+                        text = line[i:ends[1]] if last == at else " ".join(
+                            [line[i:]] + [x or "" for x in lines[at + 1:last]] + [lines[last][:ends[1]]])
+                        buf.append("{%s}" % text[1:-1].replace("{", " "))
+                        i = ends[1] if last == at else n
+                        continue
                 j = n if j < 0 else j + 1
                 buf.append(" " * (j - i))
                 i = j

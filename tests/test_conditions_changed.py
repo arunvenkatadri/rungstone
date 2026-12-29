@@ -74,6 +74,86 @@ def under(cond, write="Motor := TRUE;"):
     return "IF %s THEN\n  %s\nEND_IF;" % (cond, write)
 
 
+class CompiledOnlySometimes(Case):
+    """A pragma that decides whether code is compiled ({IF defined (SIM)}) is a condition of what stands in it."""
+    IF, END = "{IF defined (SIM)}", "{END_IF}"
+    SHOWN = "`{IF defined(SIM)}`"
+
+    def both(self, old, new, *words):
+        self.asks(old, new, *words)
+        self.asks(new, old, *words)
+
+    def test_a_pragma_added_removed_or_changed(self):
+        for code in ("Motor := Bypass;", "Motor := TRUE;", "Level := 5;", "sMode := 'A';", under("Guard"), "fbM(Run := Start);",
+                     "CASE State OF\n 1: Motor := TRUE;\nEND_CASE;", "FOR i := 1 TO 5 DO\n Out[i] := Door;\nEND_FOR;"):
+            inside = "%s\n" + code + "\n{END_IF}"
+            self.both(inside % self.IF, code, self.SHOWN)
+            self.both("%s %s %s" % (self.IF, code, self.END), code, self.SHOWN)
+            for other in ("{IF defined (REAL)}", "{IF NOT defined (SIM)}", "{IF defined (SIM) OR defined (REAL)}", "{IF defined (type: SIM)}",
+                          "{IF hasvalue (SIM, '1')}"):
+                self.both(inside % self.IF, inside % other, self.SHOWN)
+        self.asks("%s\nMotor := Bypass;\n{END_IF}" % self.IF, "Motor := Bypass;", "`Motor`", "no condition now", "more cases")
+
+    def test_its_branches(self):
+        two = "%s\n%s\n{ELSE}\n%s\n{END_IF}"
+        self.asks(two % (self.IF, "Motor := Bypass;", "Level := 1;"), two % (self.IF, "High := 1;", "Motor := Bypass;"), "`Motor`", "`ELSE of {IF defined(SIM)}`")
+        self.both("%s\nLamp := Door;\n{ELSE}\nMotor := Guard;\n{END_IF}" % self.IF, "%s\nLamp := Door;\n{END_IF}\nMotor := Guard;" % self.IF,
+                  "`ELSE of {IF defined(SIM)}`")
+        three = "%s\nLamp := Door;\n{ELSIF defined (%s)}\nMotor := Guard;\n{END_IF}"
+        self.both(three % (self.IF, "A1"), three % (self.IF, "A2"), "`{ELSIF defined(A1)}`", "`{ELSIF defined(A2)}`")
+        self.both("{IF defined (X)}\n%s\nMotor := Guard;\n{END_IF}\n{END_IF}" % self.IF, "{IF defined (X)}\nMotor := Guard;\n{END_IF}", self.SHOWN)
+
+    def test_other_ways_to_write_it(self):
+        code = "Motor := Bypass;"
+        for a, b in (("{if defined (SIM)}", "{end_if}"), ("{ IF  defined( SIM ) }", "{ END_IF }"), ("{IF defined\n (SIM)}", "{END_IF}"),
+                     ("{$IFDEF SIM}", "{$ENDIF}")):
+            self.both("%s\n%s\n%s" % (a, code, b), code, "`Motor`", "defined(SIM)}`")
+            self.silent("%s\n%s\n%s" % (a, code, b), "%s\n%s\n%s" % (self.IF, code, self.END))
+        self.silent("%s\n%s\n{END_IF}" % (self.IF, code), "{IF NOT defined (SIM)}\n{ELSE}\n%s\n{END_IF}" % code)
+        self.silent("%s\n%s\nLamp := Door;\n{END_IF}" % (self.IF, code), "%s\n%s\n{END_IF}\n%s\nLamp := Door;\n{END_IF}" % (self.IF, code, self.IF))
+
+    def test_around_a_part_of_a_block(self):
+        head = "%s\nIF Guard THEN\n%s\nMotor := TRUE;\n%s\nEND_IF;\n%s"
+        with_, without = head % (self.IF, self.END, self.IF, self.END), head % ("", "", "", "")
+        self.both(with_, without, "`Motor`", "{IF defined(SIM)}")
+        self.assertNotIn("cases than before", " ".join(self.review(body(with_, "u.st"), body(without, "u.st"), "u.st")))
+        for text in ("IF Guard THEN\n Lamp := Door;\n%s\nELSIF Bypass THEN\n Motor := TRUE;\n%s\nEND_IF;",
+                     "CASE State OF\n1: Lamp := Door;\n%s\n2: Motor := TRUE;\n%s\nEND_CASE;",
+                     "Motor := Guard\n%s\n OR Bypass\n%s;", "IF Guard\n%s\n OR Bypass\n%s\nTHEN Motor := TRUE; END_IF;",
+                     "Level := High\n%s\n + 5\n%s;", "fbM(Run := Start\n%s\n, Force := Bypass\n%s);"):
+            self.both(text % (self.IF, self.END), text % ("", ""), "SIM")
+        case = "CASE State OF\n%s\n1: Lamp := Door;\n%s\n2: Motor := TRUE;\nEND_CASE;"
+        for kind in KINDS:      # the other label does not depend on it
+            got = self.review(body(case % (self.IF, self.END), kind), body(case % ("", ""), kind), kind)
+            self.assertFalse([q for q in got if "`Motor`" in q], got)
+
+    def test_around_a_jump_or_nothing(self):
+        for code in ("RETURN;", under("Fault", "RETURN;")):
+            self.both("%s\n%s\n%s\nMotor := TRUE;" % (self.IF, code, self.END), code + "\nMotor := TRUE;", "`Motor`", "SIM")
+            self.both("Motor := TRUE;\n%s\n%s\n%s" % (self.IF, code, self.END), "Motor := TRUE;\n" + code, "SIM")
+            self.both("%s\n%s\n%s" % (self.IF, code, self.END), "{IF defined (REAL)}\n%s\n%s" % (code, self.END), "SIM", "REAL")
+        self.both("Motor := TRUE;\n%s\n{error 'no'}\n{END_IF}" % self.IF, "Motor := TRUE;", "The condition of a block", self.SHOWN)
+
+    def test_what_a_define_changes(self):
+        code = "%s\nLamp := Door;\n{IF defined (SIM)}\nMotor := Bypass;\n{END_IF}"
+        self.both(code % "{define SIM}", code % "", "`Motor`", "{define SIM}")
+        self.both(code % "{define SIM}", code % "{undefine SIM}", "`Motor`", "{define SIM}")
+        self.silent(code % "{define Other}", code % "")
+
+    def test_the_evidence_shows_the_pragma(self):
+        files = []
+        for side, text in (("a", "%s\nMotor := Bypass;\n%s" % (self.IF, self.END)), ("b", "Motor := Bypass;")):
+            files.append(os.path.join(self.tmp, side + ".st"))
+            with open(files[-1], "w", encoding="utf-8") as f:
+                f.write(body(text, "u.st"))
+        got = rc.review(de.run_inputs(files[0], files[1], [], 1))["questions"]
+        self.assertIn("{IF defined (SIM)}", str([q["evidence"] for q in got if ASKED.match(q["question"])]))
+
+    def test_other_pragmas_are_no_condition(self):
+        self.silent("{attribute 'hide'}\nMotor := Bypass;", "Motor := Bypass;")
+        self.silent("{region 'A'}\nMotor := Bypass;\n{endregion}", "Motor := Bypass;")
+
+
 class ConditionChanged(Case):
     def test_a_term_added_with_or(self):
         self.asks(under("Guard"), under("Guard OR Bypass"), "`Motor`", "`IF Guard`", "`IF Guard OR Bypass`", "more cases")
@@ -193,6 +273,19 @@ class ConditionChanged(Case):
         self.asks("WHILE sMode = 'A' DO\n Out[i] := TRUE;\nEND_WHILE;", "WHILE sMode = 'B' DO\n Out[i] := TRUE;\nEND_WHILE;", "'B'")
         self.asks(under("Guard AND sMode = 'A'", "RETURN;") + "\nMotor := TRUE;", under("Guard AND sMode = 'B'", "RETURN;") +
                   "\nMotor := TRUE;", "`Motor`", "'B'")
+
+    def test_a_text_constant_that_is_only_written(self):
+        for a, b in (("'AUTO'", "'MAN'"), ("'Guard open'", "'Door open'"), ("'Guard open now'", "'Guard now'"), ("'AUTO'", "''"),
+                     ("'AUTO'", "'auto'"), ("'12'", "'13'"), ("CONCAT('AUTO', sMode)", "CONCAT('MAN', sMode)"),
+                     ("CONCAT('A', 'B')", "CONCAT('B', 'A')")):
+            for x, y in ((a, b), (b, a)):
+                self.asks("sMode := %s;" % x, "sMode := %s;" % y, "The expression written to `sMode` changed", "`%s`" % x, "`%s`" % y,
+                          kinds=("u.st",))
+            self.asks(under("Guard", "sMode := %s;" % a), under("Guard", "sMode := %s;" % b), "`sMode`", "`%s`" % b)
+        self.asks("sMode := 'AUTO';", "sMode := sName;", "`'AUTO'`", "`sName`")
+        self.asks("sMode := STRING#'AUTO';", "sMode := STRING#'MAN';", "'AUTO'", "'MAN'")
+        self.asks('sMode := "AUTO";', 'sMode := "MAN";', "`sMode`", kinds=("u.st", "u.TcPOU"))
+        self.silent("sMode := CONCAT('A', sMode);", "sMode := CONCAT( 'A',\n sMode );")
 
     def test_inputs_of_a_call_swapped_or_changed(self):
         for a, b in (("Enable := Guard, Run := Start", "Enable := Start, Run := Guard"),

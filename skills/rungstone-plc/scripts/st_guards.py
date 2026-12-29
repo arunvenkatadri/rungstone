@@ -16,7 +16,7 @@ import plc_text
 import st_conditions
 
 NAME = plc_text.ST_NAME + r"(?:\.(?:\d+|%[XBWD]\d+)\b)?"   # with one bit or byte of it: wStatus.0, #w.%X3
-TOKEN_RE = re.compile(st_conditions.TEXT + r"|\d[\w#.]*|[A-Za-z_]+#[-+]?[\w.\-]+(?::\d[\w.\-]*)*|%s|\[:=\]|:=|=>|[<>=+\-*/:]=|<>|\S" % NAME)
+TOKEN_RE = re.compile(st_conditions.TEXT + r"|\{[^{}]*\}|\d[\w#.]*|[A-Za-z_]+#[-+]?[\w.\-]+(?::\d[\w.\-]*)*|%s|\[:=\]|:=|=>|[<>=+\-*/:]=|<>|\S" % NAME)
 NAME_RE = re.compile(NAME + r"\Z")
 WORDS = frozenset("""IF THEN ELSE ELSIF END_IF AND OR XOR NOT MOD CASE OF END_CASE FOR TO BY DO END_FOR WHILE END_WHILE
     REPEAT UNTIL END_REPEAT RETURN EXIT CONTINUE TRUE FALSE AND_THEN OR_ELSE THIS SUPER BEGIN GOTO JMP""".split())
@@ -36,7 +36,7 @@ def plain(name):
 
 class Write(object):
     """One write or call: its target, its text, the names it depends on (guards: around it; own: in it), its line."""
-    __slots__ = ("target", "call", "text", "guards", "own", "line", "always", "path", "loops", "again", "toks")
+    __slots__ = ("target", "call", "text", "guards", "own", "line", "always", "path", "loops", "again", "toks", "bare")
 
     def __init__(self, target, call, text, guards, own, line):
         self.target, self.call, self.text = target, call, text
@@ -86,7 +86,12 @@ def writes_of(items, scl=False, way=None):
         """A branch ends in which no write, call or jump was read."""
         if stack and way.is_empty():
             way.nothing(Write("", None, "", stack[-1][1].union(early), NONE, line))
-    while i < n:
+    pragmas = [k for k, (t, _) in enumerate(toks) if t[0] == "{" and t[-1] == "}"][::-1]
+    while i < n or pragmas:
+        while pragmas and pragmas[-1] < i:      # inside the statement just read
+            way.pragma(*toks[pragmas.pop()])
+        if i >= n:
+            break
         w, line = toks[i][0].upper(), toks[i][1]
         around = stack[-1][1] if stack else NONE
         if w in OPENS:
@@ -129,6 +134,10 @@ def writes_of(items, scl=False, way=None):
             j = until(i, (";", "END_REPEAT"))
             way.until([t for t, _ in toks[i + 1:j]], line)
             i = until(i, (";",)) + 1
+        elif pragmas and pragmas[-1] == i:
+            pragmas.pop()
+            way.pragma(toks[i][0], line, [Write("", None, "", NONE, NONE, line) for _ in "ab"])
+            i += 1
         elif stack and stack[-1][0] == "CASE" and label_end(toks, i):
             j = label_end(toks, i)
             way.label([t for t, _ in toks[i:j]], line)
@@ -228,6 +237,8 @@ def compare(old_items, new_items, scl=False, changed=((), ())):
     for side, way in ((old, ways[0]), (new, ways[1])):
         if way.empty:
             side["", None] = way.empty
+        if ways[0].hollow or ways[1].hollow:
+            side["{}", None] = way.hollow
     conditions = st_conditions.compare(steps, old, new, [w.lines for w in ways], changed)
     if conditions:
         out["conditions"] = conditions
