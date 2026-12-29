@@ -1354,6 +1354,95 @@ def expand(paths):
     return dm.pp.expand_inputs(paths)
 
 
+TEXT_NOT_TAKEN = (".txt", ".csv")   # read when named (ladder text, I/O lists), never taken from a folder
+
+
+def folder_rest(root, taken):
+    """({path in the folder: file}, [folders not searched]) of a folder given as input: every file in it that
+    expand() did not take, and the folders it never searches (SKIP_DIRS, links to folders). The files of a TwinSAFE
+    folder are left out: its .splcproj stands for them and compares their fingerprints."""
+    taken = set(taken)
+    rest, closed, found = {}, [], []
+    for dp, dns, fns in os.walk(root):
+        here = os.path.relpath(dp, root).replace("\\", "/")
+        for d in sorted(dns):
+            if d in SKIP_DIRS or os.path.islink(os.path.join(dp, d)):
+                closed.append(d if here == "." else here + "/" + d)
+        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+        found += [os.path.join(dp, f) for f in sorted(fns)]
+    safety = dm.pp.twinsafe_folders(found)
+    for f in found:
+        real = os.path.realpath(os.path.dirname(os.path.abspath(f))).lower() + os.sep
+        if f not in taken and not any(real.startswith(d + os.sep) for d in safety):
+            rest[os.path.relpath(f, root).replace("\\", "/")] = f
+    return rest, closed
+
+
+def same_file_bytes(a, b):
+    try:
+        return os.path.getsize(a) == os.path.getsize(b) and dm.pp.file_fingerprint(a) == dm.pp.file_fingerprint(b)
+    except OSError:
+        return False
+
+
+def not_taken_reason(name, change):
+    ext = os.path.splitext(name)[1].lower()
+    if ext in TEXT_NOT_TAKEN:
+        why = "%s files are not taken from a folder; give the file itself on both sides to have it compared" % ext
+    elif ext in PLC_EXT:
+        why = "not compiled, because no .plcproj of the folder lists it"
+    else:
+        why = "not a file type Rungstone takes from a folder"
+    return "%s (%s)." % (why, change)
+
+
+def run_inputs(old, new, allow, context, svg_dir=None):
+    """run() for two inputs as a user gives them (a file or a folder each), with every file of a folder accounted
+    for: a file expand() does not take is compared by its bytes, and named under Not read when they differ (coverage
+    is then partial). When neither side holds a file to read, coverage is "none", never "complete"."""
+    files = [expand([p]) for p in (old, new)]
+    labels = tuple(os.path.basename(p.rstrip("/\\")) for p in (old, new))
+    res = run(files[0], files[1], allow, context, None, svg_dir, labels)
+    folders = [os.path.isdir(p) for p in (old, new)]
+    rest, closed = zip(*[folder_rest(p, f) if d else ({}, []) for p, f, d in zip((old, new), files, folders)])
+    nothing = not files[0] and not files[1]
+    same = [n for n in sorted(rest[0]) if n in rest[1] and same_file_bytes(rest[0][n], rest[1][n])]
+    named = [[], []]
+    for k, side in enumerate(("old", "new")):
+        for n in sorted(rest[k]):
+            if n in same and not nothing:
+                continue
+            change = "the same bytes in both versions" if n in same else "its bytes differ between the versions" \
+                if n in rest[1 - k] else "only in the %s version" % side
+            named[k].append({"file": n, "item": None, "reason": not_taken_reason(n, change)})
+    if named[0] or named[1]:
+        nr = res.get("not_read") or {}
+        res.pop("not_read", None)
+        # add_not_read writes a line for each item: only the new ones, then both lists together
+        add_not_read(res, named[0], named[1])
+        res["not_read"] = {"old": (nr.get("old") or []) + named[0], "new": (nr.get("new") or []) + named[1]}
+        res["summary"]["not_read"] = len(res["not_read"]["old"]) + len(res["not_read"]["new"])
+    count, cov = len(named[0]) + len(named[1]), res["coverage"]
+    if nothing:
+        res["coverage"] = {"status": "none", "files": 0, "files_not_read": 0, "items_not_read": count}
+    elif count:
+        res["coverage"] = dict(cov, status="partial" if cov["status"] == "complete" else cov["status"],
+                               items_not_read=cov["items_not_read"] + count)
+    if not nothing:
+        for side, how, f, d in zip(("old", "new"), ("added", "removed"), files, folders):
+            if d and not f:
+                res["not_compared"].append(mt.Own(
+                    "The %s folder holds no file Rungstone reads, so everything in the other one shows as %s." % (side, how)))
+        if same:
+            res["not_compared"].append(mt.Said("Files of types Rungstone does not take from a folder, with the same "
+                                               "bytes in both versions: %s.", same))
+    shut = sorted(set(closed[0] + closed[1]))
+    if shut:
+        res["not_compared"].append(mt.Said("Folders that are not searched (build output, libraries, version control, "
+                                           "links): %s.", shut))
+    return res
+
+
 def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=False, consult=None, unknown=False):
     """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
     comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
@@ -1810,6 +1899,10 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             if f:
                 ctx_files.append(f)
     if consult is not None:
+        # changed .txt and .csv files: read when named, never taken from a repository, so they are only named
+        consult["text"] = sorted(set(n for _, x, y in git_changes(
+            top, rev_old, rev_new, paths, wanted=lambda n: n.lower().endswith(TEXT_NOT_TAKEN) and not in_safety(safe, n))
+            for n in (x, y) if n))
         consult.update(consult_tree(top, rev_old, rev_new, comp, safe, tmp))
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
@@ -2091,6 +2184,10 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
                                         "unread": [{"side": s_, "path": n, "why": w} for s_, n, w in unread]}
+    if consult.get("text"):
+        res["not_compared"].append(mt.Said(
+            "Changed text files, which are not taken from a repository (if one holds ladder text or an I/O list, give "
+            "its two versions as files to have them compared): %s.", consult["text"]))
     if unread:
         res.setdefault("not_compared", []).append(
             "Part of the project could not be read to decide which data types are withheld as safety-related (%s). "
@@ -2169,6 +2266,10 @@ def scrub_roots(x, roots):
     roots = sorted((os.path.join(r, "") for r in roots), key=len, reverse=True)
     if isinstance(x, mt.Own):
         return x    # Rungstone's own words hold no path
+    if isinstance(x, mt.Said):    # the sentence stays a sentence, with its values scrubbed
+        return mt.Said(x.form, *[scrub_roots(v, roots) for v in x.values])
+    if isinstance(x, mt.Raw):
+        return mt.Raw(scrub_roots(str(x), roots))
     if isinstance(x, str):
         for r in roots:
             x = x.replace(r, "")
@@ -2217,8 +2318,7 @@ def main(argv=None):
     else:
         if not (a.old and a.new):
             ap.error("give OLD and NEW (files or folders), or --git REV [REV]")
-        res = run(expand([a.old]), expand([a.new]), a.allow_suspected, a.context, None, a.svg_dir,
-                  (os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))))
+        res = run_inputs(a.old, a.new, a.allow_suspected, a.context, a.svg_dir)
         res["old"], res["new"] = a.old, a.new
         old_name, new_name = os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))
     if a.md:

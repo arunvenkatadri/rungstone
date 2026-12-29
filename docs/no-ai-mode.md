@@ -148,6 +148,18 @@ command, named file or folder alike, lists them under "Not read" (`not_read` in 
 - some of it was not read: the report starts with **Not everything was analysed** and the exit code is at least
   1, also with `--exit-zero` or `--fail-on none`. A CI gate never passes green on input it did not analyse.
 
+**What `complete` means.** Coverage is `complete` when every part of the input was either compared (or, for a command
+on one version, analysed) or named as not compared. A part named as not compared whose content differs between the two
+versions, as far as Rungstone can tell, makes coverage `partial`.
+
+`diff` and `review` account in this way for the files of a folder. A file they do not take from a folder (a `.txt` or `.csv` file,
+which is read only when named; a document; a source file no `.plcproj` lists) is compared by its bytes: the same bytes
+in both versions are said under *Not compared*, and a file that was added, removed or changed is listed under *Not
+read*, with partial coverage. Folders that are not searched (`.git`, `_Libraries`, build output, links) are named. Two
+folders with nothing to read give **Nothing was analysed** and exit code 3. In git mode a changed `.txt` or `.csv` file
+is named under *Not compared* and does not change the exit code, and files of other types are not named: `git diff`
+lists them.
+
 Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind it (`parse_project.py`,
 `lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they
 return 0 whenever they ran, so a gate built on a script's exit code passes on input that was not analysed.

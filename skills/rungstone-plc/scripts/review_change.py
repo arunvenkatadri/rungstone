@@ -1251,7 +1251,7 @@ def main(argv=None):
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
     elif a.old and a.new:
-        res = de.run(de.expand([a.old]), de.expand([a.new]), a.allow_suspected, 1)
+        res = de.run_inputs(a.old, a.new, a.allow_suspected, 1)
         res["old"], res["new"] = a.old, a.new
     else:
         ap.error("give --diff FILE, OLD NEW, or --git REV [REV]")
