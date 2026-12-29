@@ -54,6 +54,7 @@ from _shared import mdtext  # noqa: E402  (text from an export put into Markdown
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
 import tag_data  # noqa: E402  (Rockwell tag data: fingerprints and values, see tag_data.py)
+import export_facts  # noqa: E402  (what an export says beside logic, tags and types: for a comparison)
 import l5x_parts  # noqa: E402  (every part of an L5X export: read, ignored or not read)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
@@ -139,7 +140,9 @@ SAFETY_MODULE_RE = re.compile(
 class Ctx(object):
     """Per-run options shared by the format parsers."""
 
-    def __init__(self, allow_suspected=None, listing_only=False, declarations_only=False):
+    def __init__(self, allow_suspected=None, listing_only=False, declarations_only=False, facts=False):
+        # True when the file is read to be compared (diff_exports.load_side): export_facts.py's entries are kept
+        self.facts = facts
         self.allow_suspected = set(n.lower() for n in (allow_suspected or []))
         # True when a file is read only to decide which data types are withheld (diff_exports.consult_tree): the
         # code of IEC / SCL text blocks is not read, only their names, data types and whether they are excluded
@@ -1570,6 +1573,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
         number = text_of(kid(al, "Number")) if al is not None else None
 
         if kind == "SW.Tags.PlcTagTable":
+            if ctx.facts:
+                project.setdefault("_rest", {})["tag table", name] = export_facts.digest(blk)
             for t in descendants(blk, "SW.Tags.PlcTag"):
                 tal = kid(t, "AttributeList")
                 project["tags"].append(compact({
@@ -1595,6 +1600,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
             project["_tag_data"] += sml_start_record(name or "", SML_START_SCOPES[kind], iface, summaries, ctx)
             members = [m for _, ms in sections for m in ms]
             e = compact({"name": name, "description": ml_text(blk, "Comment"), "members": members})
+            if ctx.facts:
+                project.setdefault("_rest", {})["data type", name] = export_facts.digest(blk)
             e["_source"] = blk   # withhold_safety_types: the whole element, and the types it names
             e["_refs"] = sorted(set(n for m in members for n in type_names(m.get("data_type"))))
             project["data_types"].append(e)
@@ -1627,6 +1634,7 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                               "%s holds start values in a kind of block (%s) whose start values Rungstone does not "
                               "compare, so a change to one is not shown." % (name, kind))
 
+        facts = export_facts.simaticml_block(blk, ml_text(blk, "Title"), ml_text(blk, "Comment")) if ctx.facts else None
         if kind in ("SW.Blocks.GlobalDB", "SW.Blocks.InstanceDB", "SW.Blocks.ArrayDB"):
             inst_of = text_of(kid(al, "InstanceOfName")) if al is not None else None
             for _, ms in sections:
@@ -1636,11 +1644,11 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                     t["scope"] = "db:" + name
                     project["tags"].append(t)
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": kind.split(".")[-1],
-                                                "number": number, "instance_of": inst_of,
+                                                "number": number, "instance_of": inst_of, "_facts": facts,
                                                 "description": ml_text(blk, "Comment"), "networks": []}))
             continue
 
-        entry = {"id": name, "program": None, "name": name, "kind": kind.split(".")[-1], "number": number,
+        entry = {"id": name, "program": None, "name": name, "kind": kind.split(".")[-1], "number": number, "_facts": facts,
                  "language": lang, "title": ml_text(blk, "Title"), "description": ml_text(blk, "Comment"),
                  "interface": [{"section": s, "members": ms} for s, ms in sections if ms]}
         nets = []
@@ -1701,6 +1709,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                     e = {"number": e["number"], "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True}
                 final.append(compact(e))
         entry["networks"] = final
+        if facts and any(e.get("withheld") for e in final):
+            facts["uses"] = {}   # nothing of a withheld network is shown
         project["routines"].append(compact(entry))
     return project
 
@@ -3423,6 +3433,8 @@ def parse_plcopen(path_, root, ctx):
                   if v.attrib.get("name")] if bk == "enum" else None
         e = compact({"name": dt.attrib.get("name"), "kind": bk, "members": members, "values": values,
                      "description": po_doc(dt), "pragmas": po_attributes(dt)})
+        if ctx.facts:
+            project.setdefault("_rest", {})["data type", dt.attrib.get("name")] = export_facts.digest(dt)
         e["_source"] = dt   # withhold_safety_types: the whole element, and every type it names
         e["_refs"] = sorted(set(n for m in members for n in type_names(m.get("data_type"))) |
                             set(n for x in descendants(dt, "derived") for n in type_names(x.attrib.get("name"))))
@@ -3443,6 +3455,8 @@ def parse_plcopen(path_, root, ctx):
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
         entry.update(po_codesys_meta(pou, iface))
+        if ctx.facts:
+            entry["_facts"] = export_facts.plcopen_pou(pou)
         if lang == "ST":
             entry["lines"] = content
         elif content:
@@ -3494,6 +3508,9 @@ def parse_plcopen(path_, root, ctx):
         methods = sorted(m.attrib.get("name") for m in descendants(itf, "Method") if m.attrib.get("name"))
         project["routines"].append(compact({"id": itf.attrib["name"], "program": None, "name": itf.attrib["name"],
                                             "kind": "interface", "methods": methods, "extends": meta.get("extends")}))
+    if ctx.facts:
+        project.setdefault("_rest", {})["the export's part outside its blocks and types", None] = export_facts.digest(
+            *[c for c in list(root) if lname(c) not in ("fileHeader", "contentHeader", "types")])
     places = po_global_containers(root)
     full = po_global_places(root)
     for gv in descendants(root, "globalVars"):
@@ -3503,6 +3520,10 @@ def parse_plcopen(path_, root, ctx):
         # where the list is in full, when its scope name leaves part of that out (a named list in a resource)
         place = full.get(id(gv)) if full.get(id(gv)) and full.get(id(gv)) != places.get(id(gv)) else None
         gv_attrs = po_attributes(gv)
+        if ctx.facts:
+            lists = project.setdefault("_rest", {})
+            key = ("global variable list", places.get(id(gv)) or "(no name)")
+            lists[key] = lists.get(key, "") + export_facts.digest(gv)
         for v in kids(gv, "variable"):
             project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "place": place,
                                             "data_type": po_type(v),
@@ -4327,15 +4348,27 @@ def parse_csv_map(path_, text, ctx, rows=None):
         pr["warnings"].append(why)
         return mark_not_read(pr, os.path.basename(path_), why)
     ci_name, ci_addr, ci_desc = col(CSV_NAME_COLS), col(CSV_ADDR_COLS), col(CSV_DESC_COLS)
+    # the columns the reader takes nothing from, by their header, and the rows it takes no signal from
+    spare = [(i, h) for i, h in enumerate(header) if i not in (ci_name, ci_addr, ci_desc)]
+    left = [r for r in rows[:hi] if any(c.strip() for c in r)]
     for row in rows[hi + 1:]:
         if not any(c.strip() for c in row):
             continue
         get = lambda i: row[i].strip() if i is not None and i < len(row) and row[i].strip() else None
         name, addr, desc = get(ci_name), get(ci_addr), get(ci_desc)
         if not (name or addr):
+            left.append(row)
             continue
         project["tags"].append(compact({"name": name or addr, "address": addr if name else None, "description": desc,
                                         "scope": "io map", "source": "io map: " + os.path.basename(path_)}))
+        if ctx.facts:
+            project["tags"][-1]["_columns"] = dict((h or "column %d" % (i + 1), get(i)) for i, h in spare)
+            beyond = [c.strip() for c in row[len(header):] if c.strip()]
+            if beyond:
+                project["tags"][-1]["_columns"]["cells past the last header"] = ", ".join(beyond)
+    if ctx.facts:
+        project["_rest"] = {("rows of the I/O list with neither a name nor an address, or above its header", None):
+                            json.dumps([[c.strip() for c in r] for r in left])}
     return project
 
 
