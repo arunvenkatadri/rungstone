@@ -561,7 +561,7 @@ class NotReadIsSaid(unittest.TestCase):
         got = pp.parse_decls("VAR\n%s\nEND_VAR\n" % text)
         self.assertEqual(getattr(got, "unread", 0), 0)
         self.assertEqual([(d["name"], d.get("description")) for _, d in got],
-                         [("a", "over"), ("b", None), ("c", None), ("d", None), ("e", "one"), ("s", None), ("s.m", None)])
+                         [("a", "over two lines : INT;"), ("b", None), ("c", None), ("d", None), ("e", "one"), ("s", None), ("s.m", None)])
 
     def test_unclosed_list(self):
         """A list that is never closed keeps its names, with the gap said, and loses nothing after it."""
