@@ -10,17 +10,19 @@ is only read: nothing is checked out, and the working tree, the index and the re
 
 Run from the top folder of the repository. The example compares two commits of Rungstone's own repository,
 `14eca2f~1` and `14eca2f`, looking only under `fixtures/plc` (that commit reworded two tag descriptions,
-two declaration comments and an I/O module comment).
+two declaration comments and an I/O module comment, and changed three CSV files of a simulation).
 
 ```sh
 python3 -m rungstone diff --git 14eca2f~1 14eca2f --path fixtures/plc
 ```
 
 Output (exit code 1: there are changes; 0 means no differences in what Rungstone reads and compares; the
-"Not compared" list is trimmed):
+"Not read" and "Not compared" lists are trimmed; the CSV files are named there, as Rungstone does not read them):
 
 ````text
 # Changes: `14eca2f~1` -> `14eca2f`
+
+**Not everything was analysed.** 6 file(s) or object(s) were not read (listed under Not read); nothing in this report covers them.
 
 0 routine(s) changed (0 rung/line changes), 0 added, 0 removed; 0 tag(s) added, 0 removed, 2 changed; 0 data type change(s); 2 declaration(s) changed; 0 task change(s); 0 I/O mapping change(s); 0 AOI definition change(s).
 
@@ -58,7 +60,7 @@ Line-level changes in POU, GVL, DUT and TYPE declarations, initial values, membe
 - 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, NC *)
 + 4:     Stop_PB AT %IX0.1 : BOOL;      (* was Stop_PB, normally closed *)
 ```
-[... 13 lines trimmed ...]
+[... 19 lines trimmed ...]
 ````
 
 ```sh
@@ -70,6 +72,8 @@ Output (exit code 1: there is a question, about the module comment Rungstone doe
 ````text
 # Review questions: `14eca2f~1` -> `14eca2f`
 
+**Not everything was analysed.** 6 file(s) or object(s) were not read (listed under Not read); nothing in this report covers them.
+
 Rungstone read this change and lists what an engineer would usually ask about it. These are questions, not findings: nothing here says the change is right or wrong. The engineer who owns the change answers them and decides.
 
 ## The change
@@ -77,12 +81,23 @@ Rungstone read this change and lists what an engineer would usually ask about it
 - 2 tag(s) changed
 - 2 declaration(s) changed
 
+## Not read: changes in these are not shown
+
+These were not read, so nothing below covers them:
+
+- **`fixtures/plc/timers_hmi/sim/mapping.csv` (old)**: `taken as a table no reader recognises, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+- **`fixtures/plc/two_tank/sim/mapping.csv` (old)**: `taken as an I/O list in a form no reader takes, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+- **`fixtures/plc/two_tank/sim/mapping_scaled.csv` (old)**: `taken as an I/O list in a form no reader takes, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+- **`fixtures/plc/timers_hmi/sim/mapping.csv` (new)**: `taken as a table no reader recognises, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+- **`fixtures/plc/two_tank/sim/mapping.csv` (new)**: `taken as an I/O list in a form no reader takes, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+- **`fixtures/plc/two_tank/sim/mapping_scaled.csv` (new)**: `taken as an I/O list in a form no reader takes, which Rungstone does not read; compare it in another tool (changed between the revisions).`
+
 ## Parts of the export Rungstone does not read
 
 **Q1** (`Fill_Station.L5X: Controller/Modules/Module[DI_Card]`): 1 part(s) of `Controller/Modules/Module[DI_Card]` that Rungstone does not read changed: `Controller/Modules/Module[DI_Card]/Communications/Connections/Connection[InputData]/InputTag/Comments` (`changed`). What changed in them, and was it on purpose? Compare them in the vendor tool.
 
 ## Not looked at
-[... 12 lines trimmed ...]
+[... 18 lines trimmed ...]
 ````
 
 For your own project, the same commands take any two commits, tags or branches (`--git main feature`), or one

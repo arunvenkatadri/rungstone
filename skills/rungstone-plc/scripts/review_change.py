@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
+import st_guards  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
 from _shared import linear_re  # noqa: E402
@@ -573,7 +574,7 @@ def review_logic(rv, res, outputs):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
-        asked_before = len(rv.items)
+        asked_before, conditions_gone = len(rv.items), []
         # rungs that only moved (the same text removed in one place and added in another, and the graph comparison
         # says a rung moved): asked about as a move above, not as logic removed or added
         moved = set()
@@ -588,6 +589,7 @@ def review_logic(rv, res, outputs):
                         # sheets after a moved one are renumbered) only when every copy of it removed is added back
                         if norm(x) in other and (h.get("kind") != "network" or other[norm(x)] == mine[norm(x)]):
                             moved.add((side, str(x.get("number"))))
+        gone_at = dict((x["line"], x["target"]) for x in c.get("writes_gone") or [])
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
@@ -611,7 +613,7 @@ def review_logic(rv, res, outputs):
                        "safety-rated signal? If so, the safety team reviews the change and the logic stays with "
                        "them." % ", ".join("`%s`" % t for t in touched), ev)
             if h["op"] in ("changed", "removed") and writes and gone:
-                per = per_target(h)
+                per = per_target(h, gone_at)
                 pairs = [(t, sorted(g)) for t, g in per.items() if g] if per is not None else [(", ".join(sorted(writes)), gone)]
                 for target, gl in pairs:
                     gl = [g for g in gl if INTERLOCK_WORD_RE.search(g)] or gl
@@ -632,14 +634,21 @@ def review_logic(rv, res, outputs):
                     COND_RE.search(x.get("text") or "") for x in h.get("old") or []):
                 # an IF / ELSIF / WHILE condition lost a term: the statements under it now run without it
                 gl = [g for g in gone if INTERLOCK_WORD_RE.search(g)] or gone
-                rv.ask("interlock", w, "%s no longer appear%s in a condition (%s). Was removing %s intended, and what "
-                       "now stops the statements under that condition when %s is not met?"
+                rv.ask("interlock", w, CONDITION_GONE
                        % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "",
                           "; ".join((x.get("text") or "").strip() for x in h.get("new") or []) or "removed",
                           "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
+            elif h["op"] == "removed" and not writes and gone and any(COND_RE.search(x.get("text") or "") for x in h["old"]):
+                conditions_gone.append((w, gone, ev))
             if h["op"] == "removed" and h.get("writes_removed"):
                 rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
                        "keep its last value?" % ", ".join("`%s`" % x for x in h["writes_removed"]), ev)
+            # a write replaced by a write of something else is a write removed
+            replaced = sorted(set(gone_at[x["number"]] for x in h.get("old") or [] if x.get("number") in gone_at)
+                              - set(h.get("writes_added") or []) - written(h.get("new") or []))
+            if h["op"] == "changed" and replaced:
+                rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
+                       "keep its last value?" % ", ".join("`%s`" % x for x in replaced), ev)
             hit = sorted(writes.intersection(outputs))
             for t in hit:
                 if t in (h.get("writes_added") or []):
@@ -652,6 +661,16 @@ def review_logic(rv, res, outputs):
             review_timers(rv, w, h, ev)
             if h.get("kind") == "line":
                 review_st_conditions(rv, w, h, ev, (c.get("language") or "").upper() == "SCL")
+        review_unguarded(rv, r, c, rv.items[asked_before:])
+        for w, names, ev in conditions_gone:
+            # a condition line removed: whatever st_guards.py made of it, its names are asked about
+            text = " ".join(q["question"].split(" no longer appear")[0] for q in rv.items[asked_before:]
+                            if " no longer appear" in q["question"])
+            names = [x for x in names if "`%s`" % x not in text]
+            gl = [x for x in names if INTERLOCK_WORD_RE.search(x)] or names
+            if gl:
+                rv.ask("interlock", w, CONDITION_GONE % (", ".join("`%s`" % x for x in gl), "s" if len(gl) == 1 else "", "removed",
+                       "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
         if stl_change and len(rv.items) == asked_before:
             # the rules above can miss an STL change (an inverted contact A -> AN, a changed jump): it must still
             # reach a person
@@ -662,6 +681,50 @@ def review_logic(rv, res, outputs):
                    "or a jump changed. Has someone checked the change statement by statement?"
                    % (r, ", ".join(nets) or "?"),
                    snippet(next(h for h in c["hunks"] if h["op"] != "comment")))
+
+
+CONDITION_GONE = ("%s no longer appear%s in a condition (%s). Was removing %s intended, and what now stops the statements "
+                  "under that condition when %s is not met?")
+
+
+def review_unguarded(rv, r, c, asked):
+    """Ask about each write that lost a condition (st_guards.py) which no question of this routine names yet: its
+    IF and END_IF are gone or commented out, it was moved out of the block, or an early RETURN went."""
+    def lost(q):
+        return q["question"].split(" no longer appear")[0]
+
+    def named(x, target):
+        """Whether a question asked already says that name x is gone from the logic of target, or from a condition."""
+        return any(" no longer appear" in q["question"] and
+                   ("`%s`" % x in lost(q) or "`%s`" % x.split(".")[0] in lost(q)) and
+                   (re.search(r"[`\s]%s[`,]" % re.escape(target), q["question"]) or "in a condition (" in q["question"])
+                   for q in asked)
+    groups = {}
+    for u in c.get("unguarded") or []:
+        names = [x for x in u["names"] if not named(x, u["target"])]
+        names = [x for x in names if INTERLOCK_WORD_RE.search(x)] or names
+        # a write that lost several conditions of which one was asked about is asked about for the others only when
+        # they read like an interlock
+        if len(names) < len(u["names"]) and not any(INTERLOCK_WORD_RE.search(x) for x in names):
+            continue
+        g = groups.setdefault((tuple(names), u["call"]), [])
+        g.append(u)
+    for (names, call), us in groups.items():
+        targets = []
+        for u in us:
+            if u["target"] not in targets:
+                targets.append(u["target"])
+        shown = ", ".join("`%s`" % t for t in targets[:8]) + (" and %d more" % (len(targets) - 8) if len(targets) > 8 else "")
+        one = len(names) == 1
+        words = [re.compile(r'(?<![\w.])%s(?!\w)' % re.escape(x.split(".")[-1]), re.I) for x in names]
+        hunks = [h for h in c["hunks"] if h["op"] != "comment"]
+        about = [h for h in hunks if any(p.search(x.get("text") or "") for p in words for x in h.get("old") or [])]
+        rv.ask("interlock", "%s line %s" % (r, us[0]["new_line"]),
+               "%s no longer appear%s in the logic that %s %s, or in a condition around it. Was removing %s as a condition "
+               "intended, and what now stops %s when %s is not met?" % (
+                   ", ".join("`%s`" % x for x in names), "s" if one else "", "calls" if call else "writes", shown,
+                   "it" if one else "them", shown, "that condition" if one else "those conditions"),
+               snippet((about or hunks)[0]) if hunks else [])
 
 
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"
@@ -763,11 +826,17 @@ def review_st_conditions(rv, w, h, ev, scl=False):
                        % (m.group(1), v, v), ev)
 
 
-ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")
+ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#%]*)\s*:=\s*(.*)$")
 
 
-def per_target(h):
-    """For ST assignments: {target: identifiers its old expression read and its new one no longer reads}.
+def written(lines):
+    """The targets a run of structured-text lines assigns."""
+    return set(st_guards.plain(m.group(1)) for m in (ASSIGN_RE.match(x.get("text") or "") for x in lines) if m)
+
+
+def per_target(h, gone_at=None):
+    """For ST assignments: {target: identifiers its old expression read and its new one no longer reads}. A target
+    whose write is gone (gone_at: {old line: target}) is one of them, with what the new lines do not read.
     None when the hunk is not plain assignments (ladder rungs, IF blocks), so the caller asks per hunk."""
     def collect(lines):
         out = {}
@@ -780,7 +849,11 @@ def per_target(h):
     a, b = collect(h.get("old") or []), collect(h.get("new") or [])
     if a is None or b is None:
         return None
-    return dict((t, a[t] - b.get(t, set())) for t in a if t in b or h["op"] == "removed")
+    gone = set((gone_at or {}).get(x.get("number")) for x in h.get("old") or [])
+    new = set().union(*b.values()) if b else set()
+    # what a latch reads of itself (Motor := Start OR Motor) is no condition of it
+    return dict((t, a[t] - (b[t] if t in b else set() if h["op"] == "removed" else new) - {t})
+                for t in a if t in b or h["op"] == "removed" or t in gone)
 
 
 def review_timers(rv, w, h, ev):

@@ -20,6 +20,9 @@ import input_files  # noqa: E402
 ST = "PROGRAM Main\nVAR\n a : BOOL;\nEND_VAR\na := TRUE;\nEND_PROGRAM\n"
 RUNG = "SOR 0 XIC(Start) OTE(Motor) EOR\n"
 IO = "Name,Address,Comment\nStart,I0.0,start button\n"
+TIA = "Name;Path;Data Type;Logical Address;Comment\nStart;Default tag table;Bool;%M0.0;start\n"
+IO_DE = "Symbol;Adresse;Datentyp;Kommentar\nXV101;%A0.0;BOOL;Ventil\n"
+XIC = "XIC I:1/0 XIO I:1/1 OTE O:2/0\n"
 COMMANDS = ("diff", "review", "what-changed")
 
 
@@ -75,18 +78,26 @@ class Case(unittest.TestCase):
 class ExitCodes(Case):
     def test_a_file_that_is_no_project_file_changes_nothing(self):
         old = {"Main.st": ST, "README.md": "a", ".DS_Store": "a", ".gitignore": "a", "doc/x.pdf": "a", "Main.st.bak": ST,
-               "notes.txt": "Add a TON and a MOV.", "table.csv": "a,b\n1,2\n", "ci/run.py": "a", "_Boot/x.bin": "a",
+               "notes.txt": "Add a TON and a MOV.", "ci/run.py": "a", "_Boot/x.bin": "a",
                "gone.png": "a", ".github/x.yml": "a", "empty.txt": "", "LICENSE": "words"}
         new = dict((k, v if k == "Main.st" else v + "z") for k, v in old.items() if k != "gone.png")
         self.assertEqual(self.codes(old, dict(new, **{"added.docx": "x"})), {0})
 
     def test_a_project_file_that_is_not_taken_is_listed_when_it_differs(self):
         for name, a, b in (("rungs.txt", RUNG, RUNG + RUNG), ("io.csv", IO, IO + "Stop,I0.1,x\n"), ("rungs.txt", None, RUNG),
-                           ("x.project", "a", "b"), ("_Libraries/x.st", ST, ST + "\n"), ("x.hmiscreen", "a", "b")):
+                           ("table.csv", "a,b\n1,2\n", "a,b\n1,3\n"), ("tags.csv", TIA, TIA.replace("M0.0", "M0.1")),
+                           ("io.csv", IO_DE, IO_DE.replace("Ventil", "Klappe")), ("rungs.txt", XIC, XIC.replace("O:2/0", "O:2/1")),
+                           ("io.txt", IO_DE, IO_DE.replace("Ventil", "Klappe")), 
+                          
+                           ("odd.xml", "<a>1</a>", "<a>2</a>"), ("x.project", "a", "b"), ("_Libraries/x.st", ST, ST + "\n"), ("x.hmiscreen", "a", "b")):
             with self.subTest(name, old=a is not None):
                 old = {"Main.st": ST} if a is None else {"Main.st": ST, name: a}
                 self.assertEqual(self.codes(old, {"Main.st": ST, name: b}), {1})
                 self.assertEqual(self.codes(old, {"Main.st": ST, name: b}, "--exit-zero"), {1})
+
+    def test_plc_source_in_a_folder_with_rungstones_name(self):
+        for name in (".rungstone/x.st", "sub/.rungstone/x.st"):
+            self.assertEqual(self.codes({"Main.st": ST, name: ST}, {"Main.st": ST, name: ST.replace("TRUE", "FALSE")}), {1})
 
     def test_the_same_file_that_is_not_taken_changes_nothing(self):
         files = {"Main.st": ST, "rungs.txt": RUNG, "io.csv": IO, "x.project": "a", "README.md": "a"}
@@ -112,6 +123,25 @@ class Reports(Case):
                     md = cli(cmd, *args)[1]
                     self.assertIn("taken as ladder text", md)
                     self.assertRegex(md, r"no control project files[^\n]*n\.txt")
+
+    def test_a_text_no_reader_knows_is_named_when_it_changed(self):
+        a, b = {"Main.st": ST, "n.txt": "hello", "same.txt": "x"}, {"Main.st": ST, "n.txt": "bye", "same.txt": "x", "new.txt": "y"}
+        for args in self.make(a, b):
+            for cmd in COMMANDS:
+                with self.subTest(cmd=cmd, mode=args[0] == "--git"):
+                    md = cli(cmd, *args)[1]
+                    line = next((x for x in md.splitlines() if "Text files that changed" in x), "")
+                    self.assertIn("n.txt", line)
+                    self.assertIn("new.txt", line)
+                    self.assertNotIn("same.txt", line)
+
+    def test_a_table_no_reader_takes_is_not_said_to_be_readable(self):
+        for text, kind in ((TIA, "a PLC tag table"), (IO_DE, "an I/O list"), ("a,b\n1,2\n", "a table no reader recognises")):
+            for cmd in COMMANDS:
+                with self.subTest(cmd=cmd, kind=kind):
+                    md = cli(cmd, *self.make({"Main.st": ST, "t.csv": text}, {"Main.st": ST, "t.csv": text + "x\n"})[0])[1]
+                    self.assertIn("taken as " + kind, md)
+                    self.assertNotIn("give the file itself", md)
 
     def test_a_long_list_of_ignored_files_is_short(self):
         args = self.make({"Main.st": ST}, dict({"Main.st": ST}, **dict(("d%02d.md" % i, "x") for i in range(40))))[0]

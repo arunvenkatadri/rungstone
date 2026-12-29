@@ -11,10 +11,13 @@ Every file is in one of three classes, the same in folder mode and git mode (doc
 3. compared: a file with an extension of parse_project.PLC_EXT, outside the folders that are not searched.
 
 This module tells 1 from 2. Text files that may be either (.txt, .csv, no extension) are decided by what the reader
-for single files makes of them, and the answer says what the file was taken as.
+for single files makes of them, then by their look (looks_like), and the answer says what the file was taken as. When
+neither knows a file, a .csv is class 2, since a table beside a project is nearly always data, and a .txt is a
+document (UNKNOWN_TEXT), which the reports name when it differs.
 """
 import fnmatch
 import os
+import re
 
 import parse_project as pp
 
@@ -29,6 +32,7 @@ IGNORED_EXT = frozenset((
     ".suo .user").split())                                                                       # tools and settings
 SNIFFED_EXT = (".txt", ".csv", ".xlsx", ".xlsm", "")   # a document or a project file: its content says which
 SNIFF_BYTES = 16 * 1024 * 1024
+SNIFF_CHARS = 256 * 1024
 NOT_SEARCHED_OWN = (".git", ".rungstone")   # git's and Rungstone's own data
 FORMAT_WORDS = {
     "ladder-text": "ladder text",
@@ -38,6 +42,44 @@ FORMAT_WORDS = {
     "io-map-xlsx-unread": "a workbook that could not be opened, so it may be an I/O list",
     "event-log-csv": "an event or trend log",
 }
+
+
+UNKNOWN_TEXT = "a text no reader recognises"   # a .txt: a document, named when it differs
+NO_READER = ("a PLC tag table", "an I/O list in a form no reader takes", "ladder text without rung marks",
+             "a table no reader recognises")   # class 2, and not readable as a single file either
+NAME_HEAD = frozenset("name symbol tag tagname variable symbolname bezeichnung signal nom nombre symbole".split())
+ADDRESS_HEAD = frozenset("address adresse logicaladdress logischeadresse operand absoluteaddress ioaddress adress "
+                         "dirección direccion indirizzo".split())
+# an address on its own in a cell: %I0.0, E 0.0, %EW64, DB1.DBX0.0, I:1/0, N7:0, Local:1:I.Data.0
+ADDRESS_RE = re.compile(r"%[IQMEA][XBWDL]?\d+(\.\d+)*|[IQMEA] ?\d+\.\d|[IQMEA][BWD] ?\d+|DB\d+\.DB[XBWD]\d+(\.\d)?|"
+                        r"[IOBNTCRFS]\d*:\d+(\.\d+)?(/\d+|\.[A-Z]+)?|\w+:\d+:[IO](\.\w+)+", re.I)
+RUNG_WORD_RE = re.compile(r"\b(XIC|XIO|OTE|OTL|OTU|ONS|OSR|TON|TOF|RTO|CTU|CTD|RES|MOV|EQU|NEQ|GRT|LES|GEQ|LEQ|ADD|SUB)"
+                          r"\s+[A-Z]{1,2}\d*:\d+(?:[./]\w+)*")
+
+
+def looks_like(text):
+    """What a text no reader takes looks like (one of NO_READER), or None: ladder text without SOR and EOR (a line with
+    two instructions and their addresses), or a table whose header names a name and an address column, or that has an
+    address in half of its lines."""
+    lines = [l.strip() for l in text[:SNIFF_CHARS].splitlines() if l.strip()][:400]
+    if any(len(RUNG_WORD_RE.findall(l)) > 1 for l in lines):
+        return "ladder text without rung marks"
+    for sep in ";\t,|":
+        rows = [[c.strip().strip('"').strip() for c in l.split(sep)] for l in lines if sep in l]
+        if len(rows) < 2 or len(rows) * 2 < len(lines):
+            continue
+        head = set(re.sub(r"[\W_]", "", c).lower() for c in rows[0])
+        if head & NAME_HEAD and head & ADDRESS_HEAD:
+            return "a PLC tag table" if "logicaladdress" in head else "an I/O list in a form no reader takes"
+        if sum(1 for r in rows if any(ADDRESS_RE.fullmatch(c) for c in r)) * 2 >= len(rows):
+            return "an I/O list in a form no reader takes"
+    return None
+
+
+def is_git_dir(full):
+    """A real git directory, not a folder of the project that has its name."""
+    return os.path.basename(full) == ".git" and os.path.isfile(os.path.join(full, "HEAD")) and \
+        os.path.isdir(os.path.join(full, "objects")) and os.path.isdir(os.path.join(full, "refs"))
 
 
 def content_class(path):
@@ -55,13 +97,20 @@ def content_class(path):
     except Exception:   # any reader failure: what the file holds is not known
         return False, "a file whose content could not be told"
     fmt = pr.get("format") or "unknown"
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".txt", ".csv", "") and (fmt == "unknown" or fmt == "io-map-csv" and not pr.get("tags") or
+                                        fmt == "instruction-list-text"):
+        like = looks_like(pp.read_text(path))
+        if like and fmt != "instruction-list-text" or like == NO_READER[2]:
+            return False, like
     if fmt == "instruction-list-text" and not pp.textsniff.is_mnemonic_list(pp.read_text(path)):
-        return True, "a document"   # prose that names an instruction
+        # prose that names an instruction
+        return (False, NO_READER[3]) if ext == ".csv" else (True, UNKNOWN_TEXT if ext == ".txt" else "a document")
     if fmt == "event-log-csv":
         return True, FORMAT_WORDS[fmt]
     if fmt in ("unknown", "unknown-xml", "refused-xml") or (
             fmt in ("io-map-csv", "io-map-xlsx") and not pr.get("tags")):
-        return True, "a document"
+        return (False, NO_READER[3]) if ext == ".csv" else (True, UNKNOWN_TEXT if ext == ".txt" else "a document")
     return False, FORMAT_WORDS.get(fmt, "PLC source")
 
 
@@ -85,10 +134,10 @@ def file_class(name, path):
     base = parts[-1]
     ext = os.path.splitext(base)[1].lower()
     skipped = [p for p in parts[:-1] if p in pp.SKIP_DIRS]
-    if any(p in NOT_SEARCHED_OWN for p in skipped):
-        return True, "git's or Rungstone's own data"
     if ext in pp.PLC_EXT:
         return False, "PLC source in a folder that is not searched" if skipped else "PLC source"
+    if any(p in NOT_SEARCHED_OWN for p in skipped):
+        return True, "git's or Rungstone's own data"
     if skipped:
         return True, "build output"
     if ext in IGNORED_EXT or base.endswith("~"):

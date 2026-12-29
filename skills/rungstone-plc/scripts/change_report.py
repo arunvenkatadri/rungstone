@@ -152,9 +152,7 @@ STATE_MARKER = ".rungstone/rungstone-state.json"
 SKIP_FOLDERS = set(de.SKIP_DIRS) - set(SUMMARY_DIRS)
 
 
-def is_git_dir(full):
-    return os.path.basename(full) == ".git" and os.path.isfile(os.path.join(full, "HEAD")) and \
-        os.path.isdir(os.path.join(full, "objects")) and os.path.isdir(os.path.join(full, "refs"))
+is_git_dir = input_files.is_git_dir
 
 
 def is_state_dir(full, root):
@@ -279,6 +277,8 @@ def other_file_reason(path, rel_path=None, taken_as=None):
     if skip:
         return "not_read", "in a `%s` folder, which this report does not compare (build output, library cache or " \
                            "tool state; a POU there would collide with the project's own)" % skip
+    if taken_as in input_files.NO_READER:
+        return "not_read", "taken as %s, which Rungstone does not read; compare it in another tool" % taken_as
     if taken_as and ext in input_files.SNIFFED_EXT + (".json",):
         return "not_read", "taken as %s, which this report does not take from a folder or a repository; give the file " \
                            "itself on both sides to have it compared" % taken_as

@@ -159,16 +159,21 @@ classes, by the same rule for two folders and for two git revisions:
 
 | Class | Examples | In the report | Coverage and exit code |
 |---|---|---|---|
-| 1. Not a control project file | README and other `.md`, `.pdf`, images, dot files such as `.gitignore` and `.DS_Store`, archives, backups (`.bak`), scripts, a `.txt` or `.csv` that is a document | at most a short list of the files that differ | never changed by it |
-| 2. A project file these commands do not take from a folder | ladder text in a `.txt`, an I/O list in a `.csv`, a binary project (`.ACD`, `.project`), a file type Rungstone does not know, PLC source in a folder that is not searched (`_Libraries`) | when it was added, removed or changed: listed as not compared, with what it was taken as | `partial`, exit code at least 1 |
+| 1. Not a control project file | README and other `.md`, `.pdf`, images, dot files such as `.gitignore` and `.DS_Store`, archives, backups (`.bak`), scripts, an event or trend log, a `.txt` that no reader recognises | at most a short list of the files that differ; a `.txt` that differs is always named as changed and not compared | never changed by it |
+| 2. A project file these commands do not take from a folder | ladder text in a `.txt`, any other `.csv` (an I/O list, a PLC tag table, a table no reader recognises), a binary project (`.ACD`, `.project`), a file type Rungstone does not know, PLC source in a folder that is not searched (`_Libraries`, `.rungstone`) | when it was added, removed or changed: listed as not compared, with what it was taken as | `partial`, exit code at least 1 |
 | 3. Read and compared | `.L5X`, `.st`, `.scl`, `.TcPOU`, PLCopen XML and the other formats Rungstone reads | its changes | by what was found |
 
 A `.txt`, `.csv` or Excel file, or one without an extension, can be class 1 or 2. Its content decides, with the
-readers that are used when such a file is given by name, and the report says what it was taken as. To compare a file
-of class 2 that Rungstone can read, give its two versions as files.
+readers that are used when such a file is given by name, and the report says what it was taken as. Tag tables and I/O
+lists in a form no reader takes, and ladder text without `SOR` and `EOR`, are recognised by their look. When nothing
+recognises the content, a `.csv` is class 2, because a table beside a PLC project is nearly always data, and a `.txt`
+is a document. To compare a file of class 2 that Rungstone can read, give its two versions as files.
 
 When neither side holds a file of class 3, nothing was compared: the report says **Nothing was analysed** and the exit
 code is 3, in every mode.
+
+With two git revisions only the files that changed between them are read. A file that did not change and cannot be read
+is therefore listed for two folders, with exit code 1, and not for two revisions.
 
 `--exclude GLOB` (repeatable) leaves paths out of all three classes: `--exclude docs`, `--exclude '*.txt'`, `--exclude
 'archive/*'`. A pattern without a slash matches a file or folder of that name at any depth; one with a slash is

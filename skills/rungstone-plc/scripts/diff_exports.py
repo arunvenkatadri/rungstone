@@ -58,6 +58,7 @@ import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import input_files  # noqa: E402
 import plc_text  # noqa: E402
+import st_guards  # noqa: E402
 from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
@@ -888,6 +889,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         if hunks or ifc or meta or graph:
             entry = {"routine": k, "hunks": hunks, "interface": ifc, "meta": meta,
                      "language": rn[k].get("language") or ro[k].get("language")}
+            if any(h["kind"] == "line" and h["op"] != "comment" for h in hunks) and entry["language"] not in ("STL", "IL"):
+                entry.update(st_guards.compare(
+                    items_of(ro[k])[1], items_of(rn[k])[1], (entry["language"] or "").upper() == "SCL",
+                    [set(x["number"] for h in hunks if h["op"] != "comment" for x in h[side]) for side in ("old", "new")]))
             if graph:
                 entry["graph"] = gd.public(graph)
                 drawings.append((k, graph))
@@ -1429,7 +1434,7 @@ def folder_rest(root, taken, exclude=()):
     """({path in the folder: file}, [folders not searched], [links to folders], [paths left out by exclude]) of a
     folder given as input: every file in it that is not in taken. The files of a TwinSAFE folder are left out: its
     .splcproj stands for them and compares their fingerprints. Of a folder that is not searched (SKIP_DIRS) only PLC
-    source is in the first part, and nothing of git's or Rungstone's own folder."""
+    source is in the first part, and nothing of a git directory."""
     taken = set(taken)
     rest, closed, links, left, found = {}, [], [], [], []
     for dp, dns, fns in os.walk(root):
@@ -1443,7 +1448,7 @@ def folder_rest(root, taken, exclude=()):
                 closed.append(rel)
             elif os.path.islink(os.path.join(dp, d)):
                 links.append(rel)
-        dns[:] = sorted(d for d in dns if d not in input_files.NOT_SEARCHED_OWN)
+        dns[:] = sorted(d for d in dns if not input_files.is_git_dir(os.path.join(dp, d)))
         found += [os.path.join(dp, f) for f in sorted(fns)]
     safety = dm.pp.twinsafe_folders(found)
     for f in found:
@@ -1495,6 +1500,8 @@ def not_taken_reason(x):
     if x["taken_as"].startswith("PLC source"):
         why = "in a folder that is not searched" if "folder" in x["taken_as"] else \
             "not compiled, because no .plcproj of the folder lists it"
+    elif x["taken_as"] in input_files.NO_READER:
+        why = "taken as %s, which Rungstone does not read; compare it in another tool" % x["taken_as"]
     elif ext in input_files.SNIFFED_EXT:
         why = "taken as %s, which is not taken from a folder or a repository; give the file itself on both sides to " \
               "have it compared" % x["taken_as"]
@@ -1542,6 +1549,12 @@ def account(res, rest, nothing=False):
             res["not_compared"].append(mt.Said(
                 "Files that are not taken from a folder, with the same bytes in both versions (taken as " + kind
                 + "): %s.", some(kinds[kind])))
+    texts = [x["file"] for x in ignored if x["taken_as"] == input_files.UNKNOWN_TEXT and x["change"] != SAME_BYTES]
+    if texts:
+        # never shortened: what such a file holds is not known
+        res["not_compared"].append(mt.Said(
+            "Text files that changed, were added or were removed, and were not compared (no reader recognises them, so they "
+            "are taken as documents; look at each): %s.", sorted(texts)))
     if ignored:
         ignored.sort(key=lambda x: (x["change"] == SAME_BYTES, x["file"]))
         res["not_compared"].append(mt.Said(
@@ -2429,6 +2442,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if more and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(more))
+    if listing_only and res["coverage"]["status"] == "none" and cp and dm.pp.coverage(cp)["status"] != "none":
+        # git mode reads only the changed files: the project they belong to is there, as it is for two folders
+        res["coverage"] = dict(res["coverage"], status="partial")
     if "rest" in consult:
         account(res, consult["rest"], consult.get("nothing") and res["coverage"]["files"] == 0)
         say_excluded(res, *consult["excluded"])
