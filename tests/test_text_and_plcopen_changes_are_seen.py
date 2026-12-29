@@ -10,10 +10,12 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "skills", "rungstone-plc", "scripts"))
 import diff_exports as de  # noqa: E402
+import parse_project as pp  # noqa: E402
 import plc_text  # noqa: E402
 
 SORTER = os.path.join(ROOT, "fixtures", "plc", "codesys_sorter", "Sorter_PLCopen.xml")
@@ -142,9 +144,12 @@ class TextThatDiffersWithNothingShown(Case):
         self.assertEqual((res["coverage"]["status"], len(self.said(res))), ("complete", 1))
 
     def test_text_that_nothing_shows_is_named(self):
-        res = self.diff(".st", self.ST, self.ST + "\nz := 2;\n")
-        self.assertEqual(res["coverage"]["status"], "partial")
-        self.assertEqual([len(res["not_read"][s]) for s in ("old", "new")], [1, 1])
+        # the reader lists the statement outside the block itself; without that, the comparison names the file
+        for listed, want in ((pp.list_left_over, [0, 1]), (lambda *a: None, [1, 1])):
+            with self.subTest(want), unittest.mock.patch.object(pp, "list_left_over", listed):
+                res = self.diff(".st", self.ST, self.ST + "\nz := 2;\n")
+                self.assertEqual(res["coverage"]["status"], "partial")
+                self.assertEqual([len(res["not_read"][s]) for s in ("old", "new")], want)
 
     def test_no_words_when_the_text_is_the_same_or_the_change_is_shown(self):
         for new in (self.ST.replace("\n z", "\n   z"), self.ST.replace("z := 1", "z := 2").replace("line 1", "line 2")):
