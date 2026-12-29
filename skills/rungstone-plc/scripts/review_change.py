@@ -776,7 +776,18 @@ def review_timers(rv, w, h, ev):
                "and reset stay as intended?" % (", ".join(sorted(of)) or "none", ", ".join(sorted(nf)) or "none"), ev)
 
 
+ADDRESS_MOVED = "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
+
+
+def declared_address(text):
+    m = re.match(r'\s*(?:"[^"]*"|\w+)\s*AT\s+(%[^\s:]+)', text, re.I)
+    return m.group(1) if m else None
+
+
 def review_declarations(rv, res):
+    # a global whose address changed is asked about as a tag (review_declared)
+    moved = set((t["name"], t["changes"]["address"]["old"], t["changes"]["address"]["new"])
+                for t in res["tags"]["changed"] if "address" in t["changes"])
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
         for h, olds, news in changed_declarations(d["hunks"]):
@@ -788,6 +799,10 @@ def review_declarations(rv, res):
                     rv.ask(cat, w, "Initial value of `%s` changed (%s -> %s). When does the new value take effect on the "
                            "running machine (a download, a cold start, never for a PERSISTENT/RETAIN value), and does "
                            "anything rely on the old one?" % (n, a or "none", b or "none"), ev)
+            for n in sorted(set(olds).intersection(news)):
+                a, b = (declared_address(x[n][1]) for x in (olds, news))
+                if a != b and (n, a, b) not in moved:
+                    rv.ask("io", w, ADDRESS_MOVED % (n, a or "no address", b or "no address"), ev)
             text_old = " ".join(x["text"] for x in h["old"]).upper()
             text_new = " ".join(x["text"] for x in h["new"]).upper()
             for q in ("RETAIN", "PERSISTENT", "CONSTANT"):
@@ -836,8 +851,7 @@ def review_declared(rv, res):
         if "data_type" in ch:
             rv.ask("type", w, type_question(t["name"], ch["data_type"]["old"], ch["data_type"]["new"]))
         if "address" in ch:
-            rv.ask("io", w, "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
-                   % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
+            rv.ask("io", w, ADDRESS_MOVED % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
         if "value" in ch:
             rv.ask("parameter", w, mt.Said("The value of constant %s changed (%s -> %s). Everything that uses it "
                                            "changes with it, start values written with it included: is the new value "

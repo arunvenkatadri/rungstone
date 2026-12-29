@@ -2134,7 +2134,7 @@ class DeclText:
 
 def start_values(text):
     """{name: (its start value or None, its declaration)} for each variable declared in a declaration text."""
-    text = _split_lists("VAR\n" + protect_nested(text) + "\nEND_VAR")[0]
+    text, _ = _split_lists("VAR\n" + protect_nested(text) + "\nEND_VAR")
     ends = statement_ends(mask_code(text, names=True))
     out = {}
     for a, b in zip(ends, ends[1:]):
@@ -2162,12 +2162,10 @@ def start_values(text):
 
 
 def _split_lists(text):
-    """(text, {line index: [name, ...]}, [(names, address)]): split_name_lists(); for each a, b : STRUCT head, which
-    is written with its first name, the other names (parse_decls gives each the same members); and the lists whose
-    names all have the one address written after the last."""
-    shared = []
+    """(text, {line index: [name, ...]}): split_name_lists(); and for each a, b : STRUCT head, which is written with
+    its first name, the other names (parse_decls gives each the same members)."""
     if "," not in text:
-        return text, {}, shared
+        return text, {}
     masked = mask_code(text, names=True)
     out, others, pos, line = [], {}, 0, 0
     budget = 200000 + 8 * len(text)   # a list whose copies would pass this stays as it is, and is said as not read
@@ -2197,10 +2195,7 @@ def _split_lists(text):
                 w = re.match(r'"[^"]*"|\w+', text[base + i:base + j]).group(0)
                 names.append((w, " ".join(text[base + i + len(w):base + j].split())))
             if not any(a for _, a in names[:-1]):   # one address, after the last name, is every name's
-                where = names[-1][1]
-                if where and "*" not in where:
-                    shared.append(([n for n, _ in names], where.split()[-1]))
-                names = [(n, where) for n, _ in names]
+                names = [(n, names[-1][1]) for n, _ in names]
             heads = [n + (" " + a if a else "") for n, a in names]
             start, gap = m.start(1), " " if colon.end() - 1 > m.end() else ""
             struct = LIST_STRUCT_RE.match(part, colon.end())
@@ -2254,21 +2249,24 @@ def _split_lists(text):
             break
         sec = SECTION_HEAD_RE.search(masked, end.end())
     out.append(text[pos:])
-    return "".join(out), others, shared
+    return "".join(out), others
 
 
 class Decls(list):
     """The (section, decl) pairs parse_decls() read; unread: the number of lines in the VAR sections that hold code of
-    a form it does not read (nothing on them is in the list); shared: the lists of names with one address."""
+    a form it does not read (nothing on them is in the list)."""
     unread = 0
-    shared = ()
 
 
 def note_unread(project, where, decls):
     """List the declaration lines parse_decls() could not read as not read, and warn of names that share an address."""
-    for names, address in getattr(decls, "shared", ()):
+    shared = {}
+    for _, d in decls:
+        if d.get("address") and "*" not in d["address"]:
+            shared.setdefault(d["address"].upper(), []).append(d["name"])
+    for address, names in shared.items():
         said = SHARED_ADDRESS % (where, ", ".join(names), address)
-        if said not in project["warnings"]:
+        if len(names) > 1 and said not in project["warnings"]:
             project["warnings"].append(said)
     n = getattr(decls, "unread", 0)
     said = {"item": "%s declarations" % where, "reason": UNREAD_DECLS % (n, "" if n == 1 else "s")}
@@ -2277,8 +2275,17 @@ def note_unread(project, where, decls):
     return decls
 
 
-SHARED_ADDRESS = ("%s: %s are declared in one list with the one address %s, so they are the same memory: writing one "
-                  "changes the others. Check that this is meant.")
+SHARED_ADDRESS = ("%s: %s are declared with the one address %s, so they are the same memory: writing one changes the "
+                  "others. Check that this is meant.")
+
+
+def reading_warnings(pr):
+    """The warnings of a parsed file that say something in it was not read. One about what the code says (names that
+    share an address) is no gap: everything was read."""
+    end = SHARED_ADDRESS.rsplit("%s", 1)[1]
+    return [w for w in pr.get("warnings") or [] if not w.endswith(end)]
+
+
 UNREAD_DECLS = ("%d declaration line%s of a form Rungstone does not read: what is declared there is not in the lists of "
                 "variables, tags or members, and is not checked.")
 
@@ -2345,7 +2352,7 @@ def parse_decls(text, keep_text=False):
     # each name of a list on its own (a, b : BOOL;)
     kept = protect_nested(text)
     has_nested = kept is not text and kept != text
-    text, others_of, out.shared = _split_lists("\n".join(raw.strip() for raw in decl_lines(kept)))
+    text, others_of = _split_lists("\n".join(raw.strip() for raw in decl_lines(kept)))
     lines_in, struct_open, max_decls = text.split("\n"), [], 100000 + len(text)
     code = mask_code(text).split("\n")
     k = 0
@@ -2983,9 +2990,11 @@ def po_codesys_meta(pou, iface):
 
 
 def po_plain_text(holder):
-    """The plain-text copies of a declaration that CODESYS writes beside the elements of holder (its addData)."""
-    return [text_of(d) or "" for ad in kids(holder, "addData") for d in kids(ad, "data")
-            if (d.attrib.get("name") or "").lower().endswith("/interfaceasplaintext")]
+    """The plain-text copies of a declaration that CODESYS and TwinCAT write beside its elements: in the addData of
+    holder (a POU, a variable list, a section of an interface), or, for a method, as an element of its own."""
+    out = [text_of(d) or "" for ad in kids(holder, "addData") for d in kids(ad, "data")
+           if (d.attrib.get("name") or "").lower().endswith("/interfaceasplaintext")]
+    return out + ([text_of(d) or "" for d in kids(holder, "InterfaceAsPlainText")] if lname(holder) != "data" else [])
 
 
 PLAIN_DISAGREES = ("The export holds this interface twice, as XML elements and as plain text, and the two do not agree "
@@ -2993,11 +3002,15 @@ PLAIN_DISAGREES = ("The export holds this interface twice, as XML elements and a
                    "vendor tool: check it there, or export again.")
 
 
-def po_check_plain(project, name, iface):
-    """List an interface as not read when its plain-text copy declares other names or types than its elements do."""
-    for text in po_plain_text(iface) if iface is not None else []:
+def po_check_plain(project, name, iface, holder=None):
+    """List an interface as not read when its plain-text copy declares other names or types than its elements do.
+    holder: the POU, method or action of the interface. In real exports VAR_STAT is the globalVars of the
+    interface, and VAR_INST is in the text only, so that is no disagreement."""
+    places = [x for x in [holder, iface] + (list(iface) if iface is not None else []) if x is not None]
+    for text in sorted(set(t for x in places for t in po_plain_text(x))):
         decls = parse_decls(text)
         plain = dict((d["name"].upper(), d) for _, d in decls if "." not in d["name"])
+        inst = set(d["name"].upper() for sec, d in decls if sec.startswith("VAR_INST"))
         xml = dict(((v.get("name") or "").upper(), v) for s in po_vars(iface) for v in s["members"])
 
         def simple(d):
@@ -3005,8 +3018,9 @@ def po_check_plain(project, name, iface):
             return t if re.fullmatch(r"[A-Z_]\w*", t) else None
         said = []
         for what, names in (
-                ("only in the plain text", [plain[n]["name"] for n in plain if n not in xml]),
-                ("only in the elements", [xml[n]["name"] for n in xml if n and n not in plain]),
+                ("only in the plain text", [plain[n]["name"] for n in plain if n not in xml and n not in inst]),
+                ("only in the elements", [xml[n]["name"] for n in xml if n and n not in plain
+                                          and not n.startswith("UML_SC_")]),     # TwinCAT adds it for a UML state chart
                 ("of another type", [xml[n]["name"] for n in xml if n in plain and simple(xml[n]) and simple(plain[n])
                                      and simple(xml[n]) != simple(plain[n])])):
             if names:
@@ -3101,7 +3115,7 @@ def parse_plcopen(path_, root, ctx):
         raw = ET.tostring(pou, encoding="unicode")
         if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=pou):  # PLCopen XML: CODESYS-family, F_ is an ordinary prefix
             continue
-        po_check_plain(project, name, iface)
+        po_check_plain(project, name, iface, pou)
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
@@ -3132,7 +3146,7 @@ def parse_plcopen(path_, root, ctx):
                 b = kid(sub, "body")
                 if b is None or sub.attrib.get("name") is None:
                     continue
-                po_check_plain(project, "%s.%s" % (name, sub.attrib["name"]), kid(sub, "interface"))
+                po_check_plain(project, "%s.%s" % (name, sub.attrib["name"]), kid(sub, "interface"), sub)
                 slang, scontent = po_body(b)
                 sid = "%s.%s" % (name, sub.attrib.get("name"))
                 se = {"id": sid, "program": name, "name": sub.attrib.get("name"), "kind": sub_name.lower(), "language": slang}

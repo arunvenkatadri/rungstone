@@ -337,13 +337,39 @@ class NestedComments(unittest.TestCase):
 class SharedAddress(unittest.TestCase):
     def test_names_of_a_list_with_one_address(self):
         for x, warned in (("a, b AT %IX0.0 : BOOL;", True), ("a AT %IX0.0, b AT %IX0.1 : BOOL;", False),
-                          ("a AT %IX0.0, b : BOOL;", False), ("a, b AT %I* : BOOL;", False), ("a, b : BOOL;", False)):
+                          ("a AT %IX0.0, b : BOOL;", False), ("a, b AT %I* : BOOL;", False), ("a, b : BOOL;", False),
+                          ("a AT %IX0.0 : BOOL;\n b AT %IX0.0 : BOOL;", True), ("a AT %IX0.0 : BOOL;\n b AT %IX0.1 : BOOL;", False)):
             for place in ("ST VAR", "ST global list", "TwinCAT global list", "TwinCAT POU", "ST configuration"):
                 with self.subTest(x, place=place), tempfile.TemporaryDirectory() as t:
                     pr = pp.parse_file(put(t, "v1", place, x), pp.Ctx())
                     said = [w for w in pr["warnings"] if "a, b" in w and "%IX0.0" in w]
                     self.assertEqual(len(said), int(warned), pr["warnings"])
                     self.assertEqual(pr.get("not_read"), None)
+
+
+    def test_the_warning_is_no_gap(self):
+        for x in ("a, b AT %MW10 : INT;", "a AT %MW10 : INT;\n b AT %MW10 : INT;"):
+            for place in ("ST VAR", "ST global list", "TwinCAT POU"):
+                with self.subTest(x, place=place), tempfile.TemporaryDirectory() as t:
+                    old, new = put(t, "v1", place, x), put(t, "v2", place, x.replace("INT", "UINT"))
+                    out = json.loads(cli("what-changed", old, new, "--json")[1])
+                    self.assertNotIn("partly read", json.dumps(out))
+                    self.assertEqual([g for g in out["gaps"] if g["kind"] in ("partly_read", "not_read")], [])
+
+
+class MovedAddress(unittest.TestCase):
+    def asked(self, place, old, new):
+        with tempfile.TemporaryDirectory() as t:
+            out = cli("review", put(t, "v1", place, old), put(t, "v2", place, new), "--json")[1]
+            return [q["question"] for q in json.loads(out)["questions"] if "address" in q["question"]]
+
+    def test_review_asks_once(self):
+        for place in ("ST VAR", "ST global list", "TwinCAT global list", "TwinCAT POU"):
+            for old, new, n in (("a AT %IX0.0 : BOOL;", "a AT %IX0.1 : BOOL;", 1), ("a AT %QX0.0 : BOOL;", "a : BOOL;", 1),
+                                ("a, b AT %IX0.0 : BOOL;", "a, b AT %IX0.1 : BOOL;", 2),
+                                ("a AT %IX0.0 : BOOL;", "a AT %IX0.0 : BYTE;", 0)):
+                with self.subTest(new, place=place):
+                    self.assertEqual(len(self.asked(place, old, new)), n)
 
 
 class PlainTextCopy(unittest.TestCase):
@@ -399,6 +425,46 @@ class PlainTextCopy(unittest.TestCase):
                 self.assertEqual(len(pr.get("not_read") or []), 1)
                 self.assertIn(word, pr["not_read"][0]["reason"])
                 self.assertEqual(pp.coverage([pr])["status"], "partial")
+
+    # the forms TwinCAT 3.1 and CODESYS exports have: the copy beside the POU's interface, in a section of the
+    # interface, or straight in a method; VAR_STAT written as globalVars, VAR_INST written in the copy only
+    REAL = ('<?xml version="1.0" encoding="utf-8"?>\n<project xmlns="http://www.plcopen.org/xml/tc6_0200"><types><dataTypes/>'
+            '<pous><pou name="FB_X" pouType="functionBlock"><interface><inputVars><variable name="a"><type><INT/></type>'
+            '</variable>{section}</inputVars><localVars><variable name="UML_SC_FB_X"><type><derived name="UML_SC"/></type>'
+            '</variable></localVars></interface><body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">;</xhtml></ST></body>'
+            '<addData>{pou}<data name="http://www.3s-software.com/plcopenxml/method" handleUnknown="implementation"><Method '
+            'name="Run"><interface><globalVars><variable name="nStat"><type><INT/></type></variable></globalVars></interface>'
+            '<body><ST><xhtml xmlns="http://www.w3.org/1999/xhtml">;</xhtml></ST></body><InterfaceAsPlainText><xhtml '
+            'xmlns="http://www.w3.org/1999/xhtml">{method}</xhtml></InterfaceAsPlainText></Method></data></addData></pou>'
+            '</pous></types></project>\n')
+    COPY = ('<data name="http://www.3s-software.com/plcopenxml/interfaceasplaintext" handleUnknown="implementation">'
+            '<InterfaceAsPlainText><xhtml xmlns="http://www.w3.org/1999/xhtml">%s</xhtml></InterfaceAsPlainText></data>')
+    METHOD = "METHOD Run\nVAR_INST\n\tnInst : INT;\nEND_VAR\nVAR_STAT\n\tnStat : INT;\nEND_VAR\n"
+
+    def real(self, place, text, method=METHOD):
+        copy = self.COPY % text
+        return self.REAL.format(section="<addData>%s</addData>" % copy if place == "section" else "",
+                                pou=copy if place == "pou" else "", method=method)
+
+    def test_the_places_of_real_exports(self):
+        good = "FUNCTION_BLOCK FB_X\nVAR_INPUT\n\ta : INT;\nEND_VAR\n"
+        for place in ("section", "pou"):
+            for text, method, said in ((good, self.METHOD, None), (good.replace("INT;", "REAL;"), self.METHOD, "`a`"),
+                                       (good, self.METHOD.replace("nStat", "nOther"), "`nOther`")):
+                with self.subTest(place=place, said=said), tempfile.TemporaryDirectory() as t:
+                    p = os.path.join(t, "p.xml")
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(self.real(place, text, method))
+                    reasons = [n["reason"] for n in pp.parse_file(p, pp.Ctx()).get("not_read") or []]
+                    self.assertEqual(len(reasons), 1 if said else 0, reasons)
+                    if said:
+                        self.assertIn(said, reasons[0])
+
+    def test_a_var_inst_change_is_shown(self):
+        good = "FUNCTION_BLOCK FB_X\nVAR_INPUT\n\ta : INT;\nEND_VAR\n"
+        rc, out = self.run_pair(self.real("pou", good), self.real("pou", good, self.METHOD.replace("nInst : INT", "nInst : DINT")))
+        self.assertEqual(rc, 1)
+        self.assertIn("nInst : DINT", out)
 
     def test_a_withheld_block_shows_nothing_of_its_copy(self):
         x = (self.XML % self.PLAIN.replace("b : BOOL", "b : SAFEBOOL")).replace("<BOOL/>", '<derived name="SAFEBOOL"/>')

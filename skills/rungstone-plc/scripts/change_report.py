@@ -320,7 +320,7 @@ def file_status(pr):
         return "not read"
     if fmt in SAFETY_FORMATS:
         return "safety (excluded)"
-    if pr.get("warnings"):
+    if pp.reading_warnings(pr):
         return "partly read"
     return "read"
 
@@ -343,7 +343,7 @@ def collect_gaps(seen, others, listing, git_others, res):
             elif st == "safety (excluded)":
                 out.append(gap("safety_excluded", side, name, "safety project file (excluded on purpose, never read)"))
             elif st == "partly read":
-                for w in pr["warnings"]:
+                for w in pp.reading_warnings(pr):
                     out.append(gap("partly_read", side, name, w))
             # what a reader recorded as not read (parse_project.mark_not_read): a whole file, or one object in
             # it, listed here once with the file's name; never folded into "Never compared"
