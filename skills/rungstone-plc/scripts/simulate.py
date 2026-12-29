@@ -1034,7 +1034,7 @@ class Sim(object):
     def power_cycle(self):
         p = self.p
         if p.platform == "rockwell":
-            for k in p.ote:
+            for k in sorted(p.ote):
                 self.set(self.key(k), False)
             for k, kind in p.timers.items():
                 if "#" in k:

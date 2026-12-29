@@ -71,7 +71,8 @@ def collect(projects):
 
 def resolve_tag(name, sym, refs):
     key = dm.norm_path(name)
-    bases = set(r["base"] for r in refs).union(sym.sym)
+    # in the order the code first uses them, so that a name found in several scopes always gives the same one
+    bases = dict.fromkeys([r["base"] for r in refs] + list(sym.sym))
     if key in bases:
         return key, "exact"
     for b in bases:
