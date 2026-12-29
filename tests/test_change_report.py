@@ -198,14 +198,15 @@ class Unsupported(Base):
         r, md = self.report(b, a)
         self.assertFalse(r["summary"]["changed"])
         nr = dict((x["what"], x) for x in r["gaps"] if x["kind"] == "not_read")
-        self.assertEqual(sorted(nr), ["Line.ACD", "Screen.xml", "notes.docx"])
+        self.assertEqual(sorted(nr), ["Line.ACD", "Screen.xml"])
+        self.assertEqual([x["file"] for x in r["ignored_files"]], ["notes.docx"])
         self.assertEqual(nr["Line.ACD"]["bytes"], "differ")
-        self.assertEqual(nr["notes.docx"]["bytes"], "same")
         self.assertIn("No differences in what Rungstone compares", md)
         self.assertIn("Line.ACD", md)
-        # the command line flags it: something could not be read
+        # the command line says so: nothing on either side could be read
         code, out, err = rs("what-changed", b, a)
-        self.assertEqual(code, 1, err)
+        self.assertEqual(code, 3, err)
+        self.assertIn("Nothing was analysed", out)
         self.assertIn("## Could not read or compare", out)
 
     def test_file_only_on_one_side(self):
@@ -401,12 +402,13 @@ class NothingSkippedSilently(Base):
     def test_dotfile_wording(self):
         b, a = pair(self.tmp, {".gitattributes": "*.st text\n"}, {".gitattributes": "*.st binary\n"})
         r, _ = self.report(b, a, svg=False)
-        g = next(x for x in r["gaps"] if x["what"] == ".gitattributes")
-        self.assertNotIn(" are not compared", g["why"])
+        self.assertFalse([x for x in r["gaps"] if x["what"] == ".gitattributes"])   # no project file: named, no gap
+        self.assertEqual([x["file"] for x in r["ignored_files"]], [".gitattributes"])
+        self.assertEqual(r["attention"], [])
 
     def test_other_extensions_listed_with_bytes(self):
-        b, a = pair(self.tmp, {"Main.L5K": "CONTROLLER a\n", ".hmi.csv": "a,1\n"},
-                    {"Main.L5K": "CONTROLLER b\n", ".hmi.csv": "a,2\n"})
+        b, a = pair(self.tmp, {"Main.L5K": "CONTROLLER a\n", ".hmi.csv": "Name,Address,Comment\na,I0.1,x\n"},
+                    {"Main.L5K": "CONTROLLER b\n", ".hmi.csv": "Name,Address,Comment\na,I0.2,x\n"})
         r, _ = self.report(b, a, svg=False)
         for name in ("Main.L5K", ".hmi.csv"):
             g = next(x for x in r["gaps"] if x["what"] == name)
@@ -617,7 +619,8 @@ class GitMode(Base):
         self.assertEqual(r["after"], "working tree")
         self.assertIn("GVL.bDoorClosed", " ".join(a["why"] for a in r["attention"]))
         nr = dict((x["what"], x["why"]) for x in r["gaps"] if x["kind"] == "not_read")
-        self.assertIn("notes.txt", nr)
+        self.assertNotIn("notes.txt", nr)   # a document: named as left out
+        self.assertEqual([x["file"] for x in r["ignored_files"]], ["notes.txt"])
         self.assertIn("Press_Cell.project", nr)
         self.assertIn("Press_HMI_Screen.xml", nr)
         self.assertIn("changed between the revisions", nr["Press_HMI_Screen.xml"])
@@ -629,7 +632,7 @@ class GitMode(Base):
         self.assertEqual(code, 1, err)
         res = json.loads(out)
         self.assertEqual(sorted(c["routine"] for c in res["logic"]["graphical"]), ["FB_Lamp_LD", "LD_Infeed"])
-        self.assertTrue(any(g["what"] == "notes.txt" for g in res["gaps"]))
+        self.assertTrue(any("notes.txt" in g["why"] for g in res["gaps"] if g["kind"] == "never_compared"))
 
 
 class Wiring(unittest.TestCase):

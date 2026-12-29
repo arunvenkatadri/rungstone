@@ -10,7 +10,8 @@
 # (default plc), and the folder for the reports (default .rungstone/reports, the one folder inside the repository
 # Rungstone may write to; add .rungstone/ to .gitignore). A relative report folder is taken from the top of the
 # repository. It only reads the repository and writes only into that folder. A changelog draft that already
-# exists is kept, never overwritten. It exits 1 if git or any comparison fails, 2 on a usage error.
+# exists is kept, never overwritten. It exits 1 if git or any comparison fails, also when a commit and its parent hold
+# no file there that Rungstone can read, and 2 on a usage error.
 set -u
 range=${1:?give a range of commits, for example main..feature}
 exports=${2:-plc}
@@ -50,7 +51,7 @@ for c in $revs; do
            fi
          fi
          echo "$short: $(git log -1 --format=%s "$c") -> $out/$short.md (exit $code)" ;;
-    *) echo "$short: rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)" >&2
+    *) echo "$short: rungstone what-changed exited with $code (2 usage, 3 input or nothing it can read, 4 network refused, 5 internal error)" >&2
        status=1 ;;
   esac
 done

@@ -56,6 +56,7 @@ import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
+import input_files  # noqa: E402
 import plc_text  # noqa: E402
 from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
@@ -141,6 +142,8 @@ def code_in_comments(items, scl):
         return {}
     out = {}
     for k, (text, code) in enumerate(zip(texts, plc_text.st_code_lines(texts, scl))):
+        if code == text:   # nothing blanked: no comment here
+            continue
         alone, after = plc_text.st_code_lines([text, "x"], scl)
         if code != alone or after != "x":
             out[k] = code
@@ -1422,28 +1425,38 @@ def expand(paths):
     return dm.pp.expand_inputs(paths)
 
 
-TEXT_NOT_TAKEN = (".txt", ".csv")   # read when named (ladder text, I/O lists), never taken from a folder
-
-
-def folder_rest(root, taken):
-    """({path in the folder: file}, [folders not searched]) of a folder given as input: every file in it that
-    expand() did not take, and the folders it never searches (SKIP_DIRS, links to folders). The files of a TwinSAFE
-    folder are left out: its .splcproj stands for them and compares their fingerprints."""
+def folder_rest(root, taken, exclude=()):
+    """({path in the folder: file}, [folders not searched], [links to folders], [paths left out by exclude]) of a
+    folder given as input: every file in it that is not in taken. The files of a TwinSAFE folder are left out: its
+    .splcproj stands for them and compares their fingerprints. Of a folder that is not searched (SKIP_DIRS) only PLC
+    source is in the first part, and nothing of git's or Rungstone's own folder."""
     taken = set(taken)
-    rest, closed, found = {}, [], []
+    rest, closed, links, left, found = {}, [], [], [], []
     for dp, dns, fns in os.walk(root):
         here = os.path.relpath(dp, root).replace("\\", "/")
+        inner = here == "." or not any(x in SKIP_DIRS for x in here.split("/"))
         for d in sorted(dns):
-            if d in SKIP_DIRS or os.path.islink(os.path.join(dp, d)):
-                closed.append(d if here == "." else here + "/" + d)
-        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
+            rel = d if here == "." else here + "/" + d
+            if input_files.excluded(rel, exclude):
+                continue
+            if inner and d in SKIP_DIRS:
+                closed.append(rel)
+            elif os.path.islink(os.path.join(dp, d)):
+                links.append(rel)
+        dns[:] = sorted(d for d in dns if d not in input_files.NOT_SEARCHED_OWN)
         found += [os.path.join(dp, f) for f in sorted(fns)]
     safety = dm.pp.twinsafe_folders(found)
     for f in found:
+        rel = os.path.relpath(f, root).replace("\\", "/")
+        if input_files.excluded(rel, exclude):
+            left.append(rel)
+            continue
+        if f in taken or any(x in SKIP_DIRS for x in rel.split("/")[:-1]) and not f.lower().endswith(PLC_EXT):
+            continue
         real = os.path.realpath(os.path.dirname(os.path.abspath(f))).lower() + os.sep
-        if f not in taken and not any(real.startswith(d + os.sep) for d in safety):
-            rest[os.path.relpath(f, root).replace("\\", "/")] = f
-    return rest, closed
+        if not any(real.startswith(d + os.sep) for d in safety):
+            rest[rel] = f
+    return rest, closed, links, left
 
 
 def same_file_bytes(a, b):
@@ -1453,61 +1466,145 @@ def same_file_bytes(a, b):
         return False
 
 
-def not_taken_reason(name, change):
-    ext = os.path.splitext(name)[1].lower()
-    if ext in TEXT_NOT_TAKEN:
-        why = "%s files are not taken from a folder; give the file itself on both sides to have it compared" % ext
-    elif ext in PLC_EXT:
-        why = "not compiled, because no .plcproj of the folder lists it"
+def classed(name, a, b, change=None, kind=None):
+    """What account() needs about a file no comparison takes: a and b are its two versions (a path, or None when a
+    side has none), change says how it changed when the caller knows (git mode), kind what it was taken as."""
+    change = change or ("the same bytes in both versions" if a and b and same_file_bytes(a, b) else
+                        "its bytes differ between the versions" if a and b else
+                        "only in the %s version" % ("old" if a else "new"))
+    ignored, taken_as = False, kind
+    if not kind:
+        got = [input_files.file_class(name, x) for x in (b, a) if x]
+        ignored = all(i for i, _ in got)
+        taken_as = next((t for i, t in got if i == ignored), "")
+    return {"file": name, "ignored": ignored, "taken_as": taken_as, "change": change,
+            "sides": [s_ for s_, x in (("old", a), ("new", b)) if x]}
+
+
+def folder_files(rest):
+    """classed() for each file of two folder_rest() results."""
+    return [classed(n, rest[0].get(n), rest[1].get(n)) for n in sorted(set(rest[0]).union(rest[1]))]
+
+
+SAME_BYTES = "the same bytes in both versions"
+NAMED_CAP = 12   # files named in a sentence; the JSON has them all
+
+
+def not_taken_reason(x):
+    ext = os.path.splitext(x["file"])[1].lower()
+    if x["taken_as"].startswith("PLC source"):
+        why = "in a folder that is not searched" if "folder" in x["taken_as"] else \
+            "not compiled, because no .plcproj of the folder lists it"
+    elif ext in input_files.SNIFFED_EXT:
+        why = "taken as %s, which is not taken from a folder or a repository; give the file itself on both sides to " \
+              "have it compared" % x["taken_as"]
     else:
-        why = "not a file type Rungstone takes from a folder"
-    return "%s (%s)." % (why, change)
+        why = "%s, not a type Rungstone takes from a folder or a repository" % x["taken_as"]
+    return "%s (%s)." % (why, x["change"])
 
 
-def run_inputs(old, new, allow, context, svg_dir=None):
-    """run() for two inputs as a user gives them (a file or a folder each), with every file of a folder accounted
-    for: a file expand() does not take is compared by its bytes, and named under Not read when they differ (coverage
-    is then partial). When neither side holds a file to read, coverage is "none", never "complete"."""
-    files = [expand([p]) for p in (old, new)]
-    labels = tuple(os.path.basename(p.rstrip("/\\")) for p in (old, new))
-    res = run(files[0], files[1], allow, context, None, svg_dir, labels)
-    folders = [os.path.isdir(p) for p in (old, new)]
-    rest, closed = zip(*[folder_rest(p, f) if d else ({}, []) for p, f, d in zip((old, new), files, folders)])
-    nothing = not files[0] and not files[1]
-    same = [n for n in sorted(rest[0]) if n in rest[1] and same_file_bytes(rest[0][n], rest[1][n])]
-    named = [[], []]
-    for k, side in enumerate(("old", "new")):
-        for n in sorted(rest[k]):
-            if n in same and not nothing:
-                continue
-            change = "the same bytes in both versions" if n in same else "its bytes differ between the versions" \
-                if n in rest[1 - k] else "only in the %s version" % side
-            named[k].append({"file": n, "item": None, "reason": not_taken_reason(n, change)})
-    if named[0] or named[1]:
+def some(names):
+    names = list(names)
+    more = len(names) - NAMED_CAP
+    return mt.Said("%s and " + "%d more" % more, names[:NAMED_CAP]) if more > 0 else names
+
+
+def account(res, rest, nothing=False):
+    """Account in a comparison for the files it did not take (classed()), by the three classes of input_files.py:
+    ignored files are named in one sentence and change nothing else; any other file is named when it is the same in
+    both versions, and listed under Not read, with partial coverage, when it is not. nothing: neither side holds a file to
+    read, so the coverage is "none", never "complete"."""
+    ignored = [x for x in rest if x["ignored"]]
+    same = [x for x in rest if not x["ignored"] and x["change"] == SAME_BYTES]
+    named = {"old": [], "new": []}
+    for x in rest:
+        if not x["ignored"] and (nothing or x["change"] != SAME_BYTES):
+            for side in x["sides"]:
+                named[side].append({"file": x["file"], "item": None, "reason": not_taken_reason(x)})
+    count, cov = len(named["old"]) + len(named["new"]), res["coverage"]
+    if count:
         nr = res.get("not_read") or {}
         res.pop("not_read", None)
         # add_not_read writes a line for each item: only the new ones, then both lists together
-        add_not_read(res, named[0], named[1])
-        res["not_read"] = {"old": (nr.get("old") or []) + named[0], "new": (nr.get("new") or []) + named[1]}
+        add_not_read(res, named["old"], named["new"])
+        res["not_read"] = dict((k, (nr.get(k) or []) + named[k]) for k in ("old", "new"))
         res["summary"]["not_read"] = len(res["not_read"]["old"]) + len(res["not_read"]["new"])
-    count, cov = len(named[0]) + len(named[1]), res["coverage"]
     if nothing:
         res["coverage"] = {"status": "none", "files": 0, "files_not_read": 0, "items_not_read": count}
     elif count:
         res["coverage"] = dict(cov, status="partial" if cov["status"] == "complete" else cov["status"],
                                items_not_read=cov["items_not_read"] + count)
+    if same and not nothing:
+        kinds = {}
+        for x in same:
+            kinds.setdefault(x["taken_as"], []).append(x["file"])
+        for kind in sorted(kinds):
+            res["not_compared"].append(mt.Said(
+                "Files that are not taken from a folder, with the same bytes in both versions (taken as " + kind
+                + "): %s.", some(kinds[kind])))
+    if ignored:
+        ignored.sort(key=lambda x: (x["change"] == SAME_BYTES, x["file"]))
+        res["not_compared"].append(mt.Said(
+            "Files left out as no control project files (documents, images, archives, backups, tool files; a .txt or "
+            ".csv file is judged by its content): %s.", some(x["file"] for x in ignored)))
+        res["ignored_files"] = [{"file": x["file"], "taken_as": x["taken_as"], "change": x["change"]} for x in ignored]
+
+
+def say_excluded(res, patterns, left):
+    """Name what --exclude left out: a report with a pattern always says so."""
+    if not patterns:
+        return
+    left = sorted(set(left))
+    res["excluded_paths"] = {"patterns": list(patterns), "files": left}
+    if left:
+        res["not_compared"].append(mt.Said("%s file(s) left out with --exclude (%s), whether they changed or not: %s.",
+                                           mt.Own("%d" % len(left)), list(patterns), some(left)))
+    else:
+        res["not_compared"].append(mt.Said("--exclude (%s) matches no file.", list(patterns)))
+
+
+def split_excluded(root, files, exclude):
+    """(files to read, PLC files left out by exclude) of expand([root]). The scope of a TwinCAT or TwinSAFE project is
+    decided before, on the whole folder, so leaving a project file out never makes its files read as others."""
+    if not exclude or not os.path.isdir(root):
+        return files, []
+    out = [f for f in files if inside(f, root) and
+           input_files.excluded(os.path.relpath(f, root).replace("\\", "/"), exclude)]
+    return [f for f in files if f not in out], out
+
+
+def folder_links(links):
+    """classed() for links to folders in two folders: what is behind a link is not looked at."""
+    return [classed(n, n if n in links[0] else None, n if n in links[1] else None,
+                    "not followed, so whether anything in it changed is not known", "a link to a folder")
+            for n in sorted(set(links[0]).union(links[1]))]
+
+
+def run_inputs(old, new, allow, context, svg_dir=None, exclude=()):
+    """run() for two inputs as a user gives them (a file or a folder each), with every file of a folder accounted
+    for (account()). When neither side holds a file to read, coverage is "none", never "complete"."""
+    exclude = input_files.clean(exclude)
+    all_files = [expand([p]) for p in (old, new)]
+    files, out = zip(*[split_excluded(p, f, exclude) for p, f in zip((old, new), all_files)])
+    labels = tuple(os.path.basename(p.rstrip("/\\")) for p in (old, new))
+    # the types of a file left out still decide what is withheld as safety-related
+    consult = {"old": [(f, f) for f in out[0]], "new": [(f, f) for f in out[1]]} if out[0] or out[1] else None
+    res = run(files[0], files[1], allow, context, None, svg_dir, labels, consult=consult)
+    folders = [os.path.isdir(p) for p in (old, new)]
+    rest, closed, links, left = zip(*[folder_rest(p, f, exclude) if d else ({}, [], [], [])
+                                      for p, f, d in zip((old, new), all_files, folders)])
+    nothing = not files[0] and not files[1]
+    account(res, folder_files(rest) + folder_links(links), nothing)
     if not nothing:
         for side, how, f, d in zip(("old", "new"), ("added", "removed"), files, folders):
             if d and not f:
                 res["not_compared"].append(mt.Own(
                     "The %s folder holds no file Rungstone reads, so everything in the other one shows as %s." % (side, how)))
-        if same:
-            res["not_compared"].append(mt.Said("Files of types Rungstone does not take from a folder, with the same "
-                                               "bytes in both versions: %s.", same))
     shut = sorted(set(closed[0] + closed[1]))
     if shut:
-        res["not_compared"].append(mt.Said("Folders that are not searched (build output, libraries, version control, "
-                                           "links): %s.", shut))
+        res["not_compared"].append(mt.Said("Folders that are not searched (build output, libraries, version control; "
+                                           "PLC source in them that differs is listed under Not read): %s.", shut))
+    say_excluded(res, exclude, left[0] + left[1])
     return res
 
 
@@ -1883,7 +1980,43 @@ def check_paths_match(top, rev_old, rev_new, paths):
                              % (p, rev_old[:12], rev_new[:12] if rev_new else "the working tree", top))
 
 
-def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None):
+def git_rest(top, rev_old, rev_new, paths, tmp, safe, kinds_old, kinds_new):
+    """classed() for each changed file git mode does not take: no PLC file, or one in a folder that is not searched. A
+    file whose class depends on its content is copied into tmp to be told, a link or submodule never."""
+    out = []
+    for st, a, b in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(n) and not wanted(n)
+                                and not in_safety(safe, n)):
+        if wanted(a) or wanted(b) or in_safety(safe, a) or in_safety(safe, b):
+            continue   # renamed from or to a file that is compared: git_sides has it
+        name, kind_a, kind_b = b or a, kinds_old.get(a, "file") if a else None, kinds_new.get(b, "file") if b else None
+        if kind_b == "link" and not rev_new and kinds_old.get(b) == "link":
+            # git_changes takes a link of the working tree for a new file
+            if git(top, "cat-file", "blob", "%s:%s" % (rev_old, b)) == os.fsencode(os.readlink(os.path.join(top, b))):
+                continue
+            st, a = "changed", b
+        other = next((k for k in (kind_b, kind_a) if k not in (None, "file")), None)
+
+        def copy(rev, n, side):
+            try:
+                return git_write(top, rev, n, os.path.join(tmp, "rest", side))
+            except SystemExit:   # a blob the repository does not have (a partial clone)
+                return None
+        if other:
+            ignored = other == "link" and bool(os.path.splitext(name)[1]) and input_files.file_class(name, None)[0]
+            x = classed(name, a, b, st, "a link, not followed" if other == "link" else "a submodule or other entry, not entered")
+            x["ignored"] = ignored
+        else:
+            got = [input_files.file_class(n, lambda: copy(r, n, s_)) for r, n, s_ in
+                   ((rev_new, b, "new"), (rev_old, a, "old")) if n]
+            ignored = all(i for i, _ in got)
+            x = classed(name, a, b, st, next(t for i, t in got if i == ignored))
+            x["ignored"] = ignored
+        x["change"] = "%s between the revisions" % st
+        out.append(x)
+    return out
+
+
+def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None, exclude=()):
     """Copies the changed files of each side into tmp (never into the repository) and returns
     (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first.
     consult: a dict, given {"old": files, "new": files, "unread": [(side, path, why)]}: every other PLC file of the
@@ -1894,17 +2027,26 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
     rev_old = resolve_rev(top, rev_old)
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     check_paths_match(top, rev_old, rev_new, paths)
-    changes = git_changes(top, rev_old, rev_new, paths)
+    exclude = input_files.clean(exclude)
+
+    def out(c):
+        """Left out by --exclude: every name the change has."""
+        return bool(exclude) and all(input_files.excluded(n, exclude) for n in c[1:] if n)
+    left = [n for c in git_changes(top, rev_old, rev_new, paths, wanted=bool) if out(c) for n in c[1:] if n] \
+        if exclude else []
+    changes = [c for c in git_changes(top, rev_old, rev_new, paths) if not out(c)]
     scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
     safe = dict(safety_dirs(top, rev_old))
     safe.update(safety_dirs(top, rev_new))
     # every changed file inside a TwinSAFE folder, whatever its type (.sal, .sds, configuration): named, and
     # whether its bytes differ; never copied or read
-    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(in_safety(safe, n)))]
+    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(in_safety(safe, n)))
+               if not out(c)]
     changes = [c for c in changes if not (in_safety(safe, c[1]) or in_safety(safe, c[2]))]
     # files whose content did not change but which entered or left a project's file list
     seen = {x for _, a, b in changes for x in (a, b) if x}
-    old_names, new_names = set(git_files(top, rev_old, paths)), set(git_files(top, rev_new, paths))
+    old_names, new_names = [set(n for n in git_files(top, r, paths) if not input_files.excluded(n, exclude))
+                            for r in (rev_old, rev_new)]
     for n in sorted(old_names & new_names - seen):
         was, is_ = in_build(scope_old, n)[0], in_build(scope_new, n)[0]
         if was != is_:
@@ -1959,7 +2101,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
     ctx_files = []
     if changes:
         for n in [n for n in git_files(top, rev_new, paths)
-                  if in_build(scope_new, n)[0] and not in_safety(safe, n)][:max_context]:
+                  if in_build(scope_new, n)[0] and not in_safety(safe, n) and n in new_names][:max_context]:
             try:
                 f = git_write(top, rev_new, n, ctx_root)
             except SystemExit:   # a blob the repository does not have (a partial clone): named by consult_tree
@@ -1967,10 +2109,11 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             if f:
                 ctx_files.append(f)
     if consult is not None:
-        # changed .txt and .csv files: read when named, never taken from a repository, so they are only named
-        consult["text"] = sorted(set(n for _, x, y in git_changes(
-            top, rev_old, rev_new, paths, wanted=lambda n: n.lower().endswith(TEXT_NOT_TAKEN) and not in_safety(safe, n))
-            for n in (x, y) if n))
+        consult["rest"] = [x for x in git_rest(top, rev_old, rev_new, paths, tmp, safe, kinds_old, kinds_new)
+                           if not input_files.excluded(x["file"], exclude)]
+        # the exports folder holds no PLC file at either revision: nothing was there to analyse
+        consult["nothing"] = not old_names and not new_names
+        consult["excluded"] = (exclude, left)
         consult.update(consult_tree(top, rev_old, rev_new, comp, safe, tmp))
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
@@ -2252,7 +2395,11 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     for fa, fb, item, reason in not_shown:
         nr_old.append({"file": fa, "item": item, "reason": reason})
         nr_new.append({"file": fb, "item": item, "reason": reason})
-    comments, more = text_not_shown(res, po, pn)
+    comments, moved, more = text_not_shown(res, po, pn)
+    if moved:
+        res["not_compared"].append(mt.Said(
+            "The order of the blocks in a text source. It differs in: %s; nothing else outside the comments of these files "
+            "does.", [b for _, b in moved]))
     if comments:
         res["not_compared"].append(mt.Said(
             "Comments outside the blocks and lists of a text source, and comments in STL code. They differ in: %s; "
@@ -2265,10 +2412,6 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
                                         "unread": [{"side": s_, "path": n, "why": w} for s_, n, w in unread]}
-    if consult.get("text"):
-        res["not_compared"].append(mt.Said(
-            "Changed text files, which are not taken from a repository (if one holds ladder text or an I/O list, give "
-            "its two versions as files to have them compared): %s.", consult["text"]))
     if unread:
         res.setdefault("not_compared", []).append(
             "Part of the project could not be read to decide which data types are withheld as safety-related (%s). "
@@ -2286,6 +2429,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if more and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(more))
+    if "rest" in consult:
+        account(res, consult["rest"], consult.get("nothing") and res["coverage"]["files"] == 0)
+        say_excluded(res, *consult["excluded"])
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
@@ -2301,25 +2447,59 @@ TEXT_SOURCES = ("iec-st", "siemens-scl", "siemens-stl")
 
 
 def text_not_shown(res, old_projects, new_projects):
-    """(files that differ in comments only, files that differ in more) for the ST, SCL and STL sources of a
+    """(files that differ in comments only, in the order of their blocks, in more) for the ST, SCL and STL sources of a
     comparison that found no change at all: their text says whether that is so. A file listed as not read in part is
     left out, and so is every file when safety-related content changed, which is said apart."""
     quiet = ("safety_items", "not_read", "graph_changes")
     if any(v for k, v in res["summary"].items() if k not in quiet) or \
             any(not x["change"].startswith(("present", "unchanged")) for x in res["safety"]):
-        return [], []
+        return [], [], []
     sides = [[pr for pr in projects if pr.get("format") in TEXT_SOURCES and not pr.get("_saved") and not pr.get("not_read")]
              for projects in (old_projects, new_projects)]
     pairs = [(sides[0][0], sides[1][0])] if len(sides[0]) == len(sides[1]) == 1 else \
         [(a, b) for a in sides[0] for b in sides[1] if a["rel"] == b["rel"]]
-    comments, more = [], []
+    comments, moved, more = [], [], []
     for a, b in pairs:
         ta, tb = dm.pp.read_text(a["file"]), dm.pp.read_text(b["file"])
         if norm(ta) == norm(tb):
             continue
-        only = norm(dm.pp.strip_comments(ta, pragmas=False)) == norm(dm.pp.strip_comments(tb, pragmas=False))
-        (comments if only else more).append((a["rel"], b["rel"]))
-    return comments, more
+        ta, tb = dm.pp.strip_comments(ta, pragmas=False), dm.pp.strip_comments(tb, pragmas=False)
+        if norm(ta) == norm(tb):
+            comments.append((a["rel"], b["rel"]))
+            continue
+        pa, pb = top_level_pieces(ta), top_level_pieces(tb)
+        (moved if pa and pb and sorted(pa) == sorted(pb) else more).append((a["rel"], b["rel"]))
+    return comments, moved, more
+
+
+TOP_LEVEL_RE = re.compile(r"(?:^|;)[ \t]*(END_)(VAR|CONFIGURATION|%s)\b[ \t]*;?|^[ \t]*(VAR_GLOBAL|CONFIGURATION|%s)\b" % ((
+    dm.pp.BLOCK_KINDS + "|TYPE|DATA_BLOCK|INTERFACE",) * 2), re.I | re.M)
+
+
+def top_level_pieces(text):
+    """The text of each block, global list and configuration of a source without comments, and what stands between
+    them, spaces folded: two sources with the same pieces hold the same blocks in another order. A block is taken whole,
+    with the methods and actions in it. None when the blocks and their ends do not pair up."""
+    out, stack, at = [], [], 0
+    for m in TOP_LEVEL_RE.finditer(text):
+        kind = (m.group(2) or m.group(3)).upper()
+        if stack and stack[0] == "CONFIGURATION" and not (m.group(1) and kind == "CONFIGURATION"):
+            continue
+        if not m.group(1):
+            if kind == "VAR_GLOBAL" and stack:
+                return None
+            if not stack:
+                out.append(text[at:m.start()])
+                at = m.start()
+            stack.append(kind)
+        elif kind == "VAR" and (not stack or stack[-1] != "VAR_GLOBAL"):
+            continue   # the end of a block's own section
+        elif not stack or stack.pop() not in (kind, "VAR_GLOBAL" if kind == "VAR" else kind):
+            return None
+        elif not stack:
+            out.append(text[at:m.end()])
+            at = m.end()
+    return None if stack else [p for p in (norm(p) for p in out + [text[at:]]) if p]
 
 
 def add_not_read(res, old, new):
@@ -2397,6 +2577,10 @@ def scrub_roots(x, roots):
     return x
 
 
+EXCLUDE_HELP = ("leave files out: a path or glob inside the folders or the repository (docs, '*.bak', 'archive/*'; "
+                "repeatable). The report names what it left out")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", nargs="?", help="older export: a file or a project folder")
@@ -2404,6 +2588,7 @@ def main(argv=None):
     ap.add_argument("--git", nargs="+", metavar="REV", help="compare two git revisions (one: against the working tree)")
     ap.add_argument("--repo", default=".", help="repository for --git (default: current folder)")
     ap.add_argument("--path", action="append", default=[], help="with --git: only these folders or files")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB", help=EXCLUDE_HELP)
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
     ap.add_argument("--context", type=int, default=1)
@@ -2417,7 +2602,8 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-diff-")
         try:
             consult = {}
-            of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp, consult=consult)
+            of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp, consult=consult,
+                                            exclude=a.exclude)
             res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
                       listing_only=True, consult=consult)
             add_git_safety(res, listing)
@@ -2430,7 +2616,7 @@ def main(argv=None):
     else:
         if not (a.old and a.new):
             ap.error("give OLD and NEW (files or folders), or --git REV [REV]")
-        res = run_inputs(a.old, a.new, a.allow_suspected, a.context, a.svg_dir)
+        res = run_inputs(a.old, a.new, a.allow_suspected, a.context, a.svg_dir, a.exclude)
         res["old"], res["new"] = a.old, a.new
         old_name, new_name = os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))
     if a.md:

@@ -83,10 +83,10 @@ class FilesBesideTheProject(FolderCase):
                 self.assertIn("sub/rungs.txt", md)
 
     def test_an_added_and_a_removed_file_are_named_on_their_side(self):
-        for cmd, (code, res, _) in self.both({"Main.st": ST, "a.txt": "x"}, {"Main.st": ST, "b.pdf": "y"}).items():
+        for cmd, (code, res, _) in self.both({"Main.st": ST, "a.txt": RUNG}, {"Main.st": ST, "b.project": "y"}).items():
             with self.subTest(cmd):
                 self.assertEqual((code, res["coverage"]["status"]), (1, "partial"))
-                self.assertEqual(self.named(res), [("new", "b.pdf"), ("old", "a.txt")])
+                self.assertEqual(self.named(res), [("new", "b.project"), ("old", "a.txt")])
 
     def test_files_with_the_same_bytes_are_named_and_coverage_stays_complete(self):
         files = {"Main.st": ST, "rungs.txt": RUNG, "Notes.md": "x"}
@@ -97,8 +97,8 @@ class FilesBesideTheProject(FolderCase):
                 self.assertIn("rungs.txt", md)
 
     def test_a_folder_that_is_never_searched_is_named(self):
-        for cmd, (code, res, md) in self.both({"Main.st": ST, "_Libraries/x.st": ST},
-                                              {"Main.st": ST, "_Libraries/x.st": ST + "\n"}).items():
+        for cmd, (code, res, md) in self.both({"Main.st": ST, "_Libraries/x.library": "1"},
+                                              {"Main.st": ST, "_Libraries/x.library": "2"}).items():
             with self.subTest(cmd):
                 self.assertEqual((code, res["coverage"]["status"]), (0, "complete"))
                 self.assertIn("_Libraries", md)
@@ -136,7 +136,7 @@ class GitMode(FolderCase):
             for cmd in ("diff", "review"):
                 with self.subTest(cmd=cmd, rev=rev):
                     code, md = self.cli(cmd, "--git", *(rev + ["--repo", root]))
-                    self.assertEqual(code, 0)
+                    self.assertEqual(code, 1)
                     self.assertIn("rungs.txt", md)
 
 

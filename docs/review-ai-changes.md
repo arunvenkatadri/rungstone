@@ -54,16 +54,17 @@ appears once as a file and once for its graphical body.
   record of what changed. The report is built from the two exports alone.
 - **Export from the editor yourself**, after the assistant is done, with the project saved. If the assistant
   produced the export, check its date and scope.
-- **Read the "Could not read or compare" list closely.** An assistant working in an editor can change things a
-  logic export does not hold or Rungstone does not read: device configuration, HMI screens, the native
-  graphical archive of a TwinCAT POU, a binary project file. Every file in the two exports is either compared or
-  listed there with whether its bytes differ between before and after; hidden files and folders are compared
-  like any other. Two folders are listed as one entry each and are not attention items: a real git directory
-  (`.git` with its HEAD, objects and refs) and Rungstone's own `.rungstone` folder at the top of an input,
-  recognised by the marker file the report leaves there when it writes into it. Any other folder with one of
-  those names is compared like the rest. A link to a folder is listed but not followed. A file that changed but was not compared is also an attention item: it is a part of the change
-  nobody reviewed, so open it in its own tool. What the exports do not hold (settings kept only in the
-  controller, a part of the project you did not export) cannot appear at all.
+- **Read the "Could not read or compare" list closely.** An assistant working in an editor can change things a logic
+  export does not hold or Rungstone does not read: device configuration, HMI screens, the native graphical archive of
+  a TwinCAT POU, a binary project file. Every file in the two exports is either compared or listed there with whether
+  its bytes differ between before and after; hidden folders are compared like any other. Two folders are listed as one
+  entry each and are not attention items: a real git directory (`.git` with its HEAD, objects and refs) and
+  Rungstone's own `.rungstone` folder at the top of an input, recognised by the marker file the report leaves there
+  when it writes into it. Any other folder with one of those names is compared like the rest. A link to a folder is
+  listed but not followed. A project file that changed but was not compared is also an attention item: it is a part of
+  the change nobody reviewed, so open it in its own tool. Documents, images and other files that are no project files
+  are only named ([which files count](no-ai-mode.md#which-files-count)). What the exports do not hold (settings kept
+  only in the controller, a part of the project you did not export) cannot appear at all.
 - **Safety-related logic stays out.** Rungstone excludes safety-rated logic everywhere: it is never read,
   shown or compared. If a safety program, F-block, GuardLogix safety task or TwinSAFE file is in the export,
   the report names it and says whether it changed, from a fingerprint of its content or its file's bytes, without
@@ -86,8 +87,9 @@ appears once as a file and once for its graphical body.
 | Review questions | The questions an engineer usually asks about such a change (`/rungstone:review`); questions, not findings |
 | Inputs | Every file on each side with its format, whether it was read, and its sha256 |
 
-It is Markdown with a JSON twin (`--json`, or `-o` with the assistant). The command line exits with 1 when
-anything changed, needs attention or could not be read, so a CI job can stop a merge until someone looks.
+It is Markdown with a JSON twin (`--json`, or `-o` with the assistant). The command line exits with 1 when anything
+changed, needs attention or could not be read, and with 3 when nothing could be read, so a CI job can stop a merge
+until someone looks.
 
 ## What is and is not read per vendor
 

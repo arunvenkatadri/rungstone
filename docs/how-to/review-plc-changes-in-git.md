@@ -104,8 +104,9 @@ words, for example "Use Rungstone to review the PLC changes between 14eca2f~1 an
 
 - It reads only what is committed (or, with one revision, the files in the folder); binary projects (`.ACD`,
   `.ap*`, `.project`) in the repository are listed as not read.
-- Changed `.txt` and `.csv` files are named under "Not compared", not read: a repository holds many that are not PLC
-  code. If one is ladder text or an I/O list, give its two versions as files.
+- A changed `.txt` or `.csv` file that holds ladder text or an I/O list is listed as not compared, and the exit code is
+  then at least 1: give its two versions as files, or leave it out with `--exclude`. One that is a document, like a
+  README, never changes the exit code. The rule is in [no-ai-mode.md](../no-ai-mode.md#which-files-count).
 - A repository that is a partial clone, whose config includes other files or sets `core.worktree`, or that
   borrows objects from elsewhere is refused. Git runs with every network transport refused and no command the
   repository configures. See [no-ai-mode.md](../no-ai-mode.md#what-no-network-connections-covers).

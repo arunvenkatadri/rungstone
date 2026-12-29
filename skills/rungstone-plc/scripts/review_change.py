@@ -64,7 +64,8 @@ CATEGORIES = [
 INTERLOCK_WORD_RE = re.compile(r"(?i)(interlock|permissive|perm_|_perm\b|guard|estop|e_stop|emerg|light_?curtain|"
                                r"safe|fault|trip|limit|lockout|enable|ready|ok\b|_ok|full|overload|door)")
 COND_RE = re.compile(r"^\s*(IF|ELSIF|WHILE)\b.*\b(THEN|DO)\b", re.I)
-IDENT_RE = re.compile(r"(?<![#\w.])([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
+# a name, in SCL after its # too (#Guard), but not what a # with something before it types (16#FF, INT#5)
+IDENT_RE = re.compile(r"(?<![\w.])(?<![\w\"]#)([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
 # a duration literal (T#5S, TIME#1h30m, LT#-2.5s), not a name such as LT#1.OUT (the first LT function block)
 TIME_RE = re.compile(r"\b(L?T|L?TIME)#-?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s)(?:_?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))*\b", re.I)
 TIMER_FB_RE = re.compile(r"\b(TON|TOF|TP|RTO|TONR|TOFR|LTON|LTOF|LTP)\b")
@@ -87,17 +88,18 @@ LINE_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>|<<slash>>",
                                       slash=linear_re.Span(r"/\*", r"[^\n]*?\*/", body=r"[^\n]*"))
 
 
-def code_hunk(h):
-    """The hunk as the code it changes: a line that a comment over several lines covers gives what is code in it
-    (diff_exports.code_in_comments), or nothing. Code commented out is code removed, and a hunk that changes only
-    such a comment is a comment change."""
-    if not any("code" in x for side in ("old", "new") for x in h.get(side) or []):
+def code_hunk(h, scl=False):
+    """A hunk of structured text as the code it changes: each line without its comments, and no line that is only
+    comment. A line that a comment over several lines covers has its code in "code" (diff_exports.code_in_comments).
+    So code commented out, in any form, is code removed, and a hunk that changes only comments is a comment change."""
+    if h.get("kind") != "line":
         return h
     out = dict(h)
     for side in ("old", "new"):
-        out[side] = [dict(x, text=x["code"]) if "code" in x else x for x in h.get(side) or []
-                     if x.get("code", "x").strip()]
-    old, new = (any(LINE_COMMENT_RE.sub("", x["text"] or "").strip() for x in out[side]) for side in ("old", "new"))
+        lines = [(x, x["code"] if "code" in x else de.plc_text.st_code_lines([x.get("text") or ""], scl)[0])
+                 for x in h.get(side) or []]
+        out[side] = [dict(x, text=code) for x, code in lines if code.strip()]
+    old, new = bool(out["old"]), bool(out["new"])
     out["op"] = h["op"] if old and new else "removed" if old else "added" if new else "comment"
     return out
 
@@ -595,7 +597,7 @@ def review_logic(rv, res, outputs):
                 continue
             w = where(r, h)
             ev = snippet(h)
-            h = code_hunk(h)
+            h = code_hunk(h, (c.get("language") or "").upper() == "SCL")
             if h["op"] == "comment":
                 continue
             lang = (c.get("language") or "").upper()
@@ -773,7 +775,7 @@ def per_target(h):
             m = ASSIGN_RE.match(x.get("text") or "")
             if not m:
                 return None
-            out.setdefault(m.group(1), set()).update(idents([{"text": m.group(2)}]))
+            out.setdefault(m.group(1).lstrip("#"), set()).update(idents([{"text": m.group(2)}]))
         return out
     a, b = collect(h.get("old") or []), collect(h.get("new") or [])
     if a is None or b is None:
@@ -1245,6 +1247,7 @@ def main(argv=None):
     ap.add_argument("--git", nargs="+", metavar="REV")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB", help=de.EXCLUDE_HELP)
     ap.add_argument("--allow-suspected", action="append", default=[])
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
@@ -1261,7 +1264,7 @@ def main(argv=None):
         try:
             consult = {}
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp,
-                                               consult=consult)
+                                               consult=consult, exclude=a.exclude)
             res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True, consult=consult)
             de.add_git_safety(res, listing)
             res = de.scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
@@ -1270,7 +1273,7 @@ def main(argv=None):
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
     elif a.old and a.new:
-        res = de.run_inputs(a.old, a.new, a.allow_suspected, 1)
+        res = de.run_inputs(a.old, a.new, a.allow_suspected, 1, exclude=a.exclude)
         res["old"], res["new"] = a.old, a.new
     else:
         ap.error("give --diff FILE, OLD NEW, or --git REV [REV]")
