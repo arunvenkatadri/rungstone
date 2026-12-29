@@ -56,8 +56,10 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
+from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
@@ -195,24 +197,25 @@ def index(projects):
         for pr in projects:
             for k, _ in get(pr):
                 files_of.setdefault(k, set()).add(id(pr))
-        d = {}
+        d, numbers = {}, {}
         for pr in projects:
             for k, v in get(pr):
                 if len(files_of[k]) > 1:
                     k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
-                d[unique_key(d, k)] = v
+                d[unique_key(d, k, numbers)] = v
         out.append(d)
     return tuple(out)
 
 
-def unique_key(d, k):
+def unique_key(d, k, numbers):
     """k, or, when one file states the same name twice, k with its place in document order ("x (2)"), so the
-    second never silently replaces the first."""
+    second never silently replaces the first. numbers: a dict kept with d, the next number to try for each name."""
     if k not in d:
         return k
-    n = 2
+    n = numbers.get(k, 2)
     while "%s (%d)" % (k, n) in d:
         n += 1
+    numbers[k] = n + 1
     return "%s (%d)" % (k, n)
 
 
@@ -380,9 +383,12 @@ def written_after_top(items, scl=False):
 
 # ST tokens for line_detail: comments and strings whole, typed literals (T#5S, 16#FF, INT#3), numbers, operands
 # with their members and indexes (Tank.Level, Steps[i + 1]), then operators
-ST_TOKEN_RE = re.compile(r"\(\*[\s\S]*?\*\)|//.*|'(?:\$.|[^'$])*'|\"(?:\$.|[^\"$])*\"|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
-                         r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
-                         r"|:=|<=|>=|<>|=>|\*\*|\S")
+ST_TOKEN_RE = linear_re.SpanRegex(
+    r"<<paren>>|//.*|<<single>>|<<double>>|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
+    r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
+    r"|:=|<=|>=|<>|=>|\*\*|\S", paren=linear_re.PAREN_COMMENT,
+    single=linear_re.Span("'", r"(?:\$.|[^'$])*'", body=r"(?:\$.|[^'$])*"),
+    double=linear_re.Span('"', r'(?:\$.|[^"$])*"', body=r'(?:\$.|[^"$])*'))
 ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE",
             "FOR", "TO", "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN",
             "EXIT", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "CONTINUE", "JMP"}
@@ -408,7 +414,7 @@ def line_detail(old_items, new_items):
             return ms[i].string[ms[i].start():ms[j - 1].end()] if j > i else None
         if ta == tb:
             continue   # differs only in spacing (lines are compared with spaces folded)
-        sm = difflib.SequenceMatcher(a=[t.upper() for t in ta], b=[t.upper() for t in tb], autojunk=False)
+        sm = LineMatcher([t.upper() for t in ta], [t.upper() for t in tb])
         entry = {"line_old": x["number"], "line_new": y["number"], "changes": []}
         if sm.ratio() < 0.5:
             entry["rewritten"] = True
@@ -501,6 +507,13 @@ def detail_md(h):
     return out
 
 
+def line_opcodes(a, b):
+    """difflib's opcodes for two lists of lines. Equal lists are one equal block, as difflib finds."""
+    if a == b:
+        return [("equal", 0, len(a), 0, len(b))] if a else []
+    return LineMatcher(a, b).get_opcodes()
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
@@ -511,9 +524,8 @@ def diff_routine(old, new, context, known_types):
     code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
     over_a = written_after_top(a, scl) if kind == "line" else {}
     over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
-    sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    for op, i1, i2, j1, j2 in line_opcodes([norm(x[1]) for x in a], [norm(x[1]) for x in b]):
         if op == "equal":
             # comment-only changes on otherwise equal items
             for k in range(i2 - i1):
@@ -578,13 +590,13 @@ def decl_index(objs, names=None):
     files_of = {}
     for o in objs:
         files_of.setdefault("%s %s" % (o["kind"], o.get("place") or o["name"]), set()).add(o.get("_file"))
-    out = {}
+    out, numbers = {}, {}
     for o in objs:
         base = "%s %s" % (o["kind"], o.get("place") or o["name"])
         k = base
         if len(files_of[k]) > 1:
             k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
-        k = unique_key(out, k)
+        k = unique_key(out, k, numbers)
         out[k] = o["declaration"]
         if names is not None:
             names[k] = o["name"] + k[len(base):]
@@ -604,7 +616,7 @@ def diff_declarations(old_objs, new_objs, context):
         x, y = a[k], b[k]
         if [norm(l) for l in x] == [norm(l) for l in y]:
             continue
-        sm = difflib.SequenceMatcher(a=[norm(l) for l in x], b=[norm(l) for l in y], autojunk=False)
+        sm = LineMatcher([norm(l) for l in x], [norm(l) for l in y])
         hunks = []
         for op, i1, i2, j1, j2 in sm.get_opcodes():
             if op == "equal":
@@ -1407,7 +1419,7 @@ def worktree_mode(repo, name):
 def similar(a, b, threshold=0.5):
     """git's default rename test (-M, 50%), approximated on lines."""
     la, lb = a.splitlines(), b.splitlines()
-    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
+    sm = LineMatcher(la, lb)
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 

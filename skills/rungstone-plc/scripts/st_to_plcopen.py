@@ -15,9 +15,13 @@ Usage:
 import argparse
 import datetime
 import json
+import os
 import re
 import sys
 from xml.sax.saxutils import quoteattr
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shared import linear_re  # noqa: E402
 
 ELEMENTARY = {"BOOL", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "REAL", "LREAL", "TIME",
               "DATE", "TOD", "DT", "TIME_OF_DAY", "DATE_AND_TIME", "BYTE", "WORD", "DWORD", "LWORD"}
@@ -29,7 +33,8 @@ XHTML = "http://www.w3.org/1999/xhtml"
 
 
 def split_comment(line):
-    m = re.search(r"\(\*(.*?)\*\)\s*$", line)
+    # with no closer at the end of the line there is no match, and looking for it from each opener takes long
+    m = re.search(r"\(\*(.*?)\*\)\s*$", line) if line.rstrip().endswith("*)") else None
     if m:
         return line[:m.start()].rstrip(), m.group(1).strip()
     return line.rstrip(), None
@@ -111,47 +116,89 @@ def read_sections(lines, warnings, where):
     return sections
 
 
+TYPE_RE = linear_re.block_regex(("TYPE",))
+CONFIG_RE = linear_re.block_regex(("CONFIGURATION",), r"\s+\w+")
+POU_RE = linear_re.block_regex(("PROGRAM", "FUNCTION_BLOCK", "FUNCTION"), r"\s+\w+", r"\s*(?::\s*\w+)?")
+TYPE_HEAD_RE = re.compile(r"\s*TYPE", re.I)
+CONFIG_HEAD_RE = re.compile(r"\s*CONFIGURATION\s+(\w+)", re.I)
+POU_HEAD_RE = re.compile(r"\s*(\w+)\s+(\w+)\s*(?::\s*(\w+))?")
+STRUCT_RE = linear_re.SpanRegex("<<struct>>", re.S | re.I, struct=linear_re.Span(r"\w+\s*:\s*STRUCT\b", r".*?END_STRUCT\s*;"))
+STRUCT_PARTS_RE = re.compile(r"(\w+)\s*:\s*STRUCT\b(.*)END_STRUCT\s*;", re.S | re.I)
+
+
+def split_block(head_re, block):
+    """The groups of head_re at the start of a block's text, then the text between the head and the line of the
+    end keyword."""
+    end = block.rfind("\n") + 1        # the end keyword's line is the block's last
+    # white space after the head belongs to the head, except the line break above the end keyword
+    m = head_re.match(block, 0, end)
+    return m.groups() + (linear_re.before_end(block[m.end():end]),)
+
+
+def split_blocks(regex, head_re, text):
+    for m in regex.finditer(text):
+        yield split_block(head_re, m.group(0))
+
+
+def type_blocks(text):
+    """(text between TYPE and END_TYPE,) of each block."""
+    return split_blocks(TYPE_RE, TYPE_HEAD_RE, text)
+
+
+def configuration_blocks(text):
+    """(name, text up to END_CONFIGURATION) of each block."""
+    return split_blocks(CONFIG_RE, CONFIG_HEAD_RE, text)
+
+
+def without_configuration(text, m):
+    """The text without the block m, a match of CONFIG_RE or None, and without the blank lines above it."""
+    return text[:linear_re.first_blank_line(text, m.start())] + text[m.end():] if m else text
+
+
+def pou_blocks(text):
+    """(PROGRAM, FUNCTION_BLOCK or FUNCTION as written, name, type after the name or None, text up to its end
+    keyword) of each block."""
+    return split_blocks(POU_RE, POU_HEAD_RE, text)
+
+
 def convert(text, project_name="Rungstone"):
     warnings = []
     pous, types, tasks, globals_ = [], [], [], []
     header = re.match(r"\s*\(\*(.*?)\*\)", text, re.S)
     header = header.group(1).strip() if header else ""
 
-    for m in re.finditer(r"^\s*TYPE\b(.*?)^\s*END_TYPE\b", text, re.S | re.M | re.I):
-        body = m.group(1)
-        for sm in re.finditer(r"(\w+)\s*:\s*STRUCT\b(.*?)END_STRUCT\s*;", body, re.S | re.I):
+    for (body,) in type_blocks(text):
+        for sm in (STRUCT_PARTS_RE.match(m.group(0)) for m in STRUCT_RE.finditer(body)):
             members = []
             for ln in sm.group(2).splitlines():
                 members += parse_decl(ln, warnings, "TYPE " + sm.group(1))
             types.append({"name": sm.group(1), "kind": "struct", "members": members})
-        rest = re.sub(r"(\w+)\s*:\s*STRUCT\b.*?END_STRUCT\s*;", "", body, flags=re.S | re.I)
+        rest = STRUCT_RE.sub("", body)
         for em in re.finditer(r"(\w+)\s*:\s*\(([^)]*)\)\s*(?::=\s*(\w+))?\s*;", rest):
             types.append({"name": em.group(1), "kind": "enum", "values": [v.strip() for v in em.group(2).split(",") if v.strip()]})
         rest = re.sub(r"(\w+)\s*:\s*\([^)]*\)[^;]*;", "", rest)
         for am in re.finditer(r"(\w+)\s*:\s*([^;:=]+?)\s*(?::=[^;]*)?;", rest):
             types.append({"name": am.group(1), "kind": "alias", "base": am.group(2).strip()})
 
-    cfg = re.search(r"^\s*CONFIGURATION\s+(\w+)(.*?)^\s*END_CONFIGURATION\b", text, re.S | re.M | re.I)
+    cfg = CONFIG_RE.search(text)
     cfg_name, res_name = "Config0", "Res0"
     if cfg:
-        cfg_name = cfg.group(1)
-        rm = re.search(r"RESOURCE\s+(\w+)\s+ON\s+\w+", cfg.group(2), re.I)
+        cfg_name, cfg_text = split_block(CONFIG_HEAD_RE, cfg.group(0))
+        rm = re.search(r"RESOURCE\s+(\w+)\s+ON\s+\w+", cfg_text, re.I)
         res_name = rm.group(1) if rm else res_name
-        for tm in re.finditer(r"TASK\s+(\w+)\s*\(([^)]*)\)", cfg.group(2), re.I):
+        for tm in re.finditer(r"TASK\s+(\w+)\s*\(([^)]*)\)", cfg_text, re.I):
             args = dict((k.strip().upper(), v.strip()) for k, v in (a.split(":=", 1) for a in tm.group(2).split(",") if ":=" in a))
             tasks.append({"name": tm.group(1), "interval": args.get("INTERVAL"), "priority": args.get("PRIORITY", "0"), "instances": []})
-        for pm in re.finditer(r"PROGRAM\s+(\w+)\s+WITH\s+(\w+)\s*:\s*(\w+)\s*;", cfg.group(2), re.I):
+        for pm in re.finditer(r"PROGRAM\s+(\w+)\s+WITH\s+(\w+)\s*:\s*(\w+)\s*;", cfg_text, re.I):
             for t in tasks:
                 if t["name"].lower() == pm.group(2).lower():
                     t["instances"].append((pm.group(1), pm.group(3)))
-        for sec in read_sections(cfg.group(2).splitlines(), warnings, "CONFIGURATION"):
+        for sec in read_sections(cfg_text.splitlines(), warnings, "CONFIGURATION"):
             if sec["kind"] == "VAR_GLOBAL":
                 globals_.append(sec)
-    text_wo_cfg = text[:cfg.start()] + text[cfg.end():] if cfg else text
 
-    for m in re.finditer(r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)\s*(?::\s*(\w+))?(.*?)^\s*END_\1\b",
-                         text_wo_cfg, re.S | re.M | re.I):
-        kind, name, ret, inner = m.group(1).upper(), m.group(2), m.group(3), m.group(4)
+    for kind, name, ret, inner in pou_blocks(without_configuration(text, cfg)):
+        kind = kind.upper()
         lines = inner.splitlines()
         last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
         sections = read_sections(lines[:last_end + 1], warnings, "%s %s" % (kind, name))

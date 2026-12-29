@@ -21,6 +21,11 @@ import re
 import zipfile
 import zlib
 
+if __package__:
+    from . import linear_re
+else:   # imported from its own folder, as the tests of shared/py do
+    import linear_re
+
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_FILES = 20000
@@ -42,10 +47,11 @@ EXPERIMENTAL_JSON = ("experimental: read by pattern from a JSON resource whose l
 TAG_PATH_RE = re.compile(r"^\[[^\]\r\n]*\][^\r\n{}]+$")
 PARAM_RE = re.compile(r"\{\{|\}\}|\{([^{}]+)\}")
 SQL_PARAM_RE = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
-SQL_VERB_RE = re.compile(r"(?im)^\s*(select|insert|update|delete|merge|with|exec|execute|call|create|drop|alter|truncate)\b")
+SQL_VERB_RE = re.compile(r"(?im)^[^\S\n]*(select|insert|update|delete|merge|with|exec|execute|call|create|drop|alter|truncate)\b")
 SQL_TABLE_RE = re.compile(r"(?i)\b(?:from|join|into|update)\s+([A-Za-z_][\w.\[\]\"`]*)")
 SQL_WRITE_ANY_RE = re.compile(r"(?i)\b(insert(?=\s+into\b)|update(?=\s+[\w.\[\]\"`]+\s+set\b)|delete(?=\s+from\b)|"
                               r"merge(?=\s+into\b)|create|drop|alter|truncate)\b")
+SQL_COMMENT_RE = linear_re.SpanRegex(r"<<slash>>|--[^\n]*", slash=linear_re.SLASH_COMMENT)
 SQL_WRITE_VERBS = {"insert", "update", "delete", "merge", "create", "drop", "alter", "truncate"}
 
 
@@ -808,10 +814,11 @@ def named_query(name, sql, attrs=None):
     """A named query: SQL text read by pattern, plus the resource.json attributes (experimental)."""
     sql = sql or ""
     verbs = [m.group(1).lower() for m in SQL_VERB_RE.finditer(sql)]
-    code = re.sub(r"'(?:[^']|'')*'", "''", re.sub(r"(?s)/\*.*?\*/|--[^\n]*", " ", sql))
+    uncommented = SQL_COMMENT_RE.sub(" ", sql)
+    code = re.sub(r"'(?:[^']|'')*'", "''", uncommented)
     params = sorted(set(SQL_PARAM_RE.findall(code)))
     # QueryString parameters are written {name} (Named Query Parameters page), also inside quotes
-    qs = sorted(set(re.findall(r"\{([A-Za-z_]\w*)\}", re.sub(r"(?s)/\*.*?\*/|--[^\n]*", " ", sql))))
+    qs = sorted(set(re.findall(r"\{([A-Za-z_]\w*)\}", uncommented)))
     ctes = set(n.lower() for n in re.findall(r"(?i)(?:\bwith(?:\s+recursive)?|,)\s*([A-Za-z_]\w*)\s+as\s*\(", code))
     tables = sorted(set(t.strip("\"`[]") for t in SQL_TABLE_RE.findall(code)) - set(
         t for t in (x.strip("\"`[]") for x in SQL_TABLE_RE.findall(code)) if t.lower() in ctes))

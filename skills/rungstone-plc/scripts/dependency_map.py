@@ -33,6 +33,7 @@ Usage:
 """
 
 import argparse
+import bisect
 import csv
 import io
 import json
@@ -43,7 +44,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parse_project as pp  # noqa: E402
 import openplc_check  # noqa: E402
-from _shared import ignition, safe_xml  # noqa: E402
+from _shared import ignition, linear_re, safe_xml  # noqa: E402
 from _shared import aveva  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
@@ -478,14 +479,21 @@ def _empty_str(m):
     return (q * 2 + " " * len(m.group(0)))[:len(m.group(0))]
 
 
+PAREN_COMMENT_RE = linear_re.SpanRegex("<<paren>>", paren=linear_re.PAREN_COMMENT)
+SLASH_COMMENT_RE = linear_re.SpanRegex("<<slash>>", slash=linear_re.SLASH_COMMENT)
+# strings: a $ before a line break is not an escape here
+SINGLE_QUOTED_RE = linear_re.SpanRegex("<<q>>", q=linear_re.Span("'", r"(?:[^'$]|\$.)*'", body=r"(?:[^'$]|\$.)*"))
+DOUBLE_QUOTED_RE = linear_re.SpanRegex("<<q>>", q=linear_re.Span('"', r'(?:[^"$]|\$.)*"', body=r'(?:[^"$]|\$.)*'))
+
+
 def strip_st(text, siemens):
     """Blank out comments, strings and typed literals. Keeps every character position (and line break)."""
-    text = re.sub(r"\(\*.*?\*\)", _blank, text, flags=re.S)
-    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.S)
+    text = PAREN_COMMENT_RE.sub(_blank, text)
+    text = SLASH_COMMENT_RE.sub(_blank, text)
     text = re.sub(r"//[^\n]*", _blank, text)
-    text = re.sub(r"'(?:[^'$]|\$.)*'", _empty_str, text)
+    text = SINGLE_QUOTED_RE.sub(_empty_str, text)
     if not siemens:
-        text = re.sub(r'"(?:[^"$]|\$.)*"', _empty_str, text)
+        text = DOUBLE_QUOTED_RE.sub(_empty_str, text)
     text = re.sub(r"\b(T|TIME|LT|LTIME|TOD|D|DT|DATE|TIME_OF_DAY|DATE_AND_TIME)#[\w.:-]+", _zero, text, flags=re.I)
     text = re.sub(r"\b\w+#[\w.]+", _zero, text)  # typed literals 16#FF, INT#5
     return REGION_TITLE_RE.sub(lambda m: m.group(1) + " " * len(m.group(2)), text)
@@ -500,6 +508,9 @@ REGION_TITLE_RE = re.compile(r"(?im)^([ \t]*(?:END_)?REGION\b)(?!\s*(?::=|[:.(,;
 # it the write was read as wStatus written by nothing, then ".3" dropped, and a false read_never_written followed.
 ST_OPERAND_RE = re.compile(
     r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
+
+
+SPACE_RE = re.compile(r"\s*")
 
 
 def refs_from_st(text, siemens, known_types, positions=False):
@@ -528,26 +539,28 @@ def refs_from_st(text, siemens, known_types, positions=False):
                 if ih.upper() in ST_KEYWORDS or ih.upper() in ST_FUNCS or CONV_RE.match(ih.upper()) or after_i.startswith("("):
                     continue
                 found.append((im.group(0), "read", "index", m.start() + b.start(1) + im.start()))
-        before = s[:m.start()].rstrip()
-        after = s[m.end():].lstrip()
-        if before.endswith("=>"):
+        # what is next to the operand: s up to left, and from right on
+        left, right = m.start(), SPACE_RE.match(s, m.end()).end()
+        while left and s[left - 1].isspace():
+            left -= 1
+        if s.endswith("=>", 0, left):
             found.append((tok, "write", "output-param", m.start()))
             continue
-        if after.startswith(":=") or re.match(r"^(S|R)=", after):
+        if s.startswith((":=", "S=", "R="), right):
             dep = depth_at[m.start()] if m.start() < len(depth_at) else 0
             if dep == 0:
                 found.append((tok, "write", "assign", m.start()))
             # inside a call: formal parameter name, not a tag
             continue
-        if after.startswith("=>"):
+        if s.startswith("=>", right):
             continue  # formal output parameter name
-        if after.startswith("("):
+        if s.startswith("(", right):
             up = head.upper()
-            if up in ST_FUNCS or CONV_RE.match(up) or up in known_types or before.endswith(":"):
+            if up in ST_FUNCS or CONV_RE.match(up) or up in known_types or s.endswith(":", 0, left):
                 continue
             found.append((tok, "write", "call", m.start()))  # FB instance call updates the instance
             continue
-        if before.endswith(":") and not before.endswith(":="):
+        if s.endswith(":", 0, left):
             continue  # declaration / case label / type
         found.append((tok, "read", "expr", m.start()))
     found.sort(key=lambda x: x[3])
@@ -623,12 +636,10 @@ def code_refs(projects):
 
 
 def line_at(pos, offsets):
-    """Source line number of a character offset in a body joined from (offset, line number) pieces."""
-    num = offsets[0][1] if offsets else 0
-    for off, n in offsets:
-        if off <= pos:
-            num = n
-    return num
+    """Source line number of a character offset in a body joined from (offset, line number) pieces, in order."""
+    if not offsets:
+        return 0
+    return offsets[max(0, bisect.bisect_left(offsets, (pos + 1,)) - 1)][1]
 
 
 def code_token_path(tok, siemens, prefixes):

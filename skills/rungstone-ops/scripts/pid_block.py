@@ -26,6 +26,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shared import linear_re  # noqa: E402
 from _shared import safe_xml  # noqa: E402
 from _shared import textsniff  # noqa: E402
 import pid_forms as pf  # noqa: E402
@@ -122,9 +123,13 @@ _ARG = re.compile(r"(?is)\b([A-Za-z_]\w*)\s*:=\s*([^,]+)")
 _LIT = re.compile(r"(?i)^\s*(?:[-+]?\d[\d_]*(?:\.\d+)?(?:e[-+]?\d+)?|t(?:ime)?#[\w.]+|true|false)\s*$")
 
 
+_PAREN_COMMENT = linear_re.SpanRegex("<<paren>>", paren=linear_re.PAREN_COMMENT)
+_SLASH_COMMENT = linear_re.SpanRegex("<<slash>>", slash=linear_re.SLASH_COMMENT)
+
+
 def _strip_comments(text):
-    text = re.sub(r"(?s)\(\*.*?\*\)", " ", text)
-    text = re.sub(r"(?s)/\*.*?\*/", " ", text)
+    text = _PAREN_COMMENT.sub(" ", text)
+    text = _SLASH_COMMENT.sub(" ", text)
     return re.sub(r"//[^\n]*", " ", text)
 
 
