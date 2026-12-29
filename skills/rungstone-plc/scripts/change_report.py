@@ -544,9 +544,20 @@ def reach(res, after_projects):
     gone += [(r["routine"].split("/")[-1], "") for r in res["routines"]["removed"]]
     if gone and after_projects:
         dep = dm.analyse(after_projects, [])
+        declared = set(("program:%s.%s" % (t["scope"].split(":", 1)[1].lower(), t["name"].lower()), t["name"].lower())
+                       for pr in after_projects for t in pr.get("tags", [])
+                       if t.get("name") and (t.get("scope") or "").startswith("program:"))
+        shared = set(t["name"].lower() for pr in after_projects for t in pr.get("tags", [])
+                     if t.get("name") and not (t.get("scope") or "").startswith("program:"))
         for name, scope in gone:
             low = name.lower()
             hits = [t for t in dep["tags"] if t["tag"].lower() == low or t["tag"].lower().endswith("." + low)]
+            if scope:
+                # a tag of the same name that another scope still declares (Program:Filler.Level, when Mixer's Level
+                # was removed) is that scope's own tag: its readers do not name the removed one. Nor do lines that
+                # now use a controller tag of that name
+                hits = [t for t in hits if (low not in shared if t["tag"].lower() == low
+                                            else (t["tag"].lower(), low) not in declared)]
             rd = sorted(set(r for t in hits for r in (t.get("readers") or []) + (t.get("writers") or [])))
             if rd:
                 still.append({"name": name, "scope": scope, "still_used_by": rd[:12]})

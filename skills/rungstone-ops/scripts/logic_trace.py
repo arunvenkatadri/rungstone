@@ -70,19 +70,38 @@ def collect(projects):
 
 
 def resolve_tag(name, sym, refs):
+    """(tag, how, others) for a requested name. A name without its scope that several scopes declare (two programs
+    each with a Level) is "ambiguous": no tag, and the candidates in others. A global tag named exactly as asked is
+    the match, with the scoped tags of the same name in others. When lines use exactly that name and no file declares
+    it, those lines may mean one of the scoped tags: "exact (not declared)"."""
     key = dm.norm_path(name)
-    # in the order the code first uses them, so that a name found in several scopes always gives the same one
-    bases = dict.fromkeys([r["base"] for r in refs] + list(sym.sym))
+    used = set(r["base"] for r in refs)
+    bases = used.union(sym.sym)
+    if key not in used:      # an SLC address is in the code as written (O:2/15) and in the index in lower case
+        key = next((b for b in sorted(used) if b.lower() == key.lower()), key)
+    scoped = sorted(b for b in bases if b != key and b.split(".")[-1] == key)
     if key in bases:
-        return key, "exact"
-    for b in bases:
-        if b.split(".")[-1] == key:
-            return b, "exact (scoped)"
+        return key, "exact (not declared)" if scoped and key.lower() not in sym.sym else "exact", scoped
+    if len(scoped) == 1:
+        return scoped[0], "exact (scoped)", []
+    if scoped:
+        return None, "ambiguous", scoped
     n = norm(name)
-    cands = [b for b in bases if norm(b.split(".")[-1]) == n or norm((sym.sym.get(b) or {}).get("display")) == n]
+    found = {}               # by the name shown: the two forms of one address are one tag, the one the code uses
+    for b in sorted(bases, key=lambda b: (b not in used, b)):
+        shown = (sym.sym.get(b) or {}).get("display")
+        if norm(b.split(".")[-1]) == n or norm(shown) == n:
+            found.setdefault((shown or b).lower(), b)
+    cands = sorted(found.values())
     if len(cands) == 1:
-        return cands[0], "inferred (normalised name match)"
-    return None, "not found"
+        return cands[0], "inferred (normalised name match)", []
+    if n and cands:
+        return None, "ambiguous", cands
+    return None, "not found", []
+
+
+def shown_names(bases, sym):
+    return [(sym.sym.get(b) or {}).get("display") or b for b in bases]
 
 
 def info_for(base, sym):
@@ -176,14 +195,31 @@ def main(argv=None):
         out["notes"].append("Not read, so not traced: %s. A writer or reader in them is missing from every trace "
                             "below." % "; ".join("%s%s" % (x["file"], "" if x["item"] in (None, x["file"]) else " " + x["item"])
                                                  for x in not_read))
+    ambiguous = undeclared = 0
     for tag in a.tag:
-        base, how = resolve_tag(tag, sym, refs)
+        base, how, others = resolve_tag(tag, sym, refs)
+        if how == "ambiguous":
+            names = shown_names(others, sym)
+            ambiguous += 1
+            out["traces"].append({"requested": tag, "match": how, "candidates": names,
+                                  "hint": "%d PLC tags match this name, so none was traced; ask again with the scope, "
+                                          "for example --tag \"%s\"" % (len(names), names[0])})
+            continue
         if base is None:
             out["traces"].append({"requested": tag, "match": how,
                                   "hint": "no PLC tag matches; check the historian-to-PLC tag naming"})
             continue
         t = info_for(base, sym)
         t.update(requested=tag, match=how)
+        if others:
+            t["also_named"] = shown_names(others, sym)
+            t["also_named_note"] = ("only the tag named exactly as asked was traced; these tags in other scopes have "
+                                    "the same name, and code in their scope uses them instead")
+            if how == "exact (not declared)":
+                undeclared += 1
+                t["also_named_note"] = ("no supplied file declares this name in a place these lines can see; they may "
+                                        "use one of the tags in also_named (an inherited variable, for example) or a "
+                                        "tag from a file not supplied. Ask for those by the names shown")
         if t.get("safety"):
             t["writers"] = []
         else:
@@ -193,6 +229,15 @@ def main(argv=None):
                     " (some of the supplied files or blocks were not read; see not_read)" if not_read else "")
         t["read_in"] = sorted(set(r["where"] for r in refs if r["base"] == base and r["access"] == "read"))
         out["traces"].append(t)
+    if ambiguous:
+        out["coverage"]["tags_ambiguous"] = ambiguous
+        out["notes"].append("%d requested name(s) match several tags and were not traced; see candidates." % ambiguous)
+    if undeclared:
+        out["coverage"]["tags_not_declared"] = undeclared
+        out["notes"].append("%d requested name(s) are used but not declared, and tags in other scopes have the same "
+                            "name; see also_named." % undeclared)
+    if (ambiguous or undeclared) and out["coverage"]["status"] == "complete":
+        out["coverage"]["status"] = "partial"
     sys.stdout.write(json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")
 
 

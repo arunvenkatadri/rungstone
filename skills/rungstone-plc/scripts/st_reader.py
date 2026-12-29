@@ -99,6 +99,11 @@ _TOK_RE_LOGIX = linear_re.SpanRegex(r"""
 """, re.X | re.S, **_TOK_SPANS)
 
 
+# what ends each block; UNTIL and the parts inside a block (ELSE, __CATCH) are the parser's
+BLOCK_ENDS = {"IF": "END_IF", "CASE": "END_CASE", "FOR": "END_FOR", "WHILE": "END_WHILE", "REPEAT": "END_REPEAT",
+              "__TRY": "__ENDTRY"}
+
+
 # statement keywords that real code also uses as variable names (a member Exit, a variable Return)
 NAME_LIKE_STATEMENTS = ("RETURN", "EXIT", "CONTINUE")
 
@@ -154,9 +159,42 @@ def tokenize(text, logix=False, tolerant=False):
     return out
 
 
+def unended_blocks(toks):
+    """{position: (what, inner)} for the tokens that open a block that cannot be read whole, in order: nothing ends
+    it before the block around it ends (what: "IF"), or it is a REPEAT ended with no UNTIL. inner: a block of the same
+    kind inside it is ended, so the end that is missing may be that one's."""
+    out, stack, last = {}, [], {}
+    left = dict.fromkeys(BLOCK_ENDS.values(), 0)     # open blocks by the keyword that ends them
+    for i, tk in enumerate(toks):
+        if tk.kind != "kw" or (i and toks[i - 1].kind == "op" and toks[i - 1].val == "."):
+            continue   # a member named like a keyword (x.For) is a name
+        if tk.val in BLOCK_ENDS:
+            stack.append([i, BLOCK_ENDS[tk.val], False])
+            left[BLOCK_ENDS[tk.val]] += 1
+        elif tk.val == "UNTIL":
+            if stack:
+                stack[-1][2] = True
+        elif left.get(tk.val):
+            while True:
+                at, end, until = stack.pop()
+                left[end] -= 1
+                if end == tk.val:
+                    break
+                out[at] = (toks[at].val, last.get(end, -1) > at)
+            if end == "END_REPEAT" and not until:
+                out[at] = ("REPEAT with no UNTIL", False)
+            last[end] = max(at, last.get(end, -1))
+    out.update((at, (toks[at].val, last.get(end, -1) > at)) for at, end, _ in stack)
+    return dict(sorted(out.items()))
+
+
 class Parser(object):
     """Recursive-descent reader of ST/SCL statements. With recover, a statement it cannot read is counted
-    (unknown, samples) and skipped to its ';' instead of stopping the read; known counts the statements read."""
+    (unknown, samples) and skipped to its ';' instead of stopping the read; known counts the statements read.
+
+    A block that cannot be read is skipped only to its first ';', and the statements inside it are then read on
+    their own, so with recover each statement is read once and remembered (seen): reading it again for every block
+    around it doubled the time per block. A block nothing ends (unended) is not entered at all."""
 
     def __init__(self, toks, recover=False):
         self.t = toks
@@ -165,6 +203,8 @@ class Parser(object):
         self.known = 0
         self.unknown = 0
         self.samples = []
+        self.unended = unended_blocks(toks) if recover else {}
+        self.seen = {}   # position -> what reading the statement there gave (stmts)
 
     def peek(self, k=0):
         return self.t[min(self.i + k, len(self.t) - 1)]
@@ -201,13 +241,28 @@ class Parser(object):
             if not self.recover:
                 s = self.stmt()
             else:
-                start, known = self.i, self.known
-                try:
-                    s = self.stmt()
-                except NotRun:
+                # what is counted inside a block counts only when the block itself is read; read here and not in a
+                # method of its own, which would cost a call per level of nesting
+                start = self.i
+                if start not in self.seen:
+                    outside = self.known, self.unknown, self.samples
+                    self.known, self.unknown, self.samples = 0, 0, []
+                    try:
+                        if start in self.unended:
+                            raise NotRun("%s is never ended" % tk.val, tk.line)
+                        s = self.stmt()
+                        self.seen[start] = (self.i, s, self.known, self.unknown, self.samples)
+                    except NotRun:
+                        self.seen[start] = None
+                    self.known, self.unknown, self.samples = outside
+                got = self.seen[start]
+                if got is None:
                     self.skip_statement(start, stop)
-                    self.known = known
                     continue
+                self.i, s, known, unknown, samples = got
+                self.known += known
+                self.unknown += unknown
+                self.samples = (self.samples + samples)[:3]
             if s is not None:
                 out.append(s)
                 self.known += 1
@@ -667,14 +722,29 @@ def read_statements(text):
     the number of statements it read, unknown the number it could not read (each skipped to its ';'), samples
     the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL. Raises
     NestedTooDeep for a body nested too deeply to read."""
-    text = REGION_LINE_RE.sub("", strip_comments(text))
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
-    p = Parser(tokenize(text, tolerant=True), recover=True)
+    p = Parser(body_tokens(text), recover=True)
     try:
         p.stmts(set())
     except RecursionError:
         raise nested_too_deep(p) from None
     return p.known, p.unknown, p.samples
+
+
+def body_tokens(text):
+    """The tokens of an ST/SCL body, with what no token starts with as "bad" ones (read_statements)."""
+    text = REGION_LINE_RE.sub("", strip_comments(text))
+    return tokenize(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text), tolerant=True)
+
+
+def unended_in(text):
+    """[(keyword, line)] for the blocks of an ST/SCL body that nothing ends; the first line is 0."""
+    return [(what, line) for what, line, _ in unended_places(text)]
+
+
+def unended_places(text):
+    """unended_in, each with whether the missing end may be that of a block inside it (unended_blocks)."""
+    toks = body_tokens(text)
+    return [(what, toks[i].line, inner) for i, (what, inner) in unended_blocks(toks).items()]
 
 
 def reads_as_st(text, max_unknown=0.1):

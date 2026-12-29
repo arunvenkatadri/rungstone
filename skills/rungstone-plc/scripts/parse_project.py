@@ -311,6 +311,10 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
+UNENDED_NOT_READ = ("%d block(s) in this body are never ended (%s), so which statements belong to them is not known. "
+                    "Each was skipped up to its first ';', which leaves out its first statement; the statements after "
+                    "that were read as if they stood outside it.%s Check the source.")
+UNENDED_INNER = " The missing end may be that of a block of the same kind inside it."
 NESTED_NOT_READ = ("Code nested too deeply for Rungstone's %s reader to follow (near line %s), so its logic was not read. "
                    "Split the nested statement or expression into several to have it read.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
@@ -2501,7 +2505,7 @@ def parse_iec_text(path_, text, ctx, fmt):
             # Positive evidence: the body is analysed only when the ST/SCL reader (st_reader, the one simulate.py
             # runs) reads its statements, so a body the reader can read is never refused here.
             body_text = "\n".join(b["text"] for b in body)
-            profiled = body_text
+            profiled, skipped = body_text, 0
             if body_start == 0 and kind != "BODY":
                 # no declarations, so the body runs from the block header: leave the header and its block
                 # attribute lines out of the statement count
@@ -2511,20 +2515,25 @@ def parse_iec_text(path_, text, ctx, fmt):
                 rest = rest[1:]
                 while rest and HEADER_ATTR_RE.match(rest[0]):
                     rest = rest[1:]
-                profiled = "\n".join(rest)
+                profiled, skipped = "\n".join(rest), len(body) - len(rest)
             try:
                 known, unknown, samples = st_reader.read_statements(profiled)
                 reason = None if st_reader.reads_as_st(profiled) else NOT_ST_NOT_READ % (
                     entry["language"], entry["language"], unknown, known + unknown,
                     "; ".join("'%s'" % x for x in samples))
             except st_reader.NestedTooDeep as e:
-                skipped = body_text.count("\n") - profiled.count("\n")
                 reason = NESTED_NOT_READ % (entry["language"], body[min(skipped + e.where, len(body) - 1)]["number"])
             if reason:
                 entry["language"] = "unrecognised"
                 entry["content_digest"] = text_digest(body_text)
                 entry.pop("lines", None)
                 mark_not_read(project, name, reason)
+            unended = st_reader.unended_places(profiled)
+            if unended:
+                shown = ["%s at line %d" % (kw, body[skipped + line]["number"]) for kw, line, _ in unended[:5]]
+                mark_not_read(project, "%s unended blocks" % name, UNENDED_NOT_READ % (
+                    len(unended), ", ".join(shown) + (" and %d more" % (len(unended) - 5) if len(unended) > 5 else ""),
+                    UNENDED_INNER if any(inner for _, _, inner in unended) else ""))
         project["routines"].append(compact(entry))
     unit = UNIT_RE.search(search)
     if unit and re.search(r"^[^\S\n]*IMPLEMENTATION\b", text, re.I | re.M):

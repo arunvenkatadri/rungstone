@@ -127,7 +127,9 @@ def report(tool, tmp):
         res = tool_json(os.path.join(HMI, "verify_bindings.py"),
                         ["--hmi", os.path.join(FIX, "hmi", "aveva"), "--plc",
                          os.path.join(FIX, "plc", "timers_hmi", "Fill_Station.L5X")], tmp)
-        return verify_bindings.to_md(mutate(fill(res, tool)))
+        res = mutate(fill(res, tool))
+        # and the report on a folder where nothing was read: the reason names the files
+        return verify_bindings.to_md(res) + "\n" + verify_bindings.to_md(dict(res, nothing_read="nothing was read: " + PAYLOAD))
     if tool == "retarget":
         import retarget
         res = tool_json(os.path.join(HMI, "retarget.py"),

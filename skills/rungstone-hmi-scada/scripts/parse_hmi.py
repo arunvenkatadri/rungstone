@@ -603,10 +603,21 @@ def rows_to_records(path, rows, platform_hint, warnings):
               desc=col("comment", "description", "tag description", "documentation", "label"),
               ro=col("read only", "readonly"), acc=col("access", "access mode", "access method", "accessrights"),
               cyc=col("acquisition cycle"))
+    if ci["name"] is None and ci["plc"] is None and ci["addr"] is None:
+        # a historian export or a loop recording: a time column and one column of values per signal
+        warnings.append("%s: not an HMI/SCADA export: its table has no tag name or address column (columns: %s)%s, so "
+                        "nothing in it was read" % (path, ", ".join(c.strip() for c in rows[hi] if c.strip())[:120],
+                                                    "; it looks like values recorded over time"
+                                                    if any(x in header for x in HISTORY_TIME_HINTS) else ""))
+        return "unknown", [], []
+    unnamed = []
     for n, r in enumerate(rows[hi + 1:], start=hi + 2):
         if not any(x.strip() for x in r):
             continue
         g = lambda k: r[ci[k]].strip() if ci[k] is not None and ci[k] < len(r) and r[ci[k]].strip() else None
+        if not (g("name") or g("plc") or g("addr")):
+            unnamed.append(n)
+            continue
         raw = g("plc") or g("addr") or ""
         refs = ref_dicts(raw, "read")
         if refs:
@@ -620,6 +631,9 @@ def rows_to_records(path, rows, platform_hint, warnings):
         tags.append(hc_compact({"name": g("name") or raw, "plc_ref": plc, "data_type": g("dtype"), "description": g("desc"),
                                 "access": access, "acquisition_cycle": g("cyc"), "platform": platform_hint,
                                 "file": path, "row": n}))
+    if unnamed:
+        warnings.append("%s: %d row(s) with no tag name and no address were not read (row %s%s)" % (
+            path, len(unnamed), ", ".join(str(n) for n in unnamed[:5]), ", ..." if len(unnamed) > 5 else ""))
     return kind, tags, alarms
 
 
@@ -759,11 +773,13 @@ def parse_paths(paths):
         try:
             if ext in (".xlsx", ".xlsm"):
                 try:
+                    kinds = set()
                     for sheet, rows in hc.xlsx_sheets(f):
                         k, t, a = rows_to_records("%s[%s]" % (f, sheet), rows, "WinCC" if "hmi" in sheet.lower() or "alarm" in sheet.lower() else None, res["warnings"])
+                        kinds.add(k)
                         res["tags"].extend(t)
                         res["alarms"].extend(a)
-                    kind = "workbook"
+                    kind = "unknown" if kinds == {"unknown"} else "workbook"
                 except RuntimeError as e:
                     res["warnings"].append("%s: %s" % (f, e))
             elif ext == ".csv" and aveva.detect(hc.read_text(f)):
@@ -813,6 +829,10 @@ def parse_paths(paths):
                     elif rn in ("tags",) or (rn == "tag" and root.find("Property") is not None):
                         res["tags"].extend(ign_tags_xml(f, root, tag_map))
                         kind = "ignition-tags-xml"
+                    elif plc_export(root):
+                        res["warnings"].append("%s: a PLC export (%s), not an HMI/SCADA export, so nothing in it was read; "
+                                               "give it as the PLC side instead" % (f, plc_export(root)))
+                        kind = "plc-export"
                     elif "inductiveautomation" in text[:5000]:
                         res["screens"].append(generic_xml(f, root))
                         kind = "ignition-vision-window (scanned)"
@@ -836,6 +856,7 @@ def parse_paths(paths):
             continue
         res["scripts"].extend(sc.pop("_scripts"))
         res["screens"].append(sc)
+    drop_unnamed_tags(res)
     resolve_reference_tags(res, tag_map)
 
     # resolve Ignition tag paths -> PLC refs
@@ -897,6 +918,56 @@ def parse_paths(paths):
     else:
         del res["udt_definitions"]
     return res
+
+
+def plc_export(root):
+    """What kind of PLC export an XML root is, or None."""
+    name = hc.lname(root).lower()
+    if name == "rslogix5000content":
+        return "Rockwell L5X"
+    if name in ("tcplcobject", "tcsmproject"):
+        return "TwinCAT"
+    if name == "project" and "plcopen.org" in str(root.tag):
+        return "PLCopen XML"
+    kinds = set(hc.lname(c).split(".")[0].lower() for c in root) if name == "document" else set()
+    return "TIA Portal SimaticML" if "sw" in kinds and "hmi" not in kinds else None
+
+
+def drop_unnamed_tags(res):
+    """A tag record with no name (an Ignition <Tag> without one, an empty AVEVA name) cannot be listed or bound:
+    leave it out and say so."""
+    unnamed = {}
+    for t in res["tags"]:
+        if not t.get("name"):
+            unnamed[t.get("file")] = unnamed.get(t.get("file"), 0) + 1
+    if unnamed:
+        res["tags"] = [t for t in res["tags"] if t.get("name")]
+        res["warnings"] += ["%s: %d tag(s) with no name were not read" % x for x in sorted(unnamed.items(), key=str)]
+
+
+NOT_READ_KINDS = ("unknown", "refused-or-invalid-xml", "plc-export")
+NOTHING_READ = 3   # exit code: nothing was analysed (the code `rungstone` gives for it)
+
+
+def nothing_read(res):
+    """Why nothing was read (no input file, or none of them an HMI/SCADA export), or None: an empty result must not
+    read as an HMI with nothing in it."""
+    if not res["files"]:
+        if any(res.get(k) for k in ("screens", "tags", "alarms", "scripts", "udt_definitions", "aveva", "gaps")):
+            return None
+        return "nothing was read: no file in the input(s)."
+    if any(f["kind"] not in NOT_READ_KINDS for f in res["files"]):
+        return None
+    return "nothing was read: no HMI/SCADA export among the input(s).\n" + "".join("  %s\n" % w for w in res["warnings"][:20])
+
+
+def exit_if_nothing_read(res, command, written="No file was written."):
+    """End the command with a plain message and exit code 3 when nothing was read. written: what became of the
+    files the command was asked to write."""
+    why = nothing_read(res)
+    if why:
+        sys.stderr.write("%s: %s\n%s\n" % (command, why.rstrip("\n"), written))
+        sys.exit(NOTHING_READ)
 
 
 def resolve_reference_tags(res, tag_map):
@@ -1013,6 +1084,8 @@ def main(argv=None):
             ", %d UDT definition records (not tags)" % sm["udt_definitions"] if sm.get("udt_definitions") else ""))
     else:
         sys.stdout.write(s + "\n")
+    exit_if_nothing_read(res, "parse_hmi", "The result%s holds no tags or screens, only the reasons." % (
+        " in " + args.output if args.output else ""))
 
 
 if __name__ == "__main__":
