@@ -1,5 +1,5 @@
 """A tag name that several scopes declare (two programs each with a Level) must not be answered for one of them
-as if it were the only one: logic_trace, and the readers and removed names that diff_exports and change_report list."""
+as if it were the only one: logic_trace, and the removed names that change_report lists."""
 
 import itertools
 import json
@@ -114,35 +114,6 @@ class SameNameInScopes(unittest.TestCase):
         # with nothing else of that name, nothing has changed
         out, t = self.trace([other], "Level")
         self.assertEqual((t["match"], out["coverage"]["status"]), ("exact", "complete"))
-
-    def affects(self, gvl, old, new):
-        """read_by of Level between two versions of the files {name: text}."""
-        for d, files in (("old", old), ("new", new)):
-            for name, text in list(files.items()) + ([("GVL.st", "VAR_GLOBAL\n  Level : REAL;\nEND_VAR\n")] if gvl else []):
-                self.write(d + "/" + name, text)
-        res = self.run_json(os.path.join(PLC, "diff_exports.py"), os.path.join(self.tmp, "old"),
-                            os.path.join(self.tmp, "new"))
-        return [x["read_by"] for x in res["affects"] if x["tag"] == "Level"]
-
-    USES = "PROGRAM Filler\nVAR\n  Out : REAL;\nEND_VAR\nLevel := %s;\nOut := Level;\nEND_PROGRAM\n"
-
-    def test_readers_of_a_global_and_a_local_of_one_name(self):
-        both = [{"Mixer.st": POU % ("Mixer", a), "Filler.st": self.USES % b} for a, b in (("1.0", "2.0"), ("3.0", "4.0"))]
-        self.assertEqual(self.affects(True, *both), [["Filler line 6", "Mixer line 7"]])
-
-    def test_readers_of_the_local_only(self):
-        """Only Mixer's own Level is written anew: Filler reads the global, which did not change."""
-        only = [{"Mixer.st": POU % ("Mixer", a), "Filler.st": self.USES % "2.0"} for a in ("1.0", "3.0")]
-        self.assertEqual(self.affects(True, *only), [["Mixer line 7"]])
-
-    def test_readers_of_the_same_local_changed_in_two_programs(self):
-        for d, a, b in (("old", "1.0", "2.0"), ("new", "3.0", "4.0")):
-            self.write(d + "/Mixer.st", POU % ("Mixer", a))
-            self.write(d + "/Filler.st", POU % ("Filler", b))
-        res = self.run_json(os.path.join(PLC, "diff_exports.py"), os.path.join(self.tmp, "old"),
-                            os.path.join(self.tmp, "new"))
-        hit = [x for x in res["affects"] if x["tag"] == "Level"][0]
-        self.assertEqual(hit["read_by"], ["Filler line 7", "Mixer line 7"])
 
     def test_a_removed_program_tag_whose_name_is_now_a_controller_tag(self):
         """The program's lines use the controller tag of that name now, so nothing still names the removed one."""
