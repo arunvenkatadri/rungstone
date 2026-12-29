@@ -1941,6 +1941,7 @@ def text_type_refs(text, kind, members):
 def struct_as_var(text):
     """A TYPE ... STRUCT / UNION ... END_TYPE text with the outer STRUCT/UNION read as a VAR block, so
     parse_decls() lists its members (nested STRUCTs stay nested)."""
+    text = comments_on_one_line(text)   # STRUCT or END_STRUCT in a comment is not the type's own
     m = re.search(r"^[ \t]*.*?:\s*(STRUCT|UNION)\b[^\n]*$|^[ \t]*(STRUCT|UNION)\b[^\n]*$", text, re.I | re.M)
     if not m:
         return text
@@ -1963,11 +1964,72 @@ def mask_decl(text):
     return mask_code(text, names=True)
 
 
+COMMENT_MARK_RE = re.compile(r"\(\*|\*\)|/\*|\*/")
+COMMENT_START_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|\{[^{}]*\}|\(\*|/\*")
+COMMENT_CLOSE = {"(*": "*)", "/*": "*/"}
+
+
+def comment_ends(text):
+    """{offset of a (* or /*: offset after the mark that closes it}, a comment inside another counted in."""
+    ends, open_ = {}, {"*)": [], "*/": []}
+    for m in COMMENT_MARK_RE.finditer(text):
+        mark = m.group(0)
+        if mark in COMMENT_CLOSE:
+            open_[COMMENT_CLOSE[mark]].append(m.start())
+        elif open_[mark]:
+            ends[open_[mark].pop()] = m.end()
+    return ends
+
+
+def comments_on_one_line(text):
+    """Declaration text with no comment or pragma over several lines, for the readers that go line by line: one that
+    follows a ; is written on that line, as the description of what it follows, and any other is blanked. So a
+    declaration commented out over several lines is never a line of its own. The number of lines stays. A nested
+    comment that does not close is read up to its first closing mark; one that never closes is left as it is."""
+    if "\n" not in text or not ("(*" in text or "/*" in text or "{" in text):
+        return text
+    ends, out, done, pos, never = None, [], 0, 0, set()
+    code = ""   # the last character of code before pos on its line
+    while True:
+        m = COMMENT_START_RE.search(text, pos)
+        between = text[pos:m.start() if m else len(text)]
+        line = between.rsplit("\n", 1)[-1].rstrip()
+        code = line[-1:] if line or "\n" in between else code
+        if not m:
+            return "".join(out) + text[done:]
+        mark, end = m.group(0), m.end()
+        if mark in COMMENT_CLOSE:
+            if ends is None:
+                ends = comment_ends(text)
+            end = ends.get(m.start())
+            if end is None:
+                i = -1 if mark in never else text.find(COMMENT_CLOSE[mark], m.end())
+                if i < 0:
+                    never.add(mark)
+                    pos, code = m.end(), "("
+                    continue
+                end = i + 2
+        elif mark[0] in "'\"":
+            code = mark[0]
+        whole, pos = text[m.start():end], end
+        if "\n" not in whole:
+            continue
+        lines = whole.count("\n")
+        if code == ";" and mark in COMMENT_CLOSE:
+            inner = " ".join(COMMENT_MARK_RE.sub(" ", whole[2:-2]).split())
+            whole = "%s %s %s" % (mark, inner, COMMENT_CLOSE[mark]) + "\n" * lines
+        else:
+            whole = "\n" * lines
+        out += [text[done:m.start()], whole]
+        done, code = end, ""
+
+
 def decl_lines(text):
     """The lines of a declaration part with each VAR header, declaration (up to its ;) and END_VAR / END_STRUCT on
     a line of its own, so a block written on one line (VAR a : BOOL; b : INT; END_VAR) reads exactly like the
     same block written over several. A comment after a ; stays with its declaration; lines that hold one thing
     are returned as they are."""
+    text = comments_on_one_line(text)
     masked = mask_decl(text)
     out = []
     for raw, m in zip(text.split("\n"), masked.split("\n")):
@@ -2216,12 +2278,12 @@ def parse_configuration(project, text):
     def take(m):
         block = m.group(0)
         tasks = {}
-        for tm in TASK_DECL_RE.finditer(block):
+        for tm in TASK_DECL_RE.finditer(st_reader.blank_comments(block)):
             args = dict((k.strip().upper(), v.strip()) for k, v in
                         (a.split(":=", 1) for a in tm.group(2).split(",") if ":=" in a))
             tasks[tm.group(1)] = {"name": tm.group(1), "interval": args.get("INTERVAL"),
                                   "priority": args.get("PRIORITY"), "programs": []}
-        for pm in TASK_PROG_RE.finditer(block):
+        for pm in TASK_PROG_RE.finditer(st_reader.blank_comments(block)):
             t = tasks.setdefault(pm.group(2) or "(default)", {"name": pm.group(2) or "(default)", "programs": []})
             t["programs"].append(pm.group(3))
         project["tasks"].extend(compact(t) for t in tasks.values())
@@ -2237,7 +2299,13 @@ def parse_configuration(project, text):
                 t["scope"] = "global:" + where
                 project["tags"].append(t)
         return re.sub(r"[^\n]", " ", block)
-    return CONFIG_RE.sub(take, text)
+    if not CONFIG_RE.search(text):
+        return text
+    out, pos = [], 0
+    for c in CONFIG_RE.finditer(st_reader.blank_comments(text)):   # one commented out is none
+        out += [text[pos:c.start()], take(re.compile(r"(?s).*").match(text, c.start(), c.end()))]
+        pos = c.end()
+    return "".join(out) + text[pos:]
 
 
 STL_BLOCK_NO_RE = re.compile(r"^(\s*(?:ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|TYPE)\s+)(OB|FB|FC|DB|UDT)\s+(\d+)\b",
