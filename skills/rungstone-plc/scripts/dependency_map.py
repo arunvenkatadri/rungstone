@@ -1786,6 +1786,7 @@ def load_projects(files, allow, listing_only=False, consult=None, unknown=False,
                 if d.get("tool") == "rungstone/parse_project":
                     for pr in d["projects"]:
                         saved_parse_not_read(pr, f)
+                        pr["_saved"] = True
                     projects.extend(d["projects"])
                     continue
             except ValueError:

@@ -329,6 +329,11 @@ def diff_aois(old_projects, new_projects):
     return out
 
 
+def order_numbers(r):
+    """The execution order numbers a graphical routine stores, element by element in the export's order."""
+    return [[n.get("order") for n in x["graph"].get("nodes") or []] for x in r.get("networks") or [] if x.get("graph")]
+
+
 def iface(r):
     out = {}
     for sec in r.get("interface") or []:
@@ -688,6 +693,36 @@ def _diff_declarations(old_objs, new_objs, context):
     return out
 
 
+# objects a reader gives no routine, type or task for: one that shows no variable either leaves no other trace
+ONLY_DECLARED = ("DB", "CONFIGURATION", "PROPERTY")
+
+
+def declared_in_one(old_objs, new_objs, old_projects, new_projects):
+    """Entries, as diff_declarations gives, for the data blocks, configurations and properties that only one version
+    declares and nothing else in the result names: an instance data block with no variables of its own that was
+    added, removed or renamed. A side read from a saved parse holds no declarations, so nothing is said about it."""
+    if any(pr.get("_saved") for pr in list(old_projects) + list(new_projects)):
+        return []
+    sides, blocks = [], []
+    for objs, projects in ((old_objs, old_projects), (new_objs, new_projects)):
+        named = set((t.get("scope") or "").split(":", 1)[-1].strip('"').upper() for pr in projects for t in pr.get("tags") or [])
+        ids = [(r.get("id") or rid(r) or "").replace("/", ".").upper() for pr in projects for r in pr.get("routines") or []]
+        named |= set(x.rsplit(".", 1)[0] for x in ids)   # a property by its Get or Set routine (POU.Property.Get)
+        blocks.append(set(ids))
+        sides.append((decl_index([o for o in objs or [] if o["kind"] in ONLY_DECLARED]), named))
+    out = []
+    for (mine, named), (other, _), op, side in ((sides[0], sides[1], "removed", "old"), (sides[1], sides[0], "added", "new")):
+        for k in sorted(set(mine) - set(other)):
+            kind, name = k.split(" ", 1)
+            if name.strip('"').upper() in named or \
+                    (kind == "PROPERTY" and not all(name.rsplit(".", 1)[0].upper() in b for b in blocks)):
+                continue   # shown by its variables or routines, or with the block it belongs to
+            hunk = {"op": op, "old": [], "new": [], "context_before": []}
+            hunk[side] = [{"number": i + 1, "text": x} for i, x in enumerate(mine[k])]
+            out.append({"object": name, "kind": kind, "hunks": [hunk]})
+    return out
+
+
 OUTPUT_ADDR_RE = re.compile(r"^%Q|^O:|:O[.:]|^Q\d|^A\d|^%A", re.I)
 
 
@@ -815,7 +850,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         kind, items = items_of(r)
         rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["removed"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
-    drawings = []
+    drawings, renumbered = [], []
     # alias tags of either version, by base name: an alias and its base are one tag where order matters
     aliases = dict((name.split("::", 1)[-1].upper(), gd.gm.tag_base(t["alias_for"]))
                    for tags in (to, tn) for name, t in tags.items() if t.get("alias_for"))
@@ -838,6 +873,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             if rn[k].get("graph_gaps") or ro[k].get("graph_gaps"):
                 entry["graph_gaps"] = sorted(set((rn[k].get("graph_gaps") or []) + (ro[k].get("graph_gaps") or [])))
             res["routines"]["changed"].append(entry)
+        elif order_numbers(ro[k]) != order_numbers(rn[k]):
+            renumbered.append(k)
     res["_drawings"] = drawings
     # for the visual page (rung_page.py): each side's routines with the format of the file that holds them
     fmt = dict((id(r), pr.get("format")) for pr in list(old_projects) + list(new_projects) for r in pr.get("routines", []))
@@ -907,7 +944,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             res["io_links"]["removed"].append({"plc": k, "device": a})
         else:
             res["io_links"]["changed"].append({"plc": k, "old": a, "new": b})
-    res["declarations"] = diff_declarations(old_objs, new_objs, context)
+    res["declarations"] = diff_declarations(old_objs, new_objs, context) + declared_in_one(
+        old_objs, new_objs, old_projects, new_projects)
     res["project_listing"] = diff_listing(old_projects, new_projects)
     for k in sorted(set(eo).union(en), key=str):
         if (k not in eo or k not in en) and k in in_old and k in in_new:
@@ -1076,6 +1114,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]]
+    if renumbered:
+        res["not_compared"].append(mt.Said(
+            "Execution order numbers (executionOrderId) that differ while the elements run in the same order, in %s: a "
+            "tool renumbers them when it saves, so only the order they give is compared.", renumbered))
     res["not_compared"] += res["tag_data"].pop("not_compared", [])
     res["not_compared"] += res["parts"].pop("not_compared", [])
     # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
@@ -2192,6 +2234,15 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     for fa, fb, item, reason in not_shown:
         nr_old.append({"file": fa, "item": item, "reason": reason})
         nr_new.append({"file": fb, "item": item, "reason": reason})
+    comments, more = text_not_shown(res, po, pn)
+    if comments:
+        res["not_compared"].append(mt.Said(
+            "Comments outside the blocks and lists of a text source, and comments in STL code. They differ in: %s; "
+            "nothing else in these files does.", [b for _, b in comments]))
+    for fa, fb in more:
+        why = "the text differs between the versions outside its comments, in something Rungstone does not compare."
+        nr_old.append({"file": fa, "item": None, "reason": why})
+        nr_new.append({"file": fb, "item": None, "reason": why})
     add_not_read(res, nr_old, nr_new)
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
@@ -2214,6 +2265,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if not_shown and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(not_shown))
+    if more and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(more))
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
@@ -2223,6 +2277,31 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+TEXT_SOURCES = ("iec-st", "siemens-scl", "siemens-stl")
+
+
+def text_not_shown(res, old_projects, new_projects):
+    """(files that differ in comments only, files that differ in more) for the ST, SCL and STL sources of a
+    comparison that found no change at all: their text says whether that is so. A file listed as not read in part is
+    left out, and so is every file when safety-related content changed, which is said apart."""
+    quiet = ("safety_items", "not_read", "graph_changes")
+    if any(v for k, v in res["summary"].items() if k not in quiet) or \
+            any(not x["change"].startswith(("present", "unchanged")) for x in res["safety"]):
+        return [], []
+    sides = [[pr for pr in projects if pr.get("format") in TEXT_SOURCES and not pr.get("_saved") and not pr.get("not_read")]
+             for projects in (old_projects, new_projects)]
+    pairs = [(sides[0][0], sides[1][0])] if len(sides[0]) == len(sides[1]) == 1 else \
+        [(a, b) for a in sides[0] for b in sides[1] if a["rel"] == b["rel"]]
+    comments, more = [], []
+    for a, b in pairs:
+        ta, tb = dm.pp.read_text(a["file"]), dm.pp.read_text(b["file"])
+        if norm(ta) == norm(tb):
+            continue
+        only = norm(dm.pp.strip_comments(ta, pragmas=False)) == norm(dm.pp.strip_comments(tb, pragmas=False))
+        (comments if only else more).append((a["rel"], b["rel"]))
+    return comments, more
 
 
 def add_not_read(res, old, new):
