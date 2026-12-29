@@ -9,6 +9,7 @@ question for the engineer who owns the change:
   signals whose names read like safety or interlock signals;
 - conditions that no longer gate an output or a state (a permissive or interlock that may have been
   removed), and logic that wrote something and is gone;
+- conditions that changed in structured text: a term, an operator, a number, the branch, a jump before a write;
 - changes to what drives a physical output or a function block output;
 - timer presets, timers added or removed, TIME initial values;
 - task cycle time, priority and call-list changes, and TwinCAT task settings that disagree;
@@ -671,6 +672,7 @@ def review_logic(rv, res, outputs):
             if gl:
                 rv.ask("interlock", w, CONDITION_GONE % (", ".join("`%s`" % x for x in gl), "s" if len(gl) == 1 else "", "removed",
                        "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
+        review_conditions(rv, r, c, rv.items[asked_before:])
         if stl_change and len(rv.items) == asked_before:
             # the rules above can miss an STL change (an inverted contact A -> AN, a changed jump): it must still
             # reach a person
@@ -725,6 +727,81 @@ def review_unguarded(rv, r, c, asked):
                    ", ".join("`%s`" % x for x in names), "s" if one else "", "calls" if call else "writes", shown,
                    "it" if one else "them", shown, "that condition" if one else "those conditions"),
                snippet((about or hunks)[0]) if hunks else [])
+
+
+def cut(old, new, width=160):
+    """Two texts as a question shows them: long ones only around the first place where they differ."""
+    if max(len(old), len(new)) <= width:
+        return old, new
+    at = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+    start = max(0, at - width // 2)
+    return tuple(("..." if start else "") + t[start:start + width] + ("..." if len(t) > start + width else "") for t in (old, new))
+
+
+def steps_text(steps):
+    """The steps of the way to a write (st_conditions.py) in a question: `IF Guard`, `RETURN` when `Fault`."""
+    out = []
+    for s in steps[:4]:
+        m = re.match(r"((?:RETURN|EXIT|CONTINUE|(?:JMP|GOTO) \S+))(?: when (.*))?\Z", s, re.S)
+        out.append("`%s` when `%s`" % m.groups() if m and m.group(2) else "`%s`" % s)
+    return " and ".join(out) + (" and %d more" % (len(steps) - 4) if len(steps) > 4 else "") if out else "no condition"
+
+
+def target_list(names):
+    names = list(dict.fromkeys(names))
+    return ", ".join("`%s`" % t for t in names[:8]) + (" and %d more" % (len(names) - 8) if len(names) > 8 else "")
+
+
+def review_conditions(rv, r, c, asked):
+    """Ask about each write whose condition changed (st_conditions.py): a term added, another operator, another
+    branch, a jump before it. Not when a question of this routine already names a condition the write lost, or
+    when all that changed is a NOT or an AND/OR that a question about that line names (unless the write now runs in
+    fewer cases where that question says OR)."""
+    lost_in = [(q["question"].split(" no longer appear")[0], q["question"]) for q in asked if " no longer appear" in q["question"]]
+    turned = [q for q in asked if " is now read " in q["question"] or " now joined with " in q["question"]]
+    hunks = [h for h in c["hunks"] if h["op"] != "comment"]
+    lines_of = lambda h, side: set(x.get("number") for x in h.get(side) or [])  # noqa: E731
+    for g in c.get("conditions") or []:
+        ws = [w for w in g["writes"] if not any(
+            "`%s`" % x in names and (re.search(r"[`\s]%s[`,]" % re.escape(w["target"]), q) or "in a condition (" in q)
+            for x in w["lost"] for names, q in lost_in)]
+        about = [h for h in hunks if any(lines_of(h, side).intersection(g["lines"][i]) for i, side in enumerate(("old", "new")))]
+        words = [set(re.findall(r"[\w.\[\]]+", " ".join(g[k] + g.get(k + "_value", [])).upper())).difference(
+            BOOL_OPS, ("NOT", "TRUE", "FALSE")) for k in ("old", "new")]
+        known = [q["question"] for q in turned if any(where(r, h) == q["where"] for h in about)]
+        if not ws or known and words[0] == words[1] and not (
+                any(w["cases"] == "fewer" for w in ws) and any("joined with OR" in q for q in known)):
+            continue
+        call = ws[0]["call"]
+        ran = " or ".join(w for w, c_ in (("written", False), ("called", True)) if any(x["call"] == c_ for x in ws))
+        shown = target_list(w["target"] for w in ws)
+        one = len(set(w["target"] for w in ws)) == 1
+        said = []
+        if g["old"] or g["new"]:
+            old, new = [(list(g[k]) or [""]) for k in ("old", "new")]
+            if len(old) == len(new) == 1:
+                old, new = [[t] if t else [] for t in cut(old[0], new[0])]
+            else:
+                old, new = [[t if len(t) <= 160 else t[:157] + "..." for t in ts if t] for ts in (old, new)]
+            said.append("The condition under which %s %s %s changed: %s before, %s now." % (
+                shown, "is" if one else "are", ran, steps_text(old), steps_text(new)))
+        if "old_value" in g:
+            pairs = [cut(a, b) for a, b in zip(g["old_value"], g["new_value"])] if len(g["old_value"]) == len(g["new_value"]) else None
+            old, new = [", ".join("`%s`" % t for t in ts) or "none" for ts in (zip(*pairs) if pairs else (g["old_value"], g["new_value"]))]
+            said.append("The %s %s changed: %s before, %s now." % (
+                "inputs of the call of" if call else "expression written to", shown, old, new))
+        value = "old_value" in g
+        for cases in ("more", "fewer"):
+            of = [w["target"] for w in ws if w["cases"] == cases]
+            if of:
+                both = len(set(w["cases"] for w in ws)) > 1
+                said.append("%s %s in %s cases than before.%s" % (
+                    target_list(of) if both else "It" if one else "They",
+                    "can now be TRUE" if value else "%s now %s" % ("is" if len(set(of)) == 1 else "are", ran), cases,
+                    " Can that bypass an interlock or a stop?" if cases == "more" else
+                    " If a stop or a reset depends on it, what does that in the cases left out?"))
+        said.append("Is the change intended in every mode (auto, manual, fault, restart)?")
+        rv.ask("interlock", "%s line %s" % (r, ws[0]["line"]), " ".join(said), snippet((about or hunks)[0]) if hunks else [])
 
 
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"

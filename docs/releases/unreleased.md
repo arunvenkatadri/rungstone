@@ -23,6 +23,15 @@ several, as it does about deleted logic. It also asks when only the condition ar
 out, and when a write moves out of its block. `check`, `deps` and `motion` no longer report on code inside `/* */` or
 nested comments.
 
+**Changed conditions.** `review` now asks when the condition a write or call depends on changes in structured text (ST,
+SCL, TwinCAT, and the ST in PLCopen and L5X files): a term added or removed, another operator or number, a `NOT`,
+another `THEN`, `ELSIF`, `ELSE` or `CASE` branch, a changed `CASE` label, a `RETURN`, `EXIT`, `CONTINUE`, `JMP` or `GOTO`
+added or removed before it, or a condition added to a stop. The question shows the condition before and after, and says
+when the write now runs in more or in fewer cases. A condition written in another way that means the same, such as
+nested `IF`s for an `AND`, raises none. Expect more questions than before, and exit code 1 where `review` gave 0. Ladder
+rungs already raised a question for these changes. `diff --json` has a new field for this in a changed routine,
+`conditions`.
+
 **Code before a global variable list** in an ST, CODESYS `.exp` or SCL file was not analysed, and coverage still read
 complete. It is now read.
 
@@ -84,22 +93,16 @@ output are new in every run.
   line that holds only a DOS end-of-file byte, a soft hyphen or a word joiner.
 - A project file that cannot be opened stops `diff` and `review` with exit code 3; `what-changed` lists it. Another
   file that cannot be opened is described as differing in its bytes.
-- `review` compares the names a write depends on, not the logic. `diff` shows every changed line, but these changes to
-  structured text (ST, SCL, TwinCAT) can raise no question in `review`, which then exits with 0. v0.2.0 raises none
-  for them either:
-  - a bypass added with `OR` (`IF Guard THEN` to `IF Guard OR Bypass THEN`, or `Motor := Start AND Guard;` to `Motor
-    := Start AND Guard OR Bypass;`), and a guard made always true with its name kept (`IF Guard OR TRUE THEN`);
-  - an `EXIT`, `CONTINUE` or `JMP` removed inside an `IF` that stays;
-  - a changed operator in a condition (`<` to `<=`, `<` to `>`, `=` to `<>`);
-  - a write moved from `THEN` to `ELSE`, or from one `CASE` branch to another;
-  - a condition added to a stop (`IF Stop THEN Motor := FALSE;` to `IF Stop AND Manual THEN Motor := FALSE;`), or a
-    `RETURN` or `EXIT` added before it;
-  - a guard kept in another role (`IF Guard THEN Motor := Start;` to `Motor := Start OR Guard;`);
-  - a term removed from the `UNTIL` of a `REPEAT` loop;
-  - a changed number in a condition (`Level > 5` to `Level > 9`), or a changed `CASE` label.
-
-  Read the `diff` of each changed condition yourself. A name that still stands elsewhere in the same conditions is not
-  asked about.
+- `review` compares the conditions of structured text as they are written. It does not know the values of variables or
+  which of two comparisons includes the other. These changes to structured text can raise no question, so read the
+  `diff` as well:
+  - a second write of the same output added under another condition (`IF Bypass THEN Motor := TRUE; END_IF;` after
+    `IF Guard THEN Motor := TRUE; END_IF;`);
+  - a changed text constant in a condition (`Name = 'a'` to `Name = 'b'`);
+  - a changed number that is no part of a condition (`Limit := 80;` to `Limit := 800;`);
+  - statements put in another order, when each keeps its own condition.
+- In SLC 500 ladder text `review` asks one general question about a changed rung (part of it was not read), and does
+  not name the condition that changed.
 - A changed `.csv` that no reader recognises, anywhere in the compared folder or repository, is listed as not compared
   and gives exit code 1 on every run until you leave it out, for example with `--exclude '*.csv'` or `--exclude docs`.
   This also applies to trend, recipe or parts list exports kept beside the project.

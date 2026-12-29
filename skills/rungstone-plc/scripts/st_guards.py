@@ -6,12 +6,14 @@ moved out of the block, or IF NOT Guard THEN RETURN; END_IF; before it goes. So 
 compared: for every write (and call) the names in the conditions around it, in the conditions of an early RETURN before
 it, and in the statement itself. diff_exports.py puts the result in the routine's entry, review_change.py asks.
 
-Textual: names are compared, not logic. A write moved from THEN to ELSE depends on the same names.
+Here names are compared, not logic. Whether the condition itself changed, with the same names or with more, is found by
+st_conditions.py from the way to each write that is kept on the walk.
 """
 import re
 from collections import Counter
 
 import plc_text
+import st_conditions
 
 NAME = plc_text.ST_NAME + r"(?:\.(?:\d+|%[XBWD]\d+)\b)?"   # with one bit or byte of it: wStatus.0, #w.%X3
 TOKEN_RE = re.compile(r"\d[\w#.]*|[A-Za-z_]+#[-+]?[\w.:\-]+|%s|\[:=\]|:=|=>|[<>=+\-*/:]=|<>|\S" % NAME)
@@ -32,11 +34,12 @@ def plain(name):
 
 class Write(object):
     """One write or call: its target, its text, the names it depends on (guards: around it; own: in it), its line."""
-    __slots__ = ("target", "call", "text", "guards", "own", "line")
+    __slots__ = ("target", "call", "text", "guards", "own", "line", "always", "path", "loops", "again", "toks")
 
     def __init__(self, target, call, text, guards, own, line):
         self.target, self.call, self.text = target, call, text
         self.guards, self.own, self.line = guards, own, line
+        self.always = False     # S= and R=: what follows is a condition whatever it looks like
 
 
 def names_of(toks):
@@ -51,8 +54,20 @@ def names_of(toks):
     return frozenset(out)
 
 
-def writes_of(items, scl=False):
-    """[Write] of a body given as (line number, text, ...) items."""
+def label_end(toks, i):
+    """Where the : of a CASE label that starts at token i is; None when no label starts there."""
+    for j in range(i, len(toks)):
+        t = toks[j][0]
+        if t == ":":
+            return j if j > i else None
+        if t == ";" or t in ASSIGNS or t in "()" or t.upper() in WORDS and t.upper() not in ("TRUE", "FALSE"):
+            return None
+    return None
+
+
+def writes_of(items, scl=False, way=None):
+    """[Write] of a body given as (line number, text, ...) items. way: a st_conditions.Way that follows the walk."""
+    way = way or st_conditions.Way(st_conditions.Steps())
     toks = []
     for x, code in zip(items, plc_text.st_code_lines([x[1] for x in items], scl)):
         if not REGION_RE.match(code):
@@ -71,23 +86,45 @@ def writes_of(items, scl=False):
             j = until(i + 1, (OPENS[w], ";")) if OPENS[w] else i
             cond = names_of(toks[i + 1:j]) if w != "FOR" and OPENS[w] else NONE
             stack.append((w, around.union(cond)))
+            way.open(w, [t for t, _ in toks[i + 1:j]] if OPENS[w] else [], line)
             i = j + 1
         elif w == "ELSIF":
             j = until(i + 1, ("THEN", ";"))
             if stack and stack[-1][0] == "IF":
                 stack[-1] = ("IF", around.union(names_of(toks[i + 1:j])))
+                way.elsif([t for t, _ in toks[i + 1:j]], line)
             i = j + 1
+        elif w == "ELSE":
+            way.other(line)
+            i += 1
         elif w in ends:
             # an end whose start is commented out closes nothing
             if any(k == ends[w] for k, _ in stack):
+                count = 1
                 while stack.pop()[0] != ends[w]:
-                    pass
+                    count += 1
+                way.close(count)
             i += 1
         elif w == "RETURN":
             early = early.union(around)
+            way.jump(w, "", line)
             i += 1
+        elif w in ("EXIT", "CONTINUE"):
+            way.jump(w, "", line)
+            i += 1
+        elif w in ("JMP", "GOTO") and i + 1 < n and NAME_RE.match(toks[i + 1][0]):
+            way.jump(w, toks[i + 1][0], line)
+            i += 2
+        elif w == "UNTIL":
+            j = until(i, (";", "END_REPEAT"))
+            way.until([t for t, _ in toks[i + 1:j]], line)
+            i = until(i, (";",)) + 1
+        elif stack and stack[-1][0] == "CASE" and label_end(toks, i):
+            j = label_end(toks, i)
+            way.label([t for t, _ in toks[i:j]], line)
+            i = j + 1
         elif w in WORDS or w == ";" or not NAME_RE.match(toks[i][0]):
-            i = until(i, (";",)) + 1 if w == "UNTIL" else i + 1
+            i += 1
         else:
             after = toks[i + 1][0] if i + 1 < n else ""
             if after == "(" or after in ASSIGNS or after.upper() in ("S", "R", "REF") and i + 2 < n and toks[i + 2][0] == "=":
@@ -99,21 +136,27 @@ def writes_of(items, scl=False):
                 own = names_of(toks[i + 1 if call else i + 2:j])
                 out.append(Write(plain(toks[i][0]), call, " ".join(t for t, _ in toks[i:j]).upper(),
                                  around.union(early), own, line))
+                out[-1].always = not call and after not in ASSIGNS
+                way.write(out[-1], [t for t, _ in toks[i + (1 if call else 3 if out[-1].always else 2):j]])
                 i = j
             else:
-                i += 1   # a case label, a jump label, text that is no statement
+                if after == ":":
+                    way.label([toks[i][0]], line)
+                i += 1   # a jump label, text that is no statement
     return out
 
 
 def compare(old_items, new_items, scl=False, changed=((), ())):
     """What the change took from the writes: {"unguarded": [{"target", "call", "names", "old_line", "new_line"}],
-    "writes_gone": [{"target", "line"}]}; keys with nothing in them are left out.
+    "writes_gone": [{"target", "line"}], "conditions": see st_conditions.compare}; keys with nothing in them are left out.
     unguarded: a write both versions have that no longer depends on names. writes_gone: an assignment that is
     not in the new version, nor changed into another one of the same target. changed: the numbers of the old and of the new
     lines that differ: of several equal writes, one on such a line is the one that went."""
     old, new = {}, {}
-    for side, items in ((old, old_items), (new, new_items)):
-        for w in writes_of(items, scl):
+    steps = st_conditions.Steps()
+    ways = [st_conditions.Way(steps), st_conditions.Way(steps)]
+    for side, items, way in ((old, old_items, ways[0]), (new, new_items, ways[1])):
+        for w in writes_of(items, scl, way):
             side.setdefault((w.target.upper(), w.call), []).append(w)
     unguarded, gone = [], []
     for key, before in old.items():
@@ -168,4 +211,7 @@ def compare(old_items, new_items, scl=False, changed=((), ())):
         out["unguarded"] = sorted(unguarded, key=lambda x: (x["new_line"], x["target"]))
     if gone:
         out["writes_gone"] = sorted(gone, key=lambda x: (x["line"], x["target"]))
+    conditions = st_conditions.compare(steps, old, new, [w.lines for w in ways], changed)
+    if conditions:
+        out["conditions"] = conditions
     return out
