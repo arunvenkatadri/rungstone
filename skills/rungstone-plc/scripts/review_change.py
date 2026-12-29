@@ -783,20 +783,33 @@ def review_timers(rv, w, h, ev):
                "and reset stay as intended?" % (", ".join(sorted(of)) or "none", ", ".join(sorted(nf)) or "none"), ev)
 
 
+ADDRESS_MOVED = "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
+
+
+def declared_address(text):
+    m = re.match(r'\s*(?:"[^"]*"|\w+)\s*AT\s+(%[^\s:]+)', text, re.I)
+    return m.group(1) if m else None
+
+
 def review_declarations(rv, res):
+    # a global whose address changed is asked about as a tag (review_declared)
+    moved = set((t["name"], t["changes"]["address"]["old"], t["changes"]["address"]["new"])
+                for t in res["tags"]["changed"] if "address" in t["changes"])
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
-        for h in d["hunks"]:
-            olds = {decl_name(x["text"]): x["text"] for x in h["old"] if decl_name(x["text"])}
-            news = {decl_name(x["text"]): x["text"] for x in h["new"] if decl_name(x["text"])}
+        for h, olds, news in changed_declarations(d["hunks"]):
             ev = snippet(h)
             for n in sorted(set(olds).intersection(news)):
-                a, b = init_of(olds[n]), init_of(news[n])
+                a, b = olds[n][0], news[n][0]
                 if a != b and (a is not None or b is not None):
-                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n], re.I) else "type"
+                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n][1], re.I) else "type"
                     rv.ask(cat, w, "Initial value of `%s` changed (%s -> %s). When does the new value take effect on the "
                            "running machine (a download, a cold start, never for a PERSISTENT/RETAIN value), and does "
                            "anything rely on the old one?" % (n, a or "none", b or "none"), ev)
+            for n in sorted(set(olds).intersection(news)):
+                a, b = (declared_address(x[n][1]) for x in (olds, news))
+                if a != b and (n, a, b) not in moved:
+                    rv.ask("io", w, ADDRESS_MOVED % (n, a or "no address", b or "no address"), ev)
             text_old = " ".join(x["text"] for x in h["old"]).upper()
             text_new = " ".join(x["text"] for x in h["new"]).upper()
             for q in ("RETAIN", "PERSISTENT", "CONSTANT"):
@@ -805,14 +818,25 @@ def review_declarations(rv, res):
                            "cycle?" % (q, "added" if q in text_new else "removed"), ev)
 
 
+def changed_declarations(hunks):
+    """(hunk, old, new) for each hunk of a declaration part: {name: (start value, declaration)} of the declarations
+    the hunk's lines belong to, read whole: in a list over several lines the change is on one line only."""
+    pp = de.dm.pp
+    whole = [pp.DeclText(x) if x is not None else None for x in (getattr(hunks, "old", None), getattr(hunks, "new", None))]
+    at = 0   # new lines minus old lines, up to this hunk: where an added or removed line stands on the other side
+    for h in hunks:
+        out = []
+        n_old, n_new = len(h["old"]), len(h["new"])
+        i = h["old"][0]["number"] - 1 if n_old else h["new"][0]["number"] - 1 - at
+        for text, first, n, side in ((whole[0], i, n_old, "old"), (whole[1], i + at, n_new, "new")):
+            out.append(pp.start_values(text.around(first, first + n) if text else "\n".join(x["text"] for x in h[side])))
+        at += n_new - n_old
+        yield h, out[0], out[1]
+
+
 def decl_name(text):
     m = re.match(r"^\s*([A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:", text or "")
     return m.group(1) if m else None
-
-
-def init_of(text):
-    m = re.search(r":=\s*([^;]*);", text or "")
-    return m.group(1).strip() if m else None
 
 
 def type_question(name, old, new):
@@ -834,8 +858,7 @@ def review_declared(rv, res):
         if "data_type" in ch:
             rv.ask("type", w, type_question(t["name"], ch["data_type"]["old"], ch["data_type"]["new"]))
         if "address" in ch:
-            rv.ask("io", w, "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
-                   % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
+            rv.ask("io", w, ADDRESS_MOVED % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
         if "value" in ch:
             rv.ask("parameter", w, mt.Said("The value of constant %s changed (%s -> %s). Everything that uses it "
                                            "changes with it, start values written with it included: is the new value "

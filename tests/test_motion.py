@@ -354,10 +354,19 @@ END_PROGRAM
         self.assertTrue(any("may be this axis" in r for r in f[0]["reasoning"]), f[0]["reasoning"])
         self.assertIn("caller", f[0]["unsure"])
 
-    def test_comma_list_declarations_are_reported_as_not_read(self):
-        res = review_text("(* t *)\nPROGRAM P\nVAR\n  axA : AXIS_REF;\n  mvA, mvB : MC_MoveAbsolute;\n"
-                          "  bGo : BOOL;\nEND_VAR\nmvA(Axis:=axA, Execute:=bGo);\nEND_PROGRAM\n")
-        na = [x for x in res["not_assessed"] if "mvA, mvB" in x["name"]]
+    def test_name_list_declarations_are_read_and_reviewed(self):
+        # The shared parser used to skip a declaration naming several variables, and this was listed under Not
+        # assessed. Each name is now typed and reviewed like any other block.
+        res = review_text("(* t *)\nPROGRAM P\nVAR\n  axA, axB : AXIS_REF;\n  mvA, mvB : MC_MoveAbsolute;\n"
+                          "  bGo : BOOL;\nEND_VAR\nmvA(Axis:=axA, Execute:=bGo);\nmvB(Axis:=axB, Execute:=bGo);\n"
+                          "END_PROGRAM\n")
+        self.assertEqual([x for x in res["not_assessed"] if "declaration" in x["reason"]], [])
+        self.assertEqual(sorted(x["instance"] for x in of(res, "ignored_errors")), ["mvA", "mvB"])
+
+    def test_declarations_not_read_are_reported(self):
+        res = review_text("(* t *)\nPROGRAM P\nVAR\n  axA : AXIS_REF;\n  mvA mvB : MC_MoveAbsolute;\n"
+                          "  bGo : BOOL;\nEND_VAR\nmvB(Axis:=axA, Execute:=bGo);\nEND_PROGRAM\n")
+        na = [x for x in res["not_assessed"] if "mvB" in x["name"]]
         self.assertEqual(len(na), 1, res["not_assessed"])
         self.assertIn("line 5", na[0]["name"])
         self.assertIn("not read", na[0]["reason"])
@@ -542,21 +551,21 @@ END_PROGRAM
         res = review_text("""(* test *)
 PROGRAM SafetyMotion
   VAR
-    fbA, fbB : MC_MoveAbsolute;
+    fbA fbB : MC_MoveAbsolute;
   END_VAR
   fbA(Axis := Ax, Execute := a);
 END_PROGRAM
 
 PROGRAM Main
   VAR
-    mvA, mvB : MC_MoveAbsolute;
+    mvA mvB : MC_MoveAbsolute;
   END_VAR
-  mvA(Axis := Ax, Execute := a);
+  mvB(Axis := Ax, Execute := a);
 END_PROGRAM
 """, "Mixed.st")
         names = " ".join(x["name"] for x in res["not_assessed"])
-        self.assertIn("mvA, mvB", names)
-        self.assertNotIn("fbA", names)
+        self.assertIn("mvB", names)
+        self.assertNotIn("fbB", names)
 
     def test_guardlogix_safety_program_excluded(self):
         res = mc.analyse(dm.load_projects([os.path.join(ROOT, "fixtures", "plc", "estop", "Conveyor_Cell.L5X")], []))

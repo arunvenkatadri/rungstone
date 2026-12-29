@@ -617,8 +617,50 @@ def decl_index(objs, names=None):
     return out
 
 
+class Hunks(list):
+    """The hunks of one declaration part; old, new: all its lines in each version (review_change reads the whole
+    declaration a changed line is part of). Not printed."""
+    old = new = None
+
+
+PLAIN_COPY = "%s (plain-text copy of the interface)"
+DECLARED_RE = re.compile(r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:,|(?:AT\s+\S+\s*)?:(?!=))', re.I)
+
+
+def plain_copies(objs):
+    """The plain-text copies of interfaces a CODESYS PLCopen export holds (plc_text), as objects of their own."""
+    return [dict(o, name=name, declaration=lines, place=None) for o in objs or [] if not o.get("excluded")
+            for name, lines in o.get("plain") or []]
+
+
+def plain_changes(old_objs, new_objs, context, shown):
+    """The changes in plain-text copies that the changes of the elements (shown) do not already say: a line of a
+    variable that is not in them, or a line with other words."""
+    out = []
+    for d in _diff_declarations(plain_copies(old_objs), plain_copies(new_objs), context):
+        lines = [x["text"] for e in shown if (e["object"] + ".").startswith(d["object"].split(" [")[0] + ".")
+                 for h in e["hunks"] for x in h["old"] + h["new"]]
+        names = set(m.group(1).upper() for m in map(DECLARED_RE.match, lines) if m)
+        words = set(w.upper() for l in lines for w in re.findall(r"\w+", l))
+
+        def said(text):
+            m = DECLARED_RE.match(text)
+            return m.group(1).upper() in names if m else set(w.upper() for w in re.findall(r"\w+", text)) <= words
+        kept = [h for h in d["hunks"] if not all(said(x["text"]) for x in h["old"] + h["new"])]
+        if kept:
+            hunks = Hunks(kept)
+            hunks.old, hunks.new = d["hunks"].old, d["hunks"].new
+            out.append(dict(d, object=PLAIN_COPY % d["object"], hunks=hunks))
+    return out
+
+
 def diff_declarations(old_objs, new_objs, context):
     """Line diffs of declarations present in both versions (initial values, comments, pragmas included)."""
+    out = _diff_declarations(old_objs, new_objs, context)
+    return out + plain_changes(old_objs, new_objs, context, out)
+
+
+def _diff_declarations(old_objs, new_objs, context):
     shown_a, shown_b = {}, {}
     a = decl_index(old_objs, shown_a)
     b = decl_index(new_objs, shown_b)
@@ -631,7 +673,8 @@ def diff_declarations(old_objs, new_objs, context):
         if [norm(l) for l in x] == [norm(l) for l in y]:
             continue
         sm = LineMatcher([norm(l) for l in x], [norm(l) for l in y])
-        hunks = []
+        hunks = Hunks()
+        hunks.old, hunks.new = x, y
         for op, i1, i2, j1, j2 in sm.get_opcodes():
             if op == "equal":
                 continue

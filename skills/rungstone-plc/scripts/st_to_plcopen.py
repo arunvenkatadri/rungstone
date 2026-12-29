@@ -22,6 +22,7 @@ from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import linear_re  # noqa: E402
+import parse_project as pp  # noqa: E402
 
 ELEMENTARY = {"BOOL", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "REAL", "LREAL", "TIME",
               "DATE", "TOD", "DT", "TIME_OF_DAY", "DATE_AND_TIME", "BYTE", "WORD", "DWORD", "LWORD"}
@@ -62,7 +63,7 @@ def parse_decl(line, warnings, where):
     """'a, b AT %IX0.0 : BOOL := TRUE; (* c *)' -> list of dicts."""
     body, comment = split_comment(line)
     m = re.match(r"^\s*([\w\s,]+?)\s*(?:AT\s+(%\S+))?\s*:\s*(.+?)\s*(?::=\s*(.+?))?\s*;\s*$", body, re.I)
-    if not m:
+    if not m or any(re.search(r"\S\s+\S", n.strip()) for n in m.group(1).split(",")):   # c AT d : T; is no name list
         return []
     init = m.group(4)
     if init and (init.strip().startswith(("[", "(")) or "," in init):
@@ -99,7 +100,10 @@ def sections_xml(sections, indent):
 
 def read_sections(lines, warnings, where):
     sections, cur = [], None
-    for ln in lines:
+    # a, b : BOOL; as one declaration per name, also over several lines or with comments between the names
+    lines = pp.split_name_lists("\n".join(lines)).split("\n")
+    code = pp.mask_code("\n".join(lines)).split("\n")
+    for ln, has_code in zip(lines, code):
         s = ln.strip()
         m = re.match(r"^(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_EXTERNAL|VAR_GLOBAL|VAR)\b(.*)$", s, re.I)
         if m and cur is None:
@@ -112,7 +116,11 @@ def read_sections(lines, warnings, where):
             cur = None
             continue
         if cur is not None and s and not s.startswith("(*"):
-            cur["vars"] += parse_decl(s, warnings, where)
+            read = parse_decl(s, warnings, where)
+            cur["vars"] += read
+            if not read and has_code.strip():
+                warnings.append("%s: a declaration line of a form this converter does not read is not in the output: %s"
+                                % (where, s))
     return sections
 
 
@@ -170,7 +178,7 @@ def convert(text, project_name="Rungstone"):
     for (body,) in type_blocks(text):
         for sm in (STRUCT_PARTS_RE.match(m.group(0)) for m in STRUCT_RE.finditer(body)):
             members = []
-            for ln in sm.group(2).splitlines():
+            for ln in pp.split_name_lists("VAR\n%s\nEND_VAR" % sm.group(2)).splitlines()[1:-1]:
                 members += parse_decl(ln, warnings, "TYPE " + sm.group(1))
             types.append({"name": sm.group(1), "kind": "struct", "members": members})
         rest = STRUCT_RE.sub("", body)

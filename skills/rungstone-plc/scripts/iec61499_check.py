@@ -33,6 +33,7 @@ import xml.etree.ElementTree as ET  # noqa: F401  (Element type only; parsing go
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shared import safe_xml  # noqa: E402
 from portability import strip_code  # noqa: E402
+import parse_project as pp  # noqa: E402
 
 STD_FUNCS = set("""ABS SQRT LN LOG EXP SIN COS TAN ASIN ACOS ATAN ATAN2 EXPT MOVE ADD SUB MUL DIV MOD SHL SHR ROL ROR AND OR
 XOR NOT SEL MAX MIN LIMIT MUX GT GE EQ LE LT NE LEN LEFT RIGHT MID CONCAT INSERT DELETE REPLACE FIND TRUNC
@@ -135,7 +136,7 @@ def check_fbt(path, known_types):
                 err(where, "ALGORITHM name %s doesn't match Algorithm Name %s." % (m.group(1), an))
             code_lines = strip_code(txt.splitlines())
             code = "\n".join(code_lines)
-            temps = set(n.lower() for n in re.findall(r"^[^\S\n]*(\w+)\s*:", code, re.M))
+            temps = set(n.lower() for n in re.findall(r"^[^\S\n]*(\w+)\s*:", pp.split_name_lists(code), re.M))
             for i, ln in enumerate(code_lines, 1):
                 if re.search(r"\bEND_(IF|CASE|FOR|WHILE|REPEAT)\b(?!\s*;)", ln, re.I):
                     err("%s line %d" % (where, i), "END_IF/END_CASE/... needs ';' after it.")
