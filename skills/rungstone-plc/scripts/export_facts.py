@@ -165,8 +165,8 @@ def changed_parts(a, b):
 # --------------------------------------------------------------------------
 
 def under(names, name):
-    """Whether one of names is name, or something in it (NAME.x, NAME/x, "NAME network 3")."""
-    return any(x == name or str(x).startswith((name + ".", name + "/", name + " network ")) for x in names if x)
+    """Whether one of names is name, or something in it (NAME.x, NAME/x, "NAME network 3", "NAME (its copy)")."""
+    return any(x == name or str(x).startswith((name + ".", name + "/", name + " network ", name + " (")) for x in names if x)
 
 
 class Shown(object):
@@ -196,7 +196,8 @@ class Shown(object):
                         or under(self.safety, name))
         if part == "interface":
             return bool(c.get("interface") or "extends" in meta or "implements" in meta or "db:" + name in self.scopes
-                        or name in self.declared or self.in_data(name))
+                        or name in self.declared or any(str(x).startswith(name + " (") for x in self.declared)
+                        or self.in_data(name))
         if part == "type":
             return "kind" in meta
         return under(others, name) or under(self.declared - {name}, name)
