@@ -1883,15 +1883,16 @@ def type_entries(name, text):
 
 def type_entry(name, text, source=None):
     """A data_types entry for a TYPE / DUT declaration: struct and union members, enum values. Private keys, used by
-    withhold_safety_types and removed by it: _source (all the text the type owns), _refs (the types it names) and
-    each member's _text."""
+    withhold_safety_types and removed by it: _source (all the text the type owns), _refs (the types it names), _unread
+    (its declaration lines not read) and each member's _text."""
     kind = type_kind(text)
+    decls = parse_decls(struct_as_var(text), keep_text=True) if kind in ("struct", "union") else Decls()
     e = compact({"name": name, "kind": kind,
-                 "members": [d for sec, d in parse_decls(struct_as_var(text), keep_text=True)
-                             if not sec.startswith("VAR_GLOBAL")] if kind in ("struct", "union") else [],
+                 "members": [d for sec, d in decls if not sec.startswith("VAR_GLOBAL")],
                  "values": enum_values(text) if kind == "enum" else None,
                  "pragmas": decl_meta(text).get("pragmas")})
     e["_source"] = text if source is None else source
+    e["_unread"] = decls.unread
     e["_refs"] = sorted(text_type_refs(text, kind, e.get("members") or []))
     return e
 
@@ -2000,10 +2001,158 @@ def decl_lines(text):
     return out
 
 
+# One declaration may name several variables (a, b : BOOL := TRUE;): each is a variable of that type and start value.
+# Matched on masked text (comments, pragmas, strings and quoted names blanked), so names may run over several lines.
+NAME_ITEM = r'(?:"[^"\n]*"|[A-Za-z_]\w*)(?:\s+AT\s+%[A-Za-z]+(?:[\d.]+|\*))?'
+NAME_LIST_RE = re.compile(r"(?:^|;|\bSTRUCT\b)[ \t]*(%s(?:\s*,\s*%s)+)" % (NAME_ITEM, NAME_ITEM), re.I | re.M)
+NAME_ITEM_RE = re.compile(NAME_ITEM, re.I)
+LIST_COLON_RE = re.compile(r"\s*:(?!=)")
+LIST_STRUCT_RE = re.compile(r"\s*((?:ARRAY\s*\[[^\];\[]*\]\s*OF\s*)?)STRUCT\b", re.I)
+# what ends a list's declaration: its ; or, when it has none, the next declaration's line
+LIST_END_RE = re.compile(r'[()\[\];]|^[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*)(?:[ \t]*,[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*))*[ \t]*:(?!=)',
+                         re.I | re.M)
+SECTION_HEAD_RE = re.compile(r"^[ \t]*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
+                             r"(?:[ \t]+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*", re.I | re.M)
+SECTION_END_RE = re.compile(r"\bEND_VAR\b", re.I)
+
+
+def split_name_lists(text):
+    """The text with each declaration in a VAR section that names several variables written as one declaration per
+    name (a, b : INT := 1; as a : INT := 1; and b : INT := 1;), so every reader sees them as it sees declarations
+    written apart. A list of STRUCTs keeps its first name only (see _split_lists)."""
+    return _split_lists(text)[0]
+
+
+def _split_lists(text):
+    """(text, {line index: [name, ...]}): split_name_lists(), and for each a, b : STRUCT head, which is written with
+    its first name, the other names (parse_decls gives each the same members)."""
+    if "," not in text:
+        return text, {}
+    masked = mask_code(text, names=True)
+    out, others, pos, line = [], {}, 0, 0
+    budget = 200000 + 8 * len(text)   # a list whose copies would pass this stays as it is, and is said as not read
+
+    def emit(piece):
+        nonlocal line
+        out.append(piece)
+        line += piece.count("\n")
+
+    sec = SECTION_HEAD_RE.search(masked)
+    while sec:
+        end = SECTION_END_RE.search(masked, sec.end())
+        stop = end.start() if end else len(masked)
+        part = masked[sec.end():stop]
+        base, at = sec.end(), 0
+        while True:
+            m = NAME_LIST_RE.search(part, at)
+            if not m:
+                break
+            at = m.end()
+            colon = LIST_COLON_RE.match(part, m.end())
+            if not colon:
+                continue
+            items = [(m.start(1) + i.start(), m.start(1) + i.end()) for i in NAME_ITEM_RE.finditer(m.group(1))]
+            names = []
+            for i, j in items:
+                w = re.match(r'"[^"]*"|\w+', text[base + i:base + j]).group(0)
+                names.append((w, " ".join(text[base + i + len(w):base + j].split())))
+            if not any(a for _, a in names[:-1]):   # one address, after the last name, is every name's
+                names = [(n, names[-1][1]) for n, _ in names]
+            heads = [n + (" " + a if a else "") for n, a in names]
+            start, gap = m.start(1), " " if colon.end() - 1 > m.end() else ""
+            struct = LIST_STRUCT_RE.match(part, colon.end())
+            if struct:
+                size, tail, after = 0, " : " + " ".join(struct.group(0).split()), struct.end()
+            else:
+                semi, depth, k = None, 0, colon.end()
+                while semi is None:
+                    t = LIST_END_RE.search(part, k)
+                    if not t:
+                        break
+                    c, k = t.group(0), t.end()
+                    if c in ("(", "["):
+                        depth += 1
+                    elif c in (")", "]"):
+                        depth -= 1
+                    elif c != ";":
+                        break                 # another declaration starts: this one was never closed
+                    elif depth <= 0:
+                        semi = t.start()
+                if semi is None:              # never closed: each name with the first line, the last with the rest too
+                    after = part.find("\n", colon.end())
+                    after = len(part) if after < 0 else after
+                    tail = gap + text[base + colon.end() - 1:base + after]
+                else:
+                    after = semi + 1
+                    tail = gap + text[base + colon.end() - 1:base + after]
+                    note = re.compile(r"[ \t]*").match(text, base + after).end()
+                    c = CODE_TOKEN_RE.match(text, note)
+                    eol = masked.find("\n", c.end()) if c else -1
+                    if c and c.lastgroup == "comment" and c.end() <= base + len(part) and \
+                            not masked[c.end():eol if eol >= 0 else len(masked)].strip():
+                        tail += " " + c.group(0)     # the comment after the ; describes every name
+                        after = c.end() - base
+                size = len(names) * len(tail)
+            budget -= size
+            if budget < 0:
+                break
+            emit(text[pos:base + start])
+            if text[masked.rfind("\n", 0, base + start) + 1:base + start].strip():
+                emit("\n")                    # a pragma, a comment's end or a header before the names
+            if struct:
+                others[line] = [n for n, _ in names[1:]]
+                emit(names[0][0] + tail)
+            else:
+                emit("\n".join(h + tail for h in heads))
+            pos = base + after
+            at = max(after, m.end())
+        if budget < 0 or not end:
+            break
+        sec = SECTION_HEAD_RE.search(masked, end.end())
+    out.append(text[pos:])
+    return "".join(out), others
+
+
+class Decls(list):
+    """The (section, decl) pairs parse_decls() read; unread: the number of lines in the VAR sections that hold code of
+    a form it does not read (nothing on them is in the list)."""
+    unread = 0
+
+
+def note_unread(project, where, decls):
+    """List the declaration lines parse_decls() could not read as not read."""
+    n = getattr(decls, "unread", 0)
+    said = {"item": "%s declarations" % where, "reason": UNREAD_DECLS % (n, "" if n == 1 else "s")}
+    if n and said not in (project.get("not_read") or []):   # a text with no block header is read twice
+        mark_not_read(project, **said)
+    return decls
+
+
+UNREAD_DECLS = ("%d declaration line%s of a form Rungstone does not read: what is declared there is not in the lists of "
+                "variables, tags or members, and is not checked.")
+
+
+def loose_decl(line):
+    """A declaration DECL_RE does not match only because of its comments and pragmas (a pragma before the name, a
+    comment before the colon, two comments after the ;): the same declaration without them, its first comment after
+    the ; kept."""
+    end = decl_scan(line)[0]
+    if end < 0:
+        return None
+    after = [m.group(0) for m in CODE_TOKEN_RE.finditer(line) if m.lastgroup == "comment" and m.start() > end]
+    rest = CODE_TOKEN_RE.sub(lambda m: " " if m.lastgroup == "comment" else m.group(0), line[end + 1:])
+    opened = re.match(r"\s*(?:\(\*|/\*)(.*)$", rest)      # a comment that ends on a later line
+    if rest.strip() and not opened:
+        return None
+    note = re.sub(r"^(?://|\(\*|/\*)\s*|\s*(?:\*\)|\*/)$", "", after[0]) if after else (opened.group(1) if opened else "")
+    return " ".join(strip_comments(line[:end + 1]).split()) + (" // " + " ".join(note.split()) if note.strip() else "")
+
+
 def parse_decls(text, keep_text=False):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text. keep_text: each decl also holds
-    "_text", the declaration as read (for the fingerprints of a withheld data type; never printed)."""
-    out = []
+    "_text", the declaration as read (for the fingerprints of a withheld data type; never printed). The list's
+    unread counts the lines it could not read."""
+    out = Decls()
     section = None
     struct_stack = []
     pending, pending_at, scan, nested = [], 0, None, False
@@ -2024,8 +2173,28 @@ def parse_decls(text, keep_text=False):
                                       if bracket else "declaration not closed by ';' before %s; ") % where
                          + "only its name and type are read")
 
-    # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same)
-    lines_in = [raw.strip() for raw in decl_lines(text)]
+    def close_struct():
+        """At the end of a STRUCT: a, b : STRUCT gives every other name the first one's members."""
+        first, others, at = struct_open.pop()
+        prefix = ".".join(struct_stack)
+        struct_stack.pop()
+        block = out[at:]
+        for n in others:
+            if len(out) + len(block) > max_decls:
+                out.unread += 1
+                continue
+            new = ".".join(struct_stack + [n])
+            for sec, d in block:
+                d = dict(d, name=new + d["name"][len(prefix):])
+                if d["name"] == new and d.get("_text"):
+                    d["_text"] = n + d["_text"][len(first):]
+                out.append((sec, d))
+
+    # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same), and
+    # each name of a list on its own (a, b : BOOL;)
+    text, others_of = _split_lists("\n".join(raw.strip() for raw in decl_lines(text)))
+    lines_in, struct_open, max_decls = text.split("\n"), [], 100000 + len(text)
+    code = mask_code(text).split("\n")
     k = 0
     while k < len(lines_in):
         line = lines_in[k]
@@ -2069,14 +2238,15 @@ def parse_decls(text, keep_text=False):
             section = m.group(1).upper() + ("_" + m.group(2).strip().upper().split()[0] if m.group(2).strip() and not m.group(2).strip().startswith("//") else "")
             continue
         if re.match(r"^END_VAR\b", line, re.I):
+            while struct_open:
+                close_struct()
             section = None
-            struct_stack = []
             continue
         if section is None:
             continue
         if re.match(r"^END_STRUCT", line, re.I):
-            if struct_stack:
-                struct_stack.pop()
+            if struct_open:
+                close_struct()
             continue
         sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*((?:ARRAY\s*\[[^\]]*\]\s*OF\s*)?)STRUCT\b(.*)$',
                       line, re.I)
@@ -2086,10 +2256,17 @@ def parse_decls(text, keep_text=False):
             out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]),
                                           "data_type": (arr + " STRUCT") if arr else "STRUCT", "description": comment,
                                           "_text": line if keep_text else None})))
+            struct_open.append((sm.group(1), others_of.get(k - 1) or [], len(out) - 1))
             struct_stack.append(sm.group(1))
             continue
         # strings in an initial value may hold ; or : (s : STRING := 'a;b';): match with them blanked
         dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
+        if not dm and code[k - 1].strip():
+            loose = loose_decl(line)
+            dm = DECL_RE.match(loose) if loose else None
+            line = loose if dm else line
+            if not dm and not m and code[k - 1].strip() != ";":
+                out.unread += 1
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
@@ -2098,6 +2275,8 @@ def parse_decls(text, keep_text=False):
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None,
                                           "_text": line if keep_text else None})))
+    while struct_open:
+        close_struct()
     return out
 
 
@@ -2232,7 +2411,7 @@ def parse_configuration(project, text):
         parts = [(config + "/" + r.group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
         parts.append((config, RESOURCE_RE.sub(lambda r: re.sub(r"[^\n]", " ", r.group(0)), block)))
         for where, text_ in parts:
-            for _, d in parse_decls(text_):
+            for _, d in note_unread(project, where, parse_decls(text_)):
                 t = dict(d)
                 t["scope"] = "global:" + where
                 project["tags"].append(t)
@@ -2351,7 +2530,8 @@ def parse_iec_text(path_, text, ctx, fmt):
     # a global variable list exported as text (VAR_GLOBAL ... END_VAR outside any POU, as CODESYS writes a GVL):
     # its variables are global tags, named after the file
     pre = text[:starts[0].start()] if starts else text
-    globals_ = [d for sec, d in parse_decls(pre) if sec.startswith("VAR_GLOBAL")]
+    globals_ = [d for sec, d in note_unread(project, os.path.basename(path_), parse_decls(pre))
+                if sec.startswith("VAR_GLOBAL")]
     for d in globals_:
         t = dict(d)
         t["scope"] = "global:" + os.path.splitext(os.path.basename(path_))[0]
@@ -2380,6 +2560,8 @@ def parse_iec_text(path_, text, ctx, fmt):
             continue
         decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
         if kind == "TYPE":
+            if fmt != "siemens-stl":   # VAR_GLOBAL after the type; the type's own lines are counted by type_entry
+                note_unread(project, name, decls)
             entries = type_entries(name, chunk)
             if entries and tail:
                 entries[-1]["_source"] = entries[-1]["_source"] + tail
@@ -2394,7 +2576,7 @@ def parse_iec_text(path_, text, ctx, fmt):
         if kind == "DATA_BLOCK":
             # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
             head = re.split(r"^\s*BEGIN\b", chunk, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
-            for _, d in decls or parse_decls(struct_as_var(head)):
+            for _, d in note_unread(project, name, decls if decls or decls.unread else parse_decls(struct_as_var(head))):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])
                 t["scope"] = "db:" + name
@@ -2403,6 +2585,7 @@ def parse_iec_text(path_, text, ctx, fmt):
         if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"), tail=tail,
                              lead=lead):
             continue
+        note_unread(project, name, decls)
         # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
         lines = chunk.splitlines()
         masked_lines = mask_decl(chunk).splitlines()
@@ -2497,9 +2680,9 @@ def parse_iec_text(path_, text, ctx, fmt):
         lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
     # A fully parsed leading global list is a declaration, not unread logic.
     # Keep the warning for any extra text or unsupported declaration syntax.
-    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*:\s*[a-z_]\w*\s*"
+    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*(?:,\s*[a-z_]\w*\s*)*:\s*[a-z_]\w*\s*"
                                     r"(?::=\s*(?:TRUE|FALSE|[+-]?\d+(?:\.\d+)?)\s*)?;\s*)+END_VAR", lead):
-        if len(globals_) == lead.count(";"):
+        if len(globals_) == lead.count(";") + lead.count(","):
             lead = ""
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
@@ -2942,7 +3125,7 @@ def parse_twincat(path_, root, ctx):
         name = obj.attrib.get("Name")
         decl = text_of(kid(obj, "Declaration")) or ""
         if kind == "GVL":
-            for s, d in parse_decls(decl):
+            for s, d in note_unread(project, name, parse_decls(decl)):
                 t = dict(d)
                 t["scope"] = "global:" + name
                 project["tags"].append(t)
@@ -2958,6 +3141,9 @@ def parse_twincat(path_, root, ctx):
                                                 "methods": methods, "properties": props,
                                                 "extends": meta.get("extends"),
                                                 "members_sig": twincat_itf_members(obj)}))
+            for m in kids(obj, "Method") + kids(obj, "Property"):
+                note_unread(project, "%s.%s" % (name, m.attrib.get("Name")),
+                            parse_decls(strip_comments(text_of(kid(m, "Declaration")) or "")))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
@@ -2975,7 +3161,7 @@ def parse_twincat(path_, root, ctx):
             impl = kid(el, "Implementation")
             d = text_of(kid(el, "Declaration")) or ""
             sections = {}
-            for s, dd in parse_decls(d):
+            for s, dd in note_unread(project, rid, parse_decls(d)):
                 sections.setdefault(s, []).append(dd)
             e = {"id": rid, "program": name if rid != name else None, "name": el.attrib.get("Name"), "kind": sub_kind,
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()]}
@@ -3638,6 +3824,9 @@ def parse_file(p, ctx):
     pr = withhold_safety_types(name_unnamed(_parse_file(p, ctx)), ctx)
     for d in (pr.get("data_types") or []) if isinstance(pr, dict) else []:
         if isinstance(d, dict):
+            if d.get("_unread"):
+                mark_not_read(pr, "type %s declarations" % d.get("name"),
+                              UNREAD_DECLS % (d["_unread"], "" if d["_unread"] == 1 else "s"))
             _strip_private(d)   # the one place private keys are removed: every format, every entry
     # a declaration read only in part (parse_decls "gap") is said where the user looks
     for g in decl_gaps(pr):

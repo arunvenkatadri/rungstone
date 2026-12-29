@@ -780,8 +780,7 @@ def review_declarations(rv, res):
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
         for h in d["hunks"]:
-            olds = {decl_name(x["text"]): x["text"] for x in h["old"] if decl_name(x["text"])}
-            news = {decl_name(x["text"]): x["text"] for x in h["new"] if decl_name(x["text"])}
+            olds, news = decl_texts(h["old"]), decl_texts(h["new"])
             ev = snippet(h)
             for n in sorted(set(olds).intersection(news)):
                 a, b = init_of(olds[n]), init_of(news[n])
@@ -796,6 +795,12 @@ def review_declarations(rv, res):
                 if (q in text_old) != (q in text_new):
                     rv.ask("type", w, "%s was %s here. What happens to the stored values on the next download and power "
                            "cycle?" % (q, "added" if q in text_new else "removed"), ev)
+
+
+def decl_texts(lines):
+    """{name: its declaration's text} for the declaration lines of a hunk; a, b : INT := 1; gives a and b."""
+    text = de.dm.pp.split_name_lists("VAR\n" + "\n".join(x["text"] for x in lines) + "\nEND_VAR")
+    return {decl_name(x): x for x in text.split("\n") if decl_name(x)}
 
 
 def decl_name(text):

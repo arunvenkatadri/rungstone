@@ -613,7 +613,8 @@ class Program(object):
             elif self.fmt == "iec-st":
                 self._st_initial_values(pp.strip_comments(pp.read_text(self.path)))
             elif self.fmt in ("siemens-scl", "beckhoff-twincat"):
-                text = pp.strip_comments(pp.read_text(self.path))
+                # a, b : INT := 1; as one declaration per name
+                text = pp.split_name_lists(pp.strip_comments(pp.read_text(self.path)))
                 spans = [(m.start(), m.end(), m.group(2).lower()) for m in re.finditer(
                     r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION|ORGANIZATION_BLOCK)\s+"?(\w+).*?^\s*END_\1\b', text)]
                 entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
