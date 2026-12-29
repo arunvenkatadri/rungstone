@@ -76,8 +76,11 @@ class SpanRegex(object):
 
     match, search, finditer and sub work as those of re and give ordinary match objects. Give the pattern's groups
     names instead of counting them. A <<name>> has to be the whole of its alternative (only a look-around, \\b or the
-    like may stand before it) and outside any repetition, and no alternative may match an empty text: check raises
-    ValueError for any other pattern, because first would read an unclosed opener in it as a match.
+    like may stand before it) and outside any repetition, it may be used once, and no alternative may match an empty
+    text: check raises ValueError for any other pattern, because first would read an unclosed opener in it as a match.
+    Every pattern check accepts gives the matches re gives. The time is linear in the text when the span is what
+    matches at its opener; where another alternative or a look-around keeps a span that is closed from matching
+    there, it is read again at each such opener.
 
     Most texts close every span they open. They are read with one compiled pattern, first, which differs from the
     plain pattern only at an opener that is never closed: there it matches one of the texts in unclosed (Span.first).
@@ -98,9 +101,16 @@ class SpanRegex(object):
         for n, s in self.spans.items():
             if not _parser.parse(s.opener, self.flags).getwidth()[0]:
                 refuse("the opener of <<%s>> can match an empty text" % n)
-        tree = _parser.parse(self.fill(lambda n, s: r"(?P<_%s>\x00)" % n), self.flags)
-        groups = tree.state.groupdict
-        names = dict((groups["_" + n], n) for n in self.spans if "_" + n in groups)
+        marked = self.pattern
+        for n in self.spans:    # a group for each place a span stands (a verbose pattern's notes may name it too)
+            for k in range(marked.count("<<%s>>" % n)):
+                marked = marked.replace("<<%s>>" % n, r"(?P<_%s_%d>\x00)" % (n, k), 1)
+        tree = _parser.parse(marked, self.flags)
+        names, met = {}, set()
+        for g, i in tree.state.groupdict.items():
+            n = re.sub(r"^_(\w+)_\d+$", r"\1", g)
+            if n != g and n in self.spans:
+                names[i] = n
 
         def walk(items, inside, before, after):
             """inside: what the items stand in that no span may; before, after: something is matched before them, or
@@ -113,6 +123,9 @@ class SpanRegex(object):
                            if after_it else "something is matched before <<%s>> in its alternative" if before_it else "")
                     if why:
                         refuse(why % names[arg[0]])
+                    if names[arg[0]] in met:
+                        refuse("<<%s>> is used more than once" % names[arg[0]])
+                    met.add(names[arg[0]])
                     continue
                 now = inside or ("a repetition" if "REPEAT" in op else "a look-around or a condition"
                                  if op in ("ASSERT", "ASSERT_NOT", "GROUPREF_EXISTS") else "")
@@ -152,6 +165,7 @@ class SpanRegex(object):
     def prepare(self):
         """Compile what only a text with an unclosed opener needs."""
         if self.openers is None:
+            self.alone = dict((n, re.compile(s.opener + s.rest, self.flags)) for n, s in self.spans.items())
             self.bodies = dict((n, re.compile(s.opener + s.body, self.flags)) for n, s in self.spans.items() if s.body)
             self.openers = re.compile("|".join("(?P<%s>%s)" % (n, self.spans[n].opener) for n in sorted(self.spans)),
                                       self.flags)
@@ -252,11 +266,15 @@ class Scanner(object):
         if o is None:
             return m
         name = o.lastgroup
-        if name in self.dead and pos >= self.dead[name]:
-            del self.dead[name]
+        over = [n for n in self.dead if pos >= self.dead[n]]
+        if over:
+            for n in over:
+                del self.dead[n]
             self.rx = self.regex.without(self.dead)
             m = self.rx.match(self.text, pos)
-        if name not in self.dead and (m is None or m.group("_" + name) is None):
+        if name not in self.dead and (m is None or m.group("_" + name) is None) and \
+                not self.regex.alone[name].match(self.text, pos):
+            # the span itself fails here, and not only the pattern (another alternative may have come first)
             body = self.regex.bodies.get(name)
             self.dead[name] = body.match(self.text, pos).end() if body else len(self.text)
             self.rx = self.regex.without(self.dead)
