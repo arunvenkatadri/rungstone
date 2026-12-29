@@ -1,0 +1,114 @@
+# Rungstone, not yet released
+
+Notes for the changes since v0.2.0, for the next release. They cover pull requests #73 to #84, combined in #85. The
+tests behind each item are named in those pull requests.
+
+> **Not for use on a production system without review and testing by a qualified engineer.** Provided as is,
+> without warranty.
+
+## What changed
+
+**Compare again.** Several forms of change were reported as no change by every release up to v0.2.0. If you compared
+or reviewed projects that hold any of the forms below, run them again.
+
+**Declarations that name several variables** (`a, b : BOOL;`) were skipped without a message in every text format, and
+so were declarations with a pragma before the name, a comment before the colon, or a comment after them that ends on a
+later line. They are now read in full.
+
+**Commented-out declarations** were read as variables, commenting a variable out was not reported as a removal, and a
+variable next to a comment over several lines could be missing.
+
+**Commented-out code** was read as code. `review` now asks about logic that a change comments out, on one line or over
+several, as it does about deleted logic. It also asks when only the condition around a write is deleted or commented
+out, and when a write moves out of its block. `check`, `deps` and `motion` no longer report on code inside `/* */` or
+nested comments.
+
+**Code before a global variable list** in an ST, CODESYS `.exp` or SCL file was not analysed, and coverage still read
+complete. It is now read.
+
+**SCL names written with `#`** were not seen by `review`, so a removed interlock on `#Guard` raised no question. It
+does now.
+
+**Text that no reader takes** is listed under "not read", in text sources with its line numbers: unknown blocks and
+sections, statements outside blocks, blocks that are never ended, text hidden by a comment that never closes, and
+unknown parts of PLCopen, TwinCAT and IEC 61499 files.
+
+**Folders and git revisions** follow one rule in `diff`, `review`, `what-changed` and `changelog-draft`. A changed
+project file they do not take from a folder, such as ladder text in a `.txt` or any `.csv` that is not an event log,
+is listed as not compared. Documents, images, dot files and backups are only named, and so is a `.txt` that no reader
+recognises. `--exclude GLOB` leaves paths out.
+
+**TIA Portal exports and I/O lists:** block numbers and properties, call parameter and constant types, retain
+settings, and every column of an I/O list are compared.
+
+**SCL, ST, STL and PLCopen:** a start value in an SCL data block after certain blocks, a renamed empty data block, a
+renamed configuration, a changed CODESYS property type, and a change only in the plain-text copy of a PLCopen
+interface are compared.
+
+**Moved addresses:** `review` asks about a changed `AT` address of a block's own variable. Names that share one
+address get a warning.
+
+**Readers of a changed tag:** the "What the changes reach" table now finds readers of Rockwell program tags, aliases,
+AOI and function block outputs, struct members and addresses, where it said "nothing else". It counts the readers
+beyond the 12 it lists.
+
+**Tags with one name in several scopes:** `logic_trace` no longer picks one. It answers `ambiguous` with the
+candidates, and coverage is partial until you give the scope.
+
+**Exit codes** changed, so check your CI jobs. `diff`, `review`, `what-changed` and `check` exit with 1 where they
+exited with 0 when something is listed as not read, and that now includes a changed project file that was not
+compared. `--exit-zero` does not hide this. When there is nothing Rungstone can read on either side, `diff`, `review`,
+`what-changed` and `changelog-draft` exit with 3. A changed README, image or other document no longer makes
+`what-changed` exit with 1. `parse_hmi`, `verify_bindings`, `migrate_tags` and `retarget` exit with 3 when no input is
+an HMI export.
+
+**Speed and stability:** files with thousands of unclosed comments, blank lines, repeated lines or unended blocks no
+longer take minutes, several crashes are fixed, commands can run at the same time on one `.rungstone` folder, and the
+same inputs give the same output, with one exception by design: the keys that stand for safety-named types in `parse`
+output are new in every run.
+
+## Known limits
+
+- STEP 7 STL source: only `//` is read as a comment, as STEP 7 defines it. Text in `(* *)` or `/* */` is read as code.
+- Statements of a function block that follow its methods are listed as not read.
+- Outside SCL, `(* text (* more *)` is read as a nested comment that never closes, and what follows is listed as not
+  read.
+- A global list after a block is named after that block, so moving the list behind another block shows it as removed
+  and added.
+- TIA SimaticML: when one difference in a block is shown, others in the same block that Rungstone only lists may be
+  left out, such as a second changed member of a data block or a GRAPH transition language. A member type four structs
+  deep, a section name and the block type of a call are listed, not shown.
+- A comparison saved with `diff --json` and given to `review --diff` may still raise a question about a start value in
+  a commented-out declaration.
+- L5K: a line that holds only a no-break space after `END_CONTROLLER` is listed as not read. In text sources so is a
+  line that holds only a DOS end-of-file byte, a soft hyphen or a word joiner.
+- A project file that cannot be opened stops `diff` and `review` with exit code 3; `what-changed` lists it. Another
+  file that cannot be opened is described as differing in its bytes.
+- `review` compares the names a write depends on, not the logic. `diff` shows every changed line, but these changes to
+  structured text (ST, SCL, TwinCAT) can raise no question in `review`, which then exits with 0. v0.2.0 raises none
+  for them either:
+  - a bypass added with `OR` (`IF Guard THEN` to `IF Guard OR Bypass THEN`, or `Motor := Start AND Guard;` to `Motor
+    := Start AND Guard OR Bypass;`), and a guard made always true with its name kept (`IF Guard OR TRUE THEN`);
+  - an `EXIT`, `CONTINUE` or `JMP` removed inside an `IF` that stays;
+  - a changed operator in a condition (`<` to `<=`, `<` to `>`, `=` to `<>`);
+  - a write moved from `THEN` to `ELSE`, or from one `CASE` branch to another;
+  - a condition added to a stop (`IF Stop THEN Motor := FALSE;` to `IF Stop AND Manual THEN Motor := FALSE;`), or a
+    `RETURN` or `EXIT` added before it;
+  - a guard kept in another role (`IF Guard THEN Motor := Start;` to `Motor := Start OR Guard;`);
+  - a term removed from the `UNTIL` of a `REPEAT` loop;
+  - a changed number in a condition (`Level > 5` to `Level > 9`), or a changed `CASE` label.
+
+  Read the `diff` of each changed condition yourself. A name that still stands elsewhere in the same conditions is not
+  asked about.
+- A changed `.csv` that no reader recognises, anywhere in the compared folder or repository, is listed as not compared
+  and gives exit code 1 on every run until you leave it out, for example with `--exclude '*.csv'` or `--exclude docs`.
+  This also applies to trend, recipe or parts list exports kept beside the project.
+- A `.txt` that no reader recognises counts as a document, also when it holds ST or STL statements without a block
+  header. It is named as changed and does not change the exit code.
+- With two git revisions only the changed files are read. A file that did not change and cannot be read gives exit
+  code 1 for two folders and is not listed for two revisions.
+- PLC source in a folder named `.rungstone` is compared by `what-changed` for two folders, and only listed when its
+  bytes differ by the other commands and in git mode. A change of spaces there is listed by those and is no change to
+  `what-changed`.
+- `--exclude` names every path it left out for two folders, and for two revisions only those that changed. Coverage
+  stays complete when a changed project file is left out this way.
