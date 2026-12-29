@@ -933,7 +933,7 @@ NOTHING_READ = 3   # exit code: nothing was analysed (the code `rungstone` gives
 def exit_if_nothing_read(res, command):
     """End the command with a plain message when none of its inputs is an HMI/SCADA export: an empty result must not
     read as an HMI with nothing in it."""
-    if any(f["kind"] not in NOT_READ_KINDS for f in res["files"]):
+    if not res["files"] or any(f["kind"] not in NOT_READ_KINDS for f in res["files"]):
         return
     sys.stderr.write("%s: nothing was read: no HMI/SCADA export among the input(s).\n%s" % (
         command, "".join("  %s\n" % w for w in res["warnings"][:20])))
