@@ -1468,12 +1468,12 @@ def saved_parse_not_read(pr, path_):
     return pr
 
 
-def load_projects(files, allow, listing_only=False, consult=None, unknown=False):
+def load_projects(files, allow, listing_only=False, consult=None, unknown=False, facts=False):
     """The projects of files (exports, or parse_project JSON). consult: more projects, already parsed, read only to
     decide which data types are withheld as safety-related across the whole project (git mode reads only changed
     files: diff_exports.consult_projects) and never returned; unknown: part of the project could not be read
-    (pp.withhold_across)."""
-    ctx = pp.Ctx(allow, listing_only)
+    (pp.withhold_across). facts: read to be compared (pp.Ctx)."""
+    ctx = pp.Ctx(allow, listing_only, facts=facts)
     projects, parsed = [], []
     for f in files:
         if f.lower().endswith(".json"):

@@ -51,6 +51,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+import export_facts  # noqa: E402
 import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
@@ -740,6 +741,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                    for tags in (to, tn) for name, t in tags.items() if t.get("alias_for"))
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
+        if ro[k].get("_facts") and rn[k].get("_facts"):
+            meta.update(export_facts.changed_values(ro[k]["_facts"], rn[k]["_facts"]))
         graph = gd.diff_routine(ro[k], rn[k], aliases) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
         if graph and "content_digest" in meta and not any(d.get("gaps") for d in graph) \
                 and gd.has_graph(ro[k]) and gd.has_graph(rn[k]):
@@ -767,6 +770,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
                                    "dimensions", "usage", "external_access", "value")
              if t.get(k) is not None}
+        # an I/O list's columns beside the name, address and description: compared as written
+        v.update(("column %s" % c, x) for c, x in (t.get("_columns") or {}).items() if x is not None)
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])
         return v
@@ -875,6 +880,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["parts"] = l5x_parts.compare(old_projects, new_projects, [c["routine"] for k in ("changed", "added", "removed")
                                                                   for c in res["routines"][k]], read_owners)
     res["safety"] += l5x_parts.safety_items(res["parts"])
+
+    res["_not_shown"] = export_facts.not_shown(res, old_projects, new_projects, ro, rn)
 
     # what the changed writes reach: every other reader of those tags in the new version
     written, shown, owners = {}, {}, {}
@@ -1273,7 +1280,7 @@ def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=Fa
     file, including the ones left out of the comparison (for a report of what was not read). listing_only:
     see pp.Ctx. consult: the side's other files, parsed (git mode: consult_tree, consult_projects), read only for
     which data types are withheld; unknown: part of the side's tree could not be read (pp.withhold_across)."""
-    loaded = dm.load_projects(files, allow, listing_only, consult=consult, unknown=unknown)
+    loaded = dm.load_projects(files, allow, listing_only, consult=consult, unknown=unknown, facts=True)
     if seen is not None:
         seen.extend(loaded)
     if not_read is not None:
@@ -1999,6 +2006,10 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
         (nr_old if s_ == "old" else nr_new).append({"file": n, "item": None, "reason": (
             "a changed entry that was not copied or read (the file list says why: a link, gitlink or other "
             "entry is never followed, a file over the size cap is not read).")})
+    not_shown = res.pop("_not_shown", [])
+    for fa, fb, item, reason in not_shown:
+        nr_old.append({"file": fa, "item": item, "reason": reason})
+        nr_new.append({"file": fb, "item": item, "reason": reason})
     add_not_read(res, nr_old, nr_new)
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
@@ -2014,6 +2025,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if skipped and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + len(skipped))
+    if not_shown and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(not_shown))
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
