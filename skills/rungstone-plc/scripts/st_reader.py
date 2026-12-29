@@ -6,6 +6,7 @@ SCL only when this reader can read its statements (read_statements), so a body t
 refused as "not ST".
 """
 
+import functools
 import re
 
 from _shared import linear_re
@@ -198,6 +199,7 @@ class Parser(object):
 
     def __init__(self, toks, recover=False):
         self.t = toks
+        self.n = len(toks)
         self.i = 0
         self.recover = recover
         self.known = 0
@@ -207,7 +209,8 @@ class Parser(object):
         self.seen = {}   # position -> what reading the statement there gave (stmts)
 
     def peek(self, k=0):
-        return self.t[min(self.i + k, len(self.t) - 1)]
+        i = self.i + k
+        return self.t[i] if i < self.n else self.t[-1]
 
     def next(self):
         tk = self.t[self.i]
@@ -215,11 +218,14 @@ class Parser(object):
         return tk
 
     def at(self, kind, val=None, k=0):
-        tk = self.peek(k)
+        i = self.i + k
+        tk = self.t[i] if i < self.n else self.t[-1]
         return tk.kind == kind and (val is None or tk.val == val)
 
     def accept(self, kind, val=None):
-        if self.at(kind, val):
+        i = self.i
+        tk = self.t[i] if i < self.n else self.t[-1]
+        if tk.kind == kind and (val is None or tk.val == val):
             return self.next()
         return None
 
@@ -659,27 +665,52 @@ class Parser(object):
 REGION_LINE_RE = re.compile(r"(?im)^[ \t]*(END_)?REGION\b[^\n]*$")
 
 
-def blank_comments(text, unclosed=None):
+def blank_comments(text, unclosed=None, flat=False):
     """text with every comment and pragma (as strip_comments) replaced by spaces of the same length, line
-    breaks kept: positions in the result are positions in text. unclosed: as strip_comments."""
-    return strip_comments(text, keep_length=True, unclosed=unclosed)
+    breaks kept: positions in the result are positions in text. unclosed, flat: as strip_comments."""
+    return strip_comments(text, keep_length=True, unclosed=unclosed, flat=flat)
 
 
-def strip_comments(text, keep_length=False, unclosed=None):
+def nested_ends(text, two, close):
+    """{position of each comment opener that is closed: where it ends}, with comments inside comments counted."""
+    ends, stack = {}, []
+    for m in re.finditer(re.escape(two) + "|" + re.escape(close), text):
+        if m.group(0) == two:
+            stack.append(m.start())
+        elif stack:
+            ends[stack.pop()] = m.end()
+    return ends
+
+
+# where text that is not plain code may start, for strip_comments: a string, a comment or a pragma
+_NOT_CODE_RE = re.compile(r"['\"{]|\(\*|\(/\*|/\*|//")
+_QUOTED_RE = dict((q, re.compile(r"[^$\n%s]*(?:\$[\s\S]?[^$\n%s]*)*" % (q, q))) for q in "'\"")
+_COMMENT_MARK_RE = {"(*": re.compile(r"\(\*|\*\)"), "/*": re.compile(r"/\*|\*/")}
+
+
+def strip_comments(text, keep_length=False, unclosed=None, flat=False):
     """text with (* *) and /* */ comments (nested, as CODESYS allows), (/* */) documentation comments, //
     line comments and {pragmas} blanked; line breaks are kept. Strings are skipped over. An unterminated
-    comment runs to the end, as a compiler reads it; unclosed: a list, given where such a comment or pragma opens."""
+    comment runs to the end, as a compiler reads it; unclosed: a list, given where such a comment or pragma opens.
+    flat: a comment that is closed only when comments do not nest, (* see (* here *), ends there."""
+    ends = {}
+
     def blank(i, j):
         if keep_length:
             return re.sub(r"[^\n]", " ", text[i:j])
         return " " + "\n" * text.count("\n", i, j)
     out, i, n = [], 0, len(text)
     while i < n:
+        m = _NOT_CODE_RE.search(text, i)
+        if not m:
+            out.append(text[i:])
+            break
+        if m.start() > i:
+            out.append(text[i:m.start()])
+            i = m.start()
         c, two = text[i], text[i:i + 2]
         if c in "'\"":
-            j = i + 1
-            while j < n and text[j] != c and text[j] != "\n":
-                j += 2 if text[j] == "$" else 1
+            j = _QUOTED_RE[c].match(text, i + 1).end()
             out.append(text[i:j + 1])
             i = j + 1
         elif text.startswith("(/*", i):
@@ -693,13 +724,19 @@ def strip_comments(text, keep_length=False, unclosed=None):
         elif two in ("(*", "/*"):
             close = "*)" if two == "(*" else "*/"
             depth, j = 1, i + 2
-            while j < n and depth:
-                if text[j:j + 2] == two:
-                    depth, j = depth + 1, j + 2
-                elif text[j:j + 2] == close:
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
+            if flat:
+                if two not in ends:
+                    ends[two] = nested_ends(text, two, close)
+                end = ends[two].get(i)
+                if end is None:   # a search that fails comes last: the comment then runs to the end
+                    end = text.find(close, i + 2) + 2
+                depth, j = (0, end) if end > 1 else (1, n)
+            if depth and j < n:
+                for m in _COMMENT_MARK_RE[two].finditer(text, j):
+                    depth += 1 if m.group(0) == two else -1
+                    if not depth:
+                        break
+                j = m.end() if not depth else n
             if depth and unclosed is not None:
                 unclosed.append(i)
             out.append(blank(i, j))
@@ -728,12 +765,22 @@ def read_statements(text):
     the number of statements it read, unknown the number it could not read (each skipped to its ';'), samples
     the first few of those. This is the evidence parse_project.py uses to analyse a body as ST/SCL. Raises
     NestedTooDeep for a body nested too deeply to read."""
-    p = Parser(body_tokens(text), recover=True)
+    known, unknown, samples, _ = _read_body(text)
+    return known, unknown, list(samples)
+
+
+@functools.lru_cache(maxsize=4096)
+def _read_body(text):
+    """(known, unknown, samples, unended_places) of a body, kept: a comparison asks several times for each body."""
+    toks = body_tokens(text)
+    lines = [tk.line for tk in toks]
+    p = Parser(toks, recover=True)
+    places = tuple((what, lines[i], inner) for i, (what, inner) in p.unended.items())
     try:
         p.stmts(set())
     except RecursionError:
         raise nested_too_deep(p) from None
-    return p.known, p.unknown, p.samples
+    return p.known, p.unknown, tuple(p.samples), places
 
 
 def body_tokens(text):
@@ -749,7 +796,10 @@ def unended_in(text):
 
 def unended_places(text):
     """unended_in, each with whether the missing end may be that of a block inside it (unended_blocks)."""
-    toks = body_tokens(text)
+    try:
+        return list(_read_body(text)[3])
+    except NestedTooDeep:
+        toks = body_tokens(text)
     return [(what, toks[i].line, inner) for i, (what, inner) in unended_blocks(toks).items()]
 
 

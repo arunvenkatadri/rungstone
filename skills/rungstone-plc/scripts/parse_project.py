@@ -47,6 +47,10 @@ import sys
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from not_read_texts import (  # noqa: E402
+    SFC_TEXT_NOT_READ, NOT_ST_NOT_READ, UNENDED_NOT_READ, NESTED_NOT_READ, BLOCKS_MISSING_NOT_READ,
+    TEXT_BEFORE_NOT_READ_UNQUOTED, UNIT_NOT_READ, IL_NOT_READ, FOLDER_NOT_READ, L5K_NOTE, TEXT_NOT_READ,
+    UNCLOSED_NOT_READ, PLAIN_DISAGREES, S7200_NOT_READ, LIBRARY_LIST_NOT_READ, MNEMONIC_NOT_READ)
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
 from _shared import linear_re  # noqa: E402
 from _shared import textsniff  # noqa: E402
@@ -310,19 +314,7 @@ def text_digest(text):
 # block attribute lines between a source block's header and its declarations or code
 HEADER_ATTR_RE = re.compile(r"^\s*(?:\{.*\}|(?:VERSION|AUTHOR|FAMILY|NAME)\s*:.*|TITLE\s*=.*|KNOW_HOW_PROTECT|"
                             r"NON_RETAIN|UNLINKED|READ_ONLY|CODE_VERSION1|)\s*$", re.I)
-SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STEP / STEP / TRANSITION; experimental "
-                     "check, not checked against a document): Rungstone does "
-                     "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
-                     "Export the chart as PLCopen XML, which is read, or check it in the vendor tool.")
-NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
-                   "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
-                   "export it in a form Rungstone reads.")
-UNENDED_NOT_READ = ("%d block(s) in this body are never ended (%s), so which statements belong to them is not known. "
-                    "Each was skipped up to its first ';', which leaves out its first statement; the statements after "
-                    "that were read as if they stood outside it.%s Check the source.")
 UNENDED_INNER = " The missing end may be that of a block of the same kind inside it."
-NESTED_NOT_READ = ("Code nested too deeply for Rungstone's %s reader to follow (near line %s), so its logic was not read. "
-                   "Split the nested statement or expression into several to have it read.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
 # the block an instance data block names in place of variables: "FB_Mixer" on a line of its own, or as STEP 7
@@ -330,20 +322,9 @@ BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZA
 INSTANCE_DB_RE = re.compile(r'''(?:^[ \t]*|\bDATA_BLOCK[ \t]+(?:"[^"\n]+"|DB[ \t]*\d+|\w+)[ \t]+)'''
                             r'''(?!(?:DATA_BLOCK|STRUCT|UDT|VAR\w*|END_\w+|(?:NON_)?RETAIN|BEGIN|KNOW_HOW_PROTECT|READ_ONLY|'''
                             r'''UNLINKED|NON_OPT\w*)\b)("[^"\n]+"|FB[ \t]*\d+|[A-Za-z_]\w*)[ \t]*;?[ \t]*\r?$''', re.M | re.I)
-BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
-                           "text before the header on its line hides it), so they were not read.")
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
                         "put its header at the start of a line.")
-TEXT_BEFORE_NOT_READ_UNQUOTED = ("Text before the first block header was not read (%d characters, not quoted: they "
-                                 "belong to the first block, whose definition may be withheld as safety-related). If "
-                                 "it holds a block, put its header at the start of a line.")
 UNIT_RE = re.compile(r"^[ \t]*UNIT\s+(\w+)\s*;", re.I | re.M)
-UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
-                 "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
-                 "what the unit itself declares (its uses and interface) was not read. The functions and function "
-                 "blocks in it are read as Structured Text where the ST reader can read them.")
-IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
-               "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
 
 def flag_third_party(project, kind, name, evidence):
@@ -967,14 +948,8 @@ def _parse_l5x(path_, root, ctx, summaries=None):
 
 STREAM_BYTES = 5 * 1024 * 1024   # XML files larger than this are streamed, their tag data summarised and dropped
 
-FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
-                   "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
 
 
-L5K_NOTE = ("L5K reader: the format was checked against Rockwell's Import/Export manual (1756-RM014E, November "
-            "2026), and on two real exports the model matched the .L5X export of the same project. FBD and SFC "
-            "routines, add-on instruction definitions and online edits are read from .L5X only, so the .L5X "
-            "export is the fuller path.")
 
 
 def parse_l5k(path_, text, ctx):
@@ -1724,7 +1699,10 @@ def parse_simaticml(path_, root, ctx, summaries=None):
 BLOCK_START_RE = re.compile(
     r'^[ \t]*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
     r'(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
+    # a block with no name (an empty TYPE ... END_TYPE) is not one named by its END_ keyword
+    r'(?!END_(?:FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\b)'
     r'("[^"]+"|[A-Za-z_][\w.]*)', re.I | re.M)
+EMPTY_TYPE_RE = re.compile(r"^[ \t]*(TYPE)\s+(END_TYPE)\b", re.I | re.M)
 VAR_START_RE = re.compile(r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b(.*)$", re.I)
 DECL_RE = re.compile(
     r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\)|/\*\s*(.*?)\s*\*/)?\s*$',
@@ -2226,6 +2204,7 @@ class DeclText:
     """The lines of one declaration part, to find the whole declarations a range of its lines belongs to."""
 
     def __init__(self, lines):
+        lines = comments_on_one_line("\n".join(lines)).split("\n")   # a declaration commented out is none
         self.text = protect_nested("\n".join(lines))
         self.masked = mask_code(self.text, names=True)
         self.ends = statement_ends(self.masked)
@@ -2676,9 +2655,6 @@ LEFT_RE = re.compile(r"[^\0]+")
 # every space Unicode has (a no-break space pasted with the text is no code), a byte-order mark, a zero-width space
 LEFT_BLANK = "".join(chr(c) for c in range(0x3001) if chr(c).isspace()) + ";\ufeff\u200b"
 MAX_LEFT = 20
-TEXT_NOT_READ = ("Text no reader takes%s: it is outside the blocks, declaration sections and statements Rungstone "
-                 "reads, so it was not read and a change in it is not found. It is not quoted, as it may belong to a "
-                 "block that is withheld as safety-related. Check it in the vendor tool.")
 
 
 # the names of the jump labels an SCL body uses, which the body itself shows
@@ -2769,9 +2745,6 @@ def list_left_over(project, item, left):
                       TEXT_NOT_READ % (" (%s)" % names if names else ""))
 
 
-UNCLOSED_NOT_READ = ("The comment or pragma that opens on line %d is never closed, so all text after it is part of it and "
-                     "was not read as code or declarations; a change in it is not found. Close it, or check the file in "
-                     "the vendor tool.")
 
 
 def list_unclosed(project, item, text, opens):
@@ -2786,6 +2759,13 @@ def list_unclosed(project, item, text, opens):
     last = first + text.count("\n", at, len(text.rstrip(LEFT_BLANK)))
     mark_not_read(project, "%s line%s" % (item, " %d" % first if first == last else "s %d-%d" % (first, last)),
                   UNCLOSED_NOT_READ % first)
+
+
+def list_unclosed_body(project, name, text):
+    """list_unclosed for the structured text body of one block of an XML export."""
+    opens = []
+    st_reader.blank_comments(text, opens)
+    list_unclosed(project, "%s body" % name, text, opens)
 
 
 def mask_nested(text):
@@ -3039,7 +3019,11 @@ def parse_iec_text(path_, text, ctx, fmt):
     left = []   # what no reader takes, listed under not read at the end
     text = parse_configuration(project, text, left)
     opens = []
-    search = st_reader.blank_comments(text, opens).replace("\ufeff", " ")    # as block_starts finds the headers
+    # as block_starts finds the headers; comments do not nest in SCL and STL
+    search = st_reader.blank_comments(text, opens, flat=fmt.startswith("siemens")).replace("\ufeff", " ")
+    for m in EMPTY_TYPE_RE.finditer(search):   # declares nothing: its two keywords are written over
+        for a, b in (m.span(1), m.span(2)):
+            text, search = [x[:a] + " " * (b - a) + x[b:] for x in (text, search)]
     if not getattr(ctx, "declarations_only", False):
         list_unclosed(project, os.path.basename(path_), text, opens)
     starts = list(BLOCK_START_RE.finditer(search))
@@ -3210,12 +3194,10 @@ def parse_iec_text(path_, text, ctx, fmt):
     lead = ""
     if starts:
         lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
-    # A fully parsed leading global list is a declaration, not unread logic.
-    # Keep the warning for any extra text or unsupported declaration syntax.
-    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*(?:,\s*[a-z_]\w*\s*)*:\s*[a-z_]\w*\s*"
-                                    r"(?::=\s*(?:TRUE|FALSE|[+-]?\d+(?:\.\d+)?)\s*)?;\s*)+END_VAR", lead):
-        if len(globals_) == lead.count(";") + lead.count(","):
-            lead = ""
+    # Global lists before the first block are read (their lines that are not are listed by note_unread): the warning
+    # is for any other text.
+    if re.search(r"\bVAR_GLOBAL\b", lead, re.I) and not left_over(take_after(mask_nested(lead))):
+        lead = ""
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
     elif lead:
@@ -3365,9 +3347,6 @@ def po_plain_text(holder):
     return out + ([text_of(d) or "" for d in kids(holder, "InterfaceAsPlainText")] if lname(holder) != "data" else [])
 
 
-PLAIN_DISAGREES = ("The export holds this interface twice, as XML elements and as plain text, and the two do not agree "
-                   "(%s). Rungstone lists the variables of the XML elements. Which of the two an import uses is for the "
-                   "vendor tool: check it there, or export again.")
 
 
 def po_check_plain(project, name, iface, holder=None):
@@ -3530,6 +3509,7 @@ def parse_plcopen(path_, root, ctx):
             entry["_facts"] = export_facts.plcopen_pou(pou)
         if lang == "ST":
             entry["lines"] = content
+            list_unclosed_body(project, name, "\n".join(x["text"] for x in content))
         elif content:
             entry["networks"] = po_networks(project, content, name)
         if lang not in (None, "ST"):
@@ -3548,6 +3528,7 @@ def parse_plcopen(path_, root, ctx):
                       "kind": "property", "language": slang}
                 if slang == "ST":
                     se["lines"] = scontent
+                    list_unclosed_body(project, sid, "\n".join(x["text"] for x in scontent))
                 project["routines"].append(compact(se))
         # actions, transitions, CODESYS methods
         for sub_name in ("action", "transition", "Method", "method"):
@@ -3565,6 +3546,7 @@ def parse_plcopen(path_, root, ctx):
                     se.pop("header", None)
                 if slang == "ST":
                     se["lines"] = scontent
+                    list_unclosed_body(project, sid, "\n".join(x["text"] for x in scontent))
                 elif scontent:
                     se["networks"] = po_networks(project, scontent, sub.attrib.get("name"), name)
                 if slang not in (None, "ST"):
@@ -3655,6 +3637,11 @@ def parse_61499(path_, root, ctx):
     if text_block_safety(project, ctx, "fbtype", plain, raw):
         project["excluded_safety"][-1]["name"] = name
         return project
+    list_unknown_parts(project, name, root, {"Identification", "VersionInfo", "CompilerInfo", "InterfaceList", "BasicFB",
+                                             "SimpleFB", "FBNetwork", "Service", "Attribute"})
+    if iface is not None:
+        list_unknown_parts(project, "%s interface" % name, iface, {"EventInputs", "EventOutputs", "InputVars", "OutputVars",
+                                                                   "InOutVars"})
     if body is not None:
         iv = kid(body, "InternalVars")
         if iv is not None:
@@ -3664,6 +3651,7 @@ def parse_61499(path_, root, ctx):
         ecc = kid(body, "ECC")
         states = []
         if ecc is not None:
+            list_unknown_parts(project, "%s ECC" % name, ecc, {"ECState", "ECTransition"})
             for st in kids(ecc, "ECState"):
                 states.append(compact({"name": st.attrib.get("Name"), "actions": [
                     compact({"algorithm": a.attrib.get("Algorithm"), "output": a.attrib.get("Output")}) for a in kids(st, "ECAction")]}))
@@ -3826,6 +3814,8 @@ def parse_twincat(path_, root, ctx):
                 e["graph_gaps"] = [gap]
                 tc_not_read(project, rid, gap)
             used = st if st is not None else (bodies[0] if bodies else None)
+            if st is not None:
+                list_unclosed_body(project, rid, text_of(st) or "")
             for extra in bodies:
                 if extra is not used:
                     tc_not_read(project, rid, "further implementation element <%s>, not read" % lname(extra))
@@ -4463,16 +4453,6 @@ def lone_cr(text):
     return text.replace("\r", "\n") if "\r" in text and "\r\n" not in text else text
 
 
-S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
-                  "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
-                  "it, so nothing in this file was read or analysed (it is not read as SCL or as S7-300/400 STL).")
-LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
-                        "checked against a document): it lists the library's POU names only, with no code or "
-                        "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
-MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
-                     "documentation). One instruction per line, with no SOR ... EOR rungs and no "
-                     "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
-                     "only, so nothing in this file was read or analysed.")
 
 
 def parse_file(p, ctx):

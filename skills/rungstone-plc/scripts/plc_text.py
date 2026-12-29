@@ -56,6 +56,9 @@ def clean(text):
 ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]\n]*\])*'
 
 
+NOT_CODE_RE = re.compile(r"['\"{]|\(\*|/\*|//")   # what st_code_lines looks at closer
+
+
 def st_code_lines(lines, scl=False):
     """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
     lines (nested, as CODESYS and TwinCAT allow), // comments, '...' literals ($ escapes kept inside), "..."
@@ -64,6 +67,9 @@ def st_code_lines(lines, scl=False):
     knowing that no keyword it finds comes from a comment, a string or a pragma."""
     out, depth, close = [], 0, None
     for line in lines:
+        if not depth and not (line and NOT_CODE_RE.search(line)):
+            out.append(line or "")
+            continue
         buf, i, n = [], 0, len(line or "")
         line = line or ""
         while i < n:
