@@ -33,7 +33,7 @@ import parse_project  # noqa: E402
 import pid_block  # noqa: E402
 import st_reader  # noqa: E402
 import st_to_plcopen  # noqa: E402
-from _shared import ignition, textsniff  # noqa: E402
+from _shared import ignition, linear_re, textsniff  # noqa: E402
 
 HEAD = "FUNCTION_BLOCK FB_A\nVAR\n  a : BOOL;\nEND_VAR\n"
 TAIL = "\nEND_FUNCTION_BLOCK\n"
@@ -252,6 +252,43 @@ class SameResult(unittest.TestCase):
         pieces = ["VAR", "VAR_GLOBAL", "END_VAR", "\n", "\n", " ", "x", "_INPUT"]
         self.check(lambda t: bool(parse_project.VAR_SECTION_RE.search(t)), lambda t: bool(var.search(t)), pieces)
         self.check(lambda t: bool(parse_project.VAR_GLOBAL_SECTION_RE.search(t)), lambda t: bool(glob.search(t)), pieces)
+
+
+class WellFormed(unittest.TestCase):
+    """A text that closes what it opens is read with one compiled pattern, without the scan kept for unclosed
+    openers: that scan asks for each token twice, which made large files 14 to 27 percent slower to read."""
+    TEXT = ("x := 1; (* one (* two *) y := 'a$'b'; /* three */ // four\n{attribute 'q'} \"n m\" := STRING#'s';\n"
+            "s : STRING := 'a;b'; w := WSTRING#\"t\";\n")
+
+    def scanned(self, call):
+        """The number of times the slower scan starts while call runs."""
+        started, start = [], linear_re.Scanner.start
+        linear_re.Scanner.start = lambda self: (started.append(1), start(self))
+        try:
+            call()
+        finally:
+            linear_re.Scanner.start = start
+        return len(started)
+
+    def test_first_pattern_is_enough(self):
+        for name, call in (("tokenize", lambda t: st_reader.tokenize(t, tolerant=True)),
+                           ("mask_code", parse_project.mask_code),
+                           ("strip_comments", parse_project.strip_comments),
+                           ("DeclScan", lambda t: parse_project.DeclScan().feed(t)),
+                           ("strip_st", lambda t: dependency_map.strip_st(t, False)),
+                           ("motion", motion_check.strip_comments),
+                           ("is_sfc_text", textsniff.is_sfc_text),
+                           ("line tokens", lambda t: list(diff_exports.ST_TOKEN_RE.finditer(t)))):
+            with self.subTest(scan=name):
+                self.assertEqual(self.scanned(lambda: call(self.TEXT * 3)), 0)
+        self.assertEqual(self.scanned(lambda: st_reader.tokenize(self.TEXT + "(* open", tolerant=True)), 1)
+
+    def test_sub_calls_once_for_each_match(self):
+        for tail in ("", "(* open (* open // end"):
+            seen = []
+            out = parse_project.CODE_TOKEN_RE.sub(lambda m: seen.append(m.group()) or "-", "a (*1*) b (*2*) " + tail)
+            self.assertEqual(seen, ["(*1*)", "(*2*)"] + (["// end"] if tail else []))
+            self.assertEqual(out, "a - b - " + tail.replace("// end", "-"))
 
 
 FUNCTION_LIMIT = 10      # seconds for all the openers together, start of Python included

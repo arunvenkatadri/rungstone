@@ -20,6 +20,15 @@ class Span(object):
 
     def __init__(self, opener, rest, body=None):
         self.opener, self.rest, self.body = opener, rest, body
+        text = re.sub(r"\\(.)", r"\1", opener)
+        self.text = text if re.escape(text) == opener else ""   # the opener itself, when it is one fixed text
+
+    def first(self):
+        """The span, or where it is never closed only its fixed opener (which keeps a search for it quick), or an
+        empty match."""
+        if self.text:
+            return "%s(?:%s|)" % (self.opener, self.rest)
+        return "(?:%s%s|(?=%s))" % (self.opener, self.rest, self.opener)
 
 
 PAREN_COMMENT = Span(r"\(\*", r"(?s:.*?)\*\)")
@@ -60,28 +69,45 @@ def first_blank_line(text, pos):
 class SpanRegex(object):
     """A compiled pattern in which <<name>> stands for the span given as name=Span(...).
 
-    match, search, finditer and sub work as those of re and give ordinary match objects. Each span is a group of
-    its own, called _name, so give the pattern's other groups names instead of counting them."""
+    match, search, finditer and sub work as those of re and give ordinary match objects. Give the pattern's groups
+    names instead of counting them, let nothing follow a <<name>> in its alternative, and let no alternative match
+    an empty text.
+
+    Most texts close every span they open. They are read with one compiled pattern, first, which differs from the
+    plain pattern only at an opener that is never closed: there it matches one of the texts in unclosed (Span.first).
+    From the first such opener on, a Scanner reads the rest. A loop over many tokens can call first.match or
+    first.search itself, and go on with a Scanner when it gets a text in unclosed."""
 
     def __init__(self, pattern, flags=0, **spans):
         self.pattern, self.flags, self.spans = pattern, flags, spans
-        names = sorted(spans)
-        self.openers = re.compile("|".join("(?P<%s>%s)" % (n, spans[n].opener) for n in names), flags)
-        # last alternative: an opener whose span failed and where nothing else matches; a search stops there, so
-        # that one search never reads on from two openers of the same span
-        self.lone = "|(?P<_lone>%s)" % "|".join(spans[n].opener for n in names)
-        self.bodies = dict((n, re.compile(spans[n].opener + spans[n].body, flags)) for n in names if spans[n].body)
-        self.compiled = {}
+        self.first = re.compile(self.fill(lambda n, s: s.first()), flags)
+        self.unclosed = frozenset(s.text for s in spans.values())
+        self.openers, self.compiled = None, {}
+
+    def fill(self, piece):
+        """The pattern with piece(name, span) in place of each <<name>>."""
+        p = self.pattern
+        for n, s in self.spans.items():
+            p = p.replace("<<%s>>" % n, piece(n, s))
+        return p
 
     def without(self, names):
-        """The compiled pattern in which the spans named never match."""
+        """The compiled pattern in which the spans named never match, and each other span is a group called _name."""
         key = frozenset(names)
         if key not in self.compiled:
-            p = self.pattern
-            for n, s in self.spans.items():
-                p = p.replace("<<%s>>" % n, "(?P<_%s>%s)" % (n, "(?!)" if n in key else s.opener + s.rest))
-            self.compiled[key] = re.compile("(?:%s)%s" % (p, self.lone), self.flags)
+            p = self.fill(lambda n, s: "(?P<_%s>%s)" % (n, "(?!)" if n in key else s.opener + s.rest))
+            # last alternative: an opener whose span failed and where nothing else matches; a search stops there, so
+            # that one search never reads on from two openers of the same span
+            lone = "|".join(self.spans[n].opener for n in sorted(self.spans))
+            self.compiled[key] = re.compile("(?:%s)|(?P<_lone>%s)" % (p, lone), self.flags)
         return self.compiled[key]
+
+    def prepare(self):
+        """Compile what only a text with an unclosed opener needs."""
+        if self.openers is None:
+            self.bodies = dict((n, re.compile(s.opener + s.body, self.flags)) for n, s in self.spans.items() if s.body)
+            self.openers = re.compile("|".join("(?P<%s>%s)" % (n, self.spans[n].opener) for n in sorted(self.spans)),
+                                      self.flags)
 
     def scanner(self, text):
         return Scanner(self, text)
@@ -93,7 +119,14 @@ class SpanRegex(object):
         return Scanner(self, text).search(0)
 
     def finditer(self, text):
-        sc, pos = Scanner(self, text), 0
+        unclosed = self.unclosed
+        for m in self.first.finditer(text):
+            if m.group() in unclosed:
+                break
+            yield m
+        else:
+            return
+        sc, pos = Scanner(self, text), m.start()
         while True:
             m = sc.search(pos)
             if m is None:
@@ -102,14 +135,31 @@ class SpanRegex(object):
             pos = m.end()
 
     def sub(self, repl, text):
-        """repl: a plain text (no backslash references), or a function of the match."""
+        """repl: a plain text (no backslash references), or a function of the match (called once for each match)."""
+        call = repl if callable(repl) else lambda m: repl
+        unclosed, done = self.unclosed, []
+
+        def one(m):
+            if m.group() in unclosed:
+                raise Unclosed
+            r = call(m)
+            done.append(r)
+            return r
+        try:
+            return self.first.sub(one, text)
+        except Unclosed:
+            pass
         out, pos = [], 0
-        for m in self.finditer(text):
+        for i, m in enumerate(self.finditer(text)):
             out.append(text[pos:m.start()])
-            out.append(repl(m) if callable(repl) else repl)
+            out.append(done[i] if i < len(done) else call(m))
             pos = m.end()
         out.append(text[pos:])
         return "".join(out)
+
+
+class Unclosed(Exception):
+    """An opener that is never closed was met by SpanRegex.first."""
 
 
 class Scanner(object):
@@ -118,12 +168,23 @@ class Scanner(object):
     def __init__(self, regex, text):
         self.regex, self.text = regex, text
         self.dead = {}      # span name -> the span fails at each of its openers before this offset
-        self.rx = regex.without(())
+        self.rx = None      # until the first unclosed opener, regex.first is used
 
     def match(self, pos):
+        if self.rx is None:
+            m = self.regex.first.match(self.text, pos)
+            if m is None or m.group() not in self.regex.unclosed:
+                return m
+            self.start()
         return self.at(pos, self.rx.match(self.text, pos))
 
     def search(self, pos):
+        if self.rx is None:
+            m = self.regex.first.search(self.text, pos)
+            if m is None or m.group() not in self.regex.unclosed:
+                return m
+            pos = m.start()
+            self.start()
         while True:
             m = self.rx.search(self.text, pos)
             if m is None:
@@ -133,6 +194,10 @@ class Scanner(object):
             if m is not None:
                 return m
             pos += 1
+
+    def start(self):
+        self.regex.prepare()
+        self.rx = self.regex.without(())
 
     def at(self, pos, m):
         """The match the whole pattern has at pos, given m, the one self.rx has there (or None)."""

@@ -2152,7 +2152,7 @@ class DeclScan:
         self.depth, self.mode, self.size, self.end = 0, None, 0, -1
 
     def feed(self, line):
-        i, scan = 0, SCAN_TOKEN_RE.scanner(line)
+        i, search, unclosed = 0, SCAN_TOKEN_RE.first.search, SCAN_TOKEN_RE.unclosed
         while i < len(line) and self.end < 0:
             if self.mode:
                 j = line.find(SCAN_CLOSE[self.mode], i)
@@ -2165,10 +2165,14 @@ class DeclScan:
                     break
                 i, self.mode = j + len(SCAN_CLOSE[self.mode]), None
                 continue
-            m = scan.search(i)
+            m = search(line, i)
             if not m:
                 break
             t, i = m.group(0), m.end()
+            if t in unclosed:   # a quote that is never closed: a Scanner reads the rest
+                i, scan = m.start(), SCAN_TOKEN_RE.scanner(line)
+                search, unclosed = lambda _, at: scan.search(at), ()
+                continue
             if t in SCAN_CLOSE:
                 self.mode = t
             elif t == "//":
