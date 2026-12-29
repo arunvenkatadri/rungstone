@@ -160,17 +160,32 @@ def tokenize(text, logix=False, tolerant=False):
 
 
 def unended_blocks(toks):
-    """The positions of the tokens that open a block nothing after them ends (an IF with no END_IF left for it),
-    in order. An end keyword ends the last open block of its kind."""
-    openers = dict((end, []) for end in BLOCK_ENDS.values())
+    """{position: (what, inner)} for the tokens that open a block that cannot be read whole, in order: nothing ends
+    it before the block around it ends (what: "IF"), or it is a REPEAT ended with no UNTIL. inner: a block of the same
+    kind inside it is ended, so the end that is missing may be that one's."""
+    out, stack, last = {}, [], {}
+    left = dict.fromkeys(BLOCK_ENDS.values(), 0)     # open blocks by the keyword that ends them
     for i, tk in enumerate(toks):
         if tk.kind != "kw" or (i and toks[i - 1].kind == "op" and toks[i - 1].val == "."):
             continue   # a member named like a keyword (x.For) is a name
         if tk.val in BLOCK_ENDS:
-            openers[BLOCK_ENDS[tk.val]].append(i)
-        elif openers.get(tk.val):
-            openers[tk.val].pop()
-    return sorted(i for left in openers.values() for i in left)
+            stack.append([i, BLOCK_ENDS[tk.val], False])
+            left[BLOCK_ENDS[tk.val]] += 1
+        elif tk.val == "UNTIL":
+            if stack:
+                stack[-1][2] = True
+        elif left.get(tk.val):
+            while True:
+                at, end, until = stack.pop()
+                left[end] -= 1
+                if end == tk.val:
+                    break
+                out[at] = (toks[at].val, last.get(end, -1) > at)
+            if end == "END_REPEAT" and not until:
+                out[at] = ("REPEAT with no UNTIL", False)
+            last[end] = max(at, last.get(end, -1))
+    out.update((at, (toks[at].val, last.get(end, -1) > at)) for at, end, _ in stack)
+    return dict(sorted(out.items()))
 
 
 class Parser(object):
@@ -188,8 +203,7 @@ class Parser(object):
         self.known = 0
         self.unknown = 0
         self.samples = []
-        self.unended = unended_blocks(toks) if recover else []
-        self.never_ends = set(self.unended)
+        self.unended = unended_blocks(toks) if recover else {}
         self.seen = {}   # position -> what reading the statement there gave (stmts)
 
     def peek(self, k=0):
@@ -234,7 +248,7 @@ class Parser(object):
                     outside = self.known, self.unknown, self.samples
                     self.known, self.unknown, self.samples = 0, 0, []
                     try:
-                        if start in self.never_ends:
+                        if start in self.unended:
                             raise NotRun("%s is never ended" % tk.val, tk.line)
                         s = self.stmt()
                         self.seen[start] = (self.i, s, self.known, self.unknown, self.samples)
@@ -724,8 +738,13 @@ def body_tokens(text):
 
 def unended_in(text):
     """[(keyword, line)] for the blocks of an ST/SCL body that nothing ends; the first line is 0."""
+    return [(what, line) for what, line, _ in unended_places(text)]
+
+
+def unended_places(text):
+    """unended_in, each with whether the missing end may be that of a block inside it (unended_blocks)."""
     toks = body_tokens(text)
-    return [(toks[i].val, toks[i].line) for i in unended_blocks(toks)]
+    return [(what, toks[i].line, inner) for i, (what, inner) in unended_blocks(toks).items()]
 
 
 def reads_as_st(text, max_unknown=0.1):

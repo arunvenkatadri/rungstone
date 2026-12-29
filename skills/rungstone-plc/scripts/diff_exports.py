@@ -890,12 +890,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["safety"] += l5x_parts.safety_items(res["parts"])
 
     # what the changed writes reach: every other reader of those tags in the new version
-    written, shown, owners = {}, {}, {}
+    written, shown, owners, within = {}, {}, {}, {}
     for c in res["routines"]["changed"]:
         for h in c["hunks"]:
             for t in h.get("writes", []):
                 shown.setdefault(t.lower(), t)
                 owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
+                within.setdefault(t.lower(), set()).add(c["routine"].lower())
                 written.setdefault(t.lower(), set()).add("%s %s %s" % (c["routine"], h["kind"],
                                                                        ",".join(str(x["number"]) for x in (h["new"] or h["old"]))))
     # an element of a graphical network that writes a variable and was added, removed or changed (an execution
@@ -914,6 +915,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                         else "%s %s %s" % (c["routine"], d.get("kind") or "network", num)
                     shown.setdefault(t.lower(), t)
                     owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
+                    within.setdefault(t.lower(), set()).add(c["routine"].lower())
                     written.setdefault(t.lower(), set()).add(place)
     for c in res["routines"]["added"] + res["routines"]["removed"]:
         for t in c["writes"]:
@@ -933,9 +935,11 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             cands = [tag] + resolved + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
             rd = next((readers[c] for c in cands if readers.get(c)), [])
             scoped = ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ())) if "%s.%s" % (o, tag) in idx.sym]
-            if len(scoped) > 1:
-                # the same local name changed in several blocks (Mixer.Level and Filler.Level): the readers of each
-                rd = sorted(set(rd).union(*(readers.get(c) or [] for c in scoped)))
+            # does a changed block write a tag of this name that is not its own (the global one)?
+            shared = any(not any("%s.%s" % (o, tag) in idx.sym for o in r.split("/")) for r in within.get(tag, ()))
+            if scoped and (len(scoped) > 1 or shared or tag in idx.sym):
+                # one name, several tags (Mixer.Level, Filler.Level, a global Level): the readers of each one written
+                rd = sorted(set(rd if shared else ()).union(*(readers.get(c) or [] for c in scoped)))
             member = tag[len(tag.split(".")[0]):]
             if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
                 # fell back to the base name: keep readers of the whole thing or of this member only

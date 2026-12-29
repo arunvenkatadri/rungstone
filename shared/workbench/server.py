@@ -517,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
         rel, plat = (body.get("path"), body.get("platform")) if isinstance(body, dict) else (None, None)
         if plat not in SOURCE_PLATFORMS + ("",):
             return self._json(400, {"error": "unknown platform"})
-        with self.server.lock:
+        with self.server.lock, state.locked(d):
             proj = state.project(d)
             hit = [x for x in proj["sources"] if x["path"] == rel]
             if not hit:
@@ -535,7 +535,7 @@ class Handler(BaseHTTPRequestHandler):
         t = body.get("target") if isinstance(body, dict) else None
         if t not in TARGETS:
             return self._json(400, {"error": "target must be one of " + ", ".join(TARGETS)})
-        with self.server.lock:
+        with self.server.lock, state.locked(d):
             proj = state.project(d)
             proj["target"] = t
             state.save(d, "project.json", proj)

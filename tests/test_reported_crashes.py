@@ -68,6 +68,34 @@ class UnendedBlocks(TempCase):
         self.assertLess(time.process_time() - start, 5)
         self.assertLess(known + unknown, 400)
 
+    def test_time_for_repeat_with_no_until(self):
+        for n in (400, 3000):
+            start = time.process_time()
+            known, unknown, _ = st_reader.read_statements("REPEAT\ny := 1;\nEND_REPEAT;\n" * n)
+            self.assertLess(time.process_time() - start, 3, n)
+        pr = self.program("y := 1;\n" * 40 + "REPEAT\ny := 1;\nEND_REPEAT;\n")
+        self.assertIn("REPEAT with no UNTIL at line 43", pr["not_read"][0]["reason"])
+
+    def test_time_for_blocks_ended_in_the_wrong_order(self):
+        for text in ("IF a THEN\nFOR i := 1 TO 2 DO\ny := 1;\nEND_IF;\nEND_FOR;\n", "WHILE a DO\nREPEAT\ny := 1;\nEND_WHILE;\n"
+                     "UNTIL a END_REPEAT;\n", "CASE a OF 1:\nIF a THEN\ny := 1;\nEND_CASE;\n"):
+            start = time.process_time()
+            st_reader.read_statements(text * 1000)
+            self.assertLess(time.process_time() - start, 5, text)
+
+    def test_the_block_named(self):
+        """The block without its end is named; where an inner one of the same kind is ended, that is said."""
+        for text, want in (("IF a THEN\nFOR i := 1 TO 2 DO\nIF b THEN\ny := 1;\nEND_FOR;\nEND_IF;\n", [("IF", 2)]),
+                           ("IF a THEN\nIF b THEN\ny := 1;\nEND_IF;\n", [("IF", 0)])):
+            self.assertEqual(st_reader.unended_in(text), want)
+        long = "y := y + 1;\n" * 40
+        said = self.program(long + "IF a THEN\nIF b THEN\ny := 1;\nEND_IF;\n")["not_read"][0]["reason"]
+        self.assertIn("IF at line 43", said)
+        self.assertIn("The missing end may be that of a block of the same kind inside it", said)
+        said = self.program(long + "IF a THEN\ny := 1;\n" + long)["not_read"][0]["reason"]
+        self.assertNotIn("inside it", said)
+        self.assertIn("skipped up to its first ';'", said)
+
     def test_the_reported_program(self):
         pr = self.program("__TRY\ny := 16#FF;\n" * 20)
         items = {x["item"]: x["reason"] for x in pr["not_read"]}
@@ -180,6 +208,44 @@ class NotAnHmiExport(TempCase):
                          {"trend.csv": "unknown", "tags.csv": "tags"})
         self.assertTrue(any("not an HMI/SCADA export" in w for w in res["warnings"]))
 
+    def retarget(self, *hmi):
+        mapping = os.path.join(ROOT, "fixtures", "hmi", "retarget", "mapping.csv")
+        return ("retarget.py", "--mapping", mapping, "--no-queue", "--out", os.path.join(self.tmp, "out"), "--hmi") + hmi
+
+    def test_nothing_to_read_in_every_command(self):
+        """An empty folder and PLC exports: exit code 3 with the reason, and no file written as if converted."""
+        os.makedirs(os.path.join(self.tmp, "empty"))
+        inputs = [("empty", os.path.join(self.tmp, "empty"), "no file"),
+                  ("st", self.write("p.st", "PROGRAM P\nEND_PROGRAM\n"), "p.st"),
+                  ("l5x", os.path.join(ROOT, "fixtures", "plc", "estop", "Conveyor_Cell.L5X"), "PLC export")]
+        for d in ("codesys_sorter", "twincat_gripper"):
+            for dp, _, fs in os.walk(os.path.join(ROOT, "fixtures", "plc", d)):
+                inputs += [(f, os.path.join(dp, f), "PLC export") for f in sorted(fs)
+                           if f.lower().endswith((".xml", ".tcpou"))][:1]
+        for name, p, text in inputs:
+            for cmd in self.commands(p) + [self.retarget(p)]:
+                with self.subTest(name, command=cmd[0]):
+                    code, out, err = run(os.path.join(HMI, cmd[0]), *cmd[1:])
+                    self.assertNotIn("Traceback", err)
+                    self.assertIn("nothing was read", err)
+                    self.assertIn(text, err)
+                    self.assertEqual(code, 3)
+                    self.assertFalse(os.path.exists(os.path.join(self.tmp, "out")))
+
+    def test_report_file_when_nothing_was_read(self):
+        """verify_bindings still writes the reports asked for, and they say that nothing was read."""
+        o, md = os.path.join(self.tmp, "r.json"), os.path.join(self.tmp, "r.md")
+        code, out, err = run(os.path.join(HMI, "verify_bindings.py"), "--hmi", self.write("trend.csv", HISTORIAN), "--simulate",
+                             "-o", o, "--md", md)
+        self.assertEqual(code, 3, err)
+        with open(o, encoding="utf-8") as f:
+            res = json.load(f)
+        self.assertEqual(res["bindings"], [])
+        self.assertIn("no HMI/SCADA export among the input(s)", res["nothing_read"])
+        self.assertNotIn("simulation", res)
+        with open(md, encoding="utf-8") as f:
+            self.assertIn("Nothing was read", f.read())
+
     def test_a_row_with_no_name_and_no_address(self):
         p = self.write("tags.csv", TAGS + ",,Int\n")
         code, out, err = run(os.path.join(HMI, "parse_hmi.py"), p)
@@ -222,6 +288,8 @@ class StateFolderWithoutAProject(TempCase):
             code, out, err = run(os.path.join(HMI, "retarget.py"), "--mapping", mapping, "--hmi", src, "--out",
                                  os.path.join(self.tmp, "out", name), "--state", self.tmp)
             self.assertNotIn("Traceback", err, name)
+            if code == 3:      # not an HMI export
+                continue
             if json.loads(out)["review_queue_ids"]:
                 done += 1
                 self.assertTrue(state.load(self.d, "project.json")["outputs"], name)
@@ -235,6 +303,22 @@ class StateFolderWithoutAProject(TempCase):
             os.makedirs(self.d)
             call()
             self.assertIn("sources", state.load(self.d, "project.json"))
+
+    def test_commands_at_the_same_time(self):
+        """Many commands writing one state folder at once: none fails, nothing is lost, and the log chain holds."""
+        files = [self.write("s%d.st" % i, "PROGRAM P\nEND_PROGRAM\n") for i in range(12)]
+        script = os.path.join(PLC, "_shared", "state.py")
+        jobs = [["source", f] for f in files] + [["queue", "add", "--risk", "low", "--location", "l%d" % i, "--issue", "x",
+                                                 "--fix", "y"] for i in range(12)]
+        ps = [subprocess.Popen([sys.executable, script, "--dir", self.tmp] + j, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True) for j in jobs]
+        for p in ps:
+            err = p.communicate(timeout=120)[1]
+            self.assertEqual((p.returncode, err), (0, ""))
+        self.assertEqual(len(state.load(self.d, "project.json")["sources"]), 12)
+        self.assertEqual(sorted(i["id"] for i in state.queue(self.d)["items"]), sorted("R%d" % (i + 1) for i in range(12)))
+        self.assertTrue(state.log_verify(self.d)["ok"])
+        self.assertEqual([f for f in os.listdir(self.d) if f.endswith(".tmp")], [])
 
     def test_files_already_there_are_kept(self):
         state.save(self.d, "tagmap.json", {"schema": "rungstone/tagmap@1", "tags": {"x": {}}})

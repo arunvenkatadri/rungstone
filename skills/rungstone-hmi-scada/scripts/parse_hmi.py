@@ -829,6 +829,10 @@ def parse_paths(paths):
                     elif rn in ("tags",) or (rn == "tag" and root.find("Property") is not None):
                         res["tags"].extend(ign_tags_xml(f, root, tag_map))
                         kind = "ignition-tags-xml"
+                    elif plc_export(root):
+                        res["warnings"].append("%s: a PLC export (%s), not an HMI/SCADA export, so nothing in it was read; "
+                                               "give it as the PLC side instead" % (f, plc_export(root)))
+                        kind = "plc-export"
                     elif "inductiveautomation" in text[:5000]:
                         res["screens"].append(generic_xml(f, root))
                         kind = "ignition-vision-window (scanned)"
@@ -916,6 +920,19 @@ def parse_paths(paths):
     return res
 
 
+def plc_export(root):
+    """What kind of PLC export an XML root is, or None."""
+    name = hc.lname(root).lower()
+    if name == "rslogix5000content":
+        return "Rockwell L5X"
+    if name in ("tcplcobject", "tcsmproject"):
+        return "TwinCAT"
+    if name == "project" and "plcopen.org" in str(root.tag):
+        return "PLCopen XML"
+    kinds = set(hc.lname(c).split(".")[0].lower() for c in root) if name == "document" else set()
+    return "TIA Portal SimaticML" if "sw" in kinds and "hmi" not in kinds else None
+
+
 def drop_unnamed_tags(res):
     """A tag record with no name (an Ignition <Tag> without one, an empty AVEVA name) cannot be listed or bound:
     leave it out and say so."""
@@ -928,18 +945,29 @@ def drop_unnamed_tags(res):
         res["warnings"] += ["%s: %d tag(s) with no name were not read" % x for x in sorted(unnamed.items(), key=str)]
 
 
-NOT_READ_KINDS = ("unknown", "refused-or-invalid-xml")
+NOT_READ_KINDS = ("unknown", "refused-or-invalid-xml", "plc-export")
 NOTHING_READ = 3   # exit code: nothing was analysed (the code `rungstone` gives for it)
 
 
-def exit_if_nothing_read(res, command):
-    """End the command with a plain message when none of its inputs is an HMI/SCADA export: an empty result must not
+def nothing_read(res):
+    """Why nothing was read (no input file, or none of them an HMI/SCADA export), or None: an empty result must not
     read as an HMI with nothing in it."""
-    if not res["files"] or any(f["kind"] not in NOT_READ_KINDS for f in res["files"]):
-        return
-    sys.stderr.write("%s: nothing was read: no HMI/SCADA export among the input(s).\n%s" % (
-        command, "".join("  %s\n" % w for w in res["warnings"][:20])))
-    sys.exit(NOTHING_READ)
+    if not res["files"]:
+        if any(res.get(k) for k in ("screens", "tags", "alarms", "scripts", "udt_definitions", "aveva", "gaps")):
+            return None
+        return "nothing was read: no file in the input(s)."
+    if any(f["kind"] not in NOT_READ_KINDS for f in res["files"]):
+        return None
+    return "nothing was read: no HMI/SCADA export among the input(s).\n" + "".join("  %s\n" % w for w in res["warnings"][:20])
+
+
+def exit_if_nothing_read(res, command, written="No file was written."):
+    """End the command with a plain message and exit code 3 when nothing was read. written: what became of the
+    files the command was asked to write."""
+    why = nothing_read(res)
+    if why:
+        sys.stderr.write("%s: %s\n%s\n" % (command, why.rstrip("\n"), written))
+        sys.exit(NOTHING_READ)
 
 
 def resolve_reference_tags(res, tag_map):
@@ -1056,7 +1084,8 @@ def main(argv=None):
             ", %d UDT definition records (not tags)" % sm["udt_definitions"] if sm.get("udt_definitions") else ""))
     else:
         sys.stdout.write(s + "\n")
-    exit_if_nothing_read(res, "parse_hmi")
+    exit_if_nothing_read(res, "parse_hmi", "The result%s holds no tags or screens, only the reasons." % (
+        " in " + args.output if args.output else ""))
 
 
 if __name__ == "__main__":

@@ -311,9 +311,10 @@ SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STE
 NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
                    "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
                    "export it in a form Rungstone reads.")
-UNENDED_NOT_READ = ("%d block(s) in this body are never ended (%s), so which statements belong to them is not known: "
-                    "these blocks were not read, and the statements in them were read as if they stood outside. Check "
-                    "the source.")
+UNENDED_NOT_READ = ("%d block(s) in this body are never ended (%s), so which statements belong to them is not known. "
+                    "Each was skipped up to its first ';', which leaves out its first statement; the statements after "
+                    "that were read as if they stood outside it.%s Check the source.")
+UNENDED_INNER = " The missing end may be that of a block of the same kind inside it."
 NESTED_NOT_READ = ("Code nested too deeply for Rungstone's %s reader to follow (near line %s), so its logic was not read. "
                    "Split the nested statement or expression into several to have it read.")
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
@@ -2527,11 +2528,12 @@ def parse_iec_text(path_, text, ctx, fmt):
                 entry["content_digest"] = text_digest(body_text)
                 entry.pop("lines", None)
                 mark_not_read(project, name, reason)
-            unended = st_reader.unended_in(profiled)
+            unended = st_reader.unended_places(profiled)
             if unended:
-                shown = ["%s at line %d" % (kw, body[skipped + line]["number"]) for kw, line in unended[:5]]
+                shown = ["%s at line %d" % (kw, body[skipped + line]["number"]) for kw, line, _ in unended[:5]]
                 mark_not_read(project, "%s unended blocks" % name, UNENDED_NOT_READ % (
-                    len(unended), ", ".join(shown) + (" and %d more" % (len(unended) - 5) if len(unended) > 5 else "")))
+                    len(unended), ", ".join(shown) + (" and %d more" % (len(unended) - 5) if len(unended) > 5 else ""),
+                    UNENDED_INNER if any(inner for _, _, inner in unended) else ""))
         project["routines"].append(compact(entry))
     unit = UNIT_RE.search(search)
     if unit and re.search(r"^[^\S\n]*IMPLEMENTATION\b", text, re.I | re.M):
