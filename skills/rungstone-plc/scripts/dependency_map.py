@@ -33,6 +33,7 @@ Usage:
 """
 
 import argparse
+import bisect
 import csv
 import io
 import json
@@ -509,6 +510,9 @@ ST_OPERAND_RE = re.compile(
     r'(?:"[^"]+"|#?[A-Za-z_]\w*|%[IQM][XBWDL]?\d+(?:\.\d+)?)(?:\s*\[[^\]]*\])?(?:\.(?:"[^"]+"|[A-Za-z_%]\w*|\d+\b)(?:\s*\[[^\]]*\])?)*')
 
 
+SPACE_RE = re.compile(r"\s*")
+
+
 def refs_from_st(text, siemens, known_types, positions=False):
     """Return (token, access, kind) for an ST/SCL body; with positions, (token, access, kind, offset in text).
 
@@ -535,26 +539,28 @@ def refs_from_st(text, siemens, known_types, positions=False):
                 if ih.upper() in ST_KEYWORDS or ih.upper() in ST_FUNCS or CONV_RE.match(ih.upper()) or after_i.startswith("("):
                     continue
                 found.append((im.group(0), "read", "index", m.start() + b.start(1) + im.start()))
-        before = s[:m.start()].rstrip()
-        after = s[m.end():].lstrip()
-        if before.endswith("=>"):
+        # what is next to the operand: s up to left, and from right on
+        left, right = m.start(), SPACE_RE.match(s, m.end()).end()
+        while left and s[left - 1].isspace():
+            left -= 1
+        if s.endswith("=>", 0, left):
             found.append((tok, "write", "output-param", m.start()))
             continue
-        if after.startswith(":=") or re.match(r"^(S|R)=", after):
+        if s.startswith((":=", "S=", "R="), right):
             dep = depth_at[m.start()] if m.start() < len(depth_at) else 0
             if dep == 0:
                 found.append((tok, "write", "assign", m.start()))
             # inside a call: formal parameter name, not a tag
             continue
-        if after.startswith("=>"):
+        if s.startswith("=>", right):
             continue  # formal output parameter name
-        if after.startswith("("):
+        if s.startswith("(", right):
             up = head.upper()
-            if up in ST_FUNCS or CONV_RE.match(up) or up in known_types or before.endswith(":"):
+            if up in ST_FUNCS or CONV_RE.match(up) or up in known_types or s.endswith(":", 0, left):
                 continue
             found.append((tok, "write", "call", m.start()))  # FB instance call updates the instance
             continue
-        if before.endswith(":") and not before.endswith(":="):
+        if s.endswith(":", 0, left):
             continue  # declaration / case label / type
         found.append((tok, "read", "expr", m.start()))
     found.sort(key=lambda x: x[3])
@@ -627,12 +633,10 @@ def code_refs(projects):
 
 
 def line_at(pos, offsets):
-    """Source line number of a character offset in a body joined from (offset, line number) pieces."""
-    num = offsets[0][1] if offsets else 0
-    for off, n in offsets:
-        if off <= pos:
-            num = n
-    return num
+    """Source line number of a character offset in a body joined from (offset, line number) pieces, in order."""
+    if not offsets:
+        return 0
+    return offsets[max(0, bisect.bisect_left(offsets, (pos + 1,)) - 1)][1]
 
 
 def code_token_path(tok, siemens, prefixes):

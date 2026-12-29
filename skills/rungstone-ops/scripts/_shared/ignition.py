@@ -47,7 +47,7 @@ EXPERIMENTAL_JSON = ("experimental: read by pattern from a JSON resource whose l
 TAG_PATH_RE = re.compile(r"^\[[^\]\r\n]*\][^\r\n{}]+$")
 PARAM_RE = re.compile(r"\{\{|\}\}|\{([^{}]+)\}")
 SQL_PARAM_RE = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
-SQL_VERB_RE = re.compile(r"(?im)^\s*(select|insert|update|delete|merge|with|exec|execute|call|create|drop|alter|truncate)\b")
+SQL_VERB_RE = re.compile(r"(?im)^[^\S\n]*(select|insert|update|delete|merge|with|exec|execute|call|create|drop|alter|truncate)\b")
 SQL_TABLE_RE = re.compile(r"(?i)\b(?:from|join|into|update)\s+([A-Za-z_][\w.\[\]\"`]*)")
 SQL_WRITE_ANY_RE = re.compile(r"(?i)\b(insert(?=\s+into\b)|update(?=\s+[\w.\[\]\"`]+\s+set\b)|delete(?=\s+from\b)|"
                               r"merge(?=\s+into\b)|create|drop|alter|truncate)\b")

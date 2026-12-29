@@ -56,6 +56,7 @@ import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
 import plc_text  # noqa: E402
+from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
 from _shared import linear_re  # noqa: E402
@@ -185,24 +186,25 @@ def index(projects):
         for pr in projects:
             for k, _ in get(pr):
                 files_of.setdefault(k, set()).add(id(pr))
-        d = {}
+        d, numbers = {}, {}
         for pr in projects:
             for k, v in get(pr):
                 if len(files_of[k]) > 1:
                     k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
-                d[unique_key(d, k)] = v
+                d[unique_key(d, k, numbers)] = v
         out.append(d)
     return tuple(out)
 
 
-def unique_key(d, k):
+def unique_key(d, k, numbers):
     """k, or, when one file states the same name twice, k with its place in document order ("x (2)"), so the
-    second never silently replaces the first."""
+    second never silently replaces the first. numbers: a dict kept with d, the next number to try for each name."""
     if k not in d:
         return k
-    n = 2
+    n = numbers.get(k, 2)
     while "%s (%d)" % (k, n) in d:
         n += 1
+    numbers[k] = n + 1
     return "%s (%d)" % (k, n)
 
 
@@ -401,7 +403,7 @@ def line_detail(old_items, new_items):
             return ms[i].string[ms[i].start():ms[j - 1].end()] if j > i else None
         if ta == tb:
             continue   # differs only in spacing (lines are compared with spaces folded)
-        sm = difflib.SequenceMatcher(a=[t.upper() for t in ta], b=[t.upper() for t in tb], autojunk=False)
+        sm = LineMatcher([t.upper() for t in ta], [t.upper() for t in tb])
         entry = {"line_old": x["number"], "line_new": y["number"], "changes": []}
         if sm.ratio() < 0.5:
             entry["rewritten"] = True
@@ -495,11 +497,10 @@ def detail_md(h):
 
 
 def line_opcodes(a, b):
-    """difflib's opcodes for two lists of lines. Equal lists are one equal block; difflib finds the same, but takes
-    time that grows with the square of the number of lines when a line is repeated thousands of times."""
+    """difflib's opcodes for two lists of lines. Equal lists are one equal block, as difflib finds."""
     if a == b:
         return [("equal", 0, len(a), 0, len(b))] if a else []
-    return difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes()
+    return LineMatcher(a, b).get_opcodes()
 
 
 def diff_routine(old, new, context, known_types):
@@ -578,13 +579,13 @@ def decl_index(objs, names=None):
     files_of = {}
     for o in objs:
         files_of.setdefault("%s %s" % (o["kind"], o.get("place") or o["name"]), set()).add(o.get("_file"))
-    out = {}
+    out, numbers = {}, {}
     for o in objs:
         base = "%s %s" % (o["kind"], o.get("place") or o["name"])
         k = base
         if len(files_of[k]) > 1:
             k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
-        k = unique_key(out, k)
+        k = unique_key(out, k, numbers)
         out[k] = o["declaration"]
         if names is not None:
             names[k] = o["name"] + k[len(base):]
@@ -604,7 +605,7 @@ def diff_declarations(old_objs, new_objs, context):
         x, y = a[k], b[k]
         if [norm(l) for l in x] == [norm(l) for l in y]:
             continue
-        sm = difflib.SequenceMatcher(a=[norm(l) for l in x], b=[norm(l) for l in y], autojunk=False)
+        sm = LineMatcher([norm(l) for l in x], [norm(l) for l in y])
         hunks = []
         for op, i1, i2, j1, j2 in sm.get_opcodes():
             if op == "equal":
@@ -1408,7 +1409,7 @@ def worktree_mode(repo, name):
 def similar(a, b, threshold=0.5):
     """git's default rename test (-M, 50%), approximated on lines."""
     la, lb = a.splitlines(), b.splitlines()
-    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
+    sm = LineMatcher(la, lb)
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 

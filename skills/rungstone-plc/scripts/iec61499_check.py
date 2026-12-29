@@ -135,7 +135,7 @@ def check_fbt(path, known_types):
                 err(where, "ALGORITHM name %s doesn't match Algorithm Name %s." % (m.group(1), an))
             code_lines = strip_code(txt.splitlines())
             code = "\n".join(code_lines)
-            temps = set(n.lower() for n in re.findall(r"^\s*(\w+)\s*:", code, re.M))
+            temps = set(n.lower() for n in re.findall(r"^[^\S\n]*(\w+)\s*:", code, re.M))
             for i, ln in enumerate(code_lines, 1):
                 if re.search(r"\bEND_(IF|CASE|FOR|WHILE|REPEAT)\b(?!\s*;)", ln, re.I):
                     err("%s line %d" % (where, i), "END_IF/END_CASE/... needs ';' after it.")
@@ -206,7 +206,7 @@ def check_fbt(path, known_types):
                             warn("state %s" % dst, "[sampling] " + "Algorithm %s reads %s, but event %s doesn't carry them (With): it uses the "
                                  "values from the last event that did." % (a.attrib.get("Algorithm"), ", ".join(missing), ev))
                         out = a.attrib.get("Output")
-                        written = set(re.findall(r"^\s*([A-Za-z_]\w*)\s*:=", txt, re.M))
+                        written = set(re.findall(r"^[^\S\n]*([A-Za-z_]\w*)\s*:=", txt, re.M))
                         miss_out = sorted(n for n in written if n in vout and out and n not in eout.get(out, []))
                         if miss_out:
                             warn("state %s" % dst, "[sampling] Algorithm %s writes %s, but output event %s doesn't carry them "
