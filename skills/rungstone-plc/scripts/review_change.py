@@ -729,7 +729,8 @@ def review_unguarded(rv, r, c, asked):
                snippet((about or hunks)[0]) if hunks else [])
 
 
-SECOND_WRITE_RE = re.compile(r"`[^`]+` is now (?:assigned on more than one|written again inside|set to the constant)")
+# what the questions about a write that overrides another say of it
+SECOND_WRITE = ("` is now assigned on more than one", "` is now written again inside", "` is now set to the constant")
 
 
 def cut(old, new, width=160):
@@ -768,7 +769,7 @@ def review_conditions(rv, r, c, asked):
                 lost_in.setdefault(x, []).append(text)
         if " is now read " in text or " now joined with " in text:
             turned.setdefault(q["where"], []).append(text)
-        if SECOND_WRITE_RE.match(text):
+        if any(x in text for x in SECOND_WRITE):
             second.setdefault(q["where"], []).append(st_guards.plain(text.split("`")[1]))
         if q["category"] == "timer":
             times.add(q["where"])
