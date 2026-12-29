@@ -98,7 +98,7 @@ class SameBytes(unittest.TestCase):
     def test_tag_found_in_several_scopes(self):
         p = self.write("Plant.st", TWO_SCOPES)
         out = self.check(os.path.join(OPS, "logic_trace.py"), ["--plc", p, "--tag", "Level"])
-        self.assertIn(b"exact (scoped)", out[0])
+        self.assertIn(b'"match":"ambiguous","candidates":["Dryer.Level","Filler.Level","Mixer.Level","Washer.Level"]', out[0])
 
     def test_findings_on_one_line(self):
         p = self.write("Main.st", NEVER_CALLED)
