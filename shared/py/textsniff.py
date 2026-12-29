@@ -32,7 +32,8 @@ else:   # imported from its own folder, as the tests of shared/py do
 COMMENT_RE = linear_re.SpanRegex(r"//[^\n]*|<<paren>>|<<slash>>", paren=linear_re.PAREN_COMMENT,
                                  slash=linear_re.SLASH_COMMENT)
 
-_COMMENT_START_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"[^\"\n]*\"|\(\*|/\*")
+_COMMENT_START_RE = linear_re.SpanRegex(r"//[^\n]*|<<string>>|\"[^\"\n]*\"|\(\*|/\*",
+                                        string=linear_re.SINGLE_QUOTED_LINE)
 _COMMENT_MARKS = {"(*": (re.compile(r"\(\*|\*\)"), "/*"), "/*": (re.compile(r"/\*|\*/"), "(*")}
 
 
@@ -42,8 +43,9 @@ def settle_comments(text):
     other kind, is blanked whole, and so are a // comment and the inside of a string that hold such a mark. From a
     comment that never closes on, the text stays as it is."""
     out, done, pos = [], 0, 0
+    starts = linear_re.Scanner(_COMMENT_START_RE, text)
     while True:
-        m = _COMMENT_START_RE.search(text, pos)
+        m = starts.search(pos)
         if not m:
             break
         mark, pos = m.group(0), m.end()

@@ -40,6 +40,8 @@ PAREN_COMMENT = Span(r"\(\*", r"(?s:.*?)\*\)")
 SLASH_COMMENT = Span(r"/\*", r"(?s:.*?)\*/")
 # strings with $ escapes ($' is a quote inside the string)
 SINGLE_QUOTED = Span("'", r"(?:[^'$]|\$(?s:.))*'")
+# the same on one line
+SINGLE_QUOTED_LINE = Span("'", r"(?:[^'$\n]|\$[^\n])*'", body=r"(?:[^'$\n]|\$[^\n])*")
 DOUBLE_QUOTED = Span('"', r'(?:[^"$]|\$(?s:.))*"')
 
 

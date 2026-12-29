@@ -129,7 +129,7 @@ class CommentedOut(unittest.TestCase):
 
     def test_large_texts_take_linear_time(self):
         n = 40000
-        for text in ("(*\n" * n, "/*\n" * n + "*/", "(*\n" * n + "*)\n" * n, "a : INT; (*\n*)\n" * n, "{\n" * n, "'(*\n" * n):
+        for text in ("(*\n" * n, "/*\n" * n + "*/", "(*\n" * n + "*)\n" * n, "a : INT; (*\n*)\n" * n, "{\n" * n, "'(*\n" * n, "(* x *)\n" + "'$" * n, "(* x *)\n" + '"$' * n):
             start = time.time()
             pp.comments_on_one_line(text)
             self.assertLess(time.time() - start, 10, text[:12])

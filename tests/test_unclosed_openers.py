@@ -39,7 +39,8 @@ HEAD = "FUNCTION_BLOCK FB_A\nVAR\n  a : BOOL;\nEND_VAR\n"
 TAIL = "\nEND_FUNCTION_BLOCK\n"
 
 # The patterns as they were before the linear scan (commit f553612): the reference for the results.
-OLD_COMMENT = re.compile(r"//[^\n]*|\(\*.*?\*\)", re.S)
+# /* */ is in it since code commented out with it is not read as code (test_commented_out_code.py).
+OLD_COMMENT = re.compile(r"//[^\n]*|\(\*.*?\*\)|/\*.*?\*/", re.S)
 OLD_SFC_COMMENT = re.compile(r"\(\*.*?\*\)|/\*.*?\*/|//[^\n]*|\{[^{}]*\}", re.S)
 OLD_CODE_TOKEN = re.compile(r"(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
                             r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
@@ -119,7 +120,44 @@ def old_tokenize(text, logix):
     return out + [("eof", None, line)]
 
 
+PLAIN_START = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"[^\"\n]*\"|\(\*|/\*")
+
+
+def plain_settle(text):
+    """textsniff.settle_comments written the plain way, one character after another inside a comment."""
+    chars, pos = list(text), 0
+    while True:
+        m = PLAIN_START.search(text, pos)
+        if not m:
+            return "".join(chars)
+        start, pos = m.span()
+        what = m.group(0)
+        if what in ("(*", "/*"):
+            opens, closes = ("(*", "*)") if what == "(*" else ("/*", "*/")
+            depth, nested = 1, False
+            while depth:
+                if pos >= len(text):
+                    return "".join(chars)
+                two = text[pos:pos + 2]
+                if two == opens:
+                    depth, nested = depth + 1, True
+                elif two == closes:
+                    depth -= 1
+                pos += 2 if two in (opens, closes) else 1
+            if not nested and ("/*" if what == "(*" else "(*") not in text[start + 2:pos]:
+                continue
+            inside = range(start, pos)
+        elif what[0] == '"' or not ("(*" in what or "/*" in what):
+            continue
+        else:
+            inside = range(start + 1, pos - 1) if what[0] == "'" else range(start, pos)
+        for i in inside:
+            if chars[i] != "\n":
+                chars[i] = " "
+
+
 def old_motion_strip(text):
+    text = plain_settle(text)
     text = re.sub(r"\(\*.*?\*\)", lambda m: blank(m.group(0)), text, flags=re.S)
     text = re.sub(r"/\*.*?\*/", lambda m: blank(m.group(0)), text, flags=re.S)
     text = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
@@ -129,7 +167,7 @@ def old_motion_strip(text):
 def old_strip_st(text, siemens):
     def empty(m):
         return m.group(0)[0] * 2 + " " * (len(m.group(0)) - 2)
-    text = re.sub(r"\(\*.*?\*\)", lambda m: blank(m.group(0)), text, flags=re.S)
+    text = re.sub(r"\(\*.*?\*\)", lambda m: blank(m.group(0)), plain_settle(text), flags=re.S)
     text = re.sub(r"/\*.*?\*/", lambda m: blank(m.group(0)), text, flags=re.S)
     text = re.sub(r"//[^\n]*", lambda m: blank(m.group(0)), text)
     text = re.sub(r"'(?:[^'$]|\$.)*'", empty, text)
@@ -171,9 +209,12 @@ class SameResult(unittest.TestCase):
 
     def test_code_lines(self):
         def old(t):
-            t = OLD_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), t)
+            t = OLD_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), plain_settle(t))
             return [l.strip() for l in t.splitlines() if l.strip()]
         self.check(lambda t: textsniff._code_lines([t]), old)
+
+    def test_settle_comments(self):
+        self.check(textsniff.settle_comments, plain_settle)
 
     def test_comment_patterns(self):
         self.check(lambda t: textsniff.COMMENT_RE.sub("", t), lambda t: OLD_COMMENT.sub("", t))

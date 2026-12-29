@@ -149,7 +149,7 @@ class CommentedOutCode(unittest.TestCase):
 
     def test_large_texts_take_linear_time(self):
         for text in ("(*\n" * 60000, "(* (* x *) *)\n" * 20000, "(* x\n" * 30000 + "*)" * 30000, "// (*\n" * 40000,
-                     "'(*'\n" * 40000, "/* (*\n" * 30000):
+                     "'(*'\n" * 40000, "/* (*\n" * 30000, "'$" * 60000):
             start = time.time()
             textsniff.settle_comments(text)
             self.assertLess(time.time() - start, 10, text[:12])

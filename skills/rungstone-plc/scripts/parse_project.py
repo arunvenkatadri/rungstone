@@ -2013,7 +2013,9 @@ def mask_decl(text):
 
 
 COMMENT_MARK_RE = re.compile(r"\(\*|\*\)|/\*|\*/")
-COMMENT_START_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|\{[^{}]*\}|\(\*|/\*")
+COMMENT_START_RE = linear_re.SpanRegex(
+    r"//[^\n]*|<<string>>|<<name>>|\{[^{}]*\}|\(\*|/\*", string=linear_re.SINGLE_QUOTED_LINE,
+    name=linear_re.Span('"', r'(?:[^"$\n]|\$[^\n])*"', body=r'(?:[^"$\n]|\$[^\n])*'))
 COMMENT_CLOSE = {"(*": "*)", "/*": "*/"}
 
 
@@ -2038,8 +2040,9 @@ def comments_on_one_line(text):
         return text
     ends, out, done, pos, never = None, [], 0, 0, set()
     code = ""   # the last character of code before pos on its line
+    starts = linear_re.Scanner(COMMENT_START_RE, text)
     while True:
-        m = COMMENT_START_RE.search(text, pos)
+        m = starts.search(pos)
         between = text[pos:m.start() if m else len(text)]
         line = between.rsplit("\n", 1)[-1].rstrip()
         code = line[-1:] if line or "\n" in between else code
