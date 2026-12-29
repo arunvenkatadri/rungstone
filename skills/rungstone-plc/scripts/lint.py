@@ -611,7 +611,7 @@ class Reach:
 
     def reads_globals(self, r, text, cvars):
         """True if the body reads a variable it does not declare that may be a global (an in-out may stand for it)."""
-        if re.search(r'"[^"\n]+"(?!\s*\()', textsniff.COMMENT_RE.sub("", self.body(r) or "")):
+        if re.search(r'"[^"\n]+"(?!\s*\()', dm.strip_st(self.body(r) or "", True)):
             return True     # an SCL "PLC tag" or "DB".member
         code = "\n".join(code_of(text.splitlines()))
         for m in REF_RE.finditer(code):
