@@ -353,7 +353,10 @@ class LinearTime(unittest.TestCase):
     def shape(out):
         """What was read, apart from the text of the body."""
         pr = out["projects"][0]
-        return ([(r["name"], r["kind"], r["language"], r["interface"]) for r in pr["routines"]], pr.get("not_read"),
+        # an unclosed comment is listed with its lines, which the size of the text sets
+        listed = [(n["item"], re.sub(r"\d+", "N", n["reason"])) for n in pr.get("not_read") or []]
+        listed = [(re.sub(r"\d+-\d+", "N", i), why) for i, why in listed]
+        return ([(r["name"], r["kind"], r["language"], r["interface"]) for r in pr["routines"]], listed,
                 pr.get("warnings"), out["coverage"])
 
     def test_parse_96_kb(self):

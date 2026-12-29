@@ -320,7 +320,7 @@ def members_of(pr):
 class DeclarationScanCost(unittest.TestCase):
     """Unclosed declarations are read in one pass: time grows with the file, not with its cube."""
 
-    def timed_parse(self, text, limit):
+    def timed_parse(self, text, limit, code=0):
         import tempfile
         import time
         with tempfile.TemporaryDirectory() as d:
@@ -333,7 +333,7 @@ class DeclarationScanCost(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 self.fail("parse did not finish in %d s" % (limit * 4))
             took = time.time() - t
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, code)
         self.assertLess(took, limit, "parse took %.1f s" % took)
         return json.loads(out)
 
@@ -449,7 +449,7 @@ class CommentedRegionCost(unittest.TestCase):
     def test_lines_that_each_open_a_comment(self):
         text = "FUNCTION_BLOCK FB_O\nVAR\n    a : BOOL;\nEND_VAR\n%sa := NOT a;\nEND_FUNCTION_BLOCK\n" % "".join(
             "    (* step %d\n" % i for i in range(1200))
-        self.timed_parse(text, 2)
+        self.timed_parse(text, 2, code=1)   # the comments never close, so the text is listed as not read
 
 
 class HeaderLines(unittest.TestCase):
