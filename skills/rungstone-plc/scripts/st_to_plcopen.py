@@ -111,6 +111,31 @@ def read_sections(lines, warnings, where):
     return sections
 
 
+def split_pou(inner, warnings, where):
+    """(declaration lines, body text) of a POU's text between its header and its END_: the body starts after the
+    last END_VAR, on that line when code follows there. Code above it, between two sections, is not converted: said
+    in the warnings."""
+    lines = inner.splitlines()
+    last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
+    body = lines[last_end + 1:]
+    if last_end >= 0:
+        code = re.sub(r"^\s*END_VAR\b[\s;]*", "", lines[last_end], flags=re.I)
+        if re.sub(r"\(\*.*?\*\)|//.*", "", code).strip():
+            body.insert(0, code)
+    in_var = False
+    for l in re.sub(r"\(\*.*?\*\)", lambda m: re.sub(r"[^\n]", " ", m.group(0)), "\n".join(lines[:max(last_end, 0)]),
+                    flags=re.S).split("\n"):
+        if re.match(r"^\s*VAR(_\w+)?\b", l, re.I):
+            in_var = True
+        if not in_var and re.search(r":=.*;", l.split("//")[0]):
+            warnings.append("%s: code between its declaration sections is not converted; move it below the last "
+                            "END_VAR." % where)
+            break
+        if re.search(r"\bEND_VAR\b", l, re.I):
+            in_var = False
+    return lines[:last_end + 1], "\n".join(body).strip("\n")
+
+
 def convert(text, project_name="Rungstone"):
     warnings = []
     pous, types, tasks, globals_ = [], [], [], []
@@ -152,10 +177,8 @@ def convert(text, project_name="Rungstone"):
     for m in re.finditer(r"^\s*(PROGRAM|FUNCTION_BLOCK|FUNCTION)\s+(\w+)\s*(?::\s*(\w+))?(.*?)^\s*END_\1\b",
                          text_wo_cfg, re.S | re.M | re.I):
         kind, name, ret, inner = m.group(1).upper(), m.group(2), m.group(3), m.group(4)
-        lines = inner.splitlines()
-        last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
-        sections = read_sections(lines[:last_end + 1], warnings, "%s %s" % (kind, name))
-        body = "\n".join(lines[last_end + 1:]).strip("\n")
+        decl_lines, body = split_pou(inner, warnings, "%s %s" % (kind, name))
+        sections = read_sections(decl_lines, warnings, "%s %s" % (kind, name))
         body = "\n".join(l[2:] if l.startswith("  ") else l for l in body.splitlines())
         pous.append({"kind": kind, "name": name, "return": ret, "sections": sections, "body": body})
 
