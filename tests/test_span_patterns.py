@@ -10,6 +10,7 @@ import ast
 import glob
 import importlib
 import os
+import random
 import re
 import sys
 import unittest
@@ -54,6 +55,9 @@ class Refused(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "the opener of <<q>> can match an empty text"):
             linear_re.SpanRegex("<<q>>|x", q=linear_re.Span("'?", "[^']*'"))
 
+    def test_span_used_twice(self):
+        self.refused("<<q>> is used more than once", "<<q>>|x|<<q>>", "(?P<s><<q>>|y)|<<q>>")
+
     def test_verbose_pattern(self):
         self.refused("something follows <<q>>", "x | <<q>> y  # a note", flags=re.X)
         linear_re.SpanRegex("x | (?P<s> <<q>> )  # (<<q>>)+ in a note", re.X, q=Q)
@@ -69,6 +73,45 @@ class Accepted(unittest.TestCase):
                 plain = re.compile(p.replace("<<q>>", Q.opener + Q.rest).replace("<<p>>", P.opener + P.rest))
                 for text in ("x'a'", "xx'a", "'a'(*b*)//c\nz'", "(*a'b'", "y'q'(*"):
                     self.assertEqual([m.span() for m in rx.finditer(text)], [m.span() for m in plain.finditer(text)])
+
+    def same(self, pattern, texts, **spans):
+        rx = linear_re.SpanRegex(pattern, **spans)
+        for n, s in spans.items():
+            pattern = pattern.replace("<<%s>>" % n, "(?:%s%s)" % (s.opener, s.rest))
+        plain = re.compile(pattern)
+        for text in texts:
+            want = [m.span() for m in plain.finditer(text)]
+            self.assertEqual([m.span() for m in rx.finditer(text)], want, (pattern, text))
+            sc = rx.scanner(text)
+            self.assertEqual([m and m.span() for m in (sc.match(i) for i in range(len(text)))],
+                             [m and m.span() for m in (plain.match(text, i) for i in range(len(text)))], (pattern, text))
+
+    def test_an_alternative_that_takes_the_opener_of_a_span(self):
+        # after the comment that is never closed, 'x is matched by the first alternative: the string is not unclosed
+        self.same("'x|<<q>>|<<p>>", ["(* 'x 'a'", "(*'x'a''b'", "'x (* 'a' 'x'"], q=Q, p=P)
+
+    def test_a_look_around_before_a_span(self):
+        self.same("(?<=a)<<q>>|<<p>>", ["(* 'b' a'c'", "(*'a'b'c' a'"], q=Q, p=P)
+
+    def test_two_spans_that_open_at_one_place(self):
+        line = linear_re.Span("'", "[^'\n]*'", "[^'\n]*")
+        other = linear_re.Span("['~]", "[^#\n]*#", "[^#\n]*")
+        self.same("<<a>>|<<b>>|<<p>>", ["(* ~x\n'y#", "(* 'x\n'y# 'z'", "~ (* '\n~a#'b'"], a=line, b=other, p=P)
+
+    def test_random_patterns_and_texts(self):
+        """Whatever check accepts is read as re reads it."""
+        rnd = random.Random(11)
+        line = linear_re.Span("'", "[^'\n]*'", "[^'\n]*")
+        plain = ["'x", "'", "\\(", "\\(\\*", "x+", "[a'(]", "a", "(?=')..", "\\*\\)", "\\s"]
+        before = ["", "", "", "(?<=a)", "(?!'x)", "\\b", "(?<!x)"]
+        for _ in range(400):
+            alts = rnd.sample(plain, rnd.randint(0, 3)) + [rnd.choice(before) + n for n in ("<<q>>", "<<p>>")]
+            rnd.shuffle(alts)
+            if rnd.random() < .3:
+                alts = ["(?P<g>%s)" % "|".join(alts[:2])] + alts[2:]
+            texts = ["".join(rnd.choice(["'", "'", "(*", "*)", "x", "a", " ", "\n", "$", "("]) for _ in range(rnd.randint(1, 14)))
+                     for _ in range(25)]
+            self.same("|".join(alts), texts, q=rnd.choice([Q, line]), p=P)
 
     def test_every_pattern_in_the_tree(self):
         """Each SpanRegex the scripts make is a module constant, so importing the module checks it; here they are
