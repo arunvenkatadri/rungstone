@@ -138,6 +138,7 @@ class ReadOrListed(unittest.TestCase):
 
     def test_well_formed_text_is_complete(self):
         for text in (A, A + Z, A + ";\n", "// a\n" + A + "(* note *)\n{attribute 'x'}\n" + Z, TYPE + A, CONF + A + Z, GLOBALS,
+                     A + "{attribute 'x' := '{a}'}\n" + Z, A.replace("VAR", "{attribute 'x' := '{a;}'}\nVAR", 1),
                      "FUNCTION_BLOCK F EXTENDS B\nIMPLEMENTS I\n{attribute 'y'}\nVAR_INPUT\n i : INT;\nEND_VAR\n(* c *)\nVAR CONSTANT\n"
                      " c : INT := 1;\nEND_VAR\ni := c;\nEND_FUNCTION_BLOCK\nMETHOD PUBLIC m : INT\nm := 1;\nEND_METHOD\n"):
             with self.subTest(text[:40]):
@@ -180,7 +181,7 @@ class ReadOrListed(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.parse(text, name)[1], [])
                 self.assertEqual(len(self.parse(text + extra, name)[1]), 1)
-                self.assertEqual(self.parse(text + "\n(* end *)\n" if "L5K" in name else text + "\n// end\n", name)[1], [])
+                self.assertEqual(self.parse(text + "\n(* end *)\n" if "L5K" in name else text + "\n// end\n(END)\n", name)[1], [])
 
 
 if __name__ == "__main__":

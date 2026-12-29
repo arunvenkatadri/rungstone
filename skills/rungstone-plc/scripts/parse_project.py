@@ -2274,6 +2274,7 @@ def take_after(masked):
 
 def left_over(rest, first_line=1):
     """[(first line, last line, unknown section keywords)] of what the readers left of a masked text."""
+    rest = re.sub(r"\{[^{}\n]*\}", lambda m: _blank(m.group(0)), rest)   # {attribute 'x' := '{a}'}: its strings are blank
     out, line, pos = [], first_line, 0
     for m in LEFT_RE.finditer(rest):
         piece = m.group(0)
@@ -3714,7 +3715,8 @@ def parse_neutral_text(path_, text, ctx):
         if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line) \
                 and not textsniff.MNEMONIC_RE.match(line):
             pending.append((False, line))
-            after_last.append((line_no, line_no, []))
+            if not re.fullmatch(r"\W*(?:\d+\W+)?END\W*", line, re.I):   # the end mark of a ladder listing
+                after_last.append((line_no, line_no, []))
             continue
         if not textsniff.is_ladder_rung(line):
             # positive evidence: every rung must be SOR ... EOR or INSTRUCTION(...) text; anything else (a
