@@ -12,6 +12,11 @@ Every function only reads the text it is given.
 
 import re
 
+try:
+    from re import _parser      # Python 3.11 and later
+except ImportError:
+    import sre_parse as _parser
+
 
 class Span(object):
     """One span: opener, and rest = the pattern of everything after it, closer included. body is the pattern of the
@@ -70,8 +75,9 @@ class SpanRegex(object):
     """A compiled pattern in which <<name>> stands for the span given as name=Span(...).
 
     match, search, finditer and sub work as those of re and give ordinary match objects. Give the pattern's groups
-    names instead of counting them, let nothing follow a <<name>> in its alternative, and let no alternative match
-    an empty text.
+    names instead of counting them. A <<name>> has to be the whole of its alternative (only a look-around, \\b or the
+    like may stand before it) and outside any repetition, and no alternative may match an empty text: check raises
+    ValueError for any other pattern, because first would read an unclosed opener in it as a match.
 
     Most texts close every span they open. They are read with one compiled pattern, first, which differs from the
     plain pattern only at an opener that is never closed: there it matches one of the texts in unclosed (Span.first).
@@ -80,9 +86,50 @@ class SpanRegex(object):
 
     def __init__(self, pattern, flags=0, **spans):
         self.pattern, self.flags, self.spans = pattern, flags, spans
+        self.check()
         self.first = re.compile(self.fill(lambda n, s: s.first()), flags)
         self.unclosed = frozenset(s.text for s in spans.values())
         self.openers, self.compiled = None, {}
+
+    def check(self):
+        """Raise ValueError for a pattern that first cannot read (see the class)."""
+        def refuse(why):
+            raise ValueError("SpanRegex cannot read the pattern %s: %s" % (self.pattern, why))
+        for n, s in self.spans.items():
+            if not _parser.parse(s.opener, self.flags).getwidth()[0]:
+                refuse("the opener of <<%s>> can match an empty text" % n)
+        tree = _parser.parse(self.fill(lambda n, s: r"(?P<_%s>\x00)" % n), self.flags)
+        groups = tree.state.groupdict
+        names = dict((groups["_" + n], n) for n in self.spans if "_" + n in groups)
+
+        def walk(items, inside, before, after):
+            """inside: what the items stand in that no span may; before, after: something is matched before them, or
+            something follows them."""
+            for i, (op, arg) in enumerate(items):
+                op, before_it = str(op), before or items[:i].getwidth()[1] > 0
+                after_it = after or i + 1 < len(items)
+                if op == "SUBPATTERN" and arg[0] in names:
+                    why = ("<<%s>> is inside " + inside if inside else "something follows <<%s>> in its alternative"
+                           if after_it else "something is matched before <<%s>> in its alternative" if before_it else "")
+                    if why:
+                        refuse(why % names[arg[0]])
+                    continue
+                now = inside or ("a repetition" if "REPEAT" in op else "a look-around or a condition"
+                                 if op in ("ASSERT", "ASSERT_NOT", "GROUPREF_EXISTS") else "")
+                for part in parts(arg):
+                    walk(part, now, before_it, after_it)
+
+        def parts(arg):
+            """The patterns inside one item of a parsed pattern."""
+            if isinstance(arg, _parser.SubPattern):
+                yield arg
+            elif isinstance(arg, (tuple, list)):
+                for x in arg:
+                    for y in parts(x):
+                        yield y
+        walk(tree, "", False, False)
+        if not tree.getwidth()[0]:
+            refuse("an alternative of it can match an empty text")
 
     def fill(self, piece):
         """The pattern with piece(name, span) in place of each <<name>>."""
