@@ -258,6 +258,19 @@ class Blocks(Command):
         self.run_script("simulate", "run", "--program", self.file("a.scl", block + "PROGRAM P\n" * 9600),
                         "--entry", "FB_A", "--scenarios", s)
 
+    def test_blank_lines_above_a_configuration_in_a_body(self):
+        """The configuration goes with the blank lines above it, so they do not stay in the body."""
+        text = "FUNCTION F.\n\nCONFIGURATION C\nEND_CONFIGURATION;\nEND_FUNCTION"
+        xml = st_to_plcopen.convert(text)[0]
+        self.assertIn("<xhtml:p><![CDATA[.\n;]]></xhtml:p>", xml)
+        rnd = random.Random(10)
+        pieces = ["CONFIGURATION C", "END_CONFIGURATION", "\n", "\n", "\n", " ", "\t", "\r\n", "\x0b", "x := 1;", "(* c *)"]
+        for _ in range(8000):
+            text = "".join(rnd.choice(pieces) for _ in range(rnd.randint(0, 14)))
+            m = OLD_CONFIG.search(text)
+            self.assertEqual(st_to_plcopen.without_configuration(text, st_to_plcopen.CONFIG_RE.search(text)),
+                             text[:m.start()] + text[m.end():] if m else text, repr(text))
+
     def test_same_blocks(self):
         rnd = random.Random(9)
         for kinds, old, new in (

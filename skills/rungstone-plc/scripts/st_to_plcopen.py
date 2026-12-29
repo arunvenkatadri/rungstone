@@ -150,6 +150,11 @@ def configuration_blocks(text):
     return split_blocks(CONFIG_RE, CONFIG_HEAD_RE, text)
 
 
+def without_configuration(text, m):
+    """The text without the block m, a match of CONFIG_RE or None, and without the blank lines above it."""
+    return text[:linear_re.first_blank_line(text, m.start())] + text[m.end():] if m else text
+
+
 def pou_blocks(text):
     """(PROGRAM, FUNCTION_BLOCK or FUNCTION as written, name, type after the name or None, text up to its end
     keyword) of each block."""
@@ -191,9 +196,8 @@ def convert(text, project_name="Rungstone"):
         for sec in read_sections(cfg_text.splitlines(), warnings, "CONFIGURATION"):
             if sec["kind"] == "VAR_GLOBAL":
                 globals_.append(sec)
-    text_wo_cfg = text[:cfg.start()] + text[cfg.end():] if cfg else text
 
-    for kind, name, ret, inner in pou_blocks(text_wo_cfg):
+    for kind, name, ret, inner in pou_blocks(without_configuration(text, cfg)):
         kind = kind.upper()
         lines = inner.splitlines()
         last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
