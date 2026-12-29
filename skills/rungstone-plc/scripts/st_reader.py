@@ -68,7 +68,7 @@ _TOK_RE_ST = linear_re.SpanRegex(r"""
 |(?P<typed>(?i:[A-Z_]+\#[-+]?[0-9][0-9._eE+-]*))
 |(?P<enum>[A-Za-z_]\w*\#[A-Za-z_]\w*)
 |(?P<num>\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][-+]?\d+)?)
-|(?P<tstr><<typed_single>>|<<typed_double>>)
+|(?P<tstr>(?=[WwSs])(?:<<typed_single>>|<<typed_double>>))
 |(?P<str><<string>>)
 |(?P<qsym>\#?"[^"]+")
 |(?P<addr>%[A-Za-z]{0,3}\d+(?:\.\d+)*)
@@ -111,12 +111,13 @@ class Tok(object):
 def tokenize(text, logix=False, tolerant=False):
     """Tokens of an ST/SCL (or, with logix, a Logix ST/CPT) text. A character no token starts with raises
     NotRun, or with tolerant becomes a "bad" token that no statement accepts (read_statements)."""
-    scan = (_TOK_RE_LOGIX if logix else _TOK_RE_ST).scanner(text)
+    rx = _TOK_RE_LOGIX if logix else _TOK_RE_ST
+    match, unclosed = rx.first.match, rx.unclosed
     out = []
     pos, line = 0, 0
     n = len(text)
     while pos < n:
-        m = scan.match(pos)
+        m = match(text, pos)
         if not m and tolerant:
             out.append(Tok("bad", text[pos], line))
             line += text[pos] == "\n"
@@ -126,6 +127,10 @@ def tokenize(text, logix=False, tolerant=False):
             raise NotRun("cannot tokenize near %r" % text[pos:pos + 20], line)
         kind = m.lastgroup
         val = m.group(0)
+        if val in unclosed:     # an opener that is never closed: a Scanner reads the rest
+            scan = rx.scanner(text)
+            match, unclosed = lambda _, at: scan.match(at), ()
+            continue
         if kind not in ("ws", "comment"):
             if kind == "ident" and val.upper() in KEYWORDS:
                 kind = "kw"
