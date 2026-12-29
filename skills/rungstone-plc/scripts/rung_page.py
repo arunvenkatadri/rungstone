@@ -1600,7 +1600,7 @@ def exact_marks(o, n, aliases=None):
     # leg around a contact); one removed un-bypasses them. Those elements are marked, whatever else explains it.
     bypass = {}
     for what, links_, net, ids in (("now bypassed", new, n, pairs), ("no longer bypassed", gone, o, None)):
-        for a, p, b, q in links_:
+        for a, p, b, q in sorted(links_, key=tkey):   # the first one found is the one the sentence names
             u, v = (pairs[a], pairs[b]) if ids else (a, b)
             for x in between(net, u, v, set(back) if ids else set(pairs)):
                 xo = back[x] if ids else x
@@ -1646,7 +1646,7 @@ def exact_marks(o, n, aliases=None):
         if not any(res["old"].get(a) for a in A) and not any(res["new"].get(b) for b in B):
             continue
         for side, ids in (("old", A), ("new", B)):
-            for x in ids:
+            for x in sorted(ids, key=tkey):
                 res[side][x] = res[side].get(x) or "rewired"
         if not A or not B:   # a twin with no kept counterpart is plainly added or removed already
             continue

@@ -773,12 +773,13 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
     res["_routines"] = {"old": dict((k, (r, fmt.get(id(r)))) for k, r in ro.items()),
                         "new": dict((k, (r, fmt.get(id(r)))) for k, r in rn.items())}
 
+    tag_fields = ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
+                  "dimensions", "usage", "external_access", "value")
+
     def tag_view(t):
         # dimensions (array size), usage (Input/Output/InOut of a program tag) and external access (what an HMI or
         # another controller may read or write) are part of a tag's declaration
-        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
-                                   "dimensions", "usage", "external_access", "value")
-             if t.get(k) is not None}
+        v = {k: t.get(k) for k in tag_fields if t.get(k) is not None}
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])
         return v
@@ -790,7 +791,7 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         a, b = tag_view(to[k]), tag_view(tn[k])
         if a != b:
             res["tags"]["changed"].append({"name": k.split("::", 1)[1], "scope": tn[k].get("scope") or "",
-                                           "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in set(a).union(b)
+                                           "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in tag_fields
                                                        if a.get(f) != b.get(f)}})
     for k in sorted(set(dtn) - set(dto), key=str):
         res["data_types"]["added"].append(k)

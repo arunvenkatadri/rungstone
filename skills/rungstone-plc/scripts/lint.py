@@ -773,7 +773,7 @@ def lint_st(r, extra_types, stateful_fbs=(), extra_fixed=(), fmt="", reach=None,
         if any(not exclusive(cs[a][1], cs[b][1]) for a in range(len(cs)) for b in range(a + 1, len(cs))):
             out.append(finding("fb_called_twice", "medium", loc(cs[1][0]),
                                "%s is called on lines %s." % (n, ", ".join(str(nums[i]) for i, _, _ in cs))))
-    for n in stateful:
+    for n in [x for x in types if x in stateful]:   # in the order declared
         if n not in calls and re.search(r"(?<![\w.])#?%s\s*\.\s*(Q|ET|CV|QU|QD)\b" % re.escape(n), body, re.I) and \
                 not re.search(r"(?<![\w.])#?%s\s*\(" % re.escape(n), fam(n), re.I):
             i = next(j for j, ln in enumerate(code) if re.search(r"(?<![\w.])#?%s\s*\." % re.escape(n), ln, re.I))
