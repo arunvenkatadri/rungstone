@@ -29,7 +29,7 @@ Output (exit code 1: there are changes; 0 means no differences in what Rungstone
 
 | Tag written by changed logic | Changed in | Also read by |
 |---|---|---|
-| `Agitator` | `Mixer/Interlocks rung 0` | nothing else |
+| `Agitator` | `Mixer/Interlocks rung 0` | `Mixer/Dosing network 1`; `Mixer/Interlocks rung 0` |
 | `Dose_Timer` | `Mixer/Dosing network 1.1,1.2` | nothing else |
 
 ## Logic changes
