@@ -112,8 +112,13 @@ class SimaticmlFacts(Case):
 
 class NamedWhenNotCompared(Case):
     def test_the_vendor_data_of_a_plcopen_block(self):
-        res = self.edit(SORTER, r'(name="IsBusy"[^>]*>\s*<interface><returnType>)<BOOL />', r"\1<INT />")
+        res = self.edit(SORTER, r'(<data name="http://www.3s-software.com/plcopenxml/property")',
+                        r'<data name="vendor/settings"><Setting Name="Trace" /></data>\1')
         self.named(res, "FB_Actuator", "vendor data")
+
+    def test_the_type_of_a_codesys_property_is_not_silent(self):
+        res = self.edit(SORTER, r'(name="IsBusy"[^>]*>\s*<interface><returnType>)<BOOL />', r"\1<INT />")
+        self.assertTrue(res["declarations"] or res["coverage"]["status"] == "partial")
 
     def test_an_attribute_of_a_global_variable_list(self):
         res = self.edit("codesys_palletizer/Palletizer_PLCopen.xml", r'(<Attribute Name=")qualified_only"', r'\1strict"')
