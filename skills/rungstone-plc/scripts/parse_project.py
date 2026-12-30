@@ -57,6 +57,7 @@ from _shared import textsniff  # noqa: E402
 from _shared import mdtext  # noqa: E402  (text from an export put into Markdown)  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
+import acd_source  # noqa: E402  (experimental: rungs and structured text of a Rockwell .ACD, for diff and review only)
 import tag_data  # noqa: E402  (Rockwell tag data: fingerprints and values, see tag_data.py)
 import export_facts  # noqa: E402  (what an export says beside logic, tags and types: for a comparison)
 import l5x_parts  # noqa: E402  (every part of an L5X export: read, ignored or not read)
@@ -192,9 +193,9 @@ LIBRARY_NAME_RE = re.compile(r"^(P_|raC_|raM_|PlantPAx|LGF_|LBC_|LCom_|LSim_|LDr
 # Formats whose files are not read at all: the file is reported as "not read" with the reason, and every
 # command lists it so that nothing is silently left out or analysed as a different language.
 # Rockwell Logix project formats: both give the same model (an .L5K is read into the L5X element tree).
-LOGIX_FORMATS = ("rockwell-l5x", "rockwell-l5k")
+LOGIX_FORMATS = ("rockwell-l5x", "rockwell-l5k", acd_source.FORMAT)
 
-NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "rockwell-l5k-unread",
+NOT_READ_FORMATS = ("binary-project", "unknown", "unknown-xml", "refused-xml", "rockwell-l5k-unread", "rockwell-acd-unread",
                     "instruction-list-text", "io-map-xlsx-unread", "siemens-s7200-stl", "event-log-csv",
                     "codesys-library-list")
 
@@ -4793,6 +4794,9 @@ def _parse_file(p, ctx):
             data = None
         exclude(pr, "file", name, "TwinSAFE safety project file", "vendor-flagged", content=data)
         return pr
+    if ext == ".acd" and acd_source.mode(p):
+        import acd_project   # here, not at the top: it imports this module
+        return acd_project.parse_acd(p, ctx)
     if ext in (".acd", ".rss", ".ap17", ".ap18", ".ap19", ".ap20", ".zap17", ".zap18", ".project", ".s7p"):
         return not_read_project(p, "binary-project",
             "%s is a binary/native project archive and cannot be read directly. Export it from the vendor IDE "

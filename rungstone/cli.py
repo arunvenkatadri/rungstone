@@ -342,6 +342,8 @@ def diff_inputs(a, ap_error):
         argv += [a.old, a.new]
     for g in a.exclude:
         argv += ["--exclude", g]
+    if getattr(a, "acd_untested", False):
+        argv.append("--acd-untested")
     return argv + suspected(a)
 
 
@@ -936,6 +938,12 @@ def _exit_zero(p, what):
     p.add_argument("--exit-zero", action="store_true", help="exit 0 even when %s" % what)
 
 
+def _acd_flag(p):
+    p.add_argument("--acd-untested", action="store_true",
+                   help="experimental .ACD input: also read a file whose Studio 5000 version or controller this reader "
+                        "was not tested with; the report calls it untested. Safety content is refused all the same")
+
+
 def _diff_inputs(p):
     p.add_argument("old", nargs="?", help="older export: a file or a project folder")
     p.add_argument("new", nargs="?", help="newer export: a file or a project folder")
@@ -1004,6 +1012,7 @@ def build_parser():
                  "wire), declarations, data types, tasks and I/O links, and what else reads the changed tags. "
                  "Exit 1 when there are changes, like diff(1).")
     _diff_inputs(p)
+    _acd_flag(p)
     p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side SVG redrawing of each changed graphical network here")
     p.add_argument("--ladder-html", metavar="FILE", help="also write one self-contained HTML page that draws every "
                                                          "changed ladder routine from its first rung to its last, "
@@ -1019,6 +1028,7 @@ def build_parser():
             desc="Review questions for a PLC change: removed conditions, outputs, timers, tasks, I/O, types, "
                  "retained data, safety items. It never says a change is fine. Exit 1 when there are questions.")
     _diff_inputs(p)
+    _acd_flag(p)
     p.add_argument("--diff", metavar="FILE", help="review a saved `rungstone diff --json` result")
     _suspected_flag(p)
     _exit_zero(p, "there are questions (never when input was not read)")

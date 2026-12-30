@@ -125,7 +125,9 @@ Mixer_v1.L5X and Mixer_v2.L5X".
 - Tag data is compared value by value only where the export holds it in Decorated or String form and every
   part of it is read; other forms are compared by a fingerprint, without the values. Safety-rated tag data is
   never read: a change there is listed as a safety-related change, by fingerprint.
-- `.ACD` project files are binary and cannot be read; export them as `.L5X` first.
+- `.ACD` project files are binary: export them as `.L5X` first. As an experiment, `rungstone diff` also takes an `.ACD`
+  given by name and compares its ladder rungs and structured text only
+  ([what is read and what is not](../no-ai-mode.md#acd-input-experimental-logic-only)).
 - A diff says what changed, not whether the change is right. The full list is in the README's
   [Limits](../../README.md#limits).
 

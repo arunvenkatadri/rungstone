@@ -173,7 +173,7 @@ The software is provided under the MIT license, "as is", without warranty of any
 | HMI/SCADA: FactoryTalk View exports, Ignition JSON/XML and project export `.zip`, experimental ([what is read](skills/rungstone-hmi-scada/references/ignition.md); project export tested on files written for Rungstone only), WinCC exports, AVEVA InTouch DBDump and System Platform Galaxy dump CSV, experimental ([what is read](skills/rungstone-hmi-scada/references/aveva.md); checked against AVEVA's public format documentation and on files written for Rungstone only, not on real exports), tag CSVs, scripts (read as text) | Dependency maps, alarm reports, troubleshooting and downtime reports |
 | Historian and alarm/event CSV exports | Charts (PNG with matplotlib, otherwise SVG) |
 
-Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them.
+Binary projects (`.ACD`, `.RSS`, `.ap1x`, `.project`) can't be read. Rungstone explains how to export them. One experiment: `diff` and `review` read the ladder rungs and structured text, and nothing else, of an `.ACD` given by name ([what is read and what is not](docs/no-ai-mode.md#acd-input-experimental-logic-only)).
 
 Some text formats are recognised but not read: S7-200 (Micro/WIN) statement lists, Instruction List (IL)
 bodies, textual SFC, vendor mnemonic lists, and alarm or event logs given as an I/O list CSV (the operations tools

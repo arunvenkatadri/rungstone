@@ -61,6 +61,7 @@ import plc_text  # noqa: E402
 import st_guards  # noqa: E402
 from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
+import acd_source  # noqa: E402
 import tag_data as td  # noqa: E402
 from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
@@ -1221,7 +1222,8 @@ def to_markdown(res, old_name, new_name):
     _shared/mdtext.py (a sized code span, a table cell or a fenced line); the rest is Rungstone's own words."""
     C, T, Cs, Ts, N = mt.code, mt.cell, mt.codes, mt.cells, mt.num
     s = res["summary"]
-    out = ["# Changes: %s -> %s" % (C(old_name), C(new_name)), ""] + dm.pp.coverage_md(res.get("coverage")) + [
+    out = ["# Changes: %s -> %s" % (C(old_name), C(new_name)), ""] + dm.pp.coverage_md(res.get("coverage")) + (
+        acd_source.banner(res, C)) + [
            "%d routine(s) changed (%d rung/line changes), %d added, %d removed; %d tag(s) added, %d removed, %d changed; "
            "%d data type change(s); %d declaration(s) changed; %d task change(s); %d I/O mapping change(s); "
            "%d AOI definition change(s)."
@@ -1639,6 +1641,8 @@ def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=Fa
     ctx = dm.pp.Ctx(allow)
     objs = []
     for f in files:
+        if f.lower().endswith(".acd"):
+            continue   # binary, and it holds no declaration text
         try:
             got = plc_text.objects(f, ctx)[1]
             got = got if got is not None else (plc_text.text_objects(f, ctx) or [])
@@ -2380,6 +2384,10 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
                        others.get("old"), any(u[0] == "old" for u in unread) if consult else False)
     pn, on = load_side(new_files, allow, nr_new, covs, seen[1], listing_only,
                        others.get("new"), any(u[0] == "new" for u in unread) if consult else False)
+    acd = acd_source.logic_only(po, pn)
+    if acd:
+        for nr, gone in zip((nr_old, nr_new), acd):
+            nr.extend({"file": f, "item": item, "reason": why} for f, item, why in gone)
     # a compared (or given) file its reader could not read is part of the project not read too (dm.load_projects
     # withholds as for consult_tree's entries)
     unread = list(unread) + [(side, file_label(pr, roots, k), "not read by its reader (%s)" % dm.pp.file_not_read(pr)[:200])
@@ -2405,6 +2413,10 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
             "a changed entry that was not copied or read (the file list says why: a link, gitlink or other "
             "entry is never followed, a file over the size cap is not read).")})
     not_shown = res.pop("_not_shown", [])
+    if acd:
+        res["acd"] = acd[2]
+        if not acd[2].get("refused"):
+            res["not_compared"].insert(0, mt.Own(acd_source.NOT_COMPARED))
     for fa, fb, item, reason in not_shown:
         nr_old.append({"file": fa, "item": item, "reason": reason})
         nr_new.append({"file": fb, "item": item, "reason": reason})
@@ -2436,6 +2448,9 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if skipped and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + len(skipped))
+    if acd and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + len(acd[0]) + len(acd[1]))
     if not_shown and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(not_shown))
@@ -2612,7 +2627,17 @@ def main(argv=None):
     ap.add_argument("--ladder-html", metavar="FILE", help="also write one self-contained page that draws every changed "
                                                           "ladder routine whole, before and after (ladder_page.py)")
     ap.add_argument("--allow-suspected", action="append", default=[])
+    ap.add_argument("--acd-untested", action="store_true", help=ACD_HELP)
     a = ap.parse_args(argv)
+    with acd_source.reading((a.old, a.new), a.acd_untested):
+        return compare_and_write(ap, a)
+
+
+ACD_HELP = ("experimental .ACD input: also read a file whose Studio 5000 version or controller this reader was not tested "
+            "with; the report calls it untested. Safety content is refused all the same")
+
+
+def compare_and_write(ap, a):
     keep = {} if a.ladder_html else None
     if keep is not None:
         import change_report   # here, not at the top: change_report imports this module
