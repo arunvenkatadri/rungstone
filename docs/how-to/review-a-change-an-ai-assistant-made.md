@@ -94,8 +94,8 @@ what changed between ai_change/before and ai_change/after".
 
 - The attention list comes from names and rules, so it can miss a change; read every change in the report.
 - Rockwell tag data (presets, setpoints, UDT and AOI members, module configuration) is compared, value by
-  value or by a fingerprint; the start values of data blocks in a SimaticML export are not, so a change held
-  only there is not in the report. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed) and the README's [Limits](../../README.md#limits).
+  value or by a fingerprint; so are the start values of data blocks in a SimaticML export, but what
+  logic reads a start value is not traced. See [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed) and the README's [Limits](../../README.md#limits).
 - Binary project archives (here `Press_Cell.project`), native TwinCAT graphical bodies and files in formats it
   does not read are listed with whether their bytes changed, and not compared.
 - It is not a simulation, a test, a sign-off or a safety review: safety-rated logic Rungstone detects is left out and

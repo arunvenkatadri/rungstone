@@ -210,8 +210,7 @@ example "Use Rungstone to show what changed between twincat_diff/v1 and twincat_
 - Safety-related content (here `FB_EStopMonitor`) is never read or compared; the report says only that its
   bytes changed.
 - Initial values written in declarations are compared. Of the values held outside declarations, Rockwell tag
-  data is compared and the start values of data blocks in a SimaticML export are not: a change only there gives
-  no difference and exit code 0.
+  data and the start values of data blocks in a SimaticML export are compared.
 - HMI/SCADA files, device configuration other than TwinCAT I/O mapping links, and values written by the HMI,
   comms or other controllers are not compared.
 - The review asks questions; it never says a change is right. See [git-diff-review.md](../git-diff-review.md),

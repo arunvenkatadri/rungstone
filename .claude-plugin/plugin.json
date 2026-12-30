@@ -1,7 +1,7 @@
 {
   "name": "rungstone",
   "displayName": "Rungstone",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "PLC code review from exported project files: compares two exports of a project and asks review questions about what changed in the logic. Read-only: it never connects to a PLC or plant network. It can also understand, check, diff, translate, simulate (scan-cycle simulator, not hardware-tested) and dependency-map PLC code across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports for CODESYS/TwinCAT projects; unit tests for function blocks; extend to HMI/SCADA screens, tags and alarms; troubleshoot stops from exported historian data. Safety-rated logic it detects, by structural marking or name, is left out with a visible notice; detection can miss a block.",
   "author": {
     "name": "Arun Venkatadri"

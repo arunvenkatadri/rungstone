@@ -126,8 +126,8 @@ words, for example "Use Rungstone to review the PLC changes between 14eca2f~1 an
   borrows objects from elsewhere is refused. Git runs with every network transport refused and no command the
   repository configures. See [no-ai-mode.md](../no-ai-mode.md#what-no-network-connections-covers).
 - No differences means none in what Rungstone reads and compares. Rockwell tag data is compared (value by
-  value, or by a fingerprint where it is not taken apart); the start values of data blocks in a SimaticML
-  export are not, so a change only there gives no difference and exit code 0. See the README's
+  value, or by a fingerprint where it is not taken apart); so are the start values of data blocks in a
+  SimaticML export, but what logic reads a start value is not traced. See the README's
   [Limits](../../README.md#limits) and [Tag data in diff, review and what-changed](../no-ai-mode.md#tag-data-in-diff-review-and-what-changed).
 - No questions does not mean the change is right: the rules are textual and see only the files given. Safety
   logic is excluded. See [git-diff-review.md](../git-diff-review.md) and
