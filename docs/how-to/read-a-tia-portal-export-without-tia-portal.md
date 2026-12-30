@@ -160,7 +160,8 @@ FB_Conveyor_LAD_v1.xml".
   source first.
 - SimaticML SCL, STL and GRAPH are experimental; GRAPH alarm settings are not read. STL indirect addressing is
   listed as a warning and not followed, and STL source blocks with `KNOW_HOW_PROTECT` are not read.
-- The start values of data blocks in a SimaticML export are not read. A LAD or FBD export holds no positions,
+- The start values of data blocks in a SimaticML export are compared by `diff`, `review` and `what-changed`, and left out
+  of `parse` output. A LAD or FBD export holds no positions,
   and the order of a network is taken from its data flow, as the output says.
 - Fail-safe (F-) blocks are excluded and listed by name. See [Supported formats](../../README.md#supported-formats),
   [STL source and L5K](../../README.md#stl-source-and-l5k) and the README's [Limits](../../README.md#limits).
