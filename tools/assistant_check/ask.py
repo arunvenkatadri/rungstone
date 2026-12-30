@@ -15,8 +15,6 @@ allows, so that a copy of Rungstone installed here does not answer for the web:
 - codex           Codex, without the user's configuration, plugins, apps or memories
 - grok            Grok Build, web tools only; on macOS sandbox-exec hides the skill folders from that one process
                   (nothing is changed on disk). Elsewhere it runs only when ~/.grok/skills holds no rungstone skill
-- ollama          a model run on this machine, with no web search: qwen2.5:3b, or the one OLLAMA_MODEL names.
-                  `ollama serve` must be running; its questions are asked one at a time
 
 FOLDER gets one JSON file per answer (the answer text, the pages it cites, the pages its searches returned and
 whether it searched) and summary.md. An answer that is already there is kept, so a stopped run can be continued;
@@ -72,19 +70,13 @@ def grok(q, cwd):
     return ["sandbox-exec", "-p", "(version 1)(allow default)(deny file-read* %s)" % deny] + cmd
 
 
-def ollama(q, cwd):
-    return ["ollama", "run", os.environ.get("OLLAMA_MODEL", "qwen2.5:3b"), q]
-
-
-ASSISTANTS = {"claude": claude, "claude-search": claude_search, "codex": codex, "grok": grok, "ollama": ollama}
+ASSISTANTS = {"claude": claude, "claude-search": claude_search, "codex": codex, "grok": grok}
 
 
 def usable(name):
     tool = name.split("-")[0]
     if not shutil.which(tool):
         return "not installed"
-    if tool == "ollama" and subprocess.run(["ollama", "list"], capture_output=True).returncode:
-        return "its server is not running (ollama serve)"
     if tool == "grok" and platform.system() != "Darwin":
         skills = os.path.expanduser("~/.grok/skills")
         if os.path.isdir(skills) and any(NAME.search(d) for d in os.listdir(skills)):
@@ -104,8 +96,6 @@ def events(raw):
 
 def read(name, raw):
     """(final answer, whether the web was searched) from a tool's event stream."""
-    if name == "ollama":
-        return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).strip(), False
     text, partial, searched = "", [], False
     for e in events(raw):
         kind = e.get("type")
@@ -209,7 +199,7 @@ def main():
             if why:
                 print("skipped %s: %s" % (n, why))
                 names.remove(n)
-        pools = {n: concurrent.futures.ThreadPoolExecutor(1 if n == "ollama" else a.jobs) for n in names}
+        pools = {n: concurrent.futures.ThreadPoolExecutor(a.jobs) for n in names}
         todo = [pools[n].submit(ask, n, qid, q, a.out, a.timeout)
                 for n in names for qid, q in questions() if not ids or qid in ids]
         for f in concurrent.futures.as_completed(todo):
