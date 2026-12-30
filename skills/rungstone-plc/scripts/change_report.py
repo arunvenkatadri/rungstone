@@ -668,6 +668,26 @@ SHOWN_NOTE = ("Some text from the exports is shown with escapes and marked (esca
               "The JSON report has the text as read." % mt.LIMIT)
 
 
+def gap_line(g):
+    return ("Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
+            "item(s) excluded, %d part(s) changed that Rungstone does not read), listed under *Could not read or "
+            "compare*" % (
+                g["not_read"] + g["partly_read"] + g["safety_excluded"] + g.get("changed_not_read", 0), g["not_read"],
+                g["partly_read"], g["safety_excluded"], g.get("changed_not_read", 0)))
+
+
+def coverage_lines(r):
+    """What the page says first when not everything was analysed: the sentence every report has for it, and this
+    report's own count (alone when every file was read, one of them in part). [] when everything was read."""
+    g, cov = r["summary"]["gaps"], r.get("coverage") or {}
+    said = pp.coverage_md(cov)
+    if cov.get("status") == "none":
+        return said
+    if not said and not g["not_read"] and not g["partly_read"]:
+        return []
+    return said + [gap_line(g).replace("*Could not read or compare*", "Could not read or compare") + "."]
+
+
 def to_markdown(r, link_base=None):
     """The report as Markdown (see _shared/mdtext.py for how text from the exports is shown)."""
     C, T, Ts = mt.code, mt.cell, mt.cells
@@ -678,11 +698,7 @@ def to_markdown(r, link_base=None):
         out += pp.coverage_md(r["coverage"])
     g = s["gaps"]
     out += ["- Needs the engineer's attention: **%d**" % s["attention"],
-            "- Could not read or compare: **%d** item(s) (%d file(s) not read, %d read in part, %d safety-related "
-            "item(s) excluded, %d part(s) changed that Rungstone does not read), listed under *Could not read or "
-            "compare*" % (
-                g["not_read"] + g["partly_read"] + g["safety_excluded"] + g.get("changed_not_read", 0), g["not_read"],
-                g["partly_read"], g["safety_excluded"], g.get("changed_not_read", 0)),
+            "- " + gap_line(g),
             "- Logic: %d textual and %d graphical POU(s)/routine(s) changed, %d added, %d removed" % (
                 s["textual_routines_changed"], s["graphical_routines_changed"], s["routines_added"], s["routines_removed"]),
             "- Data: %d tag(s) added, %d removed, %d changed; %d data type change(s); %d declaration(s) changed; "
@@ -1195,7 +1211,8 @@ def main(argv=None):
         # the page must never take the text report down: if building or writing it fails, the Markdown and JSON are
         # still written in full, the reason is printed, and the exit code is the internal-error one
         try:
-            page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
+            page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base),
+                                         top=coverage_lines(report))
         except Exception as e:  # a bug in the page builder
             page_error = "the page could not be built (%s: %s); no page was written; the text report is complete" % (
                 type(e).__name__, e)

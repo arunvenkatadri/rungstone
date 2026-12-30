@@ -2725,8 +2725,11 @@ class Page(object):
             out.append("</div></div>")
         return out
 
-    def render(self, markdown):
+    def render(self, markdown, top=()):
         r = self.r
+        if (r.get("coverage") or {}).get("status") == "none":
+            return nothing_page("What changed: %s -> %s" % (r.get("before"), r.get("after")), top, self.gaps_section(),
+                                [(a.get("where"), a.get("why"), a.get("ref")) for a in r.get("attention") or []], CSS)
         sm = r["summary"]
         body = []
         body.append("<h1>What changed: %s &rarr; %s</h1>" % (e(r.get("before")), e(r.get("after"))))
@@ -2762,11 +2765,38 @@ class Page(object):
         body.append('<div class="full"><pre>%s</pre></div>' % ec(markdown))
         title = e("What changed: %s -> %s" % (r.get("before"), r.get("after")))
         body[3:3] = pt.names_section()
+        body[:0] = coverage_panel(top)
         return pt.finish("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\">"
                 "<meta name=\"referrer\" content=\"no-referrer\">"
                 "<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>\n"
                 % (CSP, title, CSS, "\n".join(body)))
+
+
+def coverage_panel(lines):
+    """What the comparison did not cover, in the sentences its text output says it with (Markdown, with no text from
+    an export in it): the first thing on the page. [] when everything was read."""
+    said = [re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", e(x)) for x in lines if x]
+    return ['<div id="coverage" class="panel gaps"><div class="pbody">%s</div></div>' % "".join(
+        "<p>%s</p>" % x for x in said)] if said else []
+
+
+def nothing_page(title, top, not_read, questions, css):
+    """The page of a comparison in which nothing was analysed: that, what was not read and the questions there are.
+    No drawing, no count and no word on what changed, so that it cannot be read as "no change"."""
+    title = e(title)
+    out = ["<h1>%s</h1>" % title.replace(" -&gt; ", " &rarr; "),
+           "<p>Nothing could be read to compare, so nothing is drawn here. This page does not say whether anything "
+           "changed.</p>"] + not_read
+    if questions:
+        out.append('<h2 id="questions">Questions (%d)</h2><ul>%s</ul>' % (len(questions), "".join(
+            "<li><b>%s</b>: %s%s</li>" % (e(w), say_html(q), " (%s)" % e(ref) if ref else "") for w, q, ref in questions)))
+    out[1:1] = pt.names_section()
+    return pt.finish("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+                     "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\">"
+                     "<meta name=\"referrer\" content=\"no-referrer\">"
+                     "<title>Nothing was analysed: %s</title><style>%s</style></head><body><main>%s</main></body></html>\n"
+                     % (CSP, title, css, "\n".join(coverage_panel(top) + out)))
 
 
 def net_text(net):
@@ -2904,9 +2934,10 @@ def iface_list(c):
     return ['<div>Interface and properties changed:</div><ul class="changes">%s</ul>' % "".join("<li class=\"mono\">%s</li>" % e(x) for x in items)]
 
 
-def page(report, keep, markdown, labels=None):
-    """(html text, stats) of the visual page for a change_report report."""
+def page(report, keep, markdown, labels=None, top=()):
+    """(html text, stats) of the visual page for a change_report report. top: the lines that say what was not
+    analysed (change_report.coverage_lines)."""
     pt.reset()
     labels = labels or (str(report.get("before")), str(report.get("after")))
     p = Page(report, keep, labels)
-    return p.render(markdown), p.stats
+    return p.render(markdown, top), p.stats

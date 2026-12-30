@@ -26,6 +26,7 @@ import re
 import graph_diff as gd
 import graph_model as gm
 import page_text as pt
+import parse_project as pp
 import review_change as rc
 import rung_page as rp
 
@@ -458,7 +459,20 @@ class LadderPage(rp.Page):
                    '<div class="full"><pre>%s</pre></div>' % rp.ec(full))
         return out
 
+    def nothing(self, top):
+        """Nothing was analysed: no routine is shown, also when one side alone could be read."""
+        res = self.res
+        out = ["Safety-related, not shown: %s: %s (%s)" % (s["name"], s["change"], s.get("reason")) for s in res.get("safety") or []]
+        out += list(res.get("not_compared") or [])
+        self.asked["elsewhere"] = len(self.items)
+        return rp.nothing_page("Ladder before and after: %s -> %s" % self.labels, top, [
+            '<h2 id="not-here">Not read</h2><div class="panel gaps"><div class="pbody"><ul>%s</ul></div></div>' % "".join(
+                "<li>%s</li>" % e(x) for x in out)], [(a["where"], a["why"], a["ref"]) for a in self.items], CSS)
+
     def render(self, full):
+        top = pp.coverage_md(self.res.get("coverage"))
+        if (self.res.get("coverage") or {}).get("status") == "none":
+            return self.nothing(top)
         rts, both = self.res["routines"], self.keep["routines"]
         todo = [(c["routine"], "changed", c) for c in rts["changed"]] + \
             [(x["routine"], s, None) for s in ("added", "removed") for x in rts[s]]
@@ -498,6 +512,7 @@ class LadderPage(rp.Page):
             out.append("<p><b>No ladder routine changed</b> in what was compared. See below for what was not.</p>")
         title = e(title)
         out[1:1] = pt.names_section()       # last: by now every name of the page has its number
+        out[:0] = rp.coverage_panel(top)
         return pt.finish("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\"><meta name=\"referrer\" content=\"no-referrer\">"
                 "<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>\n"

@@ -272,6 +272,12 @@ the vendor editor's view. The comparison itself, its text and its `--json` resul
 The page counts its rungs against the parsed routines. If one would be missing, no page is written, the comparison is
 still printed, and the exit code is 5. The same goes for a page that cannot be written to `FILE`.
 
+### What was not read, on this page and on the `what-changed --html` page
+
+When part of the input was not read, the page starts by saying so, in the words the report has for it, above its
+title. When nothing was analysed (exit code 3), the page says that nothing could be read, lists what was not read and
+why, and draws nothing, also when one of the two versions could be read. It does not say whether anything changed.
+
 ### Names and old pages, on this page and on the `what-changed --html` page
 
 - **A name is shown as it is stored.** A character that shows nothing, or that changes the direction of the text

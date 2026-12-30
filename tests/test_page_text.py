@@ -1,6 +1,7 @@
 """What a review page shows for a name is the name the export holds: invisible and direction-changing characters are
 written as their code, names with characters outside plain ASCII are numbered, and a page that could not be made never
 leaves an older one in its place."""
+import html
 import json
 import os
 import re
@@ -177,6 +178,79 @@ class Files(Case):
                         self.assertIn("earlier run", err)
                     js = json.loads(run_cli(cmd, V1, V2, "--json", flag, out)[1])
                     self.assertIn("could not be written", js[key]["error"])
+
+
+class NothingRead(Case):
+    """A page never reads as "no change" when nothing was compared, and says first when something was not."""
+    CMDS = (("diff", "--ladder-html"), ("what-changed", "--html"))
+    NO_CHANGE = re.compile(r"(?i)no (?:ladder )?(?:routine|rung|differences?|change)s?\b[^.]{0,40}(?:changed|found|differ|in what)|"
+                           r"found no change|\b0 (?:routine|tag|textual|need)|no changes?\b|unchanged")
+
+    def page(self, cmd, flag, a, b):
+        p = os.path.join(self.tmp, cmd + ".html")
+        code, text, err = run_cli(cmd, a, b, flag, p)
+        with open(p, encoding="utf-8") as f:
+            got = f.read()
+        main = got.split("<main>", 1)[1]
+        return code, text, got, " ".join(html.unescape(re.sub(r"<[^>]*>", " ", main)).split())
+
+    @staticmethod
+    def said(text):
+        """The coverage sentence of the text output, without its Markdown."""
+        return next(x for x in text.split("\n") if x.startswith("**N")).replace("**", "")
+
+    def test_nothing_read(self):
+        bad, bad2 = self.write("x.L5X", "junk"), self.write("w.L5X", "other junk")
+        folder, folder2 = [os.path.dirname(self.write(d + "/P.L5X", "junk " + d)) for d in ("a", "b")]
+        for a, b in ((bad, bad2), (folder, folder2), (bad, V2), (V1, bad)):
+            for cmd, flag in self.CMDS:
+                with self.subTest(cmd=cmd, a=os.path.basename(a), b=os.path.basename(b)):
+                    code, text, page, words = self.page(cmd, flag, a, b)
+                    self.assertEqual(code, cli.INPUT)
+                    said = self.said(text)
+                    self.assertTrue(said.startswith("Nothing was analysed. "), said)
+                    self.assertTrue(words.startswith(said), words[:300])
+                    self.assertIn("<title>Nothing was analysed", page)
+                    self.assertNotIn("<svg", page)
+                    self.assertNotIn("data-unit", page)
+                    self.assertIsNone(self.NO_CHANGE.search(words.replace(said, "")), words)
+                    self.assertIn("Could not identify the format", words)       # what was not read, and why
+                    if V2 in (a, b):        # a withheld safety rung of the side that was read is still named
+                        self.assertIn("Has the safety team reviewed", words)
+
+    def test_part_not_read(self):
+        dirs = []
+        for d, v in (("a", V1), ("b", V2), ("c", V1)):
+            with open(v, encoding="utf-8") as f:
+                self.write(d + "/P.L5X", f.read())
+            dirs.append(os.path.dirname(self.write(d + "/z.L5X", "junk " + d)))
+        for a, b in ((dirs[0], dirs[1]), (dirs[0], dirs[2])):      # with a ladder change, and with none
+            said = self.said(run_cli("diff", a, b)[1])
+            self.assertTrue(said.startswith("Not everything was analysed. "), said)
+            for cmd, flag in self.CMDS:
+                with self.subTest(cmd=cmd, b=os.path.basename(b)):
+                    code, text, _, words = self.page(cmd, flag, a, b)
+                    self.assertEqual(code, cli.ATTENTION)
+                    self.assertTrue(words.startswith("Not everything was analysed. "), words[:300])
+                    if cmd == "diff":
+                        self.assertTrue(words.startswith(said), words[:300])
+                    else:       # its text says it as a count
+                        line = next(x for x in text.split("\n") if x.startswith("- Could not read or compare: "))
+                        self.assertIn(line[2:].replace("*", ""), words[:600])
+
+    def test_read_in_part(self):
+        """One rung of a file that was read could not be: the page starts with the count the text gives."""
+        code, text, _, words = self.page("what-changed", "--html", V1, V2)
+        self.assertNotIn("**Not everything", text)
+        line = next(x for x in text.split("\n") if x.startswith("- Could not read or compare: "))
+        self.assertTrue(words.startswith(line[2:].replace("*", "")), words[:300])
+
+    def test_all_read(self):
+        a, b = [self.write(d + "/P.L5X", L5X % routine(["XIC(%s)OTE(y);" % d])) for d in "ab"]
+        for cmd, flag in self.CMDS:
+            page = self.page(cmd, flag, a, b)[2]
+            self.assertNotIn("was analysed", page)
+            self.assertNotIn('id="coverage"', page)
 
 
 class Size(Case):
