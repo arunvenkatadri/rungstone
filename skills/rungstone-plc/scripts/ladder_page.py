@@ -12,7 +12,8 @@ ladder bodies. Any other ladder (Siemens LAD, SLC 500 ASCII text, a rung that co
 text, with the reason, and counted. A rung with a safety instruction is named, never shown.
 
 The rule the page is built on: each rung or network of a shown routine, on each side, is on the page exactly once,
-as a drawing, as text or as withheld. page() counts them against the parsed routine and raises RungLost when one is
+as a drawing, as text, listed (an unchanged rung as one line of text, when there are too many to draw: MAX_FOLDED) or
+as withheld. page() counts them against the parsed routine and raises RungLost when one is
 missing or doubled, so a page that lost a rung is never written. What the page does not cover (other languages, tags,
 data types, files not read) is named at its end, with the full text of the comparison.
 
@@ -24,18 +25,23 @@ import re
 
 import graph_diff as gd
 import graph_model as gm
+import page_text as pt
 import review_change as rc
 import rung_page as rp
 
 e = rp.e
 LADDER = ("RLL", "LD", "LAD")
 CONTEXT = 2       # unchanged rungs left open on each side of a change; the rest of a longer run is folded
+# What is drawn is bounded, so that a page about a long routine still opens. A changed rung is always drawn.
+MAX_FOLDED = 200  # folded unchanged rungs drawn on one page; a run that does not fit is listed as its text instead
+MAX_WHOLE = 400   # drawn rungs that are no card: of added and removed routines, or with a new comment or spelling only
 SIDES = (("old", "Before"), ("new", "After"))
 CSS = rp.CSS + """
 .row{margin:0 0 10px}.row.same .panel,.row.text .panel,.row.withheld .panel{margin:0}
 .row.same .phead{color:#57606a;font-weight:400}.badge.b-text{background:#ddf4ff}
 details.fold{margin:0 0 10px;border:1px dashed #8c959f;border-radius:6px;padding:6px 10px;background:#fff}
 details.fold>summary{cursor:pointer;color:#57606a}details.fold[open]>summary{margin-bottom:8px}
+.li{margin:3px 0;font-family:ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}.li .comment{margin:2px 0}
 table.count td,table.count th{padding:2px 10px;text-align:right}table.count td:first-child{text-align:left}
 """
 
@@ -154,8 +160,9 @@ class LadderPage(rp.Page):
                  for q in self.questions]
         rp.Page.__init__(self, {"attention": items, "questions": self.questions}, keep, labels)
         self.items = items
-        self.count = dict((k, {"old": 0, "new": 0}) for k in ("rungs", "drawn", "text", "withheld"))
+        self.count = dict((k, {"old": 0, "new": 0}) for k in ("rungs", "drawn", "text", "listed", "withheld"))
         self.text_units = []
+        self.fold_left, self.whole_left = MAX_FOLDED, MAX_WHOLE
         self.asked = {"beside_rungs": 0, "routine": 0, "elsewhere": 0}
         self.done = set()        # id(question item) already on the page
         self.safety = dict((s["name"], s) for s in res.get("safety") or [])
@@ -269,10 +276,14 @@ class LadderPage(rp.Page):
             badge, note = "text", "in the %s version only, as text" % ("after" if pair["old"] is None else "before")
         else:
             badge, note = "unchanged", ""
-        if both and " ".join((pair["old"].comment or "").split()) != " ".join((pair["new"].comment or "").split()):
+        if both and pt.words(pair["old"].comment) != pt.words(pair["new"].comment):
             note += ("; " if note else "") + "the rung comment changed"
             badge = "comment" if badge == "unchanged" else badge
-        self.quiet = badge == "unchanged" and not note and state == "drawn"
+        if state == "drawn" and (whole or note):
+            self.whole_left -= 1
+            if self.whole_left < 0:
+                state, why = "text", ("this page draws at most %d rungs of added or removed routines and of rungs where "
+                                      "only the comment or the spelling differs" % MAX_WHOLE)
         cls = "same" if state == "drawn" else state
         out = ['<div class="row %s" data-old="%s" data-new="%s"><div class="panel net"><div class="phead">%s '
                '<span class="badge b-%s">%s</span> <span class="mono">%s</span></div>' % (
@@ -314,10 +325,29 @@ class LadderPage(rp.Page):
         here = [a for a in self.items if id(a) in self.placed and id(a) not in self.done]
         self.done.update(id(a) for a in here)
         self.asked["beside_rungs"] += len(here)
-        self.quiet = False
         return ['<div class="row changed" data-old="%s" data-new="%s">' % (
             "" if row.old is None else e(ua[row.old].number), "" if row.new is None else e(ub[row.new].number)),
             "".join('<span data-unit="%s"></span>' % s for s, _ in units)] + edits + body + ["</div>"]
+
+    @staticmethod
+    def is_quiet(row, ua, ub, fmts):
+        """An unchanged rung that says nothing but that it is unchanged: these are folded, or listed."""
+        if row.d is not None or row.old is None or row.new is None:
+            return False
+        o, n = ua[row.old], ub[row.new]
+        return (o.state == n.state == "read" and o.key() == n.key() and pt.words(o.comment) == pt.words(n.comment)
+                and rp.drawable(o.net, fmts["old"])[0] and rp.drawable(n.net, fmts["new"])[0])
+
+    def listed_row(self, k, row, ua, ub):
+        """An unchanged rung as one line: its number(s), its comment and its text."""
+        o, n = ua[row.old], ub[row.new]
+        self.tally("old", "listed", k, o)
+        self.tally("new", "listed", k, n)
+        edits = sorted(set(u.edit for u in (o, n) if u.edit))
+        return '<div class="li"><span data-unit="old"></span><span data-unit="new"></span><b>%s %s%s</b>%s%s <code>%s</code></div>' % (
+            e(n.kind.capitalize()), e(n.number), e(" (was %s)" % o.number) if o.number != n.number else "",
+            e(" [rung type in the export: %s; not compared]" % ", ".join(edits)) if edits else "",
+            self.comment_html({"comment": n.comment}, None), e(n.text if "text" in n.net else rp.net_text(n.net)))
 
     # ---- one routine
     def routine_section(self, k, status, entry=None):
@@ -337,19 +367,33 @@ class LadderPage(rp.Page):
         def flush(last=False):
             """Write the run of unchanged rungs before a change, folding all but the nearest."""
             head, tail = CONTEXT if body else 0, 0 if last else CONTEXT
-            mid = run[head:len(run) - tail]
+            end = max(head, len(run) - tail)
+            mid = run[head:end]
             if len(mid) < 2:
-                body.extend(x for r in run for x in r)
-            else:
-                body.extend(x for r in run[:head] for x in r)
+                head = end = len(run)
+            for r in run[:head]:
+                body.extend(self.plain_row(k, r, ua, ub, fmts))
+            if head < end and len(mid) <= self.fold_left:
+                self.fold_left -= len(mid)
                 body.append('<details class="fold"><summary>%d unchanged rungs (drawn inside)</summary>' % len(mid))
-                body.extend(x for r in mid for x in r)
+                for r in mid:
+                    body.extend(self.plain_row(k, r, ua, ub, fmts))
                 body.append("</details>")
-                body.extend(x for r in run[len(run) - tail:] for x in r) if tail else None
+            elif head < end:
+                body.append('<details class="fold"><summary>%s unchanged rungs (listed inside as text, not drawn: this '
+                            'page draws at most %d folded rungs)</summary>' % (format(len(mid), ","), MAX_FOLDED))
+                body.extend(self.listed_row(k, r, ua, ub) for r in mid)
+                body.append("</details>")
+            for r in run[end:]:
+                body.extend(self.plain_row(k, r, ua, ub, fmts))
             del run[:]
         for row in rows:
+            if status == "changed" and self.is_quiet(row, ua, ub, fmts):
+                run.append(row)
+                continue
+            flush()
             if row.d is not None:
-                got = self.card_row(k, row, ua, ub, fmts)
+                body += self.card_row(k, row, ua, ub, fmts)
             else:
                 mine = []
                 for a in list(held):
@@ -358,12 +402,7 @@ class LadderPage(rp.Page):
                     if u is not None and u.state == "withheld" and a["where"] == "%s %s %s" % (k, u.kind, u.number):
                         mine.append(a)
                         held.remove(a)
-                got = self.plain_row(k, row, ua, ub, fmts, None if status == "changed" else status, mine)
-            if self.quiet:
-                run.append(got)
-            else:
-                flush()
-                body += got
+                body += self.plain_row(k, row, ua, ub, fmts, None if status == "changed" else status, mine)
         flush(last=True)
         about = [a for a in self.items if id(a) not in self.done and (a["where"] == k or (a["where"] or "").startswith(k + " "))]
         out = ['<div class="routine" data-routine="%s"><h3>%s <span class="mono">(%s, %s)</span> <span class="badge b-%s">%s</span></h3>'
@@ -416,7 +455,7 @@ class LadderPage(rp.Page):
         out.append('<h2 id="questions">Review questions not about a ladder routine shown here (%d)</h2>' % len(rest))
         out += self.question_list(rest, "elsewhere") or ["<p>None.</p>"]
         out.append('<h2 id="full">Full comparison</h2><p>The same text <code>rungstone diff</code> prints.</p>'
-                   '<div class="full"><pre>%s</pre></div>' % e(full))
+                   '<div class="full"><pre>%s</pre></div>' % rp.ec(full))
         return out
 
     def render(self, full):
@@ -431,7 +470,7 @@ class LadderPage(rp.Page):
                 body += self.routine_section(k, status, entry)
         c = self.count
         for side, _ in SIDES:
-            if c["drawn"][side] + c["text"][side] + c["withheld"][side] != c["rungs"][side] or \
+            if sum(c[n][side] for n in ("drawn", "text", "listed", "withheld")) != c["rungs"][side] or \
                     "".join(body).count('data-unit="%s"' % side) != c["rungs"][side]:
                 raise RungLost("the rungs on the page do not add up to the rungs of the routines it shows")
         rest = self.not_here(set(shown), full)
@@ -443,7 +482,12 @@ class LadderPage(rp.Page):
         out.append('<table class="count"><tr><th>Rungs and networks of the routines shown</th><th>Before</th><th>After</th></tr>%s</table>'
                    % "".join("<tr><td>%s</td><td>%d</td><td>%d</td></tr>" % (e(t), c[n]["old"], c[n]["new"]) for n, t in (
                        ("rungs", "all"), ("drawn", "drawn"), ("text", "not drawn, shown as text"),
+                       ("listed", "unchanged, listed as one line of text each"),
                        ("withheld", "withheld as safety-related, not shown"))))
+        if c["listed"]["new"]:
+            out.append('<p class="fallback"><b>%s unchanged rungs are listed as text</b>, not drawn, so that the page stays '
+                       'small enough to open: it draws at most %d folded rungs. Every rung with a change is drawn, or shown '
+                       'as text with the reason.</p>' % (format(c["listed"]["new"], ","), MAX_FOLDED))
         out.append('<p>Review questions: %d beside the rungs they are about, %d under their routine, %d '
                    '<a href="#questions">about other things</a>. <a href="#not-here">What this page does not draw</a>.</p>'
                    % tuple(self.asked[n] for n in ("beside_rungs", "routine", "elsewhere")))
@@ -452,10 +496,12 @@ class LadderPage(rp.Page):
             out += ["<details><summary>How the rung text is marked</summary>", self.rt_legend(), "</details>"]
         if not shown:
             out.append("<p><b>No ladder routine changed</b> in what was compared. See below for what was not.</p>")
-        return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        title = e(title)
+        out[1:1] = pt.names_section()       # last: by now every name of the page has its number
+        return pt.finish("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\"><meta name=\"referrer\" content=\"no-referrer\">"
                 "<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>\n"
-                % (rp.CSP, e(title), CSS, "\n".join(out + body + rest)))
+                % (rp.CSP, title, CSS, "\n".join(out + body + rest)))
 
 
 NOTE = ("Rungstone's own redrawing of what the exports hold, not the vendor editor's view, and not compared with it: "
@@ -467,6 +513,7 @@ def page(res, keep, full, labels):
     """(html text, stats) of the ladder page for a diff_exports result. keep: the graph differences and routines
     diff_exports.run kept; full: the comparison as text, printed at the end. Raises RungLost, writing nothing,
     when a rung or a question would be missing."""
+    pt.reset()
     p = LadderPage(res, keep, labels)
     text = p.render(full)
     return text, dict(p.count, text_rungs=p.text_units, questions=dict(p.asked, total=len(p.items)),

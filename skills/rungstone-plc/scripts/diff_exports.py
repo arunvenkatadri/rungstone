@@ -2616,7 +2616,9 @@ def main(argv=None):
     keep = {} if a.ladder_html else None
     if keep is not None:
         import change_report   # here, not at the top: change_report imports this module
+        import page_text
         change_report.outside_inputs(a.ladder_html, [a.repo] if a.git else [x for x in (a.old, a.new) if x], "--ladder-html")
+        page_text.open_page(a.ladder_html)
     if a.git:
         if len(a.git) > 2 or a.old or a.new:
             ap.error("--git takes one or two revisions and no OLD/NEW files")
@@ -2658,26 +2660,27 @@ def main(argv=None):
     return PAGE_FAILED if failed else None
 
 
-PAGE_FAILED = 5    # the exit code when the ladder page could not be built (the comparison is still written in full)
+PAGE_FAILED = 5    # the exit code when the ladder page could not be built or not be written (the comparison is still written in full)
 
 
 def write_ladder_page(res, keep, path, old_name, new_name):
     """Write the ladder page and note it in res. A page that cannot be built, or would leave a rung out, is not
-    written: the reason is returned (and printed), and the comparison itself stands as it is."""
+    written, and one may not be writable: the reason is returned (and printed), and the comparison stands as it is.
+    An older page at PATH is gone by now (page_text.open_page)."""
     import ladder_page   # here, not at the top: it reads this module's result through review_change
+    import page_text
     try:
         html, stats = ladder_page.page(res, keep, to_markdown(res, old_name, new_name), (old_name, new_name))
     except Exception as e:  # a bug in the page builder must not take the comparison down
         why = "the ladder page could not be built (%s: %s); no page was written; the comparison is complete" % (
             type(e).__name__, e)
         res["ladder_page"] = {"html": None, "error": why}
+    else:
+        why = page_text.write_page(path, html)
+        res["ladder_page"] = {"html": None, "error": why, "built": True} if why else dict(stats, html=path)
+    if why:
         sys.stderr.write("diff_exports: %s\n" % why)
-        return why
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(html)
-    res["ladder_page"] = dict(stats, html=path)
-    return None
+    return why
 
 
 if __name__ == "__main__":

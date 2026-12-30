@@ -118,7 +118,7 @@ The same for every command, so scripts and CI jobs can rely on them:
 | 2 | Usage error: unknown command or option, missing argument |
 | 3 | Input error: a file is missing or unreadable, is not a supported PLC file (by extension, or because the parser cannot identify it), a folder holds no PLC files, a revision does not exist, a repository was refused (see below), or the script refused the input (for example a migration into a folder that is not empty). Also: nothing given could be read, so nothing was analysed |
 | 4 | A network call was attempted and refused. This should never happen; please report it |
-| 5 | Internal error (a bug). `--debug` shows the traceback |
+| 5 | Internal error (a bug); `--debug` shows the traceback. Also: the page of `--ladder-html` or `what-changed --html` could not be made or could not be written; the comparison itself is still printed in full |
 
 When a command returns 1:
 
@@ -252,6 +252,11 @@ the vendor editor's view. The comparison itself, its text and its `--json` resul
 
 - Every ladder routine that was changed, added or removed is shown from its first rung to its last, old on the left
   and new on the right, with what changed marked. Runs of unchanged rungs are folded.
+- **Limits, so that the page still opens:** at most 200 folded unchanged rungs are drawn on a page. A run that does
+  not fit is listed instead, one line of rung text per rung with its number and comment, and the page says how many.
+  At most 400 rungs are drawn of added and removed routines and of rungs where only the comment or the spelling
+  differs; the rest are shown as text with that reason. A rung with a change is always shown on its own and never
+  capped, so a page with thousands of changed rungs is still large: about 12 MB for each 1,000 of them.
 - The questions `review` asks stand beside the rung they are about, under the routine when they are about no single
   rung, or in a list at the end when they are about something else. None is left out.
 - **Drawn:** rung text from Rockwell `.L5X`, `.L5K` and rung text files, and PLCopen XML ladder. XIC and XIO are drawn
@@ -265,7 +270,20 @@ the vendor editor's view. The comparison itself, its text and its `--json` resul
   still pending, for example) is shown and not compared.
 
 The page counts its rungs against the parsed routines. If one would be missing, no page is written, the comparison is
-still printed, and the exit code is 5.
+still printed, and the exit code is 5. The same goes for a page that cannot be written to `FILE`.
+
+### Names and old pages, on this page and on the `what-changed --html` page
+
+- **A name is shown as it is stored.** A character that shows nothing, or that changes the direction of the text
+  after it, is written as its code in a box, for example `U+202E`. A name with any character outside plain ASCII has
+  a small number after it, one for each different name, so that a Latin and a Cyrillic `Motor` cannot look the same.
+  The top of the page lists these names with their characters. A page with plain ASCII names has none of this.
+- **An old page is not left behind.** A page already at `FILE` is replaced, before the comparison starts, by one that
+  says there is no result. If the run then fails, that is what is there. If the old page cannot be overwritten, the
+  message says that it is from an earlier run.
+- The text outputs (Markdown and `--json`) write such characters as escapes (`\u202e`). They do not mark letters of
+  other scripts that look alike, and a viewer that reorders right-to-left letters may show two Hebrew or Arabic
+  operands of one instruction in swapped places there; the pages keep them in order.
 
 ## Tag data in diff, review and what-changed
 

@@ -171,7 +171,7 @@ def covered(rc, res):
 
 def emit(args, md, data):
     """Print (or write to -o) the Markdown or, with --json, the JSON form of a result."""
-    text = json.dumps(data, indent=1, ensure_ascii=False) + "\n" if args.json else md.rstrip("\n") + "\n"
+    text = _module("page_text").json_text(data) + "\n" if args.json else md.rstrip("\n") + "\n"
     if args.output:
         d = os.path.dirname(os.path.abspath(args.output))
         os.makedirs(d, exist_ok=True)
@@ -345,24 +345,36 @@ def diff_inputs(a, ap_error):
     return argv + suspected(a)
 
 
+def open_page(a, path, what):
+    """Before anything else of a run that writes an HTML page at PATH: check that it is not inside an input, and
+    replace a page an earlier run left there, so that a run that fails in any way leaves no page to misread."""
+    try:
+        _module("change_report").outside_inputs(path, [a.repo] if a.git else [x for x in (a.old, a.new) if x], what)
+    except SystemExit as e:
+        raise CliError(INPUT, str(e.code))
+    _module("page_text").open_page(path)
+
+
+def page_failed(command, page):
+    """The comparison is out in full and the page is not: say why. Returns the exit code."""
+    sys.stderr.write("rungstone %s: %s%s\n" % (command, "" if page.get("built") else "internal error: ", page["error"]))
+    return INTERNAL
+
+
 def cmd_diff(a):
+    if a.ladder_html:
+        open_page(a, a.ladder_html, "--ladder-html")
     argv = diff_inputs(a, a._error)
     if a.svg_dir:
         argv += ["--svg-dir", a.svg_dir]
     if a.ladder_html:
-        try:
-            _module("change_report").outside_inputs(a.ladder_html, [a.repo] if a.git else [a.old, a.new], "--ladder-html")
-        except SystemExit as e:
-            raise CliError(INPUT, str(e.code))
         argv += ["--ladder-html", a.ladder_html]
     with Scratch() as s:
         call("diff_exports", argv + ["--context", str(a.context), "-o", s.path("diff.json"), "--md", s.path("diff.md")])
         res, md = s.read("diff.json", True), s.read("diff.md")
     emit(a, md, res)
-    page_error = (res.get("ladder_page") or {}).get("error")
-    if page_error:   # the comparison is out in full; the page is not
-        sys.stderr.write("rungstone diff: internal error: %s\n" % page_error)
-        return INTERNAL
+    if (res.get("ladder_page") or {}).get("error"):
+        return page_failed("diff", res["ladder_page"])
     return covered(ATTENTION if diff_has_changes(res) and not a.exit_zero else OK, res)
 
 
@@ -402,6 +414,8 @@ def report_has_findings(res):
 
 
 def cmd_what_changed(a):
+    if a.html:
+        open_page(a, a.html, "--html")
     argv = diff_inputs(a, a._error)
     inputs = [a.repo] if a.git else [a.old, a.new]
     cr = _module("change_report")
@@ -417,10 +431,6 @@ def cmd_what_changed(a):
     if svg:
         argv += ["--svg-dir", svg]
     if a.html:
-        try:
-            cr.outside_inputs(a.html, inputs, "--html")
-        except SystemExit as e:
-            raise CliError(INPUT, str(e.code))
         argv += ["--html", a.html]
     link_base = os.path.dirname(os.path.abspath(a.output)) if a.output else os.getcwd()
     with Scratch() as s:
@@ -428,10 +438,8 @@ def cmd_what_changed(a):
                                       "--md", s.path("report.md"), "--link-base", link_base])
         res, md = s.read("report.json", True), s.read("report.md")
     emit(a, md, res)
-    page_error = (res.get("page") or {}).get("error")
-    if page_error:   # the text report is out in full; the page is not
-        sys.stderr.write("rungstone what-changed: internal error: %s\n" % page_error)
-        return INTERNAL
+    if (res.get("page") or {}).get("error"):
+        return page_failed("what-changed", res["page"])
     return report_not_read(ATTENTION if report_has_findings(res) and not a.exit_zero else OK, res)
 
 
@@ -474,7 +482,7 @@ def cmd_changelog_draft(a):
         raise CliError(INPUT, str(e.code))
     data = {"tool": "rungstone/changelog_draft", "date": date, "draft": md, "report_summary": res["summary"]}
     if a.output:
-        text = json.dumps(data, indent=1, ensure_ascii=False) + "\n" if a.json else md.rstrip("\n") + "\n"
+        text = _module("page_text").json_text(data) + "\n" if a.json else md.rstrip("\n") + "\n"
         try:
             cd.write(a.output, text, check)
         except SystemExit as e:

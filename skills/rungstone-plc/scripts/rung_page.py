@@ -33,7 +33,8 @@ approximate drawing.
 
 The page is one self-contained file: no scripts, no network references, no external fonts or images, inline SVG
 only, and a Content-Security-Policy that blocks scripts and every network load. Every piece of text taken from a
-PLC file is escaped, so a hostile export cannot add markup or script to the page.
+PLC file is escaped, so a hostile export cannot add markup or script to the page, and no name reads as another
+(page_text.py: characters that show nothing, change direction or look like others).
 """
 
 import difflib
@@ -46,6 +47,7 @@ import unicodedata
 import change_invariants as ci
 import graph_diff as gd
 import graph_model as gm
+import page_text as pt
 import tag_data as td
 
 CHAR = 6.8          # width of one character of the 11px monospace font (a little over, so text fits)
@@ -83,21 +85,22 @@ VGAP = 10           # between two branch legs
 tkey = gm.tkey    # a total order over ids and wires that may hold None
 
 
-def e(s):
-    """Escaped text for HTML and SVG content and attribute values (& < > " ' all escaped)."""
-    return html.escape(str(s if s is not None else ""), quote=True)
+e = pt.esc          # a name, or a sentence with names in it
+ec = pt.esc_text    # a comment, or other free text
 
 
 WIDE = 12.0         # a full-width character (CJK, full-width forms) in the same font, rounded up
 
 
-def text_w(s):
+def text_w(s, raw=True):
+    """The width of a text as the drawing shows it (raw: not yet put through e())."""
+    s = pt.shown(s) if raw else s
     return int(sum(WIDE if unicodedata.east_asian_width(c) in ("W", "F") else CHAR for c in str(s or "")) + 0.5)
 
 
 def chunks(s, n=48):
     """A long operand or expression split into lines of at most n characters (nothing is cut off)."""
-    s = " ".join(str(s or "").split())
+    s = pt.words(s)
     return [s[i:i + n] for i in range(0, len(s), n)] or [""]
 
 
@@ -443,20 +446,21 @@ def ghost_plan(src, dst, gone, mapping, status):
             return None
         if any(x[1] in gone or x[1] not in mapping for leg in live for x in leg):
             return None
-        there = [pos.get(mapping[x[1]]) for leg in live for x in leg]
-        if any(t is None for t in there):
+        kept = [x[1] for leg in live for x in leg]
+        there = [pos.get(mapping[x]) for x in kept]
+        if not there or any(t is None for t in there):   # nothing but empty legs is left to place a ghost by
             return None
         ghosts = [[("ghost", x[1], x[2], x[3], status) for x in leg] for leg in dead]
         pars = set(id(branches.get(id(t[0]))) for t in there)
         if len(pars) == 1 and branches.get(id(there[0][0])) is not None:
             par = branches[id(there[0][0])]
             if len(par[1]) == len(live) and all(len(leg) == len(pl) for leg, pl in zip(live, par[1])):
-                return [("leg", mapping[live[0][0][1]], g) for g in ghosts]
+                return [("leg", mapping[kept[0]], g) for g in ghosts]
             return None
         if len(live) == 1 and len(dead) == 1:
             seq, k = there[0][0], there[0][1]
             if all(t[0] is seq and t[1] == k + i for i, t in enumerate(there)):
-                return [("wrap", mapping[live[0][0][1]], ([None] * len(there), ghosts[0]))]
+                return [("wrap", mapping[kept[0]], ([None] * len(there), ghosts[0]))]
         return None
 
     def counterpart(it):
@@ -761,7 +765,7 @@ def po_node(n, box, status, out, s):
         out.append("<title>%s</title>" % e("%s %s: %s" % (k, n.get("operand") or n.get("expr") or n.get("type") or "",
                                                          STATUS_TEXT[status])))
 
-    def T(tx, ty, t, anchor="start", extra=""):
+    def T(tx, ty, t, anchor="start", extra="", e=e):
         out.append('<text x="%.1f" y="%.1f" %s text-anchor="%s" fill="%s"%s>%s</text>' % (tx, ty, FONT, anchor, stroke,
                                                                                         extra, e(t)))
     if k in ("left_rail", "right_rail"):
@@ -807,7 +811,7 @@ def po_node(n, box, status, out, s):
         out.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#f6f8fa" stroke="%s" stroke-dasharray="4 3"/>'
                    % (x, y, w, h, stroke))
         for i, line in enumerate(chunks(n.get("text"), max(8, int(w / CHAR) - 1))):
-            T(x + 4, y + 14 + 13 * i, line)
+            T(x + 4, y + 14 + 13 * i, line, e=ec)
     else:
         label = {"jump": "JMP %s" % (n.get("target") or ""), "return": "RETURN",
                  "label": "%s:" % (n.get("name") or "")}.get(k) or n.get("expr") or n.get("name") or k
@@ -852,8 +856,9 @@ RT_KIND_TEXT = (("test", "condition test (XIC, XIO, compare boxes)"),
                           "their storage bit, are shown as writes so the write is not hidden)"),
                 ("flow", "control flow (JMP, JSR, AFI, MCR...)"), ("other", "any other instruction (what it does "
                                                                               "is not read from its name)"))
-RT_LEX = re.compile(r"""(?P<s>'[^']*'?|"[^"]*"?)|(?P<n>(?<![\w.#])(?:\d+(?:\.\d+)?[eE][+-]?\d+|\d[\w#.]*))|(?P<i>[A-Za-z_]\w*(?:[.:]\w+)*)|(?P<o>.)""",
-                    re.S)
+# a name may hold any character outside ASCII (page_text.NAME), so its number on the page is that of the whole name
+RT_LEX = re.compile(r"""(?P<s>'[^']*'?|"[^"]*"?)|(?P<n>(?<![\w.#])(?:[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+(?![%s])|[0-9][%s#.]*))|"""
+                    r"""(?P<i>(?![0-9])[%s]+(?:[.:][%s]+)*)|(?P<o>.)""" % ((pt.NAME,) * 4), re.S)
 RT_REPEAT = 3       # a member prefix (Tag.) found this often in a rung is dimmed there, on both sides
 RT_MAX_DEPTH = 12   # branches nested deeper are shown as the one line: the indent would leave no room for the text
 # Layout whitespace: only these characters may stand between two tokens and be shown as the layout's own space or
@@ -1004,7 +1009,7 @@ def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
     except ValueError as ex:
         return None, "the rung text was not read as a rung structure (%s)" % ex
     out, open_d = [], 0
-    for ln in lines:
+    for at, ln in enumerate(lines):
         while open_d < ln["depth"]:
             out.append('<div class="br">')
             open_d += 1
@@ -1026,7 +1031,8 @@ def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
             cls.append("bk")
         if ln["leg"] is not None:
             cls.append("leg")
-            if not any(s[0] == "ins" for s in ln["segs"]):
+            after = lines[at + 1] if at + 1 < len(lines) else {"kind": None}
+            if not any(s[0] == "ins" for s in ln["segs"]) and not (after["kind"] == "open" and after["depth"] == ln["depth"]):
                 cls.append("empty")
         out.append('<div class="%s"%s>%s</div>' % (" ".join(cls), ' data-leg="%d"' % ln["leg"] if ln["leg"] else "",
                                                    " ".join(parts)))
@@ -1034,7 +1040,7 @@ def rung_text_html(text, hl=None, nums=None, diffs=None, dim=()):
     markup = '<div class="rt">%s</div>' % "".join(out)
     # the rule: the laid-out text, its layout whitespace removed, is the rung text with its whitespace removed
     shown = html.unescape(re.sub(r"<[^>]*>", "", markup))
-    if NO_WS.sub("", shown) != NO_WS.sub("", text):
+    if NO_WS.sub("", shown) != NO_WS.sub("", pt.shown(text)):
         return None, "laid out, the rung text did not read back exactly as exported, so it is shown as exported"
     return markup, None
 
@@ -1114,7 +1120,7 @@ def element_key(n):
 
 def short_text(x):
     """A comment's text in a few words, for a sentence about it."""
-    t = " ".join((x.get("text") or "").split())
+    t = pt.words(x.get("text"))
     return '"%s"' % (t if len(t) <= 40 else t[:37] + "...")
 
 
@@ -1880,7 +1886,7 @@ def text_boxes(markup):
             x, y = float(a["x"]), float(a["y"])
         except (KeyError, ValueError):
             continue
-        w = text_w(html.unescape(m.group(2)))
+        w = text_w(html.unescape(m.group(2)), raw=False)
         anchor = a.get("text-anchor", "start")
         x1 = x - w / 2 if anchor == "middle" else (x - w if anchor == "end" else x)
         out.append((x1 - 1, y - 10, x1 + w + 1, y + 4))
@@ -2241,9 +2247,9 @@ class Page(object):
         c = (net or {}).get("comment")
         if not c:
             return ""
-        differs = other is not None and " ".join((other.get("comment") or "").split()) != " ".join(c.split())
+        differs = other is not None and pt.words(other.get("comment")) != pt.words(c)
         return '<div class="comment%s">%s%s</div>' % (" diff" if differs else "", "Comment changed: " if differs else "",
-                                                     e(c))
+                                                     ec(c))
 
     def card_where(self, routine, d):
         word = "rung" if (d.get("kind") or "network") == "rung" else (d.get("kind") or "network")
@@ -2753,12 +2759,14 @@ class Page(object):
         body += self.tag_data_section()
         body.append('<h2 id="full">Full report</h2><p>The same text as the Markdown report: tags, data types, '
                     'declarations, tasks, I/O mapping, what else the change can reach, review questions and inputs.</p>')
-        body.append('<div class="full"><pre>%s</pre></div>' % e(markdown))
-        return ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        body.append('<div class="full"><pre>%s</pre></div>' % ec(markdown))
+        title = e("What changed: %s -> %s" % (r.get("before"), r.get("after")))
+        body[3:3] = pt.names_section()
+        return pt.finish("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"%s\">"
                 "<meta name=\"referrer\" content=\"no-referrer\">"
                 "<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>\n"
-                % (CSP, e("What changed: %s -> %s" % (r.get("before"), r.get("after"))), CSS, "\n".join(body)))
+                % (CSP, title, CSS, "\n".join(body)))
 
 
 def net_text(net):
@@ -2861,16 +2869,16 @@ def hunks_table(hunks, badges=None, shown=None):
             for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
                 for x in h.get(side) or []:
                     out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s comment</td><td>%s</td></tr>'
-                               % (e(cls), e(x.get("number")), e(sign), e(x.get("comment") or "(no comment)")))
+                               % (e(cls), e(x.get("number")), e(sign), ec(x.get("comment") or "(no comment)")))
             out.append("</table>")
             continue
         for x in h.get("context_before") or []:
-            out.append('<tr class="ctx"><td class="n">%s</td><td class="n"> </td><td>%s</td></tr>' % (e(x.get("number")), e(x.get("text"))))
+            out.append('<tr class="ctx"><td class="n">%s</td><td class="n"> </td><td>%s</td></tr>' % (e(x.get("number")), pt.esc_code(x.get("text"))))
         for side, cls, sign in (("old", "del", "-"), ("new", "add", "+")):
             for i, x in enumerate(h.get(side) or []):
                 nums = "".join('<span class="num %s">%d</span>' % (e(kind), k) for k, kind in badges.get((side, i), []))
                 at = shown.get((side, str(x.get("number")))) if h.get("kind") in (None, "rung") else None
-                cell = e(x.get("text")) if at is None else \
+                cell = pt.esc_code(x.get("text")) if at is None else \
                     '<a class="shown" href="#%s">rung %s %s: its text is shown with its drawing above</a>' % (
                         e(at[0]), e(at[1]), "before" if side == "old" else "after")
                 out.append('<tr class="%s"><td class="n">%s</td><td class="n">%s</td><td>%s</td>%s</tr>'
@@ -2898,6 +2906,7 @@ def iface_list(c):
 
 def page(report, keep, markdown, labels=None):
     """(html text, stats) of the visual page for a change_report report."""
+    pt.reset()
     labels = labels or (str(report.get("before")), str(report.get("after")))
     p = Page(report, keep, labels)
     return p.render(markdown), p.stats

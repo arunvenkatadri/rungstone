@@ -53,6 +53,7 @@ import graph_diff as gd  # noqa: E402
 import input_files  # noqa: E402
 import parse_project as pp  # noqa: E402
 import review_change as rc  # noqa: E402
+import page_text
 import rung_page  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
@@ -1172,6 +1173,8 @@ def main(argv=None):
         if p:
             outside_inputs(p, inputs, what)
     a.keep = {} if a.html else None
+    if a.html:
+        page_text.open_page(a.html)
     if a.git:
         if not os.path.isdir(a.repo):
             raise SystemExit("--repo %s is not a folder" % a.repo)
@@ -1189,24 +1192,23 @@ def main(argv=None):
             f.write(to_markdown(report, link_base))
     page_error = None
     if a.html:
-        # the page must never take the text report down: if building it raises, the Markdown and JSON are still
-        # written in full, the reason is printed, and the exit code is the internal-error one
+        # the page must never take the text report down: if building or writing it fails, the Markdown and JSON are
+        # still written in full, the reason is printed, and the exit code is the internal-error one
         try:
             page, stats = rung_page.page(report, a.keep, to_markdown(report, link_base))
         except Exception as e:  # a bug in the page builder
             page_error = "the page could not be built (%s: %s); no page was written; the text report is complete" % (
                 type(e).__name__, e)
             report["page"] = {"html": None, "error": page_error}
-            sys.stderr.write("change_report: %s\n" % page_error)
         else:
-            report["page"] = {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
+            page_error = page_text.write_page(a.html, page)
+            report["page"] = {"html": None, "error": page_error, "built": True} if page_error else {"html": a.html, "drawn": stats["drawn"], "shown_as_text": stats["text"],
                               "words_and_drawing_disagree": stats["disagree"],
                               "rung_text_laid_out": stats["rung_text_laid_out"],
                               "rung_text_shown_as_one_line": stats["rung_text_plain"]}
-            os.makedirs(os.path.dirname(os.path.abspath(a.html)), exist_ok=True)
-            with open(a.html, "w", encoding="utf-8") as f:
-                f.write(page)
-    text = json.dumps(report, indent=1, ensure_ascii=False)
+        if page_error:
+            sys.stderr.write("change_report: %s\n" % page_error)
+    text = page_text.json_text(report)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(text)
