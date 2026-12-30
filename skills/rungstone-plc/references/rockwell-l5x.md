@@ -28,6 +28,12 @@ Read this when the source or target is Allen-Bradley: Studio 5000 / RSLogix 5000
 
 `parse_project.py` refuses binaries and explains how to export.
 
+Experimental: `diff_exports.py` and `review_change.py` read an `.ACD` given to them by name, its ladder rungs and
+structured text only. The coverage is always `partial`; say so, repeat the list of what was not read, and ask for an
+`.L5X` of each version for a full comparison. Never describe it as reading the project. A refused file (untested version,
+safety content, anything that does not add up) is not read at all: ask for the export. The option that
+reads an untested version is the user's to ask for.
+
 ## 2. L5X structure
 
 ```

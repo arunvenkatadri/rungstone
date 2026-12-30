@@ -40,6 +40,7 @@ import diff_exports as de  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
 import st_guards  # noqa: E402
+import acd_source  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
 from _shared import linear_re  # noqa: E402
@@ -1318,7 +1319,8 @@ def review(res):
     for i, q in enumerate(items, 1):
         q["id"] = "Q%d" % i
     counts = dict((c, sum(1 for q in items if q["category"] == c)) for c in order)
-    return {"tool": "rungstone/review", "old": res.get("old"), "new": res.get("new"), "files": res.get("files"),
+    acd = {"acd": res["acd"]} if res.get("acd") else {}     # experimental .ACD input: the versions read
+    return dict(acd, **{"tool": "rungstone/review", "old": res.get("old"), "new": res.get("new"), "files": res.get("files"),
             "diff_summary": res.get("summary"), "questions": items,
             "summary": {"questions": len(items), "by_category": dict((k, v) for k, v in counts.items() if v)},
             "not_read": res.get("not_read"),
@@ -1327,7 +1329,7 @@ def review(res):
                     "the engineer who owns the change answers each question and decides.",
             "not_looked_at": (res.get("not_compared") or []) + stl_not_looked(res) + [mt.Own(
                 "How the machine behaves with the change: that needs a simulation (simulated, not hardware-tested) "
-                "or a test on the machine under the site's procedure.")]}
+                "or a test on the machine under the site's procedure.")]})
 
 
 def stl_not_looked(res):
@@ -1393,7 +1395,8 @@ def to_markdown(rv, res):
     code."""
     C = mt.code
     cov = rv.get("coverage") or {}
-    out = ["# Review questions: %s -> %s" % (C(rv.get("old")), C(rv.get("new"))), ""] + pp.coverage_md(cov) + [
+    out = ["# Review questions: %s -> %s" % (C(rv.get("old")), C(rv.get("new"))), ""] + pp.coverage_md(cov) + (
+        acd_source.banner(res, C)) + [
            (("Rungstone could not read the logic in this change; the questions below come only from what it "
              "could compare (file fingerprints and project file entries)." if rv.get("questions") else
              "Rungstone could not read this change, so it asks nothing about it.") if cov.get("status") == "none" else
@@ -1438,7 +1441,13 @@ def main(argv=None):
     ap.add_argument("--allow-suspected", action="append", default=[])
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
+    ap.add_argument("--acd-untested", action="store_true", help=de.ACD_HELP)
     a = ap.parse_args(argv)
+    with acd_source.reading((a.old, a.new), a.acd_untested):
+        return review_and_write(ap, a)
+
+
+def review_and_write(ap, a):
     if a.diff and (a.git or a.old or a.new):
         ap.error("--diff takes no other inputs")
     if a.diff:

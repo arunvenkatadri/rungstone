@@ -1,0 +1,157 @@
+{
+ "pairs": [
+  {
+   "name": "converter_test",
+   "version": "32.02",
+   "controller": "1756-L83E",
+   "acd": {
+    "url": "https://github.com/tnunnink/LogixConverter/blob/cb009056e90ba95d7cf83652c00246bceeea84ea/LogixConverter.LogixSdk.Tests/Files/Test.ACD",
+    "sha256": "ff56f6a9cd66c1ba47d65ad3523ba16621d5321cb55475de64b2cfb3daf9599e",
+    "bytes": 2323032
+   },
+   "l5x": {
+    "url": "https://github.com/tnunnink/LogixConverter/blob/cb009056e90ba95d7cf83652c00246bceeea84ea/LogixConverter.LogixSdk.Tests/Files/Test.L5X",
+    "sha256": "f556c94c8a7993d6b318a3f5fb0f6abcaf0e61cdce17cbb229bebd6017041ed6",
+    "bytes": 1990734
+   },
+   "licence": "MIT",
+   "licence_file": "licences/tnunnink-MIT.txt"
+  },
+  {
+   "name": "with_aoi",
+   "version": "34.01",
+   "controller": "1756-L85E",
+   "acd": {
+    "url": "https://github.com/hutcheb/acd/blob/75b95955026ec58495b35b86cb091547ed2e2907/resources/ACDTestsWithAOI.ACD",
+    "sha256": "2df6758f05731940706e82e46d363cb273e73d31cb9bd44e9feaa7f085851cdb",
+    "bytes": 3755042
+   },
+   "l5x": {
+    "url": "https://github.com/hutcheb/acd/blob/75b95955026ec58495b35b86cb091547ed2e2907/resources/ACDTestsWithAOI.L5X",
+    "sha256": "89265a5ff85bc7bc14f7e86b0ae6ae2028b354a98cce1cd187fdaa2a35792096",
+    "bytes": 21571
+   },
+   "licence": "Apache-2.0",
+   "licence_file": "licences/hutcheb-acd-Apache-2.0.txt"
+  },
+  {
+   "name": "empty",
+   "version": "34.01",
+   "controller": "1756-L85E",
+   "acd": {
+    "url": "https://github.com/hutcheb/acd/blob/75b95955026ec58495b35b86cb091547ed2e2907/resources/ACDTestsEmptyRedundant.ACD",
+    "sha256": "08165284f014cccf5929aeb104c6c311b118505ab67cc1496326913b2e90c754",
+    "bytes": 3713258
+   },
+   "l5x": {
+    "url": "https://github.com/hutcheb/acd/blob/75b95955026ec58495b35b86cb091547ed2e2907/resources/ACDTestsEmptyRedundant.L5X",
+    "sha256": "7f9643025ad40e9fa423dbd836bac3d11c550f4ae2178683ec176f3885b268d4",
+    "bytes": 2345
+   },
+   "licence": "Apache-2.0",
+   "licence_file": "licences/hutcheb-acd-Apache-2.0.txt"
+  },
+  {
+   "name": "aoi_lab",
+   "version": "35.03",
+   "controller": "1756-L85E",
+   "acd": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/studio5000emulator/AOILab.ACD",
+    "sha256": "159c376aec3f4d60c422952c0c15bdf9951832e4094bfe7f0e226c0bb65859bb",
+    "bytes": 4146106
+   },
+   "l5x": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/studio5000emulator/AOILab.L5X",
+    "sha256": "db538e4243d8f6d30e8e3ee17d95b9a2027509578a49e63ff2395647e095dfc8",
+    "bytes": 14125
+   },
+   "licence": "MIT",
+   "licence_file": "licences/votecoffee-MIT.txt"
+  },
+  {
+   "name": "conveyor_demo",
+   "version": "35.03",
+   "controller": "1756-L85E",
+   "acd": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/studio5000emulator/ConveyorDemo.ACD",
+    "sha256": "0c87f67aa1179d7697fa4936aea422480c95009c94708c03f4e95fbf4ecac290",
+    "bytes": 4134544
+   },
+   "l5x": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/studio5000emulator/ConveyorDemo.L5X",
+    "sha256": "2fcfe39ffb4a8666839827e4d6182872308a57831081a2e0422285b52c87279b",
+    "bytes": 7730
+   },
+   "licence": "MIT",
+   "licence_file": "licences/votecoffee-MIT.txt"
+  },
+  {
+   "name": "cicd_example",
+   "version": "37.00",
+   "controller": "1756-L85E",
+   "acd": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/ra-logix-cicd/ExampleForCICD_L85E.ACD",
+    "sha256": "0b0cc1c20c34151f245d71035346b6637e376ddfb3beff3f22cf8ddc93012854",
+    "bytes": 3964395
+   },
+   "l5x": {
+    "url": "https://github.com/tractian/rung/blob/f63d628bcb2b0cf0955fe80a09193774ddb8057d/tests/fixtures/third_party/acd/ra-logix-cicd/ExampleForCICD_L85E.L5X",
+    "sha256": "af708750e79a049a054036b6ff8c69bfc531f6c8734b3ba749c5812fb2cd339e",
+    "bytes": 20962
+   },
+   "licence": "MIT",
+   "licence_file": "licences/ra-logix-cicd-MIT.txt"
+  },
+  {
+   "name": "golf_ball",
+   "version": "36.03",
+   "controller": "1769-L24ER-QB1B",
+   "acd": {
+    "url": "https://github.com/isaacsgober/plc-projects/blob/febfd0468e17caf10c5c4a4d389a7428dacd35e0/GolfBall/PLC/GolfBallv0_3.ACD",
+    "sha256": "fe02d70cf71e7f7cc2c18fe122c151facb3cba6346ff73410bf550444c472197",
+    "bytes": 2181138
+   },
+   "l5x": {
+    "url": "https://github.com/isaacsgober/plc-projects/blob/febfd0468e17caf10c5c4a4d389a7428dacd35e0/GolfBall/PLC/GolfBallv0_3.L5X",
+    "sha256": "1f60154f44b27380f1db68c6fb65d4a3c7790e8d654ce93a7eeff70309c4db5a",
+    "bytes": 132114
+   },
+   "licence": "MIT",
+   "licence_file": "licences/isaacsgober-MIT.txt"
+  },
+  {
+   "name": "two_pos_actuator",
+   "version": "36.03",
+   "controller": "1769-L24ER-QB1B",
+   "acd": {
+    "url": "https://github.com/isaacsgober/logix-aoi-lib/blob/cc3b07f00cfced471d492474030f8c69087ea81b/Tests/TwoPosActuator/TwoPosActuator_Test.ACD",
+    "sha256": "1f5bf8758a2ea80a29bd6c5bab25fce15e895e9523f0d7fa921c54e8244bc2e1",
+    "bytes": 2012873
+   },
+   "l5x": {
+    "url": "https://github.com/isaacsgober/logix-aoi-lib/blob/cc3b07f00cfced471d492474030f8c69087ea81b/Tests/TwoPosActuator/TwoPosActuator_Test.L5X",
+    "sha256": "b2babab3c24c2312c7b85451080f30e1f60eb570b11fcec27344dbedb96c5fe9",
+    "bytes": 69123
+   },
+   "licence": "MIT",
+   "licence_file": "licences/isaacsgober-MIT.txt"
+  },
+  {
+   "name": "simple_example",
+   "version": "37.00",
+   "controller": "5069-L306ERM",
+   "acd": {
+    "url": "https://github.com/zwood16/py_l5x/blob/9d520d61ac3512cfee48301a3936a951243799a6/tests/fixtures/simple_example.ACD",
+    "sha256": "e3ce826921cb663d2e65d6aa975f8c9f82d2da9a95aed6a855acf7645c2c13ae",
+    "bytes": 4097389
+   },
+   "l5x": {
+    "url": "https://github.com/zwood16/py_l5x/blob/9d520d61ac3512cfee48301a3936a951243799a6/tests/fixtures/simple_example.L5X",
+    "sha256": "79c0260f55398c9f6f75fa9b353ccc3f4bdca704a3642b40cd83fb80b2a55b10",
+    "bytes": 218736
+   },
+   "licence": "MIT",
+   "licence_file": "licences/zwood16-MIT.txt"
+  }
+ ]
+}

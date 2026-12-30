@@ -291,6 +291,29 @@ why, and draws nothing, also when one of the two versions could be read. It does
   other scripts that look alike, and a viewer that reorders right-to-left letters may show two Hebrew or Arabic
   operands of one instruction in swapped places there; the pages keep them in order.
 
+## .ACD input (experimental: logic only)
+
+`rungstone diff OLD NEW` and `rungstone review OLD NEW` take a Studio 5000 `.ACD` project given by name, on one side or
+both. From it they read ladder rungs and structured text, with the names of their routines, programs and add-on
+instructions, and nothing else. This is not support for `.ACD` projects: for a full comparison, save both versions as
+`.L5X` in Studio 5000.
+
+- **Every report on an `.ACD` says what was not read**: tag values and tag declarations (data types, alias targets, scope, external access, produced and consumed tags); data types and their members; add-on instruction parameters, local tags, default values and revisions; comments and descriptions (of rungs, tags, routines, programs and modules; a comment inside structured text is part of its lines and is read); function block diagrams (FBD); sequential function charts (SFC), with their actions and transitions; source-protected (encrypted) routines; tasks, their order, rates and priorities, and which routine is a program's main or fault routine; modules, I/O configuration and network settings; motion axes, alarms, trends and data logs; safety marking (a project in which Rungstone sees safety content is refused as a whole); whether a rung belongs to an online edit that is still pending; controller properties, security settings and the change log.
+- **The coverage is always `partial`** and the exit code at least 1, also when no logic differs. An `.L5X` given on the
+  other side is cut down to its rungs and structured text too, and the report says so.
+- **Versions.** The reader was compared with `.L5X` exports of the same projects from Studio 5000 versions 32.02, 34.01, 35.03, 36.03 and 37.00.
+  Another version, or a controller Rungstone does not know, is refused. `--acd-untested` reads it all the same, and the
+  report then names it as untested. Safety content is refused with the flag too.
+- **It refuses rather than guesses.** Anything that does not add up refuses the whole file, with the reason: a part that
+  does not unpack, a declared count or length that does not match, a number that names no object, a rung in no routine or
+  in two, structured text with an edit still pending, any sign of safety content, more logic than the size caps. Then
+  nothing is compared and the exit code is 3.
+- **Other commands do not read it.** An `.ACD` in a folder or a git revision, or given to any other command, is listed as
+  not read, as before.
+
+Rockwell publishes no description of the format. How it was worked out, what it was checked on and the projects whose
+documentation helped are in [fixtures/plc/acd](../fixtures/plc/acd/README.md).
+
 ## Tag data in diff, review and what-changed
 
 A Rockwell export keeps each tag's values next to its declaration: a timer's preset, a counter's preset, a
