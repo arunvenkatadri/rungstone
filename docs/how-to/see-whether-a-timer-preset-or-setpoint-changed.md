@@ -130,7 +130,8 @@ tag_data/v1/Mixer.L5X and tag_data/v2/Mixer.L5X".
   read. Other forms (`Message`, `Alarm` and other parameter forms) and every `.L5K` tag value are compared by a
   fingerprint: data changed, values not shown. Parts no reader takes apart (module `ConfigData`, connection
   `RPI`, tag `Radix`, `ForceData` and others) are listed under *Changed, not read by Rungstone*.
-- The start values of data blocks in a SimaticML export are not compared: a change only there is not seen.
+- The start values of data blocks in a SimaticML export are compared by member; what logic reads a
+  start value is not traced.
 - Safety-rated tag data is never read: no value, member or use is shown, and a change is listed as a
   safety-related change, by fingerprint, for the safety team.
 - The export says what was saved in the file, not what is in the controller now; Rungstone never connects to a
