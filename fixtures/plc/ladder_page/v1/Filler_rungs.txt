@@ -1,0 +1,10 @@
+0: [XIC(Auto)XIO(Jam)[XIC(Start_PB) ,[XIC(Run) ,XIC(Restart_Req) ]XIO(Hold) ]XIC(Lid_Closed) ,XIC(Remote_Start) ]OTE(Run);
+1: XIC(Run)TON(Fill_Timer,3000,0);
+2: XIC(Fill_Timer.DN)CTU(Bottle_Count,24,0);
+3: GEQ(Bottle_Count.ACC,24)[RES(Bottle_Count) ,OTE(Case_Full) ];
+4: XIC(Infeed_Eye)OTE(Infeed_On);
+5: XIC(Infeed_On)XIO(Jam)OTE(Conv_On);
+6: XIC(Conv_On)OTE(Outfeed_On);
+7: XIC(Outfeed_On)XIO(Jam)OTE(Lamp);
+8: XIC(Lamp)ONS(Lamp_ONS)MOV(1,Fill_Qty);
+9: [XIC(Jam) ,XIC(Jam_Fault) ]OTE(Horn);

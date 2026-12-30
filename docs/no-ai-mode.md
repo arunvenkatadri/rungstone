@@ -67,7 +67,7 @@ instead, and `-o FILE` writes either to a file.
 | `parse FILES` | What an export contains: format, controller, counts of routines, rungs, ST lines, networks, tags and data types, and what was excluded as safety-related. `--json` is the full parse, without tag data values | `parse_project.py` |
 | `check FILES` | Static analysis: likely bugs and risky patterns (timers called conditionally, double writers, unguarded division, latches never cleared...) with where, why and a fix | `lint.py` |
 | `motion FILES` | Motion review of standard control code that commands servo axes: unread motion block errors and hard-coded motion values (Rockwell findings are experimental). Each is a thing to look at with its reasoning, traced by reading, not simulated or hardware-tested; safety motion functions are excluded, and no findings does not mean the code is free of motion problems. `--fail-on` defaults to medium here (the review raises no high findings), so an unread motion error fails a CI step and a hard-coded value alone does not | `motion_check.py` |
-| `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, values held in Rockwell tag data (see [Tag data](#tag-data-in-diff-review-and-what-changed)), and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks | `diff_exports.py` |
+| `diff OLD NEW` | What changed between two files or two project folders: POUs, rungs and ST lines, graphical networks element by element and wire by wire, declarations, data types, tasks, I/O links, values held in Rockwell tag data (see [Tag data](#tag-data-in-diff-review-and-what-changed)), and what else reads the changed tags. `--svg-dir DIR` writes side-by-side SVG redrawings of changed graphical networks. `--ladder-html FILE` (experimental) also writes one self-contained page that draws every changed ladder routine whole, before and after (see [The ladder page](#the-ladder-page)) | `diff_exports.py` |
 | `diff --git REV [REV]` | The same for two git revisions, or one revision against the working tree (`--repo`, `--path`). Git is only read | `diff_exports.py` |
 | `review OLD NEW` | The questions an engineer should answer about the change; also `--git REV [REV]`, or `--diff FILE` for a saved `diff --json` result. It never says a change is fine | `review_change.py` |
 | `what-changed BEFORE AFTER` | One review report of a change, for example one an AI assistant made in the vendor editor: what needs the engineer's attention first (interlocks, permissives, stops, guards, safety-related items), textual and graphical logic changes with before/after drawings, tags and data, what else the change can reach, the review questions, and a separate list of everything that could not be read or compared. Files, folders, or `--git REV [REV]`. `--html FILE` adds the visual page (experimental) with changed ladder rungs drawn before and after. See [review-ai-changes.md](review-ai-changes.md) and [exports-in-git.md](exports-in-git.md) | `change_report.py` |
@@ -242,6 +242,30 @@ python3 -m rungstone check plc/ --fail-on high -o check.md
   the first keeps its identity: its own changes are reported, shown with the scope the new version gives it (a
   declaration the two versions name differently is shown with its full place). When one file states a name twice where Rungstone cannot tell the two apart (two lists of one name
   in one resource), the second is compared as `GVL_Cell (2)`, in document order, and never replaces the first.
+
+## The ladder page
+
+`diff OLD NEW --ladder-html FILE` (also with `--git`) writes, next to the usual comparison, one HTML page with no
+scripts and no network references. It is **experimental**: a redrawing of what the export holds, not compared with
+the vendor editor's view. The comparison itself, its text and its `--json` result are the same with and without it
+(`--json` gains one field, `ladder_page`, with the page's counts).
+
+- Every ladder routine that was changed, added or removed is shown from its first rung to its last, old on the left
+  and new on the right, with what changed marked. Runs of unchanged rungs are folded.
+- The questions `review` asks stand beside the rung they are about, under the routine when they are about no single
+  rung, or in a list at the end when they are about something else. None is left out.
+- **Drawn:** rung text from Rockwell `.L5X`, `.L5K` and rung text files, and PLCopen XML ladder. XIC and XIO are drawn
+  as contacts, OTE, OTL and OTU as coils, and every other instruction, timers, counters and add-on instructions
+  included, as a box. The operands of common instructions are named; those of the others are numbered.
+- **Not drawn, shown as text and counted:** a rung whose text could not be read, a rung nested too deep to draw,
+  SLC 500 ASCII rungs and Siemens LAD. The table at the top of the page counts them on each side.
+- **Withheld:** a rung with a safety instruction is named and counted, and its content is not shown.
+- **Not on the page as drawings, and named at its end:** changed routines in other languages, tags, data types and
+  the rest of the comparison, whose full text is printed there. A rung's type in the export (an online edit that is
+  still pending, for example) is shown and not compared.
+
+The page counts its rungs against the parsed routines. If one would be missing, no page is written, the comparison is
+still printed, and the exit code is 5.
 
 ## Tag data in diff, review and what-changed
 

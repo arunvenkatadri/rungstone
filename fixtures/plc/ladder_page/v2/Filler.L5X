@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="33.01" TargetName="Filler" TargetType="Program" ContainsContext="true" ExportDate="Mon Dec 07 08:00:00 2026">
+<Controller Use="Context" Name="Filler_Cell" ProcessorType="1756-L83E" MajorRev="33" MinorRev="11">
+<Programs Use="Context">
+<Program Use="Target" Name="Filler" TestEdits="false" MainRoutineName="Fill" Disabled="false" UseAsFolder="false">
+<Tags>
+<Tag Name="Auto" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Jam" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Start_PB" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Run" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Restart_Req" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Remote_Start" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Hold" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Lid_Closed" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Case_Full" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Jam_Fault" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Legacy_In" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Legacy_En" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Legacy_Out" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Infeed_On" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Infeed_Eye" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Outfeed_On" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Lamp" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Horn" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Purge_Valve" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Rinse_Valve" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Conv_On" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Line_Ready" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Lamp_ONS" TagType="Base" DataType="BOOL" ExternalAccess="Read/Write"/>
+<Tag Name="Fill_Qty" TagType="Base" DataType="DINT" ExternalAccess="Read/Write"/>
+<Tag Name="Fill_Rate" TagType="Base" DataType="REAL" ExternalAccess="Read/Write"/>
+<Tag Name="Fill_Timer" TagType="Base" DataType="TIMER" ExternalAccess="Read/Write"/>
+<Tag Name="Bottle_Count" TagType="Base" DataType="COUNTER" ExternalAccess="Read/Write"/>
+</Tags>
+<Routines>
+<Routine Name="Fill" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N">
+<Comment><![CDATA[Run latch: nested branches, start or restart while not on hold]]></Comment>
+<Text><![CDATA[[XIC(Auto)XIO(Jam)[XIC(Start_PB) ,[XIC(Run) ,XIC(Restart_Req) ,XIC(Line_Ready) ]XIO(Hold) ] ,XIC(Remote_Start) ]OTE(Run);]]></Text>
+</Rung>
+<Rung Number="1" Type="N">
+<Comment><![CDATA[Fill time]]></Comment>
+<Text><![CDATA[XIC(Run)TON(Fill_Timer,4500,0);]]></Text>
+</Rung>
+<Rung Number="2" Type="N">
+<Text><![CDATA[XIC(Fill_Timer.DN)CTU(Bottle_Count,24,0);]]></Text>
+</Rung>
+<Rung Number="3" Type="N">
+<Comment><![CDATA[Case is full at 24 bottles]]></Comment>
+<Text><![CDATA[GEQ(Bottle_Count.ACC,24)[RES(Bottle_Count) ,OTE(Case_Full) ];]]></Text>
+</Rung>
+<Rung Number="4" Type="N">
+<Text><![CDATA[XIC(Case_Full)MOV(0,Fill_Qty)Case_Log(Case_Log_1,Case_Full);]]></Text>
+</Rung>
+<Rung Number="5" Type="N">
+<Text><![CDATA[XIC(Infeed_Eye)OTE(Infeed_On);]]></Text>
+</Rung>
+<Rung Number="6" Type="N">
+<Text><![CDATA[XIC(Infeed_On)XIO(Jam)OTE(Conv_On);]]></Text>
+</Rung>
+<Rung Number="7" Type="N">
+<Text><![CDATA[XIC(Conv_On)OTE(Outfeed_On);]]></Text>
+</Rung>
+<Rung Number="8" Type="N">
+<Text><![CDATA[XIC(Outfeed_On)XIO(Jam)OTE(Lamp);]]></Text>
+</Rung>
+<Rung Number="9" Type="N">
+<Text><![CDATA[XIC(Lamp)ONS(Lamp_ONS)MOV(1,Fill_Qty);]]></Text>
+</Rung>
+<Rung Number="10" Type="N">
+<Text><![CDATA[[XIC(Jam) ,XIC(Jam_Fault) ]OTE(Horn);]]></Text>
+</Rung>
+<Rung Number="11" Type="N">
+<Text><![CDATA[XIC(Legacy_In)XIC(Legacy_En)OTE(Legacy_Out;]]></Text>
+</Rung>
+<Rung Number="12" Type="N">
+<Text><![CDATA[CROUT(Gate_Out,FEEDBACK,100,Lamp,Horn,Lamp,Horn,Lamp,Horn);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+<Routine Name="Idle" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N">
+<Text><![CDATA[XIO(Run)OTE(Lamp);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+<Routine Name="Rinse" Type="RLL">
+<RLLContent>
+<Rung Number="0" Type="N">
+<Comment><![CDATA[Rinse while on hold]]></Comment>
+<Text><![CDATA[XIC(Hold)OTE(Rinse_Valve);]]></Text>
+</Rung>
+<Rung Number="1" Type="N">
+<Text><![CDATA[XIC(Rinse_Valve)TOF(Fill_Timer,500,0);]]></Text>
+</Rung>
+</RLLContent>
+</Routine>
+<Routine Name="Rate" Type="ST">
+<STContent>
+<Line Number="0"><![CDATA[Fill_Rate := 1.5;]]></Line>
+</STContent>
+</Routine>
+</Routines>
+</Program>
+</Programs>
+</Controller>
+</RSLogix5000Content>

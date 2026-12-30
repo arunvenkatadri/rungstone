@@ -29,6 +29,22 @@ report in `Mixer.md` is the same with or without `--html`. `what-changed` refuse
 input folder, or inside the repository with `--git`, except under that folder's top-level `.rungstone/`; add
 `.rungstone/` to `.gitignore`.
 
+To see the whole routine around the change, with the review questions beside the rungs, use `diff --ladder-html`
+(also experimental):
+
+```sh
+python3 -m rungstone diff fixtures/plc/graphical/rockwell/Mixer_v1.L5X fixtures/plc/graphical/rockwell/Mixer_v2.L5X --ladder-html .rungstone/examples/Mixer-ladder.html -o .rungstone/examples/Mixer-diff.md
+```
+
+Output (exit code 1: there are changes):
+
+````text
+wrote .rungstone/examples/Mixer-diff.md
+````
+
+The page is `.rungstone/examples/Mixer-ladder.html`. [The ladder page](../no-ai-mode.md#the-ladder-page)
+says what it draws and what it shows as text.
+
 ## In Claude Code or Codex
 
 In Claude Code with the Rungstone plugin:

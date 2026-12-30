@@ -349,10 +349,20 @@ def cmd_diff(a):
     argv = diff_inputs(a, a._error)
     if a.svg_dir:
         argv += ["--svg-dir", a.svg_dir]
+    if a.ladder_html:
+        try:
+            _module("change_report").outside_inputs(a.ladder_html, [a.repo] if a.git else [a.old, a.new], "--ladder-html")
+        except SystemExit as e:
+            raise CliError(INPUT, str(e.code))
+        argv += ["--ladder-html", a.ladder_html]
     with Scratch() as s:
         call("diff_exports", argv + ["--context", str(a.context), "-o", s.path("diff.json"), "--md", s.path("diff.md")])
         res, md = s.read("diff.json", True), s.read("diff.md")
     emit(a, md, res)
+    page_error = (res.get("ladder_page") or {}).get("error")
+    if page_error:   # the comparison is out in full; the page is not
+        sys.stderr.write("rungstone diff: internal error: %s\n" % page_error)
+        return INTERNAL
     return covered(ATTENTION if diff_has_changes(res) and not a.exit_zero else OK, res)
 
 
@@ -795,6 +805,8 @@ def self_tests():
                   "--exit-zero"]),
         ("diff (graphical, SVG)", ["diff", f("graphical", "plcopen", "Batch_v1.xml"), f("graphical", "plcopen", "Batch_v2.xml"),
                                    "--svg-dir", "{tmp}/svg", "--exit-zero"]),
+        ("diff (ladder page)", ["diff", f("ladder_page", "v1", "Filler.L5X"), f("ladder_page", "v2", "Filler.L5X"),
+                                "--ladder-html", "{tmp}/ladder.html", "--exit-zero"]),
         ("review", ["review", f("codesys_diff", "Dosing_v1_PLCopen.xml"), f("codesys_diff", "Dosing_v2_PLCopen.xml"),
                     "--exit-zero"]),
         ("what-changed (mixed, with gaps)", ["what-changed", os.path.join(ROOT, "fixtures", "plc", "ai_change", "before"),
@@ -985,6 +997,11 @@ def build_parser():
                  "Exit 1 when there are changes, like diff(1).")
     _diff_inputs(p)
     p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side SVG redrawing of each changed graphical network here")
+    p.add_argument("--ladder-html", metavar="FILE", help="also write one self-contained HTML page that draws every "
+                                                         "changed ladder routine from its first rung to its last, "
+                                                         "before and after, with the review questions beside the "
+                                                         "rungs they are about; a rung it cannot draw is shown as "
+                                                         "text and counted")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
     _exit_zero(p, "there are changes (never when input was not read)")
