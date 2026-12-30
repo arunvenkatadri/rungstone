@@ -407,6 +407,8 @@ def to_md(res):
              res["summary"]["bindings"], ", ".join("%s %d" % (mt.key(k), v)
                                                    for k, v in sorted(res["summary"]["by_status"].items())),
              res["summary"]["conflicts"], C(res.get("plc_source")) if res.get("plc_source") else "none")]
+    if res.get("nothing_read"):
+        L[1:1] = ["", "**Nothing was read**, so nothing below was checked: %s" % T(" ".join(res["nothing_read"].split()))]
     if res.get("excluded_safety"):
         L += ["", "**Safety logic excluded (not analysed):** " + "; ".join(
             "%s (%s, %s)" % (C(e["name"]), C(e["reason"]), C(e["confidence"])) for e in res["excluded_safety"])]
@@ -446,10 +448,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
     hashes = input_hashes(args.hmi, args.program or (args.plc[0] if args.plc else None)) if args.simulate else None
     inv = parse_hmi.parse_paths(args.hmi)
+    nothing = parse_hmi.nothing_read(inv)
     model = PlcModel(args.plc, args.tagmap) if (args.plc or args.tagmap) else None
     res = verify(inv, model, args.target)
     res["inventory_summary"] = inv["summary"]
-    if args.simulate:
+    if nothing:
+        # the reports asked for are still written, so a caller that opens them finds the reason, not an old report
+        res["nothing_read"] = nothing.strip()
+    elif args.simulate:
         prog = args.program or (args.plc[0] if args.plc else None)
         scen = build_scenarios(inv)
         broken = set(hc.norm_path(b["path"]) for b in res["bindings"] if b["status"] in ("broken", "member_invalid") and b.get("path"))
@@ -479,11 +485,12 @@ def main(argv=None):
                       "target_path": None, "target_sha256": None, "scenarios_sha256": None, "mapping_sha256": None,
                       "runs": [dict(((k, v) for k, v in r.items() if v is not None), id="H%d" % (n + 1),
                                     name=r.get("scenario")) for n, r in enumerate(res["simulation"])]}
-            vr = state.load(d, "verify_results.json", {"label": LABEL, "runs": []})
-            vr.setdefault("runs", []).append({"source": "rungstone-hmi-scada/verify_bindings", "at": runset["run_at"],
-                                              "label": LABEL, "results": res["simulation"],
-                                              "targets": runset["targets"], "source_sha256": runset["source_sha256"]})
-            state.save(d, "verify_results.json", vr)
+            with state.locked(d):
+                vr = state.load(d, "verify_results.json", {"label": LABEL, "runs": []})
+                vr.setdefault("runs", []).append({"source": "rungstone-hmi-scada/verify_bindings", "at": runset["run_at"],
+                                                  "label": LABEL, "results": res["simulation"],
+                                                  "targets": runset["targets"], "source_sha256": runset["source_sha256"]})
+                state.save(d, "verify_results.json", vr)
             state.append_history(d, runset)
             state.log(d, "verify", "HMI bindings, %d scenario(s): %s" % (
                 len(res["simulation"]), ", ".join("%s sha256 %s" % (t["path"], t["sha256"]) for t in runset["targets"])))
@@ -496,6 +503,7 @@ def main(argv=None):
         open(args.md, "w", encoding="utf-8").write(to_md(res))
     sys.stderr.write("verify_bindings: %d bindings %s, %d conflicts\n" % (
         res["summary"]["bindings"], res["summary"]["by_status"], res["summary"]["conflicts"]))
+    parse_hmi.exit_if_nothing_read(inv, "verify_bindings", "Any report written holds no bindings, only the reason.")
 
 
 if __name__ == "__main__":

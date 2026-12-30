@@ -9,6 +9,7 @@ question for the engineer who owns the change:
   signals whose names read like safety or interlock signals;
 - conditions that no longer gate an output or a state (a permissive or interlock that may have been
   removed), and logic that wrote something and is gone;
+- conditions that changed in structured text: a term, an operator, a number, the branch, a jump before a write;
 - changes to what drives a physical output or a function block output;
 - timer presets, timers added or removed, TIME initial values;
 - task cycle time, priority and call-list changes, and TwinCAT task settings that disagree;
@@ -38,8 +39,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diff_exports as de  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import parse_project as pp  # noqa: E402
+import st_guards  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 CATEGORIES = [
@@ -63,7 +66,8 @@ CATEGORIES = [
 INTERLOCK_WORD_RE = re.compile(r"(?i)(interlock|permissive|perm_|_perm\b|guard|estop|e_stop|emerg|light_?curtain|"
                                r"safe|fault|trip|limit|lockout|enable|ready|ok\b|_ok|full|overload|door)")
 COND_RE = re.compile(r"^\s*(IF|ELSIF|WHILE)\b.*\b(THEN|DO)\b", re.I)
-IDENT_RE = re.compile(r"(?<![#\w.])([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
+# a name, in SCL after its # too (#Guard), but not what a # with something before it types (16#FF, INT#5)
+IDENT_RE = re.compile(r"(?<![\w.])(?<![\w\"]#)([A-Za-z_][\w]*(?:#\d+)?(?:\.[A-Za-z_][\w]*)*)")
 # a duration literal (T#5S, TIME#1h30m, LT#-2.5s), not a name such as LT#1.OUT (the first LT function block)
 TIME_RE = re.compile(r"\b(L?T|L?TIME)#-?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s)(?:_?\d+(?:\.\d+)?(?:ms|us|ns|d|h|m|s))*\b", re.I)
 TIMER_FB_RE = re.compile(r"\b(TON|TOF|TP|RTO|TONR|TOFR|LTON|LTOF|LTP)\b")
@@ -80,10 +84,32 @@ SIZES = {"BOOL": 1, "SINT": 8, "USINT": 8, "BYTE": 8, "INT": 16, "UINT": 16, "WO
          "DWORD": 32, "REAL": 32, "TIME": 32, "LINT": 64, "ULINT": 64, "LWORD": 64, "LREAL": 64, "LTIME": 64}
 
 
+# a comment of one line: // to the end, or (* ... *) or /* ... */ closed on the same line
+LINE_COMMENT_RE = linear_re.SpanRegex(r"//.*$|<<paren>>|<<slash>>",
+                                      paren=linear_re.Span(r"\(\*", r"[^\n]*?\*\)", body=r"[^\n]*"),
+                                      slash=linear_re.Span(r"/\*", r"[^\n]*?\*/", body=r"[^\n]*"))
+
+
+def code_hunk(h, scl=False):
+    """A hunk of structured text as the code it changes: each line without its comments, and no line that is only
+    comment. A line that a comment over several lines covers has its code in "code" (diff_exports.code_in_comments).
+    So code commented out, in any form, is code removed, and a hunk that changes only comments is a comment change."""
+    if h.get("kind") != "line":
+        return h
+    out = dict(h)
+    for side in ("old", "new"):
+        lines = [(x, x["code"] if "code" in x else de.plc_text.st_code_lines([x.get("text") or ""], scl)[0])
+                 for x in h.get(side) or []]
+        out[side] = [dict(x, text=code) for x, code in lines if code.strip()]
+    old, new = bool(out["old"]), bool(out["new"])
+    out["op"] = h["op"] if old and new else "removed" if old else "added" if new else "comment"
+    return out
+
+
 def idents(lines):
     out = set()
     for l in lines:
-        text = re.sub(r"//.*$|\(\*.*?\*\)", "", l.get("text") or "")
+        text = LINE_COMMENT_RE.sub("", l.get("text") or "")
         text = TIME_RE.sub(" ", text)
         for m in IDENT_RE.finditer(text):
             w = m.group(1)
@@ -549,7 +575,7 @@ def review_logic(rv, res, outputs):
             rv.ask("graphical", r, "The graphical (%s) logic of `%s` changed, and Rungstone cannot show it as text or say "
                    "which conditions or outputs moved. Has someone compared both versions network by network in the "
                    "vendor tool?" % (de.graphical_label(c.get("language")), r))
-        asked_before = len(rv.items)
+        asked_before, conditions_gone = len(rv.items), []
         # rungs that only moved (the same text removed in one place and added in another, and the graph comparison
         # says a rung moved): asked about as a move above, not as logic removed or added
         moved = set()
@@ -564,6 +590,7 @@ def review_logic(rv, res, outputs):
                         # sheets after a moved one are renumbered) only when every copy of it removed is added back
                         if norm(x) in other and (h.get("kind") != "network" or other[norm(x)] == mine[norm(x)]):
                             moved.add((side, str(x.get("number"))))
+        gone_at = dict((x["line"], x["target"]) for x in c.get("writes_gone") or [])
         stl_change = (c.get("language") or "").upper() == "STL" and any(h["op"] != "comment" for h in c["hunks"])
         for h in c["hunks"]:
             if h["op"] == "comment":
@@ -573,6 +600,9 @@ def review_logic(rv, res, outputs):
                 continue
             w = where(r, h)
             ev = snippet(h)
+            h = code_hunk(h, (c.get("language") or "").upper() == "SCL")
+            if h["op"] == "comment":
+                continue
             lang = (c.get("language") or "").upper()
             ids = stl_idents if lang == "STL" else rll_idents if lang == "RLL" else idents
             old_ids, new_ids = ids(h.get("old") or []), ids(h.get("new") or [])
@@ -584,7 +614,7 @@ def review_logic(rv, res, outputs):
                        "safety-rated signal? If so, the safety team reviews the change and the logic stays with "
                        "them." % ", ".join("`%s`" % t for t in touched), ev)
             if h["op"] in ("changed", "removed") and writes and gone:
-                per = per_target(h)
+                per = per_target(h, gone_at)
                 pairs = [(t, sorted(g)) for t, g in per.items() if g] if per is not None else [(", ".join(sorted(writes)), gone)]
                 for target, gl in pairs:
                     gl = [g for g in gl if INTERLOCK_WORD_RE.search(g)] or gl
@@ -605,14 +635,21 @@ def review_logic(rv, res, outputs):
                     COND_RE.search(x.get("text") or "") for x in h.get("old") or []):
                 # an IF / ELSIF / WHILE condition lost a term: the statements under it now run without it
                 gl = [g for g in gone if INTERLOCK_WORD_RE.search(g)] or gone
-                rv.ask("interlock", w, "%s no longer appear%s in a condition (%s). Was removing %s intended, and what "
-                       "now stops the statements under that condition when %s is not met?"
+                rv.ask("interlock", w, CONDITION_GONE
                        % (", ".join("`%s`" % g for g in gl), "s" if len(gl) == 1 else "",
                           "; ".join((x.get("text") or "").strip() for x in h.get("new") or []) or "removed",
                           "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
+            elif h["op"] == "removed" and not writes and gone and any(COND_RE.search(x.get("text") or "") for x in h["old"]):
+                conditions_gone.append((w, gone, ev))
             if h["op"] == "removed" and h.get("writes_removed"):
                 rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
                        "keep its last value?" % ", ".join("`%s`" % x for x in h["writes_removed"]), ev)
+            # a write replaced by a write of something else is a write removed
+            replaced = sorted(set(gone_at[x["number"]] for x in h.get("old") or [] if x.get("number") in gone_at)
+                              - set(h.get("writes_added") or []) - written(h.get("new") or []))
+            if h["op"] == "changed" and replaced:
+                rv.ask("interlock", w, "Logic that wrote %s was removed. Does something else write it now, or does it "
+                       "keep its last value?" % ", ".join("`%s`" % x for x in replaced), ev)
             hit = sorted(writes.intersection(outputs))
             for t in hit:
                 if t in (h.get("writes_added") or []):
@@ -625,6 +662,17 @@ def review_logic(rv, res, outputs):
             review_timers(rv, w, h, ev)
             if h.get("kind") == "line":
                 review_st_conditions(rv, w, h, ev, (c.get("language") or "").upper() == "SCL")
+        review_unguarded(rv, r, c, rv.items[asked_before:])
+        for w, names, ev in conditions_gone:
+            # a condition line removed: whatever st_guards.py made of it, its names are asked about
+            text = " ".join(q["question"].split(" no longer appear")[0] for q in rv.items[asked_before:]
+                            if " no longer appear" in q["question"])
+            names = [x for x in names if "`%s`" % x not in text]
+            gl = [x for x in names if INTERLOCK_WORD_RE.search(x)] or names
+            if gl:
+                rv.ask("interlock", w, CONDITION_GONE % (", ".join("`%s`" % x for x in gl), "s" if len(gl) == 1 else "", "removed",
+                       "it" if len(gl) == 1 else "them", "that condition" if len(gl) == 1 else "those conditions"), ev)
+        review_conditions(rv, r, c, rv.items[asked_before:])
         if stl_change and len(rv.items) == asked_before:
             # the rules above can miss an STL change (an inverted contact A -> AN, a changed jump): it must still
             # reach a person
@@ -633,7 +681,164 @@ def review_logic(rv, res, outputs):
             rv.ask("interlock", r, "The STL logic of `%s` changed (network %s), and none of Rungstone's rules raised "
                    "a question about it. They do not cover every STL change, such as a contact inverted (A to AN) "
                    "or a jump changed. Has someone checked the change statement by statement?"
-                   % (r, ", ".join(nets) or "?"), snippet(c["hunks"][0]))
+                   % (r, ", ".join(nets) or "?"),
+                   snippet(next(h for h in c["hunks"] if h["op"] != "comment")))
+
+
+CONDITION_GONE = ("%s no longer appear%s in a condition (%s). Was removing %s intended, and what now stops the statements "
+                  "under that condition when %s is not met?")
+
+
+def review_unguarded(rv, r, c, asked):
+    """Ask about each write that lost a condition (st_guards.py) which no question of this routine names yet: its
+    IF and END_IF are gone or commented out, it was moved out of the block, or an early RETURN went."""
+    def lost(q):
+        return q["question"].split(" no longer appear")[0]
+
+    def named(x, target):
+        """Whether a question asked already says that name x is gone from the logic of target, or from a condition."""
+        return any(" no longer appear" in q["question"] and
+                   ("`%s`" % x in lost(q) or "`%s`" % x.split(".")[0] in lost(q)) and
+                   (re.search(r"[`\s]%s[`,]" % re.escape(target), q["question"]) or "in a condition (" in q["question"])
+                   for q in asked)
+    groups = {}
+    for u in c.get("unguarded") or []:
+        names = [x for x in u["names"] if not named(x, u["target"])]
+        names = [x for x in names if INTERLOCK_WORD_RE.search(x)] or names
+        # a write that lost several conditions of which one was asked about is asked about for the others only when
+        # they read like an interlock
+        if len(names) < len(u["names"]) and not any(INTERLOCK_WORD_RE.search(x) for x in names):
+            continue
+        g = groups.setdefault((tuple(names), u["call"]), [])
+        g.append(u)
+    for (names, call), us in groups.items():
+        targets = []
+        for u in us:
+            if u["target"] not in targets:
+                targets.append(u["target"])
+        shown = ", ".join("`%s`" % t for t in targets[:8]) + (" and %d more" % (len(targets) - 8) if len(targets) > 8 else "")
+        one = len(names) == 1
+        words = [re.compile(r'(?<![\w.])%s(?!\w)' % re.escape(x.split(".")[-1]), re.I) for x in names]
+        hunks = [h for h in c["hunks"] if h["op"] != "comment"]
+        about = [h for h in hunks if any(p.search(x.get("text") or "") for p in words for x in h.get("old") or [])]
+        rv.ask("interlock", "%s line %s" % (r, us[0]["new_line"]),
+               "%s no longer appear%s in the logic that %s %s, or in a condition around it. Was removing %s as a condition "
+               "intended, and what now stops %s when %s is not met?" % (
+                   ", ".join("`%s`" % x for x in names), "s" if one else "", "calls" if call else "writes", shown,
+                   "it" if one else "them", shown, "that condition" if one else "those conditions"),
+               snippet((about or hunks)[0]) if hunks else [])
+
+
+# what the questions about a write that overrides another say of it
+SECOND_WRITE = ("` is now assigned on more than one", "` is now written again inside", "` is now set to the constant")
+
+
+def cut(old, new, width=160):
+    """Two texts as a question shows them: long ones only around the first place where they differ."""
+    if max(len(old), len(new)) <= width:
+        return old, new
+    at = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+    start = max(0, at - width // 2)
+    return tuple(("..." if start else "") + t[start:start + width] + ("..." if len(t) > start + width else "") for t in (old, new))
+
+
+def steps_text(steps):
+    """The steps of the way to a write (st_conditions.py) in a question: `IF Guard`, `RETURN` when `Fault`."""
+    out = []
+    for s in steps[:4]:
+        m = re.match(r"((?:RETURN|EXIT|CONTINUE|(?:JMP|GOTO) \S+))(?: when (.*))?\Z", s, re.S)
+        out.append("`%s` when `%s`" % m.groups() if m and m.group(2) else "`%s`" % s)
+    return " and ".join(out) + (" and %d more" % (len(steps) - 4) if len(steps) > 4 else "") if out else "no condition"
+
+
+def target_list(names):
+    names = list(dict.fromkeys(names))
+    return ", ".join("`%s`" % t for t in names[:8]) + (" and %d more" % (len(names) - 8) if len(names) > 8 else "")
+
+
+def review_conditions(rv, r, c, asked):
+    """Ask about each write whose condition changed (st_conditions.py): a term added, another operator, another
+    branch, a jump before it, a second write. Not when a question of this routine already names a condition the write lost, or
+    when all that changed is a NOT or an AND/OR that a question about that line names (unless the write now runs in
+    fewer cases where that question says OR)."""
+    lost_in, turned, second, times = {}, {}, {}, set()
+    for q in asked:
+        text = q["question"]
+        if " no longer appear" in text:
+            for x in re.findall(r"`([^`]+)`", text.split(" no longer appear")[0]):
+                lost_in.setdefault(x, []).append(text)
+        if " is now read " in text or " now joined with " in text:
+            turned.setdefault(q["where"], []).append(text)
+        if any(x in text for x in SECOND_WRITE):
+            second.setdefault(q["where"], []).append(st_guards.plain(text.split("`")[1]))
+        if q["category"] == "timer":
+            times.add(q["where"])
+    hunks = [h for h in c["hunks"] if h["op"] != "comment"]
+    at = [{}, {}]
+    for i, h in enumerate(hunks):
+        for side, name in zip(at, ("old", "new")):
+            for x in h.get(name) or []:
+                side.setdefault(x.get("number"), i)
+    for g in c.get("conditions") or []:
+        ws = [w for w in g["writes"] if not any(
+            re.search(r"[`\s]%s[`,]" % re.escape(w["target"]), q) or "in a condition (" in q
+            for x in w["lost"] for q in lost_in.get(x, ()))]
+        about = [hunks[i] for i in sorted(set(side[n] for side, ns in zip(at, g["lines"]) for n in ns if n in side))]
+        places = [where(r, h) for h in about]
+        if g.get("added"):
+            ws = [w for w in ws if not any(w["target"] in second.get(p, ()) for p in places)]
+            if ws:
+                one = len(set(w["target"] for w in ws)) == 1
+                rv.ask("interlock", "%s line %s" % (r, ws[0]["line"]),
+                       "%s %s now also written %s, besides the writes the old version had. On a scan where both run, the later one "
+                       "counts. Can that bypass an interlock or a stop? Is the change intended in every mode (auto, manual, "
+                       "fault, restart)?" % (
+                           target_list(w["target"] for w in ws), "is" if one else "are",
+                           "under " + steps_text([cut(t, "")[0] for t in g["new"][-4:]]) if g["new"] else "with no condition around it"),
+                       snippet((about or hunks)[0]) if hunks else [])
+            continue
+        words = [set(re.findall(r"[\w.\[\]]+", " ".join(g[k] + g.get(k + "_value", [])).upper())).difference(
+            BOOL_OPS, ("NOT", "TRUE", "FALSE")) for k in ("old", "new")]
+        known = [q for p in places for q in turned.get(p, ())]
+        if not ws or known and words[0] == words[1] and not (
+                any(w["cases"] == "fewer" for w in ws) and any("joined with OR" in q for q in known)):
+            continue
+        # a time of a timer call that a question about the timer names
+        if not g["old"] and not g["new"] and times.intersection(places) and [
+                TIME_RE.sub("T", t) for t in g["old_value"]] == [TIME_RE.sub("T", t) for t in g["new_value"]]:
+            continue
+        call = ws[0]["call"]
+        ran = " or ".join(w for w, c_ in (("written", False), ("called", True)) if any(x["call"] == c_ for x in ws))
+        shown = target_list(w["target"] for w in ws)
+        one = len(set(w["target"] for w in ws)) == 1
+        said = []
+        if g["old"] or g["new"]:
+            old, new = [(list(g[k]) or [""]) for k in ("old", "new")]
+            if len(old) == len(new) == 1:
+                old, new = [[t] if t else [] for t in cut(old[0], new[0])]
+            else:
+                old, new = [[t if len(t) <= 160 else t[:157] + "..." for t in ts if t] for ts in (old, new)]
+            said.append("The condition of a block with no write or call that Rungstone reads changed: %s before, %s now." % (
+                steps_text(old), steps_text(new)) if call is None else
+                "The condition under which %s %s %s changed: %s before, %s now." % (
+                shown, "is" if one else "are", ran, steps_text(old), steps_text(new)))
+        if "old_value" in g:
+            pairs = [cut(a, b) for a, b in zip(g["old_value"], g["new_value"])] if len(g["old_value"]) == len(g["new_value"]) else None
+            old, new = [", ".join("`%s`" % t for t in ts) or "none" for ts in (zip(*pairs) if pairs else (g["old_value"], g["new_value"]))]
+            said.append("The %s %s changed: %s before, %s now." % (
+                "inputs of the call of" if call else "expression written to", shown, old, new))
+        value = "old_value" in g
+        for cases in ("more", "fewer") if call is not None else ():
+            of = [w["target"] for w in ws if w["cases"] == cases]
+            if of:
+                both = len(set(w["cases"] for w in ws)) > 1
+                said.append("%s %s in %s cases than before.%s" % (
+                    target_list(of) if both else "It" if one else "They",
+                    "can now be TRUE" if value else "%s now %s" % ("is" if len(set(of)) == 1 else "are", ran), cases,
+                    " Can that bypass an interlock or a stop?" if cases == "more" else
+                    " If a stop or a reset depends on it, what does that in the cases left out?"))
+        said.append("Is the change intended in every mode (auto, manual, fault, restart)?")
+        rv.ask("interlock", "%s line %s" % (r, ws[0]["line"]), " ".join(said), snippet((about or hunks)[0]) if hunks else [])
 
 
 ST_TOKEN_RE = re.compile(r"(?i)\b(AND_THEN|OR_ELSE|AND|OR|XOR|NOT)\b|(\"[^\"]*\"(?:\.(?:\"[^\"]*\"|[A-Za-z_]\w*))*)|"
@@ -648,7 +853,7 @@ def operand_forms(lines, scl=False):
     The joining operator is the AND/OR/XOR on its left, else the one on its right, else '' (an operand on its own)."""
     out = {}
     for x in lines:
-        text = re.sub(r"//.*$|\(\*.*?\*\)", "", x.get("text") or "")
+        text = LINE_COMMENT_RE.sub("", x.get("text") or "")
         text = TIME_RE.sub(" ", text)
         m = re.match(r"^\s*%s\s*:=" % de.plc_text.ST_NAME, text)
         if m:
@@ -735,11 +940,17 @@ def review_st_conditions(rv, w, h, ev, scl=False):
                        % (m.group(1), v, v), ev)
 
 
-ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#]*)\s*:=\s*(.*)$")
+ASSIGN_RE = re.compile(r"^\s*([A-Za-z_#][\w.\[\]#%]*)\s*:=\s*(.*)$")
 
 
-def per_target(h):
-    """For ST assignments: {target: identifiers its old expression read and its new one no longer reads}.
+def written(lines):
+    """The targets a run of structured-text lines assigns."""
+    return set(st_guards.plain(m.group(1)) for m in (ASSIGN_RE.match(x.get("text") or "") for x in lines) if m)
+
+
+def per_target(h, gone_at=None):
+    """For ST assignments: {target: identifiers its old expression read and its new one no longer reads}. A target
+    whose write is gone (gone_at: {old line: target}) is one of them, with what the new lines do not read.
     None when the hunk is not plain assignments (ladder rungs, IF blocks), so the caller asks per hunk."""
     def collect(lines):
         out = {}
@@ -747,12 +958,16 @@ def per_target(h):
             m = ASSIGN_RE.match(x.get("text") or "")
             if not m:
                 return None
-            out.setdefault(m.group(1), set()).update(idents([{"text": m.group(2)}]))
+            out.setdefault(m.group(1).lstrip("#"), set()).update(idents([{"text": m.group(2)}]))
         return out
     a, b = collect(h.get("old") or []), collect(h.get("new") or [])
     if a is None or b is None:
         return None
-    return dict((t, a[t] - b.get(t, set())) for t in a if t in b or h["op"] == "removed")
+    gone = set((gone_at or {}).get(x.get("number")) for x in h.get("old") or [])
+    new = set().union(*b.values()) if b else set()
+    # what a latch reads of itself (Motor := Start OR Motor) is no condition of it
+    return dict((t, a[t] - (b[t] if t in b else set() if h["op"] == "removed" else new) - {t})
+                for t in a if t in b or h["op"] == "removed" or t in gone)
 
 
 def review_timers(rv, w, h, ev):
@@ -776,20 +991,33 @@ def review_timers(rv, w, h, ev):
                "and reset stay as intended?" % (", ".join(sorted(of)) or "none", ", ".join(sorted(nf)) or "none"), ev)
 
 
+ADDRESS_MOVED = "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
+
+
+def declared_address(text):
+    m = re.match(r'\s*(?:"[^"]*"|\w+)\s*AT\s+(%[^\s:]+)', text, re.I)
+    return m.group(1) if m else None
+
+
 def review_declarations(rv, res):
+    # a global whose address changed is asked about as a tag (review_declared)
+    moved = set((t["name"], t["changes"]["address"]["old"], t["changes"]["address"]["new"])
+                for t in res["tags"]["changed"] if "address" in t["changes"])
     for d in res.get("declarations") or []:
         w = "%s %s" % (d["kind"], d["object"])
-        for h in d["hunks"]:
-            olds = {decl_name(x["text"]): x["text"] for x in h["old"] if decl_name(x["text"])}
-            news = {decl_name(x["text"]): x["text"] for x in h["new"] if decl_name(x["text"])}
+        for h, olds, news in changed_declarations(d["hunks"]):
             ev = snippet(h)
             for n in sorted(set(olds).intersection(news)):
-                a, b = init_of(olds[n]), init_of(news[n])
+                a, b = olds[n][0], news[n][0]
                 if a != b and (a is not None or b is not None):
-                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n], re.I) else "type"
+                    cat = "timer" if TIME_RE.search((a or "") + (b or "")) or re.search(r":\s*L?TIME\b", news[n][1], re.I) else "type"
                     rv.ask(cat, w, "Initial value of `%s` changed (%s -> %s). When does the new value take effect on the "
                            "running machine (a download, a cold start, never for a PERSISTENT/RETAIN value), and does "
                            "anything rely on the old one?" % (n, a or "none", b or "none"), ev)
+            for n in sorted(set(olds).intersection(news)):
+                a, b = (declared_address(x[n][1]) for x in (olds, news))
+                if a != b and (n, a, b) not in moved:
+                    rv.ask("io", w, ADDRESS_MOVED % (n, a or "no address", b or "no address"), ev)
             text_old = " ".join(x["text"] for x in h["old"]).upper()
             text_new = " ".join(x["text"] for x in h["new"]).upper()
             for q in ("RETAIN", "PERSISTENT", "CONSTANT"):
@@ -798,14 +1026,25 @@ def review_declarations(rv, res):
                            "cycle?" % (q, "added" if q in text_new else "removed"), ev)
 
 
+def changed_declarations(hunks):
+    """(hunk, old, new) for each hunk of a declaration part: {name: (start value, declaration)} of the declarations
+    the hunk's lines belong to, read whole: in a list over several lines the change is on one line only."""
+    pp = de.dm.pp
+    whole = [pp.DeclText(x) if x is not None else None for x in (getattr(hunks, "old", None), getattr(hunks, "new", None))]
+    at = 0   # new lines minus old lines, up to this hunk: where an added or removed line stands on the other side
+    for h in hunks:
+        out = []
+        n_old, n_new = len(h["old"]), len(h["new"])
+        i = h["old"][0]["number"] - 1 if n_old else h["new"][0]["number"] - 1 - at
+        for text, first, n, side in ((whole[0], i, n_old, "old"), (whole[1], i + at, n_new, "new")):
+            out.append(pp.start_values(text.around(first, first + n) if text else "\n".join(x["text"] for x in h[side])))
+        at += n_new - n_old
+        yield h, out[0], out[1]
+
+
 def decl_name(text):
     m = re.match(r"^\s*([A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:", text or "")
     return m.group(1) if m else None
-
-
-def init_of(text):
-    m = re.search(r":=\s*([^;]*);", text or "")
-    return m.group(1).strip() if m else None
 
 
 def type_question(name, old, new):
@@ -827,8 +1066,7 @@ def review_declared(rv, res):
         if "data_type" in ch:
             rv.ask("type", w, type_question(t["name"], ch["data_type"]["old"], ch["data_type"]["new"]))
         if "address" in ch:
-            rv.ask("io", w, "`%s` moved from %s to %s. Does the wiring or the device mapping match the new address?"
-                   % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
+            rv.ask("io", w, ADDRESS_MOVED % (t["name"], ch["address"]["old"] or "no address", ch["address"]["new"] or "no address"))
         if "value" in ch:
             rv.ask("parameter", w, mt.Said("The value of constant %s changed (%s -> %s). Everything that uses it "
                                            "changes with it, start values written with it included: is the new value "
@@ -1196,6 +1434,7 @@ def main(argv=None):
     ap.add_argument("--git", nargs="+", metavar="REV")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB", help=de.EXCLUDE_HELP)
     ap.add_argument("--allow-suspected", action="append", default=[])
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
@@ -1212,7 +1451,7 @@ def main(argv=None):
         try:
             consult = {}
             of, nf, cf, listing = de.git_sides(a.repo, a.git[0], a.git[1] if len(a.git) > 1 else None, a.path, tmp,
-                                               consult=consult)
+                                               consult=consult, exclude=a.exclude)
             res = de.run(of, nf, a.allow_suspected, 1, cf, listing_only=True, consult=consult)
             de.add_git_safety(res, listing)
             res = de.scrub_roots(res, [os.path.join(r, side) for r in set((tmp, os.path.realpath(tmp)))
@@ -1221,7 +1460,7 @@ def main(argv=None):
             shutil.rmtree(tmp, ignore_errors=True)
         res["old"], res["new"], res["files"] = a.git[0], a.git[1] if len(a.git) > 1 else "working tree", listing
     elif a.old and a.new:
-        res = de.run(de.expand([a.old]), de.expand([a.new]), a.allow_suspected, 1)
+        res = de.run_inputs(a.old, a.new, a.allow_suspected, 1, exclude=a.exclude)
         res["old"], res["new"] = a.old, a.new
     else:
         ap.error("give --diff FILE, OLD NEW, or --git REV [REV]")

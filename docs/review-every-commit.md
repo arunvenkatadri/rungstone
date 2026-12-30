@@ -27,7 +27,7 @@ folder. On each pull request it:
 1. checks out your repository with its full history, and a copy of Rungstone at a fixed commit;
 2. stops with an error when `EXPORTS` holds no file in either commit, so a wrong folder name does not give an
    empty report that reads as "no differences" (`what-changed` itself also stops, with exit 3, on a `--path`
-   that matches no file);
+   that matches no file, or when neither commit holds a file there that it can read);
 3. runs `what-changed --git <base> <head> --path <exports folder>` twice, comparing the exports where the pull
    request branched off (the merge base of its base and head commits, as GitHub's own diff of a pull request
    does) with those at its head commit: once with `--json --html` for the JSON report and the visual page, once
@@ -66,12 +66,15 @@ account, with the access your repository already has. Rungstone itself makes no 
 exports to no AI model or other service. If your exports may not be on GitHub at all, use the local loop below
 on a machine you choose.
 
-Exit codes: `what-changed` returns 1 when anything changed, needs attention or could not be read, which is the
-usual result for a pull request that changes exports, so the workflow treats 0 and 1 as success. 2 (usage), 3
-(input, for example a revision that does not exist), 4 (a network call was refused) and 5 (internal error) fail
-the job, and so does an `EXPORTS` path with no file in either commit; the artifact is still kept when a report
-was written. The job's colour therefore says whether the
-report was written, not anything about the change.
+Exit codes: `what-changed` returns 1 when anything changed, needs attention or could not be read, which is the usual
+result for a pull request that changes exports, so the workflow treats 0 and 1 as success. 2 (usage), 3 (input, for
+example a revision that does not exist, or no file on either side that Rungstone can read), 4 (a network call was
+refused) and 5 (internal error) fail the job, and so does an `EXPORTS` path with no file in either commit; the
+artifact is still kept when a report was written. The job's colour therefore says whether the report was written, not
+anything about the change.
+
+A README, an image or another file that is no control project file never changes the exit code. Which files count, and
+`--exclude` to leave paths out, are described in [no-ai-mode.md](no-ai-mode.md#which-files-count).
 
 What was tested and what was not: Rungstone's own tests (`tests/test_changelog_draft.py`) run the compare
 step's shell, as written in the example, against a git repository built from the repository's sample exports,

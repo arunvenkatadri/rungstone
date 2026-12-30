@@ -220,6 +220,10 @@ PATCHES = {
          "Sort what changed around the trip into these buckets:"),
         ("Run `logic_trace.py --plc <project> --tag <stopped signal>`. It returns every rung",
          "In the PLC project, find every rung"),
+        ('If it answers `"match": "ambiguous"`,\nseveral programs have a tag of that name: pick the right one from '
+         '`candidates` with the\nengineer and ask again with that name as written there (`Filler.Level`; in a Rockwell\nproject '
+         '`Program:Filler.Level`).',
+         "If several programs\nhave a tag of that name, settle with the engineer which one stopped."),
         ("any signal `logic_trace.py` marks as `safety`:", "any signal the PLC project marks as safety-rated:"),
         ("another baseline with `--baseline` or say", "another baseline or say"),
     ],

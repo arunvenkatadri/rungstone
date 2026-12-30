@@ -24,7 +24,54 @@ Every function only reads the text it is given.
 
 import re
 
-COMMENT_RE = re.compile(r"//[^\n]*|\(\*.*?\*\)", re.S)
+if __package__:
+    from . import linear_re
+else:   # imported from its own folder, as the tests of shared/py do
+    import linear_re
+
+COMMENT_RE = linear_re.SpanRegex(r"//[^\n]*|<<paren>>|<<slash>>", paren=linear_re.PAREN_COMMENT,
+                                 slash=linear_re.SLASH_COMMENT)
+
+_COMMENT_START_RE = linear_re.SpanRegex(r"//[^\n]*|<<string>>|\"[^\"\n]*\"|\(\*|/\*",
+                                        string=linear_re.SINGLE_QUOTED_LINE)
+_COMMENT_MARKS = {"(*": (re.compile(r"\(\*|\*\)"), "/*"), "/*": (re.compile(r"/\*|\*/"), "(*")}
+
+
+def settle_comments(text):
+    """Text of the same length in which a pattern that takes a comment from its opening mark to the first closing
+    one is right: a comment that holds another comment (nested, as CODESYS and TwinCAT allow), or the mark of the
+    other kind, is blanked whole, and so are a // comment and the inside of a string that hold such a mark. From a
+    comment that never closes on, the text stays as it is."""
+    out, done, pos = [], 0, 0
+    starts = linear_re.Scanner(_COMMENT_START_RE, text)
+    while True:
+        m = starts.search(pos)
+        if not m:
+            break
+        mark, pos = m.group(0), m.end()
+        start, end = m.span()
+        if mark not in _COMMENT_MARKS:
+            if mark[0] == '"' or not ("(*" in mark or "/*" in mark):
+                continue
+            if mark[0] == "'":
+                start, end = start + 1, end - 1
+        else:
+            either, other = _COMMENT_MARKS[mark]
+            depth = deepest = 1
+            for k in either.finditer(text, pos):
+                depth += 1 if k.group(0) == mark else -1
+                deepest = max(depth, deepest)
+                if not depth:
+                    break
+            if depth:
+                break
+            pos = end = k.end()
+            if deepest == 1 and text.find(other, start + 2, end) < 0:
+                continue
+        out += [text[done:start], re.sub(r"[^\n]", " ", text[start:end])]
+        done = end
+    return "".join(out) + text[done:]
+
 
 # STEP 7 STL mnemonics, English (international) and German (SIMATIC), as the first word of a statement.
 # Only used to tell an STL code section from SCL; the STL reader is skills/rungstone-plc/scripts/stl_source.py.
@@ -40,16 +87,16 @@ STL_OPS = {
     "UD", "A(", "AN(", "O(", "ON(", "X(", "XN(", "U(", "UN(", ")",
 }
 STL_ARITH_RE = re.compile(r"^(?:[+\-*/]|MOD|==|<>|>=|<=|>|<)[IDR]?$")
-STL_BLOCK_RE = re.compile(r"^\s*(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b(.*)$", re.I | re.M)
+STL_BLOCK_RE = re.compile(r"^[^\S\n]*(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b(.*)$", re.I | re.M)
 STL_LABEL_RE = re.compile(r"^[A-Za-z_]\w{0,3}\s*:(?!=)\s*")
 
 
 def _code_section(chunk):
     """Text between BEGIN and the block's END_ keyword (None when there is no BEGIN)."""
-    m = re.search(r"^\s*BEGIN\b", chunk, re.I | re.M)
+    m = re.search(r"^[^\S\n]*BEGIN\b", chunk, re.I | re.M)
     if not m:
         return None
-    e = re.search(r"^\s*END_(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b", chunk[m.end():], re.I | re.M)
+    e = re.search(r"^[^\S\n]*END_(ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION)\b", chunk[m.end():], re.I | re.M)
     return chunk[m.end():m.end() + e.start()] if e else chunk[m.end():]
 
 
@@ -77,8 +124,8 @@ def is_stl_source(text):
         code = _code_section(text[m.start():end])
         if code is None:
             continue
-        clean = COMMENT_RE.sub("", code)
-        if re.search(r"^\s*NETWORK\s*$", clean, re.I | re.M):
+        clean = COMMENT_RE.sub("", settle_comments(code))
+        if re.search(r"^[^\S\n]*NETWORK\s*$", clean, re.I | re.M):
             return True
         stmts = [s for s in (x.strip() for x in clean.split(";")) if s and not re.match(r"^TITLE\s*=", s, re.I)]
         if stmts and sum(1 for s in stmts if stl_statement(s)) * 2 >= len(stmts):
@@ -86,14 +133,14 @@ def is_stl_source(text):
     return False
 
 
-L5K_RE = re.compile(r"^\s*IE_VER\s*:=\s*[\d.]+\s*;", re.M)
+L5K_RE = re.compile(r"^[^\S\n]*IE_VER\s*:=\s*[\d.]+\s*;", re.M)
 
 
 def is_l5k(text):
     """Rockwell Logix ASCII export: IE_VER := n.n; and a CONTROLLER ... END_CONTROLLER component."""
     head = text[:20000]
-    return bool(L5K_RE.search(head)) or (bool(re.search(r"^\s*CONTROLLER\s+\w+", head, re.M))
-                                         and bool(re.search(r"^\s*END_CONTROLLER\b", text, re.M)))
+    return bool(L5K_RE.search(head)) or (bool(re.search(r"^[^\S\n]*CONTROLLER\s+\w+", head, re.M))
+                                         and bool(re.search(r"^[^\S\n]*END_CONTROLLER\b", text, re.M)))
 
 
 # IEC 61131-3 Instruction List operators (with the N and C modifiers and the "(" deferral). Checked against the
@@ -105,7 +152,7 @@ IL_LABEL_RE = re.compile(r"^[A-Za-z_]\w*\s*:\s*$")
 
 
 def _code_lines(lines):
-    text = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), "\n".join(lines))
+    text = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), settle_comments("\n".join(lines)))
     return [l.strip() for l in text.splitlines() if l.strip()]
 
 
@@ -141,11 +188,12 @@ def is_il_body(lines):
 
 # Structured Text and SCL: the evidence that a body is ST/SCL comes from the ST/SCL reader itself
 # (skills/rungstone-plc/scripts/st_reader.py), not from patterns here. Comments, for the SFC check below.
-_ST_COMMENTS_RE = re.compile(r"\(\*.*?\*\)|/\*.*?\*/|//[^\n]*|\{[^{}]*\}", re.S)
+_ST_COMMENTS_RE = linear_re.SpanRegex(r"<<paren>>|<<slash>>|//[^\n]*|\{[^{}]*\}", paren=linear_re.PAREN_COMMENT,
+                                      slash=linear_re.SLASH_COMMENT)
 
 
 # IEC 61131-3 textual SFC (INITIAL_STEP / STEP / TRANSITION FROM ... TO ... / ACTION inside a POU body).
-SFC_TEXT_RE = re.compile(r"^\s*(INITIAL_STEP|STEP)\s+\w+\s*:|^\s*TRANSITION\b[^\n]*\bFROM\b", re.I | re.M)
+SFC_TEXT_RE = re.compile(r"^[^\S\n]*(INITIAL_STEP|STEP)\s+\w+\s*:|^[^\S\n]*TRANSITION\b[^\n]*\bFROM\b", re.I | re.M)
 
 
 def is_sfc_text(body):
@@ -155,7 +203,7 @@ def is_sfc_text(body):
 # S7-200 (STEP 7-Micro/WIN) statement list: "Network 1 // title" lines and one instruction per line with no ';'.
 # Form checked against the S7-200 Programmable Controller System Manual, Edition 08/2008, A5E00307987-04 (the STL
 # examples in the instruction set chapter: "Network1 //...", "LD I0.0", "A I0.1", "= Q0.0", "S Q0.3, 1").
-S7200_NETWORK_RE = re.compile(r"^\s*Network\s+\d+\b", re.I | re.M)
+S7200_NETWORK_RE = re.compile(r"^[^\S\n]*Network\s+\d+\b", re.I | re.M)
 S7200_OPS = {"LD", "LDN", "A", "AN", "O", "ON", "=", "S", "R", "NOT", "LPS", "LRD", "LPP", "LDS", "EU", "ED", "ALD",
              "OLD", "TON", "TOF", "TONR", "CTU", "CTD", "CTUD", "CALL", "MOVB", "MOVW", "MOVD", "MOVR", "JMP", "LBL",
              "ENI", "ATCH", "CRET", "RET", "END", "STOP", "LDI", "LDNI", "AI", "ANI", "OI", "ONI", "SI", "RI"}

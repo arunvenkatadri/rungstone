@@ -36,6 +36,7 @@ Usage:
 """
 
 import argparse
+import bisect
 import csv
 import hashlib
 import io
@@ -46,12 +47,18 @@ import sys
 import xml.etree.ElementTree as ET  # Element/tostring only; parsing goes through safe_xml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from not_read_texts import (  # noqa: E402
+    SFC_TEXT_NOT_READ, NOT_ST_NOT_READ, UNENDED_NOT_READ, NESTED_NOT_READ, BLOCKS_MISSING_NOT_READ,
+    TEXT_BEFORE_NOT_READ_UNQUOTED, UNIT_NOT_READ, IL_NOT_READ, FOLDER_NOT_READ, L5K_NOTE, TEXT_NOT_READ,
+    UNCLOSED_NOT_READ, PLAIN_DISAGREES, S7200_NOT_READ, LIBRARY_LIST_NOT_READ, MNEMONIC_NOT_READ)
 from _shared import safe_xml, textdecode  # noqa: E402  (defusedxml when available, DTD/entity guard otherwise)
+from _shared import linear_re  # noqa: E402
 from _shared import textsniff  # noqa: E402
 from _shared import mdtext  # noqa: E402  (text from an export put into Markdown)  (text formats no reader understands yet: reported, never misread)
 import stl_source  # noqa: E402  (STEP 7 Classic STL source code sections)
 import l5k_source  # noqa: E402  (Rockwell .L5K text, read into the L5X model)
 import tag_data  # noqa: E402  (Rockwell tag data: fingerprints and values, see tag_data.py)
+import export_facts  # noqa: E402  (what an export says beside logic, tags and types: for a comparison)
 import l5x_parts  # noqa: E402  (every part of an L5X export: read, ignored or not read)
 import graph_model as gm  # noqa: E402  (exact graphs of LAD/FBD/CFC/SFC content)
 import st_reader  # noqa: E402  (the ST/SCL reader simulate.py runs: the evidence that a text body is ST/SCL)
@@ -137,7 +144,9 @@ SAFETY_MODULE_RE = re.compile(
 class Ctx(object):
     """Per-run options shared by the format parsers."""
 
-    def __init__(self, allow_suspected=None, listing_only=False, declarations_only=False):
+    def __init__(self, allow_suspected=None, listing_only=False, declarations_only=False, facts=False):
+        # True when the file is read to be compared (diff_exports.load_side): export_facts.py's entries are kept
+        self.facts = facts
         self.allow_suspected = set(n.lower() for n in (allow_suspected or []))
         # True when a file is read only to decide which data types are withheld (diff_exports.consult_tree): the
         # code of IEC / SCL text blocks is not read, only their names, data types and whether they are excluded
@@ -281,7 +290,9 @@ def coverage_md(cov):
         return []
     if cov["status"] == "none":
         read = cov["files"] - cov["files_not_read"]
-        if not read:
+        if not cov["files"]:
+            what = "The input holds no file Rungstone reads"
+        elif not read:
             what = "None of the %d input file(s) could be read" % cov["files"]
         else:
             what = "%d input file(s) were read, but no block in them could be read, so they gave no logic or tags " \
@@ -303,29 +314,17 @@ def text_digest(text):
 # block attribute lines between a source block's header and its declarations or code
 HEADER_ATTR_RE = re.compile(r"^\s*(?:\{.*\}|(?:VERSION|AUTHOR|FAMILY|NAME)\s*:.*|TITLE\s*=.*|KNOW_HOW_PROTECT|"
                             r"NON_RETAIN|UNLINKED|READ_ONLY|CODE_VERSION1|)\s*$", re.I)
-SFC_TEXT_NOT_READ = ("Textual Sequential Function Chart (IEC 61131-3 INITIAL_STEP / STEP / TRANSITION; experimental "
-                     "check, not checked against a document): Rungstone does "
-                     "not read the textual SFC form, so its logic is not read (not analysed as Structured Text). "
-                     "Export the chart as PLCopen XML, which is read, or check it in the vendor tool.")
-NOT_ST_NOT_READ = ("Body not recognised as %s: Rungstone's %s reader could not read %d of its %d statements (for "
-                   "example: %s), so its logic was not read rather than analysed in part. If it is another language, "
-                   "export it in a form Rungstone reads.")
+UNENDED_INNER = " The missing end may be that of a block of the same kind inside it."
 BLOCK_END_RE = re.compile(r"^[ \t]*END_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD|"
                           r"PROPERTY|INTERFACE)\b", re.I | re.M)
-BLOCKS_MISSING_NOT_READ = ("%d block(s) in this file end with END_... but have no header Rungstone could find (other "
-                           "text before the header on its line hides it), so they were not read.")
+# the block an instance data block names in place of variables: "FB_Mixer" on a line of its own, or as STEP 7
+# Classic writes it, FB_Mixer or FB 10, on its own line or after the data block's name
+INSTANCE_DB_RE = re.compile(r'''(?:^[ \t]*|\bDATA_BLOCK[ \t]+(?:"[^"\n]+"|DB[ \t]*\d+|\w+)[ \t]+)'''
+                            r'''(?!(?:DATA_BLOCK|STRUCT|UDT|VAR\w*|END_\w+|(?:NON_)?RETAIN|BEGIN|KNOW_HOW_PROTECT|READ_ONLY|'''
+                            r'''UNLINKED|NON_OPT\w*)\b)("[^"\n]+"|FB[ \t]*\d+|[A-Za-z_]\w*)[ \t]*;?[ \t]*\r?$''', re.M | re.I)
 TEXT_BEFORE_NOT_READ = ("Text before the first block header was not read (it starts: '%s'). If it holds a block, "
                         "put its header at the start of a line.")
-TEXT_BEFORE_NOT_READ_UNQUOTED = ("Text before the first block header was not read (%d characters, not quoted: they "
-                                 "belong to the first block, whose definition may be withheld as safety-related). If "
-                                 "it holds a block, put its header at the start of a line.")
 UNIT_RE = re.compile(r"^[ \t]*UNIT\s+(\w+)\s*;", re.I | re.M)
-UNIT_NOT_READ = ("Unit structure (UNIT / INTERFACE / IMPLEMENTATION with USES and forward declarations; experimental "
-                 "check, not checked against a document): Rungstone does not read this dialect's unit structure, so "
-                 "what the unit itself declares (its uses and interface) was not read. The functions and function "
-                 "blocks in it are read as Structured Text where the ST reader can read them.")
-IL_NOT_READ = ("Instruction List (IL) body: Rungstone has no IL reader, so its logic is not read (not analysed as "
-               "Structured Text). Rewrite it in ST or check it in the vendor tool.")
 
 
 def flag_third_party(project, kind, name, evidence):
@@ -949,14 +948,8 @@ def _parse_l5x(path_, root, ctx, summaries=None):
 
 STREAM_BYTES = 5 * 1024 * 1024   # XML files larger than this are streamed, their tag data summarised and dropped
 
-FOLDER_NOT_READ = ("Program %s is used as a folder (UseAsFolder), so the controller does not execute its routines "
-                   "(Rockwell 1756-RM014E p.197); this routine is not analysed as live logic.")
 
 
-L5K_NOTE = ("L5K reader: the format was checked against Rockwell's Import/Export manual (1756-RM014E, November "
-            "2026), and on two real exports the model matched the .L5X export of the same project. FBD and SFC "
-            "routines, add-on instruction definitions and online edits are read from .L5X only, so the .L5X "
-            "export is the fuller path.")
 
 
 def parse_l5k(path_, text, ctx):
@@ -1555,6 +1548,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
         number = text_of(kid(al, "Number")) if al is not None else None
 
         if kind == "SW.Tags.PlcTagTable":
+            if ctx.facts:
+                project.setdefault("_rest", {})["tag table", name] = export_facts.digest(blk)
             for t in descendants(blk, "SW.Tags.PlcTag"):
                 tal = kid(t, "AttributeList")
                 project["tags"].append(compact({
@@ -1580,6 +1575,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
             project["_tag_data"] += sml_start_record(name or "", SML_START_SCOPES[kind], iface, summaries, ctx)
             members = [m for _, ms in sections for m in ms]
             e = compact({"name": name, "description": ml_text(blk, "Comment"), "members": members})
+            if ctx.facts:
+                project.setdefault("_rest", {})["data type", name] = export_facts.digest(blk)
             e["_source"] = blk   # withhold_safety_types: the whole element, and the types it names
             e["_refs"] = sorted(set(n for m in members for n in type_names(m.get("data_type"))))
             project["data_types"].append(e)
@@ -1612,6 +1609,7 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                               "%s holds start values in a kind of block (%s) whose start values Rungstone does not "
                               "compare, so a change to one is not shown." % (name, kind))
 
+        facts = export_facts.simaticml_block(blk, ml_text(blk, "Title"), ml_text(blk, "Comment")) if ctx.facts else None
         if kind in ("SW.Blocks.GlobalDB", "SW.Blocks.InstanceDB", "SW.Blocks.ArrayDB"):
             inst_of = text_of(kid(al, "InstanceOfName")) if al is not None else None
             for _, ms in sections:
@@ -1621,11 +1619,11 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                     t["scope"] = "db:" + name
                     project["tags"].append(t)
             project["routines"].append(compact({"id": name, "program": None, "name": name, "kind": kind.split(".")[-1],
-                                                "number": number, "instance_of": inst_of,
+                                                "number": number, "instance_of": inst_of, "_facts": facts,
                                                 "description": ml_text(blk, "Comment"), "networks": []}))
             continue
 
-        entry = {"id": name, "program": None, "name": name, "kind": kind.split(".")[-1], "number": number,
+        entry = {"id": name, "program": None, "name": name, "kind": kind.split(".")[-1], "number": number, "_facts": facts,
                  "language": lang, "title": ml_text(blk, "Title"), "description": ml_text(blk, "Comment"),
                  "interface": [{"section": s, "members": ms} for s, ms in sections if ms]}
         nets = []
@@ -1686,6 +1684,8 @@ def parse_simaticml(path_, root, ctx, summaries=None):
                     e = {"number": e["number"], "text": "[withheld: safety instruction %s]" % m.group(1), "withheld": True}
                 final.append(compact(e))
         entry["networks"] = final
+        if facts and any(e.get("withheld") for e in final):
+            facts["uses"] = {}   # nothing of a withheld network is shown
         project["routines"].append(compact(entry))
     return project
 
@@ -1699,7 +1699,10 @@ def parse_simaticml(path_, root, ctx, summaries=None):
 BLOCK_START_RE = re.compile(
     r'^[ \t]*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\s+'
     r'(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
+    # a block with no name (an empty TYPE ... END_TYPE) is not one named by its END_ keyword
+    r'(?!END_(?:FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|PROGRAM|INTERFACE|METHOD|ACTION|PROPERTY)\b)'
     r'("[^"]+"|[A-Za-z_][\w.]*)', re.I | re.M)
+EMPTY_TYPE_RE = re.compile(r"^[ \t]*(TYPE)\s+(END_TYPE)\b", re.I | re.M)
 VAR_START_RE = re.compile(r"^\s*(VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b(.*)$", re.I)
 DECL_RE = re.compile(
     r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+(%[A-Z]+(?:[\d.]+|\*)))?\s*:\s*([^;:=]+?)\s*(?::=\s*[^;]*)?;\s*(?://\s*(.*)|\(\*\s*(.*?)\s*\*\)|/\*\s*(.*?)\s*\*/)?\s*$',
@@ -1725,7 +1728,7 @@ def decl_meta(text):
     if m:
         line_end = text.find("\n", m.start())
         header = text[m.start():line_end if line_end >= 0 else len(text)].strip()
-        out["header"] = re.sub(r"\s*(//.*|\(\*.*?\*\))\s*$", "", header)
+        out["header"] = strip_end_comment(header)
         for em in HEADER_OOP_RE.finditer(out["header"]):
             if em.group(1):
                 out["extends"] = [x.strip() for x in em.group(1).split(",")]
@@ -1778,11 +1781,29 @@ def enum_values(text):
     return out
 
 
+def strip_end_comment(header):
+    """One line, with no white space at its ends, without the comment that ends it."""
+    if header.endswith("*)"):
+        m = re.search(r"//.*|\(\*.*\*\)$", header)
+    else:
+        m = re.search(r"//.*", header)
+    return header[:m.start()].rstrip() if m else header
+
+
+VAR_SECTION_RE = linear_re.SpanRegex("<<section>>", re.I | re.M, section=linear_re.Span(
+    r"^[^\S\n]*VAR\w*\b", r"[\s\S]*?^[^\S\n]*END_VAR\b"))
+VAR_GLOBAL_SECTION_RE = linear_re.SpanRegex("<<section>>", re.I | re.M, section=linear_re.Span(
+    r"^[^\S\n]*VAR_GLOBAL\b", r"[\s\S]*?^[^\S\n]*END_VAR\b"))
+
+
 # One scanner for IEC / SCL declaration text. At each point the earliest of a (* comment *), a // comment, a
 # {pragma}, a 'string' or a "quoted name" (SCL names, IEC WSTRING) wins, so // or (* inside a quoted name or a
 # string is not a comment, and a quote inside a comment opens nothing.
-CODE_TOKEN_RE = re.compile(r"(?P<comment>\(\*.*?\*\)|/\*.*?\*/|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
-                           r"|(?P<string>'(?:[^'$\n]|\$[^\n])*')|(?P<name>\"(?:[^\"$\n]|\$[^\n])*\")", re.S)
+LINE_SPANS = {"single": linear_re.Span("'", r"(?:[^'$\n]|\$[^\n])*'", body=r"(?:[^'$\n]|\$[^\n])*"),
+              "double": linear_re.Span('"', r'(?:[^"$\n]|\$[^\n])*"', body=r'(?:[^"$\n]|\$[^\n])*')}
+CODE_TOKEN_RE = linear_re.SpanRegex(r"(?P<comment><<paren>>|<<slash>>|//[^\n]*)|(?P<pragma>\{[^{}]*\})"
+                                    r"|(?P<string><<single>>)|(?P<name><<double>>)", paren=linear_re.PAREN_COMMENT,
+                                    slash=linear_re.SLASH_COMMENT, **LINE_SPANS)
 
 
 def _blank(s):
@@ -1883,15 +1904,16 @@ def type_entries(name, text):
 
 def type_entry(name, text, source=None):
     """A data_types entry for a TYPE / DUT declaration: struct and union members, enum values. Private keys, used by
-    withhold_safety_types and removed by it: _source (all the text the type owns), _refs (the types it names) and
-    each member's _text."""
+    withhold_safety_types and removed by it: _source (all the text the type owns), _refs (the types it names), _unread
+    (its declaration lines not read) and each member's _text."""
     kind = type_kind(text)
+    decls = parse_decls(struct_as_var(text), keep_text=True) if kind in ("struct", "union") else Decls()
     e = compact({"name": name, "kind": kind,
-                 "members": [d for sec, d in parse_decls(struct_as_var(text), keep_text=True)
-                             if not sec.startswith("VAR_GLOBAL")] if kind in ("struct", "union") else [],
+                 "members": [d for sec, d in decls if not sec.startswith("VAR_GLOBAL")],
                  "values": enum_values(text) if kind == "enum" else None,
                  "pragmas": decl_meta(text).get("pragmas")})
     e["_source"] = text if source is None else source
+    e["_unread"] = decls.unread
     e["_refs"] = sorted(text_type_refs(text, kind, e.get("members") or []))
     return e
 
@@ -1941,6 +1963,7 @@ def text_type_refs(text, kind, members):
 def struct_as_var(text):
     """A TYPE ... STRUCT / UNION ... END_TYPE text with the outer STRUCT/UNION read as a VAR block, so
     parse_decls() lists its members (nested STRUCTs stay nested)."""
+    text = comments_on_one_line(text)   # STRUCT or END_STRUCT in a comment is not the type's own
     m = re.search(r"^[ \t]*.*?:\s*(STRUCT|UNION)\b[^\n]*$|^[ \t]*(STRUCT|UNION)\b[^\n]*$", text, re.I | re.M)
     if not m:
         return text
@@ -1958,9 +1981,76 @@ DECL_CUT_RE = re.compile(r"^\s*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_G
                          re.I)
 
 
+HEADER_VAR_RE = re.compile(r"\b(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b",
+                           re.I)
+
+
 def mask_decl(text):
     """Comments, pragmas, strings and quoted names blanked (the one scanner, mask_code), offsets kept."""
     return mask_code(text, names=True)
+
+
+COMMENT_MARK_RE = re.compile(r"\(\*|\*\)|/\*|\*/")
+COMMENT_START_RE = linear_re.SpanRegex(
+    r"//[^\n]*|<<string>>|<<name>>|\{[^{}]*\}|\(\*|/\*", string=linear_re.SINGLE_QUOTED_LINE,
+    name=linear_re.Span('"', r'(?:[^"$\n]|\$[^\n])*"', body=r'(?:[^"$\n]|\$[^\n])*'))
+COMMENT_CLOSE = {"(*": "*)", "/*": "*/"}
+
+
+def comment_ends(text):
+    """{offset of a (* or /*: offset after the mark that closes it}, a comment inside another counted in."""
+    ends, open_ = {}, {"*)": [], "*/": []}
+    for m in COMMENT_MARK_RE.finditer(text):
+        mark = m.group(0)
+        if mark in COMMENT_CLOSE:
+            open_[COMMENT_CLOSE[mark]].append(m.start())
+        elif open_[mark]:
+            ends[open_[mark].pop()] = m.end()
+    return ends
+
+
+def comments_on_one_line(text):
+    """Declaration text with no comment or pragma over several lines, for the readers that go line by line: one that
+    follows a ; is written on that line, as the description of what it follows, and any other is blanked. So a
+    declaration commented out over several lines is never a line of its own. The number of lines stays. A nested
+    comment that does not close is read up to its first closing mark; one that never closes is left as it is."""
+    if "\n" not in text or not ("(*" in text or "/*" in text or "{" in text):
+        return text
+    ends, out, done, pos, never = None, [], 0, 0, set()
+    code = ""   # the last character of code before pos on its line
+    starts = linear_re.Scanner(COMMENT_START_RE, text)
+    while True:
+        m = starts.search(pos)
+        between = text[pos:m.start() if m else len(text)]
+        line = between.rsplit("\n", 1)[-1].rstrip()
+        code = line[-1:] if line or "\n" in between else code
+        if not m:
+            return "".join(out) + text[done:]
+        mark, end = m.group(0), m.end()
+        if mark in COMMENT_CLOSE:
+            if ends is None:
+                ends = comment_ends(text)
+            end = ends.get(m.start())
+            if end is None:
+                i = -1 if mark in never else text.find(COMMENT_CLOSE[mark], m.end())
+                if i < 0:
+                    never.add(mark)
+                    pos, code = m.end(), "("
+                    continue
+                end = i + 2
+        elif mark[0] in "'\"":
+            code = mark[0]
+        whole, pos = text[m.start():end], end
+        if "\n" not in whole:
+            continue
+        lines = whole.count("\n")
+        if code == ";" and mark in COMMENT_CLOSE:
+            inner = " ".join(COMMENT_MARK_RE.sub(" ", whole[2:-2]).split())
+            whole = "%s %s %s" % (mark, inner, COMMENT_CLOSE[mark]) + "\n" * lines
+        else:
+            whole = "\n" * lines
+        out += [text[done:m.start()], whole]
+        done, code = end, ""
 
 
 def decl_lines(text):
@@ -1968,9 +2058,15 @@ def decl_lines(text):
     a line of its own, so a block written on one line (VAR a : BOOL; b : INT; END_VAR) reads exactly like the
     same block written over several. A comment after a ; stays with its declaration; lines that hold one thing
     are returned as they are."""
+    text = comments_on_one_line(text)
     masked = mask_decl(text)
     out = []
     for raw, m in zip(text.split("\n"), masked.split("\n")):
+        head = BLOCK_START_RE.match(m)
+        sec = head and HEADER_VAR_RE.search(m, head.end())
+        if sec:   # PROGRAM p VAR x : INT; END_VAR: the section starts a line of its own
+            out.append(raw[:sec.start()].strip())
+            raw, m = raw[sec.start():], m[sec.start():]
         cuts, pos = [], 0
         while True:
             c = DECL_CUT_RE.search(m, pos)
@@ -2000,10 +2096,317 @@ def decl_lines(text):
     return out
 
 
+# One declaration may name several variables (a, b : BOOL := TRUE;): each is a variable of that type and start value.
+# Matched on masked text (comments, pragmas, strings and quoted names blanked), so names may run over several lines.
+NAME_ITEM = r'(?:"[^"\n]*"|[A-Za-z_]\w*)(?:\s+AT\s+%[A-Za-z]+(?:[\d.]+|\*))?'
+NAME_LIST_RE = re.compile(r"(?:^|;|\bSTRUCT\b)[ \t]*(%s(?:\s*,\s*%s)+)" % (NAME_ITEM, NAME_ITEM), re.I | re.M)
+NAME_ITEM_RE = re.compile(NAME_ITEM, re.I)
+LIST_COLON_RE = re.compile(r"\s*:(?!=)")
+LIST_STRUCT_RE = re.compile(r"\s*((?:ARRAY\s*\[[^\];\[]*\]\s*OF\s*)?)STRUCT\b", re.I)
+# what ends a list's declaration: its ; or, when it has none, the next declaration's line
+LIST_END_RE = re.compile(r'[()\[\];]|^[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*)(?:[ \t]*,[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*))*[ \t]*:(?!=)',
+                         re.I | re.M)
+SECTION_HEAD_RE = re.compile(r"^[ \t]*(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR_GLOBAL|VAR_EXTERNAL|VAR_STAT|VAR_INST|VAR)\b"
+                             r"(?:[ \t]+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*", re.I | re.M)
+SECTION_END_RE = re.compile(r"\bEND_VAR\b", re.I)
+
+
+NEST_MARKS = {"(*": "\ue0f0\ue0f1", "*)": "\ue0f2\ue0f3", "/*": "\ue0f4\ue0f5", "*/": "\ue0f6\ue0f7"}
+NEST_BACK = {ord(b): a for k, v in NEST_MARKS.items() for a, b in zip(k, v)}
+NEST_SCAN_RE = re.compile(r"//[^\n]*|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|\(\*|/\*")
+
+
+def protect_nested(text):
+    """The text with the comment marks inside a nested comment, (* a (* b *) c *), written as private characters (same
+    length; unprotect() writes them back), so that every reader here takes it as the one comment CODESYS and TwinCAT
+    read. A comment that is not closed when read as nested stays as it is and ends at its first *)."""
+    pairs = {}
+    for o, c in (("(*", "*)"), ("/*", "*/")):
+        if text.count(o) < 2:
+            continue
+        stack, nested = [], False
+        for m in re.finditer("%s|%s" % (re.escape(o), re.escape(c)), text):
+            if m.group(0) == o:
+                stack.append(m.start())
+            elif stack:
+                nested = nested or len(stack) > 1
+                pairs[stack.pop()] = m.end()
+        if not nested:   # no comment here holds another
+            pairs = {k: v for k, v in pairs.items() if text[k:k + 2] != o}
+    if not pairs or "\ue0f0" <= max(text) and re.search("[\ue0f0-\ue0f7]", text):
+        return text
+    out, done, pos, none_left = [], 0, 0, set()
+    while True:
+        m = NEST_SCAN_RE.search(text, pos)
+        if not m:
+            break
+        pos, o = m.end(), m.group(0)
+        if o not in ("(*", "/*"):
+            continue
+        end = pairs.get(m.start())
+        if end is None:                # not closed as nested, or nothing nested in the text
+            j = -1 if o in none_left else text.find("*)" if o == "(*" else "*/", pos)
+            if j < 0:
+                none_left.add(o)
+            pos = j + 2 if j >= 0 else pos
+            continue
+        inner = text[pos:end - 2]
+        if o in inner:
+            c = "*)" if o == "(*" else "*/"
+            out += [text[done:pos], inner.replace(o, NEST_MARKS[o]).replace(c, NEST_MARKS[c])]
+            done = end - 2
+        pos = end
+    return "".join(out) + text[done:]
+
+
+def unprotect(text):
+    return text.translate(NEST_BACK) if text else text
+
+
+def split_name_lists(text):
+    """The text with each declaration in a VAR section that names several variables written as one declaration per
+    name (a, b : INT := 1; as a : INT := 1; and b : INT := 1;), so every reader sees them as it sees declarations
+    written apart. A list of STRUCTs keeps its first name only (see _split_lists)."""
+    return unprotect(_split_lists(protect_nested(text))[0])
+
+
+STATEMENT_RE = re.compile(
+    r'(?P<head>^[ \t]*VAR(?:_[A-Z_]+)?\b(?:[ \t]+(?:CONSTANT|RETAIN|PERSISTENT|NON_RETAIN)\b)*(?:[^\n:;,]*$)?)'
+    r'|(?P<kw>\b(?:END_(?:STRUCT|UNION|VAR)|STRUCT|UNION)\b|^[ \t]*(?:BEGIN|TYPE)\b)'
+    r'|(?P<name>^[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*)(?:[ \t]*,[ \t]*(?:"[^"\n]*"|[A-Za-z_]\w*))*[ \t]*:(?!=))|[()\[\];]|:(?!=)',
+    re.I | re.M)
+STATEMENT_NAME_RE = re.compile(r'\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:AT\s+\S+\s*)?:', re.I)
+
+
+def statement_ends(masked):
+    """Offsets in masked declaration text at which a declaration ends or a section or structure begins or ends."""
+    out, depth, colon = [0], 0, False
+    for m in STATEMENT_RE.finditer(masked):
+        t = m.group(0)
+        if m.lastgroup in ("head", "kw"):
+            out.append(m.end())
+            depth, colon = 0, False
+        elif t in ("(", "["):
+            depth += 1
+        elif t in (")", "]"):
+            depth = max(0, depth - 1)
+        elif depth == 0 and t == ";":
+            out.append(m.end())
+            colon = False
+        elif depth == 0:
+            if m.lastgroup == "name" and colon:   # the declaration above has no ;
+                out.append(m.start())
+            colon = True
+    return out
+
+
+class DeclText:
+    """The lines of one declaration part, to find the whole declarations a range of its lines belongs to."""
+
+    def __init__(self, lines):
+        lines = comments_on_one_line("\n".join(lines)).split("\n")   # a declaration commented out is none
+        self.text = protect_nested("\n".join(lines))
+        self.masked = mask_code(self.text, names=True)
+        self.ends = statement_ends(self.masked)
+        self.lines = [0]
+        for l in lines:
+            self.lines.append(self.lines[-1] + len(l) + 1)
+
+    def around(self, first, last):
+        """The text of lines first to last (last not included), with the rest of a declaration that begins above them
+        or ends below them. Nothing for an empty range between two declarations."""
+        a, b = self.lines[first], min(self.lines[last], len(self.text))
+        k = bisect.bisect_right(self.ends, a) - 1
+        inside = bool(self.masked[self.ends[k]:a].strip())
+        a = self.ends[k] if inside else a
+        if first == last and not inside:
+            return ""
+        k = bisect.bisect_right(self.ends, b) - 1
+        if self.masked[max(a, self.ends[k]):b].strip() or first == last:
+            b = self.ends[k + 1] if k + 1 < len(self.ends) else len(self.text)
+        return self.text[a:b]
+
+
+def start_values(text):
+    """{name: (its start value or None, its declaration)} for each variable declared in a declaration text."""
+    text, _ = _split_lists("VAR\n" + protect_nested(text) + "\nEND_VAR")
+    ends = statement_ends(mask_code(text, names=True))
+    out = {}
+    for a, b in zip(ends, ends[1:]):
+        one = strip_comments(text[a:b])
+        m = STATEMENT_NAME_RE.match(one)
+        if not m:
+            continue
+        masked, value, depth, first = mask_code(one, names=True), None, 0, None
+        for t in re.finditer(r"[()\[\]]|:=", masked):
+            if t.group(0) in ("(", "["):
+                depth += 1
+            elif t.group(0) in (")", "]"):
+                depth -= 1
+            elif depth <= 0:
+                value = one[t.end():]
+                break
+            elif first is None:
+                first = t.start()
+        if value is None and first is not None and not re.match(r"\s*\(", masked[m.end():]):   # t : TON(PT := T#1s);
+            value = one[masked.rfind("(", 0, first):]
+        if value is not None:
+            value = re.sub(r"\s*\n\s*", " ", value.strip()[:-1].strip()) if value.strip().endswith(";") else None
+        out[m.group(1)] = (value, one)
+    return out
+
+
+def _split_lists(text):
+    """(text, {line index: [name, ...]}): split_name_lists(); and for each a, b : STRUCT head, which is written with
+    its first name, the other names (parse_decls gives each the same members)."""
+    if "," not in text:
+        return text, {}
+    masked = mask_code(text, names=True)
+    out, others, pos, line = [], {}, 0, 0
+    notes = linear_re.Scanner(CODE_TOKEN_RE, text)
+    budget = 200000 + 8 * len(text)   # a list whose copies would pass this stays as it is, and is said as not read
+
+    def emit(piece):
+        nonlocal line
+        out.append(piece)
+        line += piece.count("\n")
+
+    sec = SECTION_HEAD_RE.search(masked)
+    while sec:
+        end = SECTION_END_RE.search(masked, sec.end())
+        stop = end.start() if end else len(masked)
+        part = masked[sec.end():stop]
+        base, at = sec.end(), 0
+        while True:
+            m = NAME_LIST_RE.search(part, at)
+            if not m:
+                break
+            at = m.end()
+            colon = LIST_COLON_RE.match(part, m.end())
+            if not colon:
+                continue
+            items = [(m.start(1) + i.start(), m.start(1) + i.end()) for i in NAME_ITEM_RE.finditer(m.group(1))]
+            names = []
+            for i, j in items:
+                w = re.match(r'"[^"]*"|\w+', text[base + i:base + j]).group(0)
+                names.append((w, " ".join(text[base + i + len(w):base + j].split())))
+            if not any(a for _, a in names[:-1]):   # one address, after the last name, is every name's
+                names = [(n, names[-1][1]) for n, _ in names]
+            heads = [n + (" " + a if a else "") for n, a in names]
+            start, gap = m.start(1), " " if colon.end() - 1 > m.end() else ""
+            struct = LIST_STRUCT_RE.match(part, colon.end())
+            if struct:
+                size, tail, after = 0, " : " + " ".join(struct.group(0).split()), struct.end()
+            else:
+                semi, depth, k = None, 0, colon.end()
+                while semi is None:
+                    t = LIST_END_RE.search(part, k)
+                    if not t:
+                        break
+                    c, k = t.group(0), t.end()
+                    if c in ("(", "["):
+                        depth += 1
+                    elif c in (")", "]"):
+                        depth -= 1
+                    elif c != ";":
+                        break                 # another declaration starts: this one was never closed
+                    elif depth <= 0:
+                        semi = t.start()
+                if semi is None:              # never closed: each name with the first line, the last with the rest too
+                    after = part.find("\n", colon.end())
+                    after = len(part) if after < 0 else after
+                    tail = gap + text[base + colon.end() - 1:base + after]
+                else:
+                    after = semi + 1
+                    tail = gap + text[base + colon.end() - 1:base + after]
+                    note = re.compile(r"[ \t]*").match(text, base + after).end()
+                    c = notes.match(note)
+                    eol = masked.find("\n", c.end()) if c else -1
+                    if c and c.lastgroup == "comment" and c.end() <= base + len(part) and \
+                            not masked[c.end():eol if eol >= 0 else len(masked)].strip():
+                        tail += " " + c.group(0)     # the comment after the ; describes every name
+                        after = c.end() - base
+                size = len(names) * len(tail)
+            budget -= size
+            if budget < 0:
+                break
+            emit(text[pos:base + start])
+            if text[masked.rfind("\n", 0, base + start) + 1:base + start].strip():
+                emit("\n")                    # a pragma, a comment's end or a header before the names
+            if struct:
+                others[line] = [n for n, _ in names[1:]]
+                emit(names[0][0] + tail)
+            else:
+                emit("\n".join(h + tail for h in heads))
+            pos = base + after
+            # from the ; or STRUCT that ends this one: another list may follow on the same line
+            at = after - (6 if struct else 1 if part[after - 1] == ";" else 0)
+        if budget < 0 or not end:
+            break
+        sec = SECTION_HEAD_RE.search(masked, end.end())
+    out.append(text[pos:])
+    return "".join(out), others
+
+
+class Decls(list):
+    """The (section, decl) pairs parse_decls() read; unread: the number of lines in the VAR sections that hold code of
+    a form it does not read (nothing on them is in the list)."""
+    unread = 0
+
+
+def note_unread(project, where, decls):
+    """List the declaration lines parse_decls() could not read as not read, and warn of names that share an address."""
+    shared = {}
+    for _, d in decls:
+        if d.get("address") and "*" not in d["address"]:
+            shared.setdefault(d["address"].upper(), []).append(d["name"])
+    for address, names in shared.items():
+        said = SHARED_ADDRESS % (where, ", ".join(names), address)
+        if len(names) > 1 and said not in project["warnings"]:
+            project["warnings"].append(said)
+    n = getattr(decls, "unread", 0)
+    said = {"item": "%s declarations" % where, "reason": UNREAD_DECLS % (n, "" if n == 1 else "s")}
+    if n and said not in (project.get("not_read") or []):   # a text with no block header is read twice
+        mark_not_read(project, **said)
+    return decls
+
+
+SHARED_ADDRESS = ("%s: %s are declared with the one address %s, so they are the same memory: writing one changes the "
+                  "others. Check that this is meant.")
+
+
+def reading_warnings(pr):
+    """The warnings of a parsed file that say something in it was not read. One about what the code says (names that
+    share an address) is no gap: everything was read."""
+    end = SHARED_ADDRESS.rsplit("%s", 1)[1]
+    return [w for w in pr.get("warnings") or [] if not w.endswith(end)]
+
+
+UNREAD_DECLS = ("%d declaration line%s of a form Rungstone does not read: what is declared there is not in the lists of "
+                "variables, tags or members, and is not checked.")
+
+
+def loose_decl(line):
+    """A declaration DECL_RE does not match only because of its comments and pragmas (a pragma before the name, a
+    comment before the colon, two comments after the ;): the same declaration without them, its first comment after
+    the ; kept."""
+    end = decl_scan(line)[0]
+    if end < 0:
+        return None
+    after = [m.group(0) for m in CODE_TOKEN_RE.finditer(line) if m.lastgroup == "comment" and m.start() > end]
+    rest = CODE_TOKEN_RE.sub(lambda m: " " if m.lastgroup == "comment" else m.group(0), line[end + 1:])
+    opened = re.match(r"\s*(?:\(\*|/\*)(.*)$", rest)      # a comment that ends on a later line
+    if rest.strip() and not opened:
+        return None
+    note = re.sub(r"^(?://|\(\*|/\*)\s*|\s*(?:\*\)|\*/)$", "", after[0]) if after else (opened.group(1) if opened else "")
+    return " ".join(strip_comments(line[:end + 1]).split()) + (" // " + " ".join(note.split()) if note.strip() else "")
+
+
 def parse_decls(text, keep_text=False):
     """Return list of (section, decl) from VAR...END_VAR blocks of IEC/SCL text. keep_text: each decl also holds
-    "_text", the declaration as read (for the fingerprints of a withheld data type; never printed)."""
-    out = []
+    "_text", the declaration as read (for the fingerprints of a withheld data type; never printed). The list's
+    unread counts the lines it could not read."""
+    out = Decls()
     section = None
     struct_stack = []
     pending, pending_at, scan, nested = [], 0, None, False
@@ -2024,8 +2427,30 @@ def parse_decls(text, keep_text=False):
                                       if bracket else "declaration not closed by ';' before %s; ") % where
                          + "only its name and type are read")
 
-    # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same)
-    lines_in = [raw.strip() for raw in decl_lines(text)]
+    def close_struct():
+        """At the end of a STRUCT: a, b : STRUCT gives every other name the first one's members."""
+        first, others, at = struct_open.pop()
+        prefix = ".".join(struct_stack)
+        struct_stack.pop()
+        block = out[at:]
+        for n in others:
+            if len(out) + len(block) > max_decls:
+                out.unread += 1
+                continue
+            new = ".".join(struct_stack + [n])
+            for sec, d in block:
+                d = dict(d, name=new + d["name"][len(prefix):])
+                if d["name"] == new and d.get("_text"):
+                    d["_text"] = n + d["_text"][len(first):]
+                out.append((sec, d))
+
+    # each VAR header, declaration and END_VAR on a line of its own (a block written on one line reads the same), and
+    # each name of a list on its own (a, b : BOOL;)
+    kept = protect_nested(text)
+    has_nested = kept is not text and kept != text
+    text, others_of = _split_lists("\n".join(raw.strip() for raw in decl_lines(kept)))
+    lines_in, struct_open, max_decls = text.split("\n"), [], 100000 + len(text)
+    code = mask_code(text).split("\n")
     k = 0
     while k < len(lines_in):
         line = lines_in[k]
@@ -2069,14 +2494,15 @@ def parse_decls(text, keep_text=False):
             section = m.group(1).upper() + ("_" + m.group(2).strip().upper().split()[0] if m.group(2).strip() and not m.group(2).strip().startswith("//") else "")
             continue
         if re.match(r"^END_VAR\b", line, re.I):
+            while struct_open:
+                close_struct()
             section = None
-            struct_stack = []
             continue
         if section is None:
             continue
         if re.match(r"^END_STRUCT", line, re.I):
-            if struct_stack:
-                struct_stack.pop()
+            if struct_open:
+                close_struct()
             continue
         sm = re.match(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*:\s*((?:ARRAY\s*\[[^\]]*\]\s*OF\s*)?)STRUCT\b(.*)$',
                       line, re.I)
@@ -2086,10 +2512,17 @@ def parse_decls(text, keep_text=False):
             out.append((section, compact({"name": ".".join(struct_stack + [sm.group(1)]),
                                           "data_type": (arr + " STRUCT") if arr else "STRUCT", "description": comment,
                                           "_text": line if keep_text else None})))
+            struct_open.append((sm.group(1), others_of.get(k - 1) or [], len(out) - 1))
             struct_stack.append(sm.group(1))
             continue
         # strings in an initial value may hold ; or : (s : STRING := 'a;b';): match with them blanked
-        dm = DECL_RE.match(line) or DECL_RE.match(re.sub(r"'(?:[^'$]|\$.)*'", lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
+        dm = DECL_RE.match(line) or DECL_RE.match(LINE_STRING_RE.sub(lambda q: "'" + "_" * (len(q.group(0)) - 2) + "'", line))
+        if not dm and code[k - 1].strip():
+            loose = loose_decl(line)
+            dm = DECL_RE.match(loose) if loose else None
+            line = loose if dm else line
+            if not dm and not m and code[k - 1].strip() != ";":
+                out.unread += 1
         if dm:
             out.append((section, compact({"name": ".".join(struct_stack + [dm.group(1)]), "data_type": dm.group(4).strip(),
                                           "address": dm.group(3), "description": dm.group(5) or dm.group(6) or dm.group(7),
@@ -2098,9 +2531,14 @@ def parse_decls(text, keep_text=False):
                                           "constant": "CONSTANT" in section or None,
                                           "nonzero_init": nonzero_literal_init(line) or None,
                                           "_text": line if keep_text else None})))
+    while struct_open:
+        close_struct()
+    if has_nested:
+        out[:] = [(sec, dict((k, unprotect(v) if isinstance(v, str) else v) for k, v in d.items())) for sec, d in out]
     return out
 
 
+LINE_STRING_RE = linear_re.SpanRegex("<<single>>", single=LINE_SPANS["single"])
 DECL_HEAD_RE = re.compile(r'^("[^"]+"|[A-Za-z_]\w*)\s*(\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:(?!=)')
 
 
@@ -2118,7 +2556,7 @@ def decl_scan(text):
     return -1, depth
 
 
-SCAN_TOKEN_RE = re.compile(r"\(\*|/\*|//|\{|'(?:[^'$\n]|\$[^\n])*'|\"(?:[^\"$\n]|\$[^\n])*\"|[()\[\];]")
+SCAN_TOKEN_RE = linear_re.SpanRegex(r"\(\*|/\*|//|\{|<<single>>|<<double>>|[()\[\];]", **LINE_SPANS)
 SCAN_CLOSE = {"(*": "*)", "/*": "*/", "{": "}"}
 
 
@@ -2130,7 +2568,7 @@ class DeclScan:
         self.depth, self.mode, self.size, self.end = 0, None, 0, -1
 
     def feed(self, line):
-        i = 0
+        i, search, unclosed = 0, SCAN_TOKEN_RE.first.search, SCAN_TOKEN_RE.unclosed
         while i < len(line) and self.end < 0:
             if self.mode:
                 j = line.find(SCAN_CLOSE[self.mode], i)
@@ -2143,10 +2581,14 @@ class DeclScan:
                     break
                 i, self.mode = j + len(SCAN_CLOSE[self.mode]), None
                 continue
-            m = SCAN_TOKEN_RE.search(line, i)
+            m = search(line, i)
             if not m:
                 break
             t, i = m.group(0), m.end()
+            if t in unclosed:   # a quote that is never closed: a Scanner reads the rest
+                i, scan = m.start(), SCAN_TOKEN_RE.scanner(line)
+                search, unclosed = lambda _, at: scan.search(at), ()
+                continue
             if t in SCAN_CLOSE:
                 self.mode = t
             elif t == "//":
@@ -2168,6 +2610,8 @@ def decl_open(text):
 
 def nonzero_literal_init(line):
     """True if a declaration line initialises to a non-zero numeric literal. Only this flag is kept, never the value."""
+    if "{" in line or "(*" in line or "/*" in line:   # a := in an attribute or a comment is no start value
+        line = strip_comments(line)
     m = re.search(r":=\s*([^;]*);", line)
     if not m:
         return False
@@ -2201,27 +2645,206 @@ def text_block_safety(project, ctx, kind, name, body, f_prefix=True, element=Non
     return False
 
 
-CONFIG_RE = re.compile(r"^[ \t]*CONFIGURATION\b.*?^[ \t]*END_CONFIGURATION\b[^\n]*", re.I | re.M | re.S)
-RESOURCE_RE = re.compile(r"^[ \t]*RESOURCE\s+(\w+)\b.*?^[ \t]*END_RESOURCE\b[^\n]*", re.I | re.M | re.S)
-TASK_DECL_RE = re.compile(r"^\s*TASK\s+(\w+)\s*\(([^)]*)\)", re.I | re.M)
-TASK_PROG_RE = re.compile(r"^\s*PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?(\w+)\s*(?:WITH\s+(\w+)\s*)?:\s*(\w+)", re.I | re.M)
+# --- every line of a source text is read or listed under not read ---------------------------------------------------
+# The readers take what they know out of the text: \0 is written over each part taken, and what is left (not blank,
+# not a comment or pragma) is listed as not read, so that text no reader takes is never "no change".
+VAR_WORD_RE = re.compile(r"\b(VAR(?:_[A-Z]+)*|END_VAR)\b", re.I)
+VAR_KINDS = {"VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT", "VAR_TEMP", "VAR_GLOBAL", "VAR_EXTERNAL", "VAR_STAT", "VAR_INST"}
+BLOCK_KINDS = "FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|PROGRAM|METHOD|ACTION|PROPERTY"
+LEFT_RE = re.compile(r"[^\0]+")
+# every space Unicode has (a no-break space pasted with the text is no code), a byte-order mark, a zero-width space
+LEFT_BLANK = "".join(chr(c) for c in range(0x3001) if chr(c).isspace()) + ";\ufeff\u200b"
+MAX_LEFT = 20
 
 
-def parse_configuration(project, text):
+# the names of the jump labels an SCL body uses, which the body itself shows
+LABEL_RE = re.compile(r"(?im)^[ \t]*LABEL\b[\w\s,;]*?\bEND_LABEL\b")
+
+
+def taken(text):
+    return re.sub(r"[^\n]", "\0", text)
+
+
+def take_sections(masked, kinds):
+    """The masked text with each VAR ... END_VAR section of these kinds written over with \\0."""
+    out, pos, start, kind = [], 0, None, None
+    for m in VAR_WORD_RE.finditer(masked):
+        word = m.group(1).upper()
+        if word != "END_VAR":
+            if start is None:
+                start, kind = m.start(), word
+        elif start is not None:
+            if kind in kinds:
+                out += [masked[pos:start], taken(masked[start:m.end()])]
+                pos = m.end()
+            start = None
+    return "".join(out) + masked[pos:]
+
+
+def take_header(masked, head_end):
+    """The masked text between a block's header and its body, with its header line, its known declaration sections
+    and its other lines that are no code (attributes, the rest of a header) written over with \\0."""
+    masked = LABEL_RE.sub(lambda m: taken(m.group(0)), masked)
+    eol = masked.find("\n", head_end)
+    eol = len(masked) if eol < 0 else eol
+    var = VAR_WORD_RE.search(masked, head_end, eol)
+    cut = var.start() if var else eol
+    line = masked[:cut]
+    out = [line if ":=" in line else taken(line)]
+    unknown = False   # inside a section that is not read
+    for part in re.split(r"(\0+)", take_sections(masked[cut:], VAR_KINDS)):
+        if not part or part[0] == "\0":
+            out.append(part)
+            continue
+        for ln in part.splitlines(True):
+            word = VAR_WORD_RE.search(ln)
+            unknown = unknown or bool(word and word.group(1).upper() != "END_VAR")
+            code = unknown or (re.search(r";|:=", ln) and not HEADER_ATTR_RE.match(ln))
+            out.append(ln if code else re.sub(r"[^\n]", " ", ln) if not ln.strip() else taken(ln))
+            unknown = unknown and not re.search(r"\bEND_VAR\b", ln, re.I)
+    return "".join(out)
+
+
+def take_after(masked):
+    """The masked text after a block's end, with the global lists and lone END_ keywords written over with \\0."""
+    return BLOCK_END_RE.sub(lambda m: taken(m.group(0)), take_sections(masked, {"VAR_GLOBAL"}))
+
+
+def left_over(rest, first_line=1):
+    """[(first line, last line, unknown section keywords)] of what the readers left of a masked text."""
+    rest = re.sub(r"\{[^{}\n]*\}", lambda m: _blank(m.group(0)), rest)   # {attribute 'x' := '{a}'}: its strings are blank
+    out, line, pos = [], first_line, 0
+    for m in LEFT_RE.finditer(rest):
+        piece = m.group(0)
+        if not piece.strip(LEFT_BLANK):
+            continue
+        a = m.start() + len(piece) - len(piece.lstrip(LEFT_BLANK))
+        b = m.start() + len(piece.rstrip(LEFT_BLANK))
+        first = line + rest.count("\n", pos, a)
+        last = first + rest.count("\n", a, b)
+        line, pos = last, b
+        words = [w.upper() for w in VAR_WORD_RE.findall(piece) if w.upper() != "END_VAR"]
+        if out and first <= out[-1][1]:
+            out[-1] = (out[-1][0], last, out[-1][2] + words)
+        else:
+            out.append((first, last, words))
+    return out
+
+
+def list_left_over(project, item, left):
+    """Each piece of left_over as an entry under not read, named by its lines."""
+    left = sorted(left)
+    for k, (first, last, words) in enumerate(left):
+        more = len(left) - k
+        if k >= MAX_LEFT and more > 1:
+            mark_not_read(project, "%s lines %d-%d" % (item, first, left[-1][1]),
+                          TEXT_NOT_READ % (" (%d separate places)" % more))
+            return
+        names = ", ".join(sorted(set(words)))
+        mark_not_read(project, "%s line%s" % (item, " %d" % first if first == last else "s %d-%d" % (first, last)),
+                      TEXT_NOT_READ % (" (%s)" % names if names else ""))
+
+
+
+
+def list_unclosed(project, item, text, opens):
+    """An unclosed comment (st_reader.strip_comments' unclosed) with text after it, as an entry under not read."""
+    if not opens:
+        return
+    at = opens[0]
+    close = text.find({"(*": "*)", "/*": "*/"}.get(text[at:at + 2], "}"), at + 2)
+    if not text[close + 2 if close >= 0 else at + 2:].strip(LEFT_BLANK):
+        return   # (* a (* b *) at the end: closed where comments do not nest, and nothing follows
+    first = text.count("\n", 0, at) + 1
+    last = first + text.count("\n", at, len(text.rstrip(LEFT_BLANK)))
+    mark_not_read(project, "%s line%s" % (item, " %d" % first if first == last else "s %d-%d" % (first, last)),
+                  UNCLOSED_NOT_READ % first)
+
+
+def list_unclosed_body(project, name, text):
+    """list_unclosed for the structured text body of one block of an XML export."""
+    opens = []
+    st_reader.blank_comments(text, opens)
+    list_unclosed(project, "%s body" % name, text, opens)
+
+
+def mask_nested(text):
+    """mask_decl, with a comment inside a comment read as part of it, as CODESYS and TwinCAT do. A comment that is not
+    closed that way ends at its first *) (list_unclosed says so)."""
+    opens, masked = [], mask_decl(text)
+    if text.count("(*") < 2 and text.count("/*") < 2:
+        return masked
+    blanked = st_reader.blank_comments(text, opens)
+    return masked if opens else "".join([" " if b == " " else a for a, b in zip(masked, blanked)])
+
+
+def declaration_left_over(text):
+    """left_over for a declaration part on its own (TwinCAT, PLCopen interface text): a header and its sections."""
+    masked = mask_nested(text)
+    m = re.search(r"\S", masked)
+    if not m:
+        return []
+    return left_over(take_header(masked, m.start()))
+
+
+def list_declaration(project, name, text):
+    """What no reader takes of a TwinCAT declaration part, as entries under not read."""
+    opens = []
+    st_reader.blank_comments(text, opens)
+    list_unclosed(project, "%s declaration" % name, text, opens)
+    list_left_over(project, "%s declaration" % name, declaration_left_over(text))
+
+
+PART_NOT_READ = ("Part <%s> of <%s>: no reader takes it, so it was not read and a change in it is not found. Check it in "
+                 "the vendor tool.")
+
+
+def list_unknown_parts(project, item, el, known):
+    """Each child element of el that no reader takes (its name is not in known) and that holds something, as an
+    entry under not read."""
+    seen = set()
+    for c in el:
+        n = lname(c) if isinstance(c.tag, str) else None
+        if n is None or n in known or n in seen or not (len(c) or c.attrib or (c.text or "").strip()):
+            continue
+        seen.add(n)
+        mark_not_read(project, "%s <%s>" % (item, n), PART_NOT_READ % (n, lname(el)))
+
+
+CONFIG_STMT_RE = re.compile(r"(?im)^[ \t]*(?:CONFIGURATION[ \t]+\w+|RESOURCE\s+\w+(?:\s+ON\s+[\w.]+)?|END_RESOURCE\b|"
+                            r"END_CONFIGURATION\b|TASK\s+\w+\s*\([^)]*\)|"
+                            r"PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?\w+\s*(?:WITH\s+\w+\s*)?:\s*[\w.]+(?:\s*\(\s*\))?)")
+CONFIG_RE = linear_re.SpanRegex("<<block>>", re.I | re.M | re.S, block=linear_re.Span(
+    r"^[ \t]*CONFIGURATION\b", r".*?^[ \t]*END_CONFIGURATION\b[^\n]*"))
+RESOURCE_RE = linear_re.SpanRegex("<<block>>", re.I | re.M | re.S, block=linear_re.Span(
+    r"^[ \t]*RESOURCE\s+\w+\b", r".*?^[ \t]*END_RESOURCE\b[^\n]*"))
+RESOURCE_NAME_RE = re.compile(r"\s*RESOURCE\s+(\w+)", re.I)
+TASK_DECL_RE = re.compile(r"^[^\S\n]*TASK\s+(\w+)\s*\(([^)]*)\)", re.I | re.M)
+TASK_PROG_RE = re.compile(r"^[^\S\n]*PROGRAM\s+(?:RETAIN\s+|NON_RETAIN\s+)?(\w+)\s*(?:WITH\s+(\w+)\s*)?:\s*(\w+)", re.I | re.M)
+
+
+def parse_configuration(project, text, left=None):
     """IEC CONFIGURATION / RESOURCE / TASK blocks: tasks and program instances, plus globals.
 
     Returns the text with each configuration blanked out (newlines kept, so line numbers stay right),
-    so 'PROGRAM inst WITH task : type;' isn't mistaken for a program body.
+    so 'PROGRAM inst WITH task : type;' isn't mistaken for a program body. left: a list, given what is not read
+    of them (left_over).
     """
+    lines = [0, 1]   # up to this offset, this line
+
     def take(m):
         block = m.group(0)
+        if left is not None:
+            lines[:] = [m.start(), lines[1] + text.count("\n", lines[0], m.start())]
+            rest = CONFIG_STMT_RE.sub(lambda x: taken(x.group(0)), take_sections(mask_nested(block), VAR_KINDS))
+            left.extend(left_over(rest, lines[1]))
         tasks = {}
-        for tm in TASK_DECL_RE.finditer(block):
+        for tm in TASK_DECL_RE.finditer(st_reader.blank_comments(block)):
             args = dict((k.strip().upper(), v.strip()) for k, v in
                         (a.split(":=", 1) for a in tm.group(2).split(",") if ":=" in a))
             tasks[tm.group(1)] = {"name": tm.group(1), "interval": args.get("INTERVAL"),
                                   "priority": args.get("PRIORITY"), "programs": []}
-        for pm in TASK_PROG_RE.finditer(block):
+        for pm in TASK_PROG_RE.finditer(st_reader.blank_comments(block)):
             t = tasks.setdefault(pm.group(2) or "(default)", {"name": pm.group(2) or "(default)", "programs": []})
             t["programs"].append(pm.group(3))
         project["tasks"].extend(compact(t) for t in tasks.values())
@@ -2229,18 +2852,24 @@ def parse_configuration(project, text):
         config = cname.group(1) if cname else "CONFIGURATION"
         # a resource's globals are named with their resource (global:Plant/CPU1), the configuration's own with the
         # configuration: the same name in two resources is two variables
-        parts = [(config + "/" + r.group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
+        parts = [(config + "/" + RESOURCE_NAME_RE.match(r.group(0)).group(1), r.group(0)) for r in RESOURCE_RE.finditer(block)]
         parts.append((config, RESOURCE_RE.sub(lambda r: re.sub(r"[^\n]", " ", r.group(0)), block)))
         for where, text_ in parts:
-            for _, d in parse_decls(text_):
+            for _, d in note_unread(project, where, parse_decls(text_)):
                 t = dict(d)
                 t["scope"] = "global:" + where
                 project["tags"].append(t)
         return re.sub(r"[^\n]", " ", block)
-    return CONFIG_RE.sub(take, text)
+    if not CONFIG_RE.search(text):
+        return text
+    out, pos = [], 0
+    for c in CONFIG_RE.finditer(st_reader.blank_comments(text)):   # one commented out is none
+        out += [text[pos:c.start()], take(re.compile(r"(?s).*").match(text, c.start(), c.end()))]
+        pos = c.end()
+    return "".join(out) + text[pos:]
 
 
-STL_BLOCK_NO_RE = re.compile(r"^(\s*(?:ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|TYPE)\s+)(OB|FB|FC|DB|UDT)\s+(\d+)\b",
+STL_BLOCK_NO_RE = re.compile(r"^([^\S\n]*(?:ORGANIZATION_BLOCK|FUNCTION_BLOCK|FUNCTION|DATA_BLOCK|TYPE)\s+)(OB|FB|FC|DB|UDT)\s+(\d+)\b",
                              re.I | re.M)
 STL_LOGIC_KINDS = ("ORGANIZATION_BLOCK", "FUNCTION_BLOCK", "FUNCTION")
 
@@ -2256,21 +2885,16 @@ def stl_interfaces(starts_text):
     return out
 
 
-def stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces):
+def stl_block(project, entry, name, head_lines, body, interfaces):
     """Code section of an OB/FB/FC in an STL source: networks with their statements and references."""
-    head = "\n".join(textsniff_strip(l) for l in lines[:body_start])
+    head = "\n".join(textsniff_strip(l) for l in head_lines)
     entry["language"] = "STL"
     entry.pop("lines", None)
-    if re.search(r"^\s*KNOW_HOW_PROTECT\b", head, re.I | re.M):
+    if re.search(r"^[^\S\n]*KNOW_HOW_PROTECT\b", head, re.I | re.M):
         entry["protected"] = True
         mark_not_read(project, name, "has the KNOW_HOW_PROTECT block property, so it is treated as know-how "
                                      "protected and its code was not read.")
         return
-    body = []
-    for i, ln in enumerate(lines[body_start:], start=body_start):
-        if re.match(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK)\b", ln, re.I):
-            break
-        body.append({"number": first_line + i, "text": ln.rstrip()})
     local = set()
     for sec in entry.get("interface") or []:
         for m in sec.get("members") or []:
@@ -2290,6 +2914,20 @@ def block_starts(text):
     """The block header matches of IEC / SCL source text. Headers are found outside comments (a comment that says
     "Function Block : Name" is not a block), and a byte-order mark is not text before a header."""
     return list(BLOCK_START_RE.finditer(st_reader.blank_comments(text).replace("\ufeff", " ")))
+
+
+LEAD_LINE_RE = re.compile(r"[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))?[ \t\r]*\n")
+
+
+def lead_above(text, pos):
+    """The length of the lines just above pos, a line start, that are blank or hold one pragma or comment only."""
+    begin = pos
+    while begin:
+        above = text.rfind("\n", 0, begin - 1) + 1
+        if not LEAD_LINE_RE.fullmatch(text, above, begin):
+            break
+        begin = above
+    return pos - begin
 
 
 def iec_text_chunks(text, starts=None, gaps_out=None, masked=None):
@@ -2320,9 +2958,7 @@ def iec_text_chunks(text, starts=None, gaps_out=None, masked=None):
         if ends:
             lead = line_starts[i] - (floor + ends[-1].end())
         elif i:   # the block before has no end keyword: the pragma, comment and blank lines just above
-            g = re.search(r"(?:^[ \t]*(?:\{[^{}\n]*\}|//[^\n]*|\(\*(?:(?!\*\))[^\n])*\*\))?[ \t\r]*\n)+\Z",
-                          text[:line_starts[i]], re.M)
-            lead = len(g.group(0)) if g else 0
+            lead = lead_above(text, line_starts[i])
         else:     # the first block: all text above it that is not a declaration (VAR_GLOBAL ... END_VAR)
             lead = line_starts[i]
         leads.append(lead)
@@ -2341,30 +2977,87 @@ def iec_text_chunks(text, starts=None, gaps_out=None, masked=None):
     return out
 
 
+def block_end(kind, chunk_masked):
+    """(end of the header, start of the block's END_ keyword, end of that keyword) in a block's masked text. A
+    block that holds others (an FB with methods) has its text up to the first of them, and no END_ of its own."""
+    h = BLOCK_START_RE.search(chunk_masked)
+    at = h.end() if h else 0
+    own = r"|\bEND_%s\b" % kind if kind != "BODY" else ""
+    e = re.compile(r"(?im)^[ \t]*END_(?:%s)\b%s" % (BLOCK_KINDS, own)).search(chunk_masked, at)
+    if not e:
+        return at, len(chunk_masked), len(chunk_masked)
+    return at, e.start(), e.end()
+
+
+def body_parts(chunk, masked, end, first_line):
+    """(declaration lines, body lines) of a block's text up to its END_ keyword: the body starts after BEGIN (SCL,
+    STL) or after the last END_VAR (IEC), on the same line when code follows there. No declaration lines when it
+    has neither: the body then runs from the header."""
+    b = re.compile(r"(?im)^[ \t]*BEGIN\b").search(masked, 0, end)
+    if b:
+        at = b.end()
+    else:
+        at = max([m.end() for m in re.compile(r"\bEND_VAR\b", re.I).finditer(masked, 0, end)] or [0])
+    if at:
+        eol = masked.find("\n", at, end)
+        rest = masked[at:end if eol < 0 else eol]
+        if not rest.strip(LEFT_BLANK):
+            at = end if eol < 0 else eol + 1
+        else:
+            at += len(rest) - len(rest.lstrip(LEFT_BLANK))
+    number = first_line + chunk.count("\n", 0, at)
+    body = [{"number": number + i, "text": ln.rstrip()} for i, ln in enumerate(chunk[at:end].splitlines())]
+    while body and not body[-1]["text"].strip():
+        body.pop()
+    return chunk[:at].splitlines(), body, at
+
+
 def parse_iec_text(path_, text, ctx, fmt):
     project = new_project(path_, fmt)
     if fmt == "siemens-stl":
         text = STL_BLOCK_NO_RE.sub(lambda m: m.group(1) + m.group(2).upper() + m.group(3), text)
-    text = parse_configuration(project, text)
-    search = st_reader.blank_comments(text).replace("\ufeff", " ")    # as block_starts finds the headers
+    left = []   # what no reader takes, listed under not read at the end
+    text = parse_configuration(project, text, left)
+    opens = []
+    # as block_starts finds the headers; comments do not nest in SCL and STL
+    search = st_reader.blank_comments(text, opens, flat=fmt.startswith("siemens")).replace("\ufeff", " ")
+    for m in EMPTY_TYPE_RE.finditer(search):   # declares nothing: its two keywords are written over
+        for a, b in (m.span(1), m.span(2)):
+            text, search = [x[:a] + " " * (b - a) + x[b:] for x in (text, search)]
+    if not getattr(ctx, "declarations_only", False):
+        list_unclosed(project, os.path.basename(path_), text, opens)
     starts = list(BLOCK_START_RE.finditer(search))
     # a global variable list exported as text (VAR_GLOBAL ... END_VAR outside any POU, as CODESYS writes a GVL):
     # its variables are global tags, named after the file
     pre = text[:starts[0].start()] if starts else text
-    globals_ = [d for sec, d in parse_decls(pre) if sec.startswith("VAR_GLOBAL")]
+    globals_ = [d for sec, d in note_unread(project, os.path.basename(path_), parse_decls(pre))
+                if sec.startswith("VAR_GLOBAL")]
     for d in globals_:
         t = dict(d)
         t["scope"] = "global:" + os.path.splitext(os.path.basename(path_))[0]
         project["tags"].append(t)
     if not starts and globals_:
+        list_left_over(project, os.path.basename(path_), left + left_over(take_after(mask_nested(text))))
         return project
+    all_masked = mask_nested(text)
     gaps = []
     starts_text = iec_text_chunks(text, starts, gaps, search)
     if starts_text is None:
         project["warnings"].append("No FUNCTION_BLOCK/FUNCTION/PROGRAM/... header found; treated as one body.")
         starts_text = [("BODY", os.path.basename(path_), text, 1)]
     interfaces = stl_interfaces(starts_text) if fmt == "siemens-stl" else {}
+    in_unit = UNIT_RE.search(search) if re.search(r"^[^\S\n]*IMPLEMENTATION\b", text, re.I | re.M) else None
     for k, (kind, name, chunk, first_line) in enumerate(starts_text):
+        # where the block's text is in the file: a TYPE's starts with its gap, any other at its header's line
+        at_header = text.rfind("\n", 0, starts[k].start(1)) + 1 if starts else 0
+        gap = gaps[k][0] if gaps else ""
+        offset = at_header - (len(gap) if gap and gaps[k][1] else 0)
+        chunk_line = first_line - text.count("\n", offset, at_header)
+        masked = all_masked[offset:offset + len(chunk)]
+        head_end, end, after = block_end(kind, masked)
+        if k and gap.strip():    # the first block's: TEXT_BEFORE_NOT_READ
+            left += left_over(all_masked[at_header - len(gap):at_header], first_line - gap.count("\n"))
+        left += left_over(take_after(masked[after:]), chunk_line + chunk.count("\n", 0, after))
         # the comment lines between this block's end and the block after it have no certain owner: the block
         # after has them (iec_text_chunks), and this block's fingerprint covers them too, so a change there is
         # found when either is withheld or excluded ({pragmas} belong to the block after and are left out)
@@ -2378,53 +3071,48 @@ def parse_iec_text(path_, text, ctx, fmt):
                                      tail=tail, lead=lead):
                 project["routines"].append({"id": name, "name": name, "kind": kind.lower()})
             continue
-        decls = parse_decls(struct_as_var(chunk) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else chunk)
+        # the block's own text, and what follows its END_ keyword before the next header: a global list there is read
+        own = chunk[:end]
+        decls = parse_decls(struct_as_var(own) if fmt == "siemens-stl" and kind in ("TYPE", "DATA_BLOCK") else own)
+        trailing = [dict(d, scope="global:" + name) for s, d in note_unread(project, name, parse_decls(chunk[after:])) if s.startswith("VAR_GLOBAL")]
         if kind == "TYPE":
+            if fmt != "siemens-stl":   # VAR_GLOBAL after the type; the type's own lines are counted by type_entry
+                note_unread(project, name, decls)
             entries = type_entries(name, chunk)
             if entries and tail:
                 entries[-1]["_source"] = entries[-1]["_source"] + tail
             project["data_types"] += entries
-            for sec, d in decls:
-                if sec.startswith("VAR_GLOBAL"):
-                    # globals declared after the type, before the next block header
-                    t = dict(d)
-                    t["scope"] = "global:" + name
-                    project["tags"].append(t)
+            project["tags"] += trailing   # globals declared after the type, before the next block header
             continue
         if kind == "DATA_BLOCK":
             # STEP 7 Classic writes a DB's variables as STRUCT ... END_STRUCT, with no VAR section
-            head = re.split(r"^\s*BEGIN\b", chunk, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
-            for _, d in decls or parse_decls(struct_as_var(head)):
+            head = re.split(r"^[^\S\n]*BEGIN\b", own, maxsplit=1, flags=re.M)[0]   # start values follow BEGIN
+            inst = INSTANCE_DB_RE.search(st_reader.strip_comments(head))
+            if inst and not decls:
+                # an instance data block names its function block instead of declaring variables
+                project.setdefault("instance_dbs", {})[name] = inst.group(1).strip('"')
+            for _, d in note_unread(project, name, decls if decls or decls.unread else parse_decls(struct_as_var(head))):
                 t = dict(d)
                 t["name"] = '"%s".%s' % (name, d["name"])
                 t["scope"] = "db:" + name
                 project["tags"].append(t)
+            project["tags"] += trailing
             continue
         if text_block_safety(project, ctx, kind.lower(), name, chunk, f_prefix=fmt.startswith("siemens"), tail=tail,
                              lead=lead):
             continue
-        # Body: after BEGIN (SCL) or after the last END_VAR (IEC)
-        lines = chunk.splitlines()
-        masked_lines = mask_decl(chunk).splitlines()
-        body_start = 0
-        for i, ln in enumerate(lines):
-            if re.match(r"^\s*BEGIN\b", ln, re.I):
-                body_start = i + 1
-                break
-            if re.search(r"\bEND_VAR\b", masked_lines[i] if i < len(masked_lines) else ln, re.I):   # also VAR ... END_VAR on one line
-                body_start = i + 1
-        body = []
-        for i, ln in enumerate(lines[body_start:], start=body_start):
-            if re.match(r"^\s*END_(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|PROGRAM|METHOD|ACTION|PROPERTY)\b", ln, re.I):
-                break
-            body.append({"number": first_line + i, "text": ln.rstrip()})
-        while body and not body[-1]["text"].strip():
-            body.pop()
+        note_unread(project, name, decls)
+        head_lines, body, body_at = body_parts(chunk, masked, end, chunk_line)
+        if kind == "INTERFACE":
+            left += left_over(take_header(masked[:end], head_end), chunk_line)
+        elif body_at:
+            left += left_over(take_header(masked[:body_at], head_end), chunk_line)
         global_decls = [d for s, d in decls if s.startswith("VAR_GLOBAL")]
         for d in global_decls:
             t = dict(d)
             t["scope"] = "global:" + name
             project["tags"].append(t)
+        project["tags"] += trailing
         sections = {}
         for s, d in decls:
             if not s.startswith("VAR_GLOBAL"):
@@ -2433,11 +3121,11 @@ def parse_iec_text(path_, text, ctx, fmt):
                  "language": "SCL" if fmt in ("siemens-scl", "siemens-stl") else "ST",
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()],
                  "lines": body}
-        entry.update(decl_meta(lead + ("\n".join(lines[:body_start]) if body_start else chunk.split("\n", 1)[0])))
+        entry.update(decl_meta(lead + ("\n".join(head_lines) if body_at else chunk.split("\n", 1)[0])))
         if kind == "INTERFACE":
             entry.pop("lines", None)
         elif fmt == "siemens-stl" and kind in STL_LOGIC_KINDS:
-            stl_block(project, entry, name, chunk, lines, body_start, first_line, interfaces)
+            stl_block(project, entry, name, head_lines, body, interfaces)
         elif not fmt.startswith("siemens") and any(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body):
             m = next(textsniff.CODESYS23_BODY_RE.match(b["text"]) for b in body if textsniff.CODESYS23_BODY_RE.match(b["text"]))
             entry["language"] = m.group(1).upper()
@@ -2460,8 +3148,8 @@ def parse_iec_text(path_, text, ctx, fmt):
             # Positive evidence: the body is analysed only when the ST/SCL reader (st_reader, the one simulate.py
             # runs) reads its statements, so a body the reader can read is never refused here.
             body_text = "\n".join(b["text"] for b in body)
-            profiled = body_text
-            if body_start == 0 and kind != "BODY":
+            profiled, skipped = body_text, 0
+            if not body_at and kind != "BODY":
                 # no declarations, so the body runs from the block header: leave the header and its block
                 # attribute lines out of the statement count
                 rest = [b["text"] for b in body]
@@ -2470,19 +3158,30 @@ def parse_iec_text(path_, text, ctx, fmt):
                 rest = rest[1:]
                 while rest and HEADER_ATTR_RE.match(rest[0]):
                     rest = rest[1:]
-                profiled = "\n".join(rest)
-            known, unknown, samples = st_reader.read_statements(profiled)
-            if not st_reader.reads_as_st(profiled):
-                lang = entry["language"]
+                profiled, skipped = "\n".join(rest), len(body) - len(rest)
+            try:
+                known, unknown, samples = st_reader.read_statements(profiled)
+                reason = None if st_reader.reads_as_st(profiled) else NOT_ST_NOT_READ % (
+                    entry["language"], entry["language"], unknown, known + unknown,
+                    "; ".join("'%s'" % x for x in samples))
+            except st_reader.NestedTooDeep as e:
+                reason = NESTED_NOT_READ % (entry["language"], body[min(skipped + e.where, len(body) - 1)]["number"])
+            if reason:
                 entry["language"] = "unrecognised"
                 entry["content_digest"] = text_digest(body_text)
                 entry.pop("lines", None)
-                mark_not_read(project, name, NOT_ST_NOT_READ % (lang, lang, unknown, known + unknown,
-                                                                "; ".join("'%s'" % x for x in samples)))
+                mark_not_read(project, name, reason)
+            unended = st_reader.unended_places(profiled)
+            if unended:
+                shown = ["%s at line %d" % (kw, body[skipped + line]["number"]) for kw, line, _ in unended[:5]]
+                mark_not_read(project, "%s unended blocks" % name, UNENDED_NOT_READ % (
+                    len(unended), ", ".join(shown) + (" and %d more" % (len(unended) - 5) if len(unended) > 5 else ""),
+                    UNENDED_INNER if any(inner for _, _, inner in unended) else ""))
         project["routines"].append(compact(entry))
-    unit = UNIT_RE.search(search)
-    if unit and re.search(r"^\s*IMPLEMENTATION\b", text, re.I | re.M):
-        mark_not_read(project, unit.group(1), UNIT_NOT_READ)
+    if in_unit:   # what the unit itself declares is listed as a whole
+        mark_not_read(project, in_unit.group(1), UNIT_NOT_READ)
+    elif not getattr(ctx, "declarations_only", False):
+        list_left_over(project, os.path.basename(path_), left)
     # Declared blocks against the blocks found: a block whose header has other text before it on its line is
     # not found, and must not leave the file reading as complete.
     ends = {}
@@ -2495,12 +3194,10 @@ def parse_iec_text(path_, text, ctx, fmt):
     lead = ""
     if starts:
         lead = UNIT_RE.sub(" ", search[:search.rfind("\n", 0, starts[0].start(1)) + 1]).strip()
-    # A fully parsed leading global list is a declaration, not unread logic.
-    # Keep the warning for any extra text or unsupported declaration syntax.
-    if globals_ and re.fullmatch(r"(?is)VAR_GLOBAL\s+(?:[a-z_]\w*\s*:\s*[a-z_]\w*\s*"
-                                    r"(?::=\s*(?:TRUE|FALSE|[+-]?\d+(?:\.\d+)?)\s*)?;\s*)+END_VAR", lead):
-        if len(globals_) == lead.count(";"):
-            lead = ""
+    # Global lists before the first block are read (their lines that are not are listed by note_unread): the warning
+    # is for any other text.
+    if re.search(r"\bVAR_GLOBAL\b", lead, re.I) and not left_over(take_after(mask_nested(lead))):
+        lead = ""
     if missing:
         mark_not_read(project, os.path.basename(path_), BLOCKS_MISSING_NOT_READ % missing)
     elif lead:
@@ -2642,6 +3339,45 @@ def po_codesys_meta(pou, iface):
     return meta
 
 
+def po_plain_text(holder):
+    """The plain-text copies of a declaration that CODESYS and TwinCAT write beside its elements: in the addData of
+    holder (a POU, a variable list, a section of an interface), or, for a method, as an element of its own."""
+    out = [text_of(d) or "" for ad in kids(holder, "addData") for d in kids(ad, "data")
+           if (d.attrib.get("name") or "").lower().endswith("/interfaceasplaintext")]
+    return out + ([text_of(d) or "" for d in kids(holder, "InterfaceAsPlainText")] if lname(holder) != "data" else [])
+
+
+
+
+def po_check_plain(project, name, iface, holder=None):
+    """List an interface as not read when its plain-text copy declares other names or types than its elements do.
+    holder: the POU, method or action of the interface. In real exports VAR_STAT is the globalVars of the
+    interface, and VAR_INST is in the text only, so that is no disagreement."""
+    places = [x for x in [holder, iface] + (list(iface) if iface is not None else []) if x is not None]
+    for text in sorted(set(t for x in places for t in po_plain_text(x))):
+        decls = parse_decls(text)
+        plain = dict((d["name"].upper(), d) for _, d in decls if "." not in d["name"])
+        inst = set(d["name"].upper() for sec, d in decls if sec.startswith("VAR_INST"))
+        xml = dict(((v.get("name") or "").upper(), v) for s in po_vars(iface) for v in s["members"])
+
+        def simple(d):
+            t = (d.get("data_type") or "").upper()
+            return t if re.fullmatch(r"[A-Z_]\w*", t) else None
+        said = []
+        for what, names in (
+                ("only in the plain text", [plain[n]["name"] for n in plain if n not in xml and n not in inst]),
+                ("only in the elements", [xml[n]["name"] for n in xml if n and n not in plain
+                                          and not n.startswith("UML_SC_")]),     # TwinCAT adds it for a UML state chart
+                ("of another type", [xml[n]["name"] for n in xml if n in plain and simple(xml[n]) and simple(plain[n])
+                                     and simple(xml[n]) != simple(plain[n])])):
+            if names:
+                said.append("%s: %s%s" % (what, ", ".join("`%s`" % n for n in names[:8]),
+                                          " and %d more" % (len(names) - 8) if len(names) > 8 else ""))
+        if said:
+            mark_not_read(project, "%s plain-text interface" % name, PLAIN_DISAGREES % "; ".join(said))
+        note_unread(project, "%s plain-text interface" % name, decls)
+
+
 def po_global_containers(root):
     """{id(globalVars element): the scope name of its variables}. A named list (a CODESYS GVL, which CODESYS
     exports inside a resource's addData) is its name, the name code qualifies its variables with (GVL_IO.bPump).
@@ -2696,6 +3432,39 @@ def po_global_places(root):
     return out
 
 
+# the last four are read wherever they are in the file
+PO_ANY = {"addData", "documentation", "globalVars", "pou", "dataType", "task"}
+PO_KNOWN = {"project": {"fileHeader", "contentHeader", "types", "instances"}, "types": {"dataTypes", "pous"},
+            "instances": {"configurations"}, "configurations": {"configuration"},
+            "configuration": {"resource", "globalVars"}, "resource": {"task", "globalVars"}, "task": {"pouInstance"},
+            "pou": {"interface", "body", "actions", "transitions"},
+            "interface": {"returnType", "inputVars", "outputVars", "inOutVars", "localVars", "tempVars", "externalVars",
+                          "globalVars"}}
+
+
+def po_left_over(project, root, bodies, withheld):
+    """What parse_plcopen does not take, as entries under not read: a part it does not know, and a body with code
+    in it that it did not read (a second body, a body in vendor data). bodies: ids of the body elements read; withheld: of
+    the POUs withheld as safety-related, which are listed as such."""
+    def walk(el, where, vendor):
+        if id(el) in withheld:
+            return
+        n = lname(el)
+        if n == "body":
+            if id(el) not in bodies and len(el):
+                mark_not_read(project, "%s <body>" % where, PART_NOT_READ % ("body", "further or vendor data"))
+            return
+        name = el.attrib.get("name")
+        if name and n != "data":
+            where = "%s.%s" % (where, name) if where else name
+        if n in PO_KNOWN and not vendor:
+            list_unknown_parts(project, where or n, el, PO_KNOWN[n] | PO_ANY)
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, where, vendor or n == "data")
+    walk(root, "", False)
+
+
 def parse_plcopen(path_, root, ctx):
     project = new_project(path_, "plcopen-xml")
     hdr = kid(root, "fileHeader")
@@ -2714,24 +3483,33 @@ def parse_plcopen(path_, root, ctx):
                   if v.attrib.get("name")] if bk == "enum" else None
         e = compact({"name": dt.attrib.get("name"), "kind": bk, "members": members, "values": values,
                      "description": po_doc(dt), "pragmas": po_attributes(dt)})
+        if ctx.facts:
+            project.setdefault("_rest", {})["data type", dt.attrib.get("name")] = export_facts.digest(dt)
         e["_source"] = dt   # withhold_safety_types: the whole element, and every type it names
         e["_refs"] = sorted(set(n for m in members for n in type_names(m.get("data_type"))) |
                             set(n for x in descendants(dt, "derived") for n in type_names(x.attrib.get("name"))))
         project["data_types"].append(e)
 
+    bodies, withheld = [], []   # the body elements read, the POUs withheld (po_left_over)
     for pou in descendants(root, "pou"):
         name = pou.attrib.get("name")
         ptype = pou.attrib.get("pouType")
         iface = kid(pou, "interface")
         raw = ET.tostring(pou, encoding="unicode")
         if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=pou):  # PLCopen XML: CODESYS-family, F_ is an ordinary prefix
+            withheld.append(pou)
             continue
+        po_check_plain(project, name, iface, pou)
+        bodies.append(kid(pou, "body"))
         lang, content = po_body(kid(pou, "body"))
         entry = {"id": name, "program": None, "name": name, "kind": ptype, "language": lang,
                  "description": po_doc(pou), "interface": [s for s in po_vars(iface) if s["members"]]}
         entry.update(po_codesys_meta(pou, iface))
+        if ctx.facts:
+            entry["_facts"] = export_facts.plcopen_pou(pou)
         if lang == "ST":
             entry["lines"] = content
+            list_unclosed_body(project, name, "\n".join(x["text"] for x in content))
         elif content:
             entry["networks"] = po_networks(project, content, name)
         if lang not in (None, "ST"):
@@ -2744,11 +3522,13 @@ def parse_plcopen(path_, root, ctx):
                 if acc is None:
                     continue
                 slang, scontent = po_body(kid(acc, "body"))
+                bodies.append(kid(acc, "body"))
                 sid = "%s.%s.%s" % (name, prop.attrib.get("name"), acc_name[:3])
                 se = {"id": sid, "program": name, "name": "%s.%s" % (prop.attrib.get("name"), acc_name[:3]),
                       "kind": "property", "language": slang}
                 if slang == "ST":
                     se["lines"] = scontent
+                    list_unclosed_body(project, sid, "\n".join(x["text"] for x in scontent))
                 project["routines"].append(compact(se))
         # actions, transitions, CODESYS methods
         for sub_name in ("action", "transition", "Method", "method"):
@@ -2756,7 +3536,9 @@ def parse_plcopen(path_, root, ctx):
                 b = kid(sub, "body")
                 if b is None or sub.attrib.get("name") is None:
                     continue
+                po_check_plain(project, "%s.%s" % (name, sub.attrib["name"]), kid(sub, "interface"), sub)
                 slang, scontent = po_body(b)
+                bodies.append(b)
                 sid = "%s.%s" % (name, sub.attrib.get("name"))
                 se = {"id": sid, "program": name, "name": sub.attrib.get("name"), "kind": sub_name.lower(), "language": slang}
                 if sub_name in ("Method", "method"):
@@ -2764,6 +3546,7 @@ def parse_plcopen(path_, root, ctx):
                     se.pop("header", None)
                 if slang == "ST":
                     se["lines"] = scontent
+                    list_unclosed_body(project, sid, "\n".join(x["text"] for x in scontent))
                 elif scontent:
                     se["networks"] = po_networks(project, scontent, sub.attrib.get("name"), name)
                 if slang not in (None, "ST"):
@@ -2778,6 +3561,9 @@ def parse_plcopen(path_, root, ctx):
         methods = sorted(m.attrib.get("name") for m in descendants(itf, "Method") if m.attrib.get("name"))
         project["routines"].append(compact({"id": itf.attrib["name"], "program": None, "name": itf.attrib["name"],
                                             "kind": "interface", "methods": methods, "extends": meta.get("extends")}))
+    if ctx.facts:
+        project.setdefault("_rest", {})["the export's part outside its blocks and types", None] = export_facts.digest(
+            *[c for c in list(root) if lname(c) not in ("fileHeader", "contentHeader", "types")])
     places = po_global_containers(root)
     full = po_global_places(root)
     for gv in descendants(root, "globalVars"):
@@ -2787,6 +3573,10 @@ def parse_plcopen(path_, root, ctx):
         # where the list is in full, when its scope name leaves part of that out (a named list in a resource)
         place = full.get(id(gv)) if full.get(id(gv)) and full.get(id(gv)) != places.get(id(gv)) else None
         gv_attrs = po_attributes(gv)
+        if ctx.facts:
+            lists = project.setdefault("_rest", {})
+            key = ("global variable list", places.get(id(gv)) or "(no name)")
+            lists[key] = lists.get(key, "") + export_facts.digest(gv)
         for v in kids(gv, "variable"):
             project["tags"].append(compact({"name": v.attrib.get("name"), "scope": scope, "place": place,
                                             "data_type": po_type(v),
@@ -2799,6 +3589,7 @@ def parse_plcopen(path_, root, ctx):
         progs = [x for x in (pi.attrib.get("typeName") or pi.attrib.get("name") for pi in descendants(task, "pouInstance")) if x]
         project["tasks"].append(compact({"name": task.attrib.get("name"), "interval": task.attrib.get("interval"),
                                          "priority": task.attrib.get("priority"), "programs": progs}))
+    po_left_over(project, root, set(id(b) for b in bodies), set(id(p) for p in withheld))
     return project
 
 
@@ -2846,6 +3637,11 @@ def parse_61499(path_, root, ctx):
     if text_block_safety(project, ctx, "fbtype", plain, raw):
         project["excluded_safety"][-1]["name"] = name
         return project
+    list_unknown_parts(project, name, root, {"Identification", "VersionInfo", "CompilerInfo", "InterfaceList", "BasicFB",
+                                             "SimpleFB", "FBNetwork", "Service", "Attribute"})
+    if iface is not None:
+        list_unknown_parts(project, "%s interface" % name, iface, {"EventInputs", "EventOutputs", "InputVars", "OutputVars",
+                                                                   "InOutVars"})
     if body is not None:
         iv = kid(body, "InternalVars")
         if iv is not None:
@@ -2855,6 +3651,7 @@ def parse_61499(path_, root, ctx):
         ecc = kid(body, "ECC")
         states = []
         if ecc is not None:
+            list_unknown_parts(project, "%s ECC" % name, ecc, {"ECState", "ECTransition"})
             for st in kids(ecc, "ECState"):
                 states.append(compact({"name": st.attrib.get("Name"), "actions": [
                     compact({"algorithm": a.attrib.get("Algorithm"), "output": a.attrib.get("Output")}) for a in kids(st, "ECAction")]}))
@@ -2870,6 +3667,8 @@ def parse_61499(path_, root, ctx):
             project["routines"].append(compact({"id": "%s.%s" % (name, alg.attrib.get("Name")), "program": name,
                                                 "name": alg.attrib.get("Name"), "kind": "algorithm", "language": "ST",
                                                 "lines": st61499_lines(kid(alg, "ST"))}))
+            list_unknown_parts(project, "%s.%s" % (name, alg.attrib.get("Name")), alg, {"ST"})
+        list_unknown_parts(project, name, body, {"InternalVars", "ECC", "Algorithm", "Attribute"})
     else:
         net = kid(root, "FBNetwork")
         entry = {"id": name, "program": None, "name": name, "kind": "composite" if net is not None else "service",
@@ -2893,7 +3692,7 @@ def parse_61499(path_, root, ctx):
 
 def member_signature(decl):
     """One line for a METHOD or PROPERTY declaration: its header and its parameters, comments left out."""
-    body = strip_comments(decl or "")
+    body = strip_comments(protect_nested(decl or ""))
     head = next((" ".join(l.split()) for l in body.splitlines() if l.strip()), "")
     params = ["%s %s : %s" % (sec, d.get("name"), d.get("data_type")) for sec, d in parse_decls(body)]
     return head + (" (%s)" % "; ".join(params) if params else "")
@@ -2942,7 +3741,9 @@ def parse_twincat(path_, root, ctx):
         name = obj.attrib.get("Name")
         decl = text_of(kid(obj, "Declaration")) or ""
         if kind == "GVL":
-            for s, d in parse_decls(decl):
+            list_declaration(project, name, decl)
+            list_unknown_parts(project, name, obj, TC_POU_NOISE)
+            for s, d in note_unread(project, name, parse_decls(decl)):
                 t = dict(d)
                 t["scope"] = "global:" + name
                 project["tags"].append(t)
@@ -2958,6 +3759,9 @@ def parse_twincat(path_, root, ctx):
                                                 "methods": methods, "properties": props,
                                                 "extends": meta.get("extends"),
                                                 "members_sig": twincat_itf_members(obj)}))
+            for m in kids(obj, "Method") + kids(obj, "Property"):
+                note_unread(project, "%s.%s" % (name, m.attrib.get("Name")),
+                            parse_decls(strip_comments(protect_nested(text_of(kid(m, "Declaration")) or ""))))
             continue
         if kind == "Task":
             project["tasks"].append(twincat_tto_task(obj))
@@ -2966,6 +3770,9 @@ def parse_twincat(path_, root, ctx):
             tc_not_read(project, name or os.path.basename(path_),
                         "TwinCAT <%s> object, not read (Rungstone reads POUs, methods, properties, actions, "
                         "transitions, GVLs, DUTs, interfaces and tasks)" % kind)
+            if kind != "Visu":   # a visualization is a screen, no logic: named in the warnings (and by the project)
+                mark_not_read(project, "%s <%s>" % (name or os.path.basename(path_), kind),
+                              PART_NOT_READ % (kind, lname(root)))
             continue
         raw = ET.tostring(obj, encoding="unicode")
         if text_block_safety(project, ctx, "pou", name, raw, f_prefix=False, element=obj):  # TwinCAT: F_ is the ordinary function prefix
@@ -2974,8 +3781,11 @@ def parse_twincat(path_, root, ctx):
         def add(el, rid, sub_kind, prop_type=None):
             impl = kid(el, "Implementation")
             d = text_of(kid(el, "Declaration")) or ""
+            list_declaration(project, rid, d)
+            if len(kids(el, "Implementation")) > 1:
+                mark_not_read(project, "%s <Implementation>" % rid, PART_NOT_READ % ("Implementation", "a second one"))
             sections = {}
-            for s, dd in parse_decls(d):
+            for s, dd in note_unread(project, rid, parse_decls(d)):
                 sections.setdefault(s, []).append(dd)
             e = {"id": rid, "program": name if rid != name else None, "name": el.attrib.get("Name"), "kind": sub_kind,
                  "interface": [{"section": s, "members": ms} for s, ms in sections.items()]}
@@ -3004,12 +3814,15 @@ def parse_twincat(path_, root, ctx):
                 e["graph_gaps"] = [gap]
                 tc_not_read(project, rid, gap)
             used = st if st is not None else (bodies[0] if bodies else None)
+            if st is not None:
+                list_unclosed_body(project, rid, text_of(st) or "")
             for extra in bodies:
                 if extra is not used:
                     tc_not_read(project, rid, "further implementation element <%s>, not read" % lname(extra))
+                    mark_not_read(project, "%s <%s>" % (rid, lname(extra)), PART_NOT_READ % (lname(extra), "Implementation"))
             project["routines"].append(compact(e))
 
-        m = re.search(r"^\s*(FUNCTION_BLOCK|FUNCTION|PROGRAM)", decl, re.I | re.M)
+        m = re.search(r"^[^\S\n]*(FUNCTION_BLOCK|FUNCTION|PROGRAM)", decl, re.I | re.M)
         add(obj, name, m.group(1).lower() if m else "pou")
         for sub in list(obj):
             sk = lname(sub)
@@ -3017,7 +3830,7 @@ def parse_twincat(path_, root, ctx):
                 add(sub, "%s.%s" % (name, sub.attrib.get("Name")), sk.lower())
             elif sk == "Property":
                 pdecl = text_of(kid(sub, "Declaration")) or ""
-                pm = re.search(r"^\s*PROPERTY\b[^:\n]*:\s*([^;\n/]+)", pdecl, re.I | re.M)
+                pm = re.search(r"^[^\S\n]*PROPERTY\b[^:\n]*:\s*([^;\n/]+)", pdecl, re.I | re.M)
                 accessors = kids(sub, "Get") + kids(sub, "Set")
                 for acc in accessors:
                     acc.attrib.setdefault("Name", "%s.%s" % (sub.attrib.get("Name"), lname(acc)))
@@ -3027,10 +3840,13 @@ def parse_twincat(path_, root, ctx):
                     if lname(other) not in ("Get", "Set") and lname(other) not in TC_POU_NOISE:
                         tc_not_read(project, "%s.%s" % (name, sub.attrib.get("Name")),
                                     "property part <%s>, not read" % lname(other))
+                        mark_not_read(project, "%s.%s <%s>" % (name, sub.attrib.get("Name"), lname(other)),
+                                      PART_NOT_READ % (lname(other), "Property"))
             elif sk == "Folder" and not len(sub):
                 continue   # an editor folder: groups methods in the tree, holds no code
             elif sk not in TC_POU_NOISE:
                 tc_not_read(project, name, "POU part <%s>, not read" % sk)
+                mark_not_read(project, "%s <%s>" % (name, sk), PART_NOT_READ % (sk, "POU"))
     if langs:
         project["language_support"] = dict(sorted(langs.items()))
     return project
@@ -3466,8 +4282,9 @@ def parse_neutral_text(path_, text, ctx):
     rungs = []
     pending = []          # (is_rung_comment, text)
     header = []
+    after_last = []       # lines since the last rung that are neither a comment nor a rung
     routine = os.path.splitext(os.path.basename(path_))[0]
-    for raw in text.splitlines():
+    for line_no, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
         cm = COMMENT_LINE_RE.match(raw)
@@ -3488,6 +4305,8 @@ def parse_neutral_text(path_, text, ctx):
         if not LADDER_HINT_RE.search(line) and not re.search(r"[A-Z]{2,6}\(", line) \
                 and not textsniff.MNEMONIC_RE.match(line):
             pending.append((False, line))
+            if not re.fullmatch(r"\W*(?:\d+\W+)?END\W*", line, re.I):   # the end mark of a ladder listing
+                after_last.append((line_no, line_no, []))
             continue
         if not textsniff.is_ladder_rung(line):
             # positive evidence: every rung must be SOR ... EOR or INSTRUCTION(...) text; anything else (a
@@ -3497,6 +4316,9 @@ def parse_neutral_text(path_, text, ctx):
         rungs.append(compact({"number": num if num is not None else len(rungs), "text": line,
                               "comment": " ".join(t for _, t in pending) if pending else None}))
         pending = []
+        after_last = []
+    if rungs and after_last:   # a line above a rung is kept as its comment; below the last one nothing takes it
+        list_left_over(project, os.path.basename(path_), after_last)
     body = "\n".join(r["text"] for r in rungs)
     if ctx.name_is_suspected(routine):
         exclude(project, "routine", routine, "name suggests a safety function", "suspected", content=body)
@@ -3587,15 +4409,27 @@ def parse_csv_map(path_, text, ctx, rows=None):
         pr["warnings"].append(why)
         return mark_not_read(pr, os.path.basename(path_), why)
     ci_name, ci_addr, ci_desc = col(CSV_NAME_COLS), col(CSV_ADDR_COLS), col(CSV_DESC_COLS)
+    # the columns the reader takes nothing from, by their header, and the rows it takes no signal from
+    spare = [(i, h) for i, h in enumerate(header) if i not in (ci_name, ci_addr, ci_desc)]
+    left = [r for r in rows[:hi] if any(c.strip() for c in r)]
     for row in rows[hi + 1:]:
         if not any(c.strip() for c in row):
             continue
         get = lambda i: row[i].strip() if i is not None and i < len(row) and row[i].strip() else None
         name, addr, desc = get(ci_name), get(ci_addr), get(ci_desc)
         if not (name or addr):
+            left.append(row)
             continue
         project["tags"].append(compact({"name": name or addr, "address": addr if name else None, "description": desc,
                                         "scope": "io map", "source": "io map: " + os.path.basename(path_)}))
+        if ctx.facts:
+            project["tags"][-1]["_columns"] = dict((h or "column %d" % (i + 1), get(i)) for i, h in spare)
+            beyond = [c.strip() for c in row[len(header):] if c.strip()]
+            if beyond:
+                project["tags"][-1]["_columns"]["cells past the last header"] = ", ".join(beyond)
+    if ctx.facts:
+        project["_rest"] = {("rows of the I/O list with neither a name nor an address, or above its header", None):
+                            json.dumps([[c.strip() for c in r] for r in left])}
     return project
 
 
@@ -3619,16 +4453,6 @@ def lone_cr(text):
     return text.replace("\r", "\n") if "\r" in text and "\r\n" not in text else text
 
 
-S7200_NOT_READ = ("S7-200 (STEP 7-Micro/WIN) statement list: \"Network n\" lines and one instruction per line "
-                  "without ';' (the STL form in the S7-200 System Manual, A5E00307987-04). Rungstone has no reader for "
-                  "it, so nothing in this file was read or analysed (it is not read as SCL or as S7-300/400 STL).")
-LIBRARY_LIST_NOT_READ = ("CODESYS V2.3 library reference (experimental check: LIBRARY ... END_LIBRARY with NumOfPOUs, not "
-                        "checked against a document): it lists the library's POU names only, with no code or "
-                        "declarations, so there is nothing in it to read. Give Rungstone the library's own export.")
-MNEMONIC_NOT_READ = ("Instruction or mnemonic list (experimental check: the mnemonic set is not checked against vendor "
-                     "documentation). One instruction per line, with no SOR ... EOR rungs and no "
-                     "INSTRUCTION(operand) form): Rungstone reads Rockwell ladder neutral text and RSLogix 500 ASCII "
-                     "only, so nothing in this file was read or analysed.")
 
 
 def parse_file(p, ctx):
@@ -3638,6 +4462,9 @@ def parse_file(p, ctx):
     pr = withhold_safety_types(name_unnamed(_parse_file(p, ctx)), ctx)
     for d in (pr.get("data_types") or []) if isinstance(pr, dict) else []:
         if isinstance(d, dict):
+            if d.get("_unread"):
+                mark_not_read(pr, "type %s declarations" % d.get("name"),
+                              UNREAD_DECLS % (d["_unread"], "" if d["_unread"] == 1 else "s"))
             _strip_private(d)   # the one place private keys are removed: every format, every entry
     # a declaration read only in part (parse_decls "gap") is said where the user looks
     for g in decl_gaps(pr):
@@ -4021,14 +4848,16 @@ def _parse_file(p, ctx):
     # or a global variable list exported as text (VAR_GLOBAL ... END_VAR with no header)
     if (BLOCK_START_RE.search(text) and (
             re.search(r"\bEND_(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|ACTION|METHOD)\b", text, re.I)
-            or re.search(r"^\s*VAR\w*\b[\s\S]*?^\s*END_VAR\b", text, re.I | re.M))) \
-            or re.search(r"^\s*VAR_GLOBAL\b(?:.|\n)*?^\s*END_VAR\b", text, re.I | re.M):
+            or VAR_SECTION_RE.search(text))) \
+            or VAR_GLOBAL_SECTION_RE.search(text):
         if textsniff.is_stl_source(text):
             return parse_iec_text(p, text, ctx, "siemens-stl")
-        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or re.search(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_", text) else "iec-st"
+        s7 = re.compile(r"\bBEGIN\b|ORGANIZATION_BLOCK|DATA_BLOCK|\{\s*S7_")   # not one in a comment
+        fmt = "siemens-scl" if ext in (".scl", ".db", ".udt", ".awl") or (s7.search(text) and s7.search(
+            textsniff.COMMENT_RE.sub(" ", textsniff.settle_comments(text)))) else "iec-st"
         return parse_iec_text(p, text, ctx, fmt)
-    if re.match(r"\s*LIBRARY\b", text) and re.search(r"^\s*NumOfPOUs\s*:", text, re.M) and \
-            re.search(r"^\s*END_LIBRARY\b", text, re.M):
+    if re.match(r"\s*LIBRARY\b", text) and re.search(r"^[^\S\n]*NumOfPOUs\s*:", text, re.M) and \
+            re.search(r"^[^\S\n]*END_LIBRARY\b", text, re.M):
         return not_read_project(p, "codesys-library-list", LIBRARY_LIST_NOT_READ)
     if LADDER_HINT_RE.search(text):
         if not any(textsniff.ROCKWELL_LADDER_RE.search(l) for l in text.splitlines()):

@@ -20,6 +20,7 @@ import re
 
 import change_invariants as ci
 import graph_model as gm
+from line_match import LineMatcher
 from _shared import mdtext as mt
 
 VIEW_FIELDS = ("kind", "type", "instance", "operand", "expr", "negated", "edge", "storage", "name", "initial",
@@ -384,7 +385,7 @@ def aligned_twins(ka, kb, shape_a, shape_b):
     sa = [shape_a.get(i, ka[i]) for i in ia]
     sb = [shape_b.get(i, kb[i]) for i in ib]
     out = {}
-    sm = difflib.SequenceMatcher(a=sa, b=sb, autojunk=False)
+    sm = LineMatcher(sa, sb)
     for blk in sm.get_matching_blocks():
         for k in range(blk.size):
             i, j = ia[blk.a + k], ib[blk.b + k]
@@ -794,7 +795,7 @@ def diff_routine(old_r, new_r, aliases=None):
     ta = [norm_text("rung text: " + n["text"] if "text" in n else net_text(ga, n)) for n in ga]
     tb = [norm_text("rung text: " + n["text"] if "text" in n else net_text(gb, n)) for n in gb]
     pairs, moves = [], set()
-    sm = difflib.SequenceMatcher(a=ta, b=tb, autojunk=False)
+    sm = LineMatcher(ta, tb)
     for op, i1, i2, j1, j2 in merge_short_equal(sm.get_opcodes()):
         if op == "equal":
             pairs += [(ga[i1 + k], gb[j1 + k]) for k in range(i2 - i1)]

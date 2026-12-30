@@ -52,12 +52,21 @@ the latest decision. It is a consistency check, not tamper-proofing.
 """
 
 import argparse
+import contextlib
 import csv
 import datetime as _dt
+import functools
 import hashlib
 import json
 import os
 import sys
+import threading
+import uuid
+
+try:
+    import fcntl
+except ImportError:      # Windows
+    fcntl = None
 
 STATE_DIR = ".rungstone"
 BASIS = ("confirmed", "comment", "io_map", "inferred", "unknown")
@@ -105,13 +114,61 @@ def load(d, name, default=None):
         return json.load(f)
 
 
+_THREADS = threading.RLock()
+_HELD = {}
+
+
+@contextlib.contextmanager
+def locked(d):
+    """Commands that change a state folder take turns: what one reads, changes and writes back is not lost to
+    another, and each decisions.log line follows the one before it. The lock is on the folder itself, so it adds no
+    file and ends with the process. Where the system has no such lock (Windows, some network drives) commands do not
+    wait; each file is still written whole (save)."""
+    key = os.path.realpath(d)
+    with _THREADS:
+        fd = None
+        if fcntl and not _HELD.get(key):
+            fd = os.open(d, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                pass
+        _HELD[key] = _HELD.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            _HELD[key] -= 1
+            if fd is not None:
+                os.close(fd)
+
+
+def takes_turns(f):
+    """For a function whose first argument is the state folder it changes."""
+    @functools.wraps(f)
+    def alone(d, *args, **kw):
+        with locked(d):
+            return f(d, *args, **kw)
+    return alone
+
+
+@contextlib.contextmanager
+def _whole(p, **kw):
+    """Write a file under a name of its own, then put it in place in one step: a reader sees the old file or the new
+    one, and two writers do not share a half-written one."""
+    tmp = "%s.%s.tmp" % (p, uuid.uuid4().hex)
+    try:
+        with open(tmp, "w", encoding="utf-8", **kw) as f:
+            yield f
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def save(d, name, data):
-    p = _path(d, name)
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with _whole(_path(d, name)) as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    os.replace(tmp, p)
 
 
 def escape_field(text):
@@ -170,6 +227,7 @@ def default_log_kind():
     return "assistant" if default_actor_kind() == "assistant_on_instruction" else "cli"
 
 
+@takes_turns
 def log(d, action, detail="", item="", actor=None, actor_kind=None, instruction=""):
     """Append one line to decisions.log; prev_hash is the sha256 of the line before it. Every line names
     who wrote it (actor_kind: human_ui, assistant_on_instruction, cli, or assistant for a line the
@@ -253,6 +311,7 @@ def sha256(path):
     return h.hexdigest()
 
 
+@takes_turns
 def init(d, name=None):
     proj = load(d, "project.json") or {"name": name or os.path.basename(os.path.dirname(d)), "created": now(),
                                        "sources": [], "target": None, "schema": "rungstone/project@1"}
@@ -274,8 +333,16 @@ def init(d, name=None):
     return proj
 
 
+@takes_turns
+def project(d):
+    """project.json, for a caller about to add to it. A state folder without one (an empty .rungstone, or the file
+    was deleted) is initialised first; files already in the folder are kept."""
+    return load(d, "project.json") or init(d)
+
+
+@takes_turns
 def add_source(d, path, fmt=None):
-    proj = load(d, "project.json")
+    proj = project(d)
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.dirname(d)))
     entry = {"path": rel, "sha256": sha256(path), "format": fmt, "added": now()}
     proj["sources"] = [s for s in proj["sources"] if s["path"] != entry["path"]] + [entry]
@@ -292,8 +359,9 @@ def selected_sources(proj):
     return [p for p in proj["selected"] if p in have]
 
 
+@takes_turns
 def set_selected(d, paths):
-    proj = load(d, "project.json")
+    proj = project(d)
     have = set(s["path"] for s in proj["sources"])
     unknown = [p for p in paths if p not in have]
     if unknown:
@@ -303,17 +371,19 @@ def set_selected(d, paths):
     return []
 
 
+@takes_turns
 def add_output(d, path, workflow=None):
     """Record a generated deliverable (translated code, tag table) so the workbench and export can show it."""
-    proj = load(d, "project.json")
+    proj = project(d)
     rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.dirname(d)))
     entry = {"path": rel, "sha256": sha256(path), "workflow": workflow, "added": now()}
     proj["outputs"] = [o for o in proj.get("outputs", []) if o["path"] != rel] + [entry]
     save(d, "project.json", proj)
 
 
+@takes_turns
 def remove_source(d, rel):
-    proj = load(d, "project.json")
+    proj = project(d)
     before = len(proj["sources"])
     proj["sources"] = [s for s in proj["sources"] if s["path"] != rel]
     if "selected" in proj:
@@ -323,7 +393,7 @@ def remove_source(d, rel):
 
 
 def write_mapping(d, rows):
-    with open(_path(d, "mapping.csv"), "w", newline="", encoding="utf-8") as f:
+    with _whole(_path(d, "mapping.csv"), newline="") as f:
         w = csv.DictWriter(f, fieldnames=MAPPING_COLUMNS, extrasaction="ignore")
         w.writeheader()
         for r in rows:
@@ -392,6 +462,7 @@ def hash_artifacts(d, rels):
     return [{"path": r, "sha256": file_hash(d, r)} for r in rels]
 
 
+@takes_turns
 def queue_add(d, risk, location, issue, fix, workflow="translate", source=None, artifacts=None):
     """artifacts: paths of the output(s) and source(s) the item concerns (default: the selected sources
     and every recorded output); their sha256 is recorded now."""
@@ -415,6 +486,7 @@ class HashMismatch(ValueError):
     """The files changed after the engineer saw them: the decision is not recorded."""
 
 
+@takes_turns
 def queue_decide(d, ids, status, note=None, fix=None, by=None, actor_kind="cli", instruction=None, expected=None):
     """Record a decision with who made it (actor_kind) and the sha256 of the item's files as they are now
     (hashes_seen). assistant_on_instruction needs the engineer's message, stored verbatim.
@@ -524,12 +596,14 @@ def verify_results(d):
     return migrate_verify(load(d, "verify_results.json", {}) or {})
 
 
+@takes_turns
 def record_verify(d, res):
     """Save a compare run set: verify_results.json keeps the latest, verify_history.jsonl gets every one."""
     save(d, "verify_results.json", res)
     append_history(d, res)
 
 
+@takes_turns
 def append_history(d, runset):
     with open(_path(d, "verify_history.jsonl"), "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(dict(runset, schema=HISTORY_SCHEMA), ensure_ascii=False, sort_keys=True) + "\n")
@@ -626,10 +700,11 @@ def main(argv=None):
     if args.cmd == "init":
         d = find_dir(args.dir, create=False) if args.dir is None else None
         d = d or find_dir(args.dir or os.getcwd(), create=True)
-        proj = init(d, args.name)
-        if args.target:
-            proj["target"] = args.target
-            save(d, "project.json", proj)
+        with locked(d):
+            proj = init(d, args.name)
+            if args.target:
+                proj["target"] = args.target
+                save(d, "project.json", proj)
         print(json.dumps({"state_dir": d, "project": proj["name"], "target": proj.get("target")}))
         return 0
     d = find_dir(args.dir)
@@ -684,7 +759,7 @@ def main(argv=None):
         print(json.dumps({"outputs": load(d, "project.json").get("outputs", [])}))
         return 0
     if args.cmd == "select":
-        proj = load(d, "project.json")
+        proj = project(d)
         paths = [] if args.none else ([s["path"] for s in proj["sources"]] if args.all else args.paths)
         unknown = set_selected(d, paths)
         if unknown:

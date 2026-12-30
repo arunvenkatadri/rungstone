@@ -51,13 +51,18 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
+import export_facts  # noqa: E402
 import git_safe  # noqa: E402
 import graph_diff as gd  # noqa: E402
 import graph_model as gm  # noqa: E402
 import graph_svg as gs  # noqa: E402
+import input_files  # noqa: E402
 import plc_text  # noqa: E402
+import st_guards  # noqa: E402
+from line_match import LineMatcher  # noqa: E402
 import l5x_parts  # noqa: E402
 import tag_data as td  # noqa: E402
+from _shared import linear_re  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 # Files a project folder or a git change set is searched for. Plain .txt and .csv are left out of
@@ -65,6 +70,17 @@ from _shared import mdtext as mt  # noqa: E402
 PLC_EXT = dm.pp.PLC_EXT          # one list for folder mode, git mode and parse_project.py
 SKIP_DIRS = dm.pp.SKIP_DIRS
 DROP_FORMATS = dm.pp.NOT_READ_FORMATS   # reported under "Not read", never compared
+
+
+READ_BY_CAP = 12   # readers listed per changed tag; the rest are counted in read_by_more
+
+
+def readers_md(a, nothing):
+    """The "also read by" cell of one entry of "affects"."""
+    if not a["read_by"]:
+        return nothing
+    more = a.get("read_by_more")
+    return mt.codes(a["read_by"], "; ", table=True) + ("; and %d more" % more if more else "")
 
 
 def norm(text):
@@ -119,6 +135,22 @@ def items_of(r):
     return "item", []
 
 
+def code_in_comments(items, scl):
+    """{index: code} for the lines of structured-text items that a comment over several lines covers, in whole or in
+    part: the line with everything that is not code blanked. Read on its own, such a line looks like code."""
+    texts = [x[1] for x in items]
+    if not any("(*" in t or "/*" in t for t in texts):
+        return {}
+    out = {}
+    for k, (text, code) in enumerate(zip(texts, plc_text.st_code_lines(texts, scl))):
+        if code == text:   # nothing blanked: no comment here
+            continue
+        alone, after = plc_text.st_code_lines([text, "x"], scl)
+        if code != alone or after != "x":
+            out[k] = code
+    return out
+
+
 def item_refs(items, kind, language, known_types):
     """Reads and writes of a run of items: from the graph where an item carries them, else from its text."""
     reads, writes = set(), set()
@@ -132,6 +164,20 @@ def item_refs(items, kind, language, known_types):
         reads.update(r)
         writes.update(w)
     return reads, writes
+
+
+def written_tokens(items, kind, language, known_types):
+    """{a name item_refs gives as written: [the tokens that write it, with their indexes and members]} for (number,
+    text, ...) items of a ladder or text routine. A network's names come from its graph, which does not keep indexes."""
+    text = "\n".join(x[1] or "" for x in items)
+    if kind not in ("rung", "line") or not text.strip():
+        return {}
+    ladder = kind == "rung" and language not in ("ST", "SCL")
+    out = {}
+    for t, a, _ in dm.refs_from_ladder(text, {}) if ladder else dm.refs_from_st(text, language == "SCL", known_types):
+        if a in ("write", "unknown") and t.lstrip("#") not in out.setdefault(t.lstrip("#").split("[")[0], []):
+            out[t.lstrip("#").split("[")[0]].append(t.lstrip("#"))
+    return out
 
 
 def own_writes(items, writes):
@@ -184,24 +230,25 @@ def index(projects):
         for pr in projects:
             for k, _ in get(pr):
                 files_of.setdefault(k, set()).add(id(pr))
-        d = {}
+        d, numbers = {}, {}
         for pr in projects:
             for k, v in get(pr):
                 if len(files_of[k]) > 1:
                     k = "%s [%s]" % (k, pr.get("rel") or os.path.basename(pr.get("file") or ""))
-                d[unique_key(d, k)] = v
+                d[unique_key(d, k, numbers)] = v
         out.append(d)
     return tuple(out)
 
 
-def unique_key(d, k):
+def unique_key(d, k, numbers):
     """k, or, when one file states the same name twice, k with its place in document order ("x (2)"), so the
-    second never silently replaces the first."""
+    second never silently replaces the first. numbers: a dict kept with d, the next number to try for each name."""
     if k not in d:
         return k
-    n = 2
+    n = numbers.get(k, 2)
     while "%s (%d)" % (k, n) in d:
         n += 1
+    numbers[k] = n + 1
     return "%s (%d)" % (k, n)
 
 
@@ -300,6 +347,11 @@ def diff_aois(old_projects, new_projects):
     return out
 
 
+def order_numbers(r):
+    """The execution order numbers a graphical routine stores, element by element in the export's order."""
+    return [[n.get("order") for n in x["graph"].get("nodes") or []] for x in r.get("networks") or [] if x.get("graph")]
+
+
 def iface(r):
     out = {}
     for sec in r.get("interface") or []:
@@ -369,9 +421,12 @@ def written_after_top(items, scl=False):
 
 # ST tokens for line_detail: comments and strings whole, typed literals (T#5S, 16#FF, INT#3), numbers, operands
 # with their members and indexes (Tank.Level, Steps[i + 1]), then operators
-ST_TOKEN_RE = re.compile(r"\(\*[\s\S]*?\*\)|//.*|'(?:\$.|[^'$])*'|\"(?:\$.|[^\"$])*\"|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
-                         r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
-                         r"|:=|<=|>=|<>|=>|\*\*|\S")
+ST_TOKEN_RE = linear_re.SpanRegex(
+    r"<<paren>>|//.*|<<single>>|<<double>>|[A-Za-z_]\w*#[\w.:+\-#]+|\d+#[\w.]+"
+    r"|\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?|#?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]\[]*\])*"
+    r"|:=|<=|>=|<>|=>|\*\*|\S", paren=linear_re.PAREN_COMMENT,
+    single=linear_re.Span("'", r"(?:\$.|[^'$])*'", body=r"(?:\$.|[^'$])*"),
+    double=linear_re.Span('"', r'(?:\$.|[^"$])*"', body=r'(?:\$.|[^"$])*'))
 ST_WORDS = {"AND", "OR", "XOR", "NOT", "MOD", "IF", "THEN", "ELSIF", "ELSE", "END_IF", "CASE", "OF", "END_CASE",
             "FOR", "TO", "BY", "DO", "END_FOR", "WHILE", "END_WHILE", "REPEAT", "UNTIL", "END_REPEAT", "RETURN",
             "EXIT", "TRUE", "FALSE", "AND_THEN", "OR_ELSE", "CONTINUE", "JMP"}
@@ -390,14 +445,14 @@ def line_detail(old_items, new_items):
         return []
     out = []
     for x, y in zip(old_items, new_items):
-        ma, mb = list(ST_TOKEN_RE.finditer(x["text"] or "")), list(ST_TOKEN_RE.finditer(y["text"] or ""))
+        ma, mb = [list(ST_TOKEN_RE.finditer(z.get("code", z["text"]) or "")) for z in (x, y)]
         ta, tb = [m.group(0) for m in ma], [m.group(0) for m in mb]
 
         def text(ms, i, j):   # the line's own text from token i to token j - 1, as written
             return ms[i].string[ms[i].start():ms[j - 1].end()] if j > i else None
         if ta == tb:
             continue   # differs only in spacing (lines are compared with spaces folded)
-        sm = difflib.SequenceMatcher(a=[t.upper() for t in ta], b=[t.upper() for t in tb], autojunk=False)
+        sm = LineMatcher([t.upper() for t in ta], [t.upper() for t in tb])
         entry = {"line_old": x["number"], "line_new": y["number"], "changes": []}
         if sm.ratio() < 0.5:
             entry["rewritten"] = True
@@ -490,6 +545,13 @@ def detail_md(h):
     return out
 
 
+def line_opcodes(a, b):
+    """difflib's opcodes for two lists of lines. Equal lists are one equal block, as difflib finds."""
+    if a == b:
+        return [("equal", 0, len(a), 0, len(b))] if a else []
+    return LineMatcher(a, b).get_opcodes()
+
+
 def diff_routine(old, new, context, known_types):
     kind, a = items_of(old)
     _, b = items_of(new)
@@ -497,12 +559,13 @@ def diff_routine(old, new, context, known_types):
     scl = (lang or "").upper() == "SCL"  # Siemens SCL: "..." is a name, not a string
     newly_twice = (assigned_twice(b, scl) - assigned_twice(a, scl)) if kind == "line" else set()
     branch_b = branch_numbers(b, scl) if kind == "line" else set()
+    in_a, in_b = (code_in_comments(a, scl), code_in_comments(b, scl)) if kind == "line" else ({}, {})
     code_b = dict(zip([x[0] for x in b], plc_text.st_code_lines([x[1] for x in b], scl))) if kind == "line" else {}
     over_a = written_after_top(a, scl) if kind == "line" else {}
     over_b = dict((t, ns) for t, ns in written_after_top(b, scl).items() if t not in over_a) if kind == "line" else {}
-    sm = difflib.SequenceMatcher(a=[norm(x[1]) for x in a], b=[norm(x[1]) for x in b], autojunk=False)
     hunks = []
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
+    for op, i1, i2, j1, j2 in line_opcodes(*[[(norm(x[1]), norm(c[k]) if k in c else norm(x[1])) for k, x in enumerate(s)]
+                                               for s, c in ((a, in_a), (b, in_b))]):
         if op == "equal":
             # comment-only changes on otherwise equal items
             for k in range(i2 - i1):
@@ -511,10 +574,12 @@ def diff_routine(old, new, context, known_types):
                     hunks.append({"op": "comment", "kind": kind, "old": [{"number": a[i1 + k][0], "comment": ca}],
                                   "new": [{"number": b[j1 + k][0], "comment": cb}], "reads": [], "writes": []})
             continue
-        old_items = [{"number": x[0], "text": x[1]} for x in a[i1:i2]]
-        new_items = [{"number": x[0], "text": x[1]} for x in b[j1:j2]]
-        ro, wo = item_refs(a[i1:i2], kind, lang, known_types)
-        rn, wn = item_refs(b[j1:j2], kind, lang, known_types)
+        old_items = [dict({"number": x[0], "text": x[1]}, **({"code": in_a[k]} if k in in_a else {}))
+                     for k, x in enumerate(a[i1:i2], i1)]
+        new_items = [dict({"number": x[0], "text": x[1]}, **({"code": in_b[k]} if k in in_b else {}))
+                     for k, x in enumerate(b[j1:j2], j1)]
+        ro, wo = item_refs([(x[0], in_a.get(k, x[1])) + x[2:] for k, x in enumerate(a[i1:i2], i1)], kind, lang, known_types)
+        rn, wn = item_refs([(x[0], in_b.get(k, x[1])) + x[2:] for k, x in enumerate(b[j1:j2], j1)], kind, lang, known_types)
         before = [{"number": x[0], "text": x[1]} for x in a[max(0, i1 - context):i1]] if context else []
         hunks.append({"op": {"replace": "changed", "delete": "removed", "insert": "added"}[op], "kind": kind,
                       "old": old_items, "new": new_items, "context_before": before,
@@ -567,21 +632,63 @@ def decl_index(objs, names=None):
     files_of = {}
     for o in objs:
         files_of.setdefault("%s %s" % (o["kind"], o.get("place") or o["name"]), set()).add(o.get("_file"))
-    out = {}
+    out, numbers = {}, {}
     for o in objs:
         base = "%s %s" % (o["kind"], o.get("place") or o["name"])
         k = base
         if len(files_of[k]) > 1:
             k = "%s [%s]" % (k, o.get("rel") or os.path.basename(o.get("_file") or ""))
-        k = unique_key(out, k)
+        k = unique_key(out, k, numbers)
         out[k] = o["declaration"]
         if names is not None:
             names[k] = o["name"] + k[len(base):]
     return out
 
 
+class Hunks(list):
+    """The hunks of one declaration part; old, new: all its lines in each version (review_change reads the whole
+    declaration a changed line is part of). Not printed."""
+    old = new = None
+
+
+PLAIN_COPY = "%s (plain-text copy of the interface)"
+DECLARED_RE = re.compile(r'^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:,|(?:AT\s+\S+\s*)?:(?!=))', re.I)
+
+
+def plain_copies(objs):
+    """The plain-text copies of interfaces a CODESYS PLCopen export holds (plc_text), as objects of their own."""
+    return [dict(o, name=name, declaration=lines, place=None) for o in objs or [] if not o.get("excluded")
+            for name, lines in o.get("plain") or []]
+
+
+def plain_changes(old_objs, new_objs, context, shown):
+    """The changes in plain-text copies that the changes of the elements (shown) do not already say: a line of a
+    variable that is not in them, or a line with other words."""
+    out = []
+    for d in _diff_declarations(plain_copies(old_objs), plain_copies(new_objs), context):
+        lines = [x["text"] for e in shown if (e["object"] + ".").startswith(d["object"].split(" [")[0] + ".")
+                 for h in e["hunks"] for x in h["old"] + h["new"]]
+        names = set(m.group(1).upper() for m in map(DECLARED_RE.match, lines) if m)
+        words = set(w.upper() for l in lines for w in re.findall(r"\w+", l))
+
+        def said(text):
+            m = DECLARED_RE.match(text)
+            return m.group(1).upper() in names if m else set(w.upper() for w in re.findall(r"\w+", text)) <= words
+        kept = [h for h in d["hunks"] if not all(said(x["text"]) for x in h["old"] + h["new"])]
+        if kept:
+            hunks = Hunks(kept)
+            hunks.old, hunks.new = d["hunks"].old, d["hunks"].new
+            out.append(dict(d, object=PLAIN_COPY % d["object"], hunks=hunks))
+    return out
+
+
 def diff_declarations(old_objs, new_objs, context):
     """Line diffs of declarations present in both versions (initial values, comments, pragmas included)."""
+    out = _diff_declarations(old_objs, new_objs, context)
+    return out + plain_changes(old_objs, new_objs, context, out)
+
+
+def _diff_declarations(old_objs, new_objs, context):
     shown_a, shown_b = {}, {}
     a = decl_index(old_objs, shown_a)
     b = decl_index(new_objs, shown_b)
@@ -593,8 +700,9 @@ def diff_declarations(old_objs, new_objs, context):
         x, y = a[k], b[k]
         if [norm(l) for l in x] == [norm(l) for l in y]:
             continue
-        sm = difflib.SequenceMatcher(a=[norm(l) for l in x], b=[norm(l) for l in y], autojunk=False)
-        hunks = []
+        sm = LineMatcher([norm(l) for l in x], [norm(l) for l in y])
+        hunks = Hunks()
+        hunks.old, hunks.new = x, y
         for op, i1, i2, j1, j2 in sm.get_opcodes():
             if op == "equal":
                 continue
@@ -604,6 +712,36 @@ def diff_declarations(old_objs, new_objs, context):
                           "context_before": [{"number": i + 1, "text": x[i]} for i in range(max(0, i1 - context), i1)]})
         kind, name = k.split(" ", 1)
         out.append({"object": shown.get(k, name), "kind": kind, "hunks": hunks})
+    return out
+
+
+# objects a reader gives no routine, type or task for: one that shows no variable either leaves no other trace
+ONLY_DECLARED = ("DB", "CONFIGURATION", "PROPERTY")
+
+
+def declared_in_one(old_objs, new_objs, old_projects, new_projects):
+    """Entries, as diff_declarations gives, for the data blocks, configurations and properties that only one version
+    declares and nothing else in the result names: an instance data block with no variables of its own that was
+    added, removed or renamed. A side read from a saved parse holds no declarations, so nothing is said about it."""
+    if any(pr.get("_saved") for pr in list(old_projects) + list(new_projects)):
+        return []
+    sides, blocks = [], []
+    for objs, projects in ((old_objs, old_projects), (new_objs, new_projects)):
+        named = set((t.get("scope") or "").split(":", 1)[-1].strip('"').upper() for pr in projects for t in pr.get("tags") or [])
+        ids = [(r.get("id") or rid(r) or "").replace("/", ".").upper() for pr in projects for r in pr.get("routines") or []]
+        named |= set(x.rsplit(".", 1)[0] for x in ids)   # a property by its Get or Set routine (POU.Property.Get)
+        blocks.append(set(ids))
+        sides.append((decl_index([o for o in objs or [] if o["kind"] in ONLY_DECLARED]), named))
+    out = []
+    for (mine, named), (other, _), op, side in ((sides[0], sides[1], "removed", "old"), (sides[1], sides[0], "added", "new")):
+        for k in sorted(set(mine) - set(other)):
+            kind, name = k.split(" ", 1)
+            if name.strip('"').upper() in named or \
+                    (kind == "PROPERTY" and not all(name.rsplit(".", 1)[0].upper() in b for b in blocks)):
+                continue   # shown by its variables or routines, or with the block it belongs to
+            hunk = {"op": op, "old": [], "new": [], "context_before": []}
+            hunk[side] = [{"number": i + 1, "text": x} for i, x in enumerate(mine[k])]
+            out.append({"object": name, "kind": kind, "hunks": [hunk]})
     return out
 
 
@@ -734,12 +872,14 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         kind, items = items_of(r)
         rd, wr = item_refs(items, kind, r.get("language"), known_types)
         res["routines"]["removed"].append({"routine": k, "kind": r.get("kind"), "items": len(items), "writes": sorted(wr)})
-    drawings = []
+    drawings, renumbered = [], []
     # alias tags of either version, by base name: an alias and its base are one tag where order matters
     aliases = dict((name.split("::", 1)[-1].upper(), gd.gm.tag_base(t["alias_for"]))
                    for tags in (to, tn) for name, t in tags.items() if t.get("alias_for"))
     for k in sorted(set(ro) & set(rn), key=str):
         hunks, ifc, meta = diff_routine(ro[k], rn[k], context, known_types)
+        if ro[k].get("_facts") and rn[k].get("_facts"):
+            meta.update(export_facts.changed_values(ro[k]["_facts"], rn[k]["_facts"]))
         graph = gd.diff_routine(ro[k], rn[k], aliases) if (gd.has_graph(ro[k]) or gd.has_graph(rn[k])) else []
         if graph and "content_digest" in meta and not any(d.get("gaps") for d in graph) \
                 and gd.has_graph(ro[k]) and gd.has_graph(rn[k]):
@@ -749,24 +889,33 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         if hunks or ifc or meta or graph:
             entry = {"routine": k, "hunks": hunks, "interface": ifc, "meta": meta,
                      "language": rn[k].get("language") or ro[k].get("language")}
+            if any(h["kind"] == "line" and h["op"] != "comment" for h in hunks) and entry["language"] not in ("STL", "IL"):
+                entry.update(st_guards.compare(
+                    items_of(ro[k])[1], items_of(rn[k])[1], (entry["language"] or "").upper() == "SCL",
+                    [set(x["number"] for h in hunks if h["op"] != "comment" for x in h[side]) for side in ("old", "new")]))
             if graph:
                 entry["graph"] = gd.public(graph)
                 drawings.append((k, graph))
             if rn[k].get("graph_gaps") or ro[k].get("graph_gaps"):
                 entry["graph_gaps"] = sorted(set((rn[k].get("graph_gaps") or []) + (ro[k].get("graph_gaps") or [])))
             res["routines"]["changed"].append(entry)
+        elif order_numbers(ro[k]) != order_numbers(rn[k]):
+            renumbered.append(k)
     res["_drawings"] = drawings
     # for the visual page (rung_page.py): each side's routines with the format of the file that holds them
     fmt = dict((id(r), pr.get("format")) for pr in list(old_projects) + list(new_projects) for r in pr.get("routines", []))
     res["_routines"] = {"old": dict((k, (r, fmt.get(id(r)))) for k, r in ro.items()),
                         "new": dict((k, (r, fmt.get(id(r)))) for k, r in rn.items())}
 
+    tag_fields = ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
+                  "dimensions", "usage", "external_access", "value")
+
     def tag_view(t):
         # dimensions (array size), usage (Input/Output/InOut of a program tag) and external access (what an HMI or
         # another controller may read or write) are part of a tag's declaration
-        v = {k: t.get(k) for k in ("data_type", "alias_for", "address", "description", "retain", "persistent", "constant",
-                                   "dimensions", "usage", "external_access", "value")
-             if t.get(k) is not None}
+        v = {k: t.get(k) for k in tag_fields if t.get(k) is not None}
+        # an I/O list's columns beside the name, address and description: compared as written
+        v.update(("column %s" % c, x) for c, x in (t.get("_columns") or {}).items() if x is not None)
         if v.get("data_type"):
             v["data_type"] = type_text(v["data_type"])
         return v
@@ -778,7 +927,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
         a, b = tag_view(to[k]), tag_view(tn[k])
         if a != b:
             res["tags"]["changed"].append({"name": k.split("::", 1)[1], "scope": tn[k].get("scope") or "",
-                                           "changes": {f: {"old": a.get(f), "new": b.get(f)} for f in set(a).union(b)
+                                           "changes": {f: {"old": a.get(f), "new": b.get(f)}
+                                                       for f in tag_fields + tuple(x for x in list(a) + list(b) if x not in tag_fields)
                                                        if a.get(f) != b.get(f)}})
     for k in sorted(set(dtn) - set(dto), key=str):
         res["data_types"]["added"].append(k)
@@ -820,7 +970,8 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
             res["io_links"]["removed"].append({"plc": k, "device": a})
         else:
             res["io_links"]["changed"].append({"plc": k, "old": a, "new": b})
-    res["declarations"] = diff_declarations(old_objs, new_objs, context)
+    res["declarations"] = diff_declarations(old_objs, new_objs, context) + declared_in_one(
+        old_objs, new_objs, old_projects, new_projects)
     res["project_listing"] = diff_listing(old_projects, new_projects)
     for k in sorted(set(eo).union(en), key=str):
         if (k not in eo or k not in en) and k in in_old and k in in_new:
@@ -876,15 +1027,35 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                                                                   for c in res["routines"][k]], read_owners)
     res["safety"] += l5x_parts.safety_items(res["parts"])
 
+    res["_not_shown"] = export_facts.not_shown(res, old_projects, new_projects, ro, rn)
+
     # what the changed writes reach: every other reader of those tags in the new version
-    written, shown, owners = {}, {}, {}
+    written, shown, uses, places = {}, {}, {}, set()
+    formats = dict((id(r), pr["format"]) for pr in old_projects + new_projects for r in pr.get("routines", []))
+
+    def wrote(tag, routine, place, tokens=None):
+        key = tag.lower()
+        shown.setdefault(key, tag)
+        written.setdefault(key, set()).add(place)
+        r = rn.get(routine) or ro[routine]
+        siemens = formats[id(r)].startswith("siemens") or r.get("language") == "SCL"
+        for old in [side is ro for side in (ro, rn) if routine in side]:
+            # a name means what the scope of the routine that writes it makes it mean, in the version it is written in
+            for token in (tokens or {}).get(tag) or [tag]:
+                use = (token, siemens, dm.scope_prefixes(formats[id(r)], r), old, tag in (tokens or {}))
+                if use not in uses.setdefault(key, []):
+                    uses[key].append(use)
+
     for c in res["routines"]["changed"]:
         for h in c["hunks"]:
+            nums = [x["number"] for x in (h["new"] or h["old"])]
+            # the readers name a routine by its program too (Main/Main), where the diff has one name for both
+            places.update("%s %s %s" % (name, h["kind"], n) for n in nums
+                          for name in set([c["routine"], (rn.get(c["routine"]) or ro[c["routine"]])["id"]]))
+            tokens = written_tokens([(x["number"], x.get("text")) for x in h["old"] + h["new"]], h["kind"],
+                                    c["language"], known_types) if h.get("writes") else {}
             for t in h.get("writes", []):
-                shown.setdefault(t.lower(), t)
-                owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
-                written.setdefault(t.lower(), set()).add("%s %s %s" % (c["routine"], h["kind"],
-                                                                       ",".join(str(x["number"]) for x in (h["new"] or h["old"]))))
+                wrote(t, c["routine"], "%s %s %s" % (c["routine"], h["kind"], ",".join(str(n) for n in nums)), tokens)
     # an element of a graphical network that writes a variable and was added, removed or changed (an execution
     # order change has no text change of its own): its readers are looked up too
     for c in res["routines"]["changed"]:
@@ -897,33 +1068,22 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                     num = d["new"] if d.get("new") is not None else d.get("old")
                     # the same place the text items name (diff_routine numbers a ladder body's statements by
                     # network: body.network)
-                    place = "%s network %s.%s" % (c["routine"], num, e["network"]) if e.get("network") is not None \
-                        else "%s %s %s" % (c["routine"], d.get("kind") or "network", num)
-                    shown.setdefault(t.lower(), t)
-                    owners.setdefault(t.lower(), set()).update(c["routine"].lower().split("/"))
-                    written.setdefault(t.lower(), set()).add(place)
+                    wrote(t, c["routine"], "%s network %s.%s" % (c["routine"], num, e["network"])
+                          if e.get("network") is not None else "%s %s %s" % (c["routine"], d.get("kind") or "network", num))
     for c in res["routines"]["added"] + res["routines"]["removed"]:
+        r = rn.get(c["routine"]) or ro[c["routine"]]
+        kind, items = items_of(r)
+        tokens = written_tokens(items, kind, r.get("language"), known_types)
         for t in c["writes"]:
-            shown.setdefault(t.lower(), t)
-            written.setdefault(t.lower(), set()).add(c["routine"])
+            wrote(t, c["routine"], c["routine"], tokens)
     if written:
-        dep = dm.analyse(context_projects or new_projects, [])
-        readers = {t["tag"].lower(): t.get("readers") or [] for t in dep["tags"]}
-        readers.update({t.get("key", "").lower(): t.get("readers") or [] for t in dep["tags"]})
-        # a name the map files under its base (GVL.bPump under GVL) carries the readers of the whole base
-        keyed = {t["tag"].lower(): (t.get("key") or t["tag"]).lower() for t in dep["tags"]}
-        idx = dm.build_index(context_projects or new_projects)
+        readers = dm.Readers(context_projects or new_projects, old_projects)
         for tag, srcs in sorted(written.items()):
-            # a qualified global (GVL_IO.bX) is filed under the variable itself: look there first
-            base, mem = idx.resolve(tag, [""])
-            resolved = [base + ("." + mem if mem else "")] if base != tag.split(".")[0] or not mem else []
-            cands = [tag] + resolved + ["%s.%s" % (o, tag) for o in sorted(owners.get(tag, ()))] + [tag.split(".")[0]]
-            rd = next((readers[c] for c in cands if readers.get(c)), [])
-            member = tag[len(tag.split(".")[0]):]
-            if member and (not readers.get(tag) or keyed.get(tag, tag) != tag):
-                # fell back to the base name: keep readers of the whole thing or of this member only
-                rd = [r for r in rd if "(." not in r or r.lower().endswith("(%s)" % member)]
-            res["affects"].append({"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:12]})
+            rd = readers.of(uses[tag], places)
+            row = {"tag": shown[tag], "changed_in": sorted(srcs), "read_by": rd[:READ_BY_CAP]}
+            if len(rd) > READ_BY_CAP:
+                row["read_by_more"] = len(rd) - READ_BY_CAP
+            res["affects"].append(row)
     # unchanged files (an unchanged GVL with AT %Q, an unchanged .tsproj) say what is an output: in git mode
     # they come in as context_projects
     res["outputs_written"] = classify_outputs(sorted(shown[t] for t in written),
@@ -980,6 +1140,10 @@ def compare(old_projects, new_projects, context=1, old_objs=None, new_objs=None,
                            "HMI/SCADA files; device and network configuration other than TwinCAT I/O mapping links "
                            "(compared only when the .tsproj or .xti is part of the input); CODESYS I/O mapping other "
                            "than AT addresses (the device tree is not in a PLCopen export)."]]
+    if renumbered:
+        res["not_compared"].append(mt.Said(
+            "Execution order numbers (executionOrderId) that differ while the elements run in the same order, in %s: a "
+            "tool renumbers them when it saves, so only the order they give is compared.", renumbered))
     res["not_compared"] += res["tag_data"].pop("not_compared", [])
     res["not_compared"] += res["parts"].pop("not_compared", [])
     # a declaration read only in part (name and type, no initial value) is compared only as far as it was read
@@ -1093,7 +1257,7 @@ def to_markdown(res, old_name, new_name):
     if res["affects"]:
         out += ["## What the changes reach", "", "| Tag written by changed logic | Changed in | Also read by |", "|---|---|---|"]
         for a in res["affects"]:
-            out.append("| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "), Ts(a["read_by"], "; ") or "nothing else"))
+            out.append("| %s | %s | %s |" % (T(a["tag"]), Ts(a["changed_in"], "; "), readers_md(a, "nothing else")))
         out.append("")
     changed = res["routines"]["changed"]
     comment_only = [c for c in changed if c["hunks"] and all(h["op"] == "comment" for h in c["hunks"])
@@ -1266,6 +1430,197 @@ def expand(paths):
     return dm.pp.expand_inputs(paths)
 
 
+def folder_rest(root, taken, exclude=()):
+    """({path in the folder: file}, [folders not searched], [links to folders], [paths left out by exclude]) of a
+    folder given as input: every file in it that is not in taken. The files of a TwinSAFE folder are left out: its
+    .splcproj stands for them and compares their fingerprints. Of a folder that is not searched (SKIP_DIRS) only PLC
+    source is in the first part, and nothing of a git directory."""
+    taken = set(taken)
+    rest, closed, links, left, found = {}, [], [], [], []
+    for dp, dns, fns in os.walk(root):
+        here = os.path.relpath(dp, root).replace("\\", "/")
+        inner = here == "." or not any(x in SKIP_DIRS for x in here.split("/"))
+        for d in sorted(dns):
+            rel = d if here == "." else here + "/" + d
+            if input_files.excluded(rel, exclude):
+                continue
+            if inner and d in SKIP_DIRS:
+                closed.append(rel)
+            elif os.path.islink(os.path.join(dp, d)):
+                links.append(rel)
+        dns[:] = sorted(d for d in dns if not input_files.is_git_dir(os.path.join(dp, d)))
+        found += [os.path.join(dp, f) for f in sorted(fns)]
+    safety = dm.pp.twinsafe_folders(found)
+    for f in found:
+        rel = os.path.relpath(f, root).replace("\\", "/")
+        if input_files.excluded(rel, exclude):
+            left.append(rel)
+            continue
+        if f in taken or any(x in SKIP_DIRS for x in rel.split("/")[:-1]) and not f.lower().endswith(PLC_EXT):
+            continue
+        real = os.path.realpath(os.path.dirname(os.path.abspath(f))).lower() + os.sep
+        if not any(real.startswith(d + os.sep) for d in safety):
+            rest[rel] = f
+    return rest, closed, links, left
+
+
+def same_file_bytes(a, b):
+    try:
+        return os.path.getsize(a) == os.path.getsize(b) and dm.pp.file_fingerprint(a) == dm.pp.file_fingerprint(b)
+    except OSError:
+        return False
+
+
+def classed(name, a, b, change=None, kind=None):
+    """What account() needs about a file no comparison takes: a and b are its two versions (a path, or None when a
+    side has none), change says how it changed when the caller knows (git mode), kind what it was taken as."""
+    change = change or ("the same bytes in both versions" if a and b and same_file_bytes(a, b) else
+                        "its bytes differ between the versions" if a and b else
+                        "only in the %s version" % ("old" if a else "new"))
+    ignored, taken_as = False, kind
+    if not kind:
+        got = [input_files.file_class(name, x) for x in (b, a) if x]
+        ignored = all(i for i, _ in got)
+        taken_as = next((t for i, t in got if i == ignored), "")
+    return {"file": name, "ignored": ignored, "taken_as": taken_as, "change": change,
+            "sides": [s_ for s_, x in (("old", a), ("new", b)) if x]}
+
+
+def folder_files(rest):
+    """classed() for each file of two folder_rest() results."""
+    return [classed(n, rest[0].get(n), rest[1].get(n)) for n in sorted(set(rest[0]).union(rest[1]))]
+
+
+SAME_BYTES = "the same bytes in both versions"
+NAMED_CAP = 12   # files named in a sentence; the JSON has them all
+
+
+def not_taken_reason(x):
+    ext = os.path.splitext(x["file"])[1].lower()
+    if x["taken_as"].startswith("PLC source"):
+        why = "in a folder that is not searched" if "folder" in x["taken_as"] else \
+            "not compiled, because no .plcproj of the folder lists it"
+    elif x["taken_as"] in input_files.NO_READER:
+        why = "taken as %s, which Rungstone does not read; compare it in another tool" % x["taken_as"]
+    elif ext in input_files.SNIFFED_EXT:
+        why = "taken as %s, which is not taken from a folder or a repository; give the file itself on both sides to " \
+              "have it compared" % x["taken_as"]
+    else:
+        why = "%s, not a type Rungstone takes from a folder or a repository" % x["taken_as"]
+    return "%s (%s)." % (why, x["change"])
+
+
+def some(names):
+    names = list(names)
+    more = len(names) - NAMED_CAP
+    return mt.Said("%s and " + "%d more" % more, names[:NAMED_CAP]) if more > 0 else names
+
+
+def account(res, rest, nothing=False):
+    """Account in a comparison for the files it did not take (classed()), by the three classes of input_files.py:
+    ignored files are named in one sentence and change nothing else; any other file is named when it is the same in
+    both versions, and listed under Not read, with partial coverage, when it is not. nothing: neither side holds a file to
+    read, so the coverage is "none", never "complete"."""
+    ignored = [x for x in rest if x["ignored"]]
+    same = [x for x in rest if not x["ignored"] and x["change"] == SAME_BYTES]
+    named = {"old": [], "new": []}
+    for x in rest:
+        if not x["ignored"] and (nothing or x["change"] != SAME_BYTES):
+            for side in x["sides"]:
+                named[side].append({"file": x["file"], "item": None, "reason": not_taken_reason(x)})
+    count, cov = len(named["old"]) + len(named["new"]), res["coverage"]
+    if count:
+        nr = res.get("not_read") or {}
+        res.pop("not_read", None)
+        # add_not_read writes a line for each item: only the new ones, then both lists together
+        add_not_read(res, named["old"], named["new"])
+        res["not_read"] = dict((k, (nr.get(k) or []) + named[k]) for k in ("old", "new"))
+        res["summary"]["not_read"] = len(res["not_read"]["old"]) + len(res["not_read"]["new"])
+    if nothing:
+        res["coverage"] = {"status": "none", "files": 0, "files_not_read": 0, "items_not_read": count}
+    elif count:
+        res["coverage"] = dict(cov, status="partial" if cov["status"] == "complete" else cov["status"],
+                               items_not_read=cov["items_not_read"] + count)
+    if same and not nothing:
+        kinds = {}
+        for x in same:
+            kinds.setdefault(x["taken_as"], []).append(x["file"])
+        for kind in sorted(kinds):
+            res["not_compared"].append(mt.Said(
+                "Files that are not taken from a folder, with the same bytes in both versions (taken as " + kind
+                + "): %s.", some(kinds[kind])))
+    texts = [x["file"] for x in ignored if x["taken_as"] == input_files.UNKNOWN_TEXT and x["change"] != SAME_BYTES]
+    if texts:
+        # never shortened: what such a file holds is not known
+        res["not_compared"].append(mt.Said(
+            "Text files that changed, were added or were removed, and were not compared (no reader recognises them, so they "
+            "are taken as documents; look at each): %s.", sorted(texts)))
+    if ignored:
+        ignored.sort(key=lambda x: (x["change"] == SAME_BYTES, x["file"]))
+        res["not_compared"].append(mt.Said(
+            "Files left out as no control project files (documents, images, archives, backups, tool files; a .txt or "
+            ".csv file is judged by its content): %s.", some(x["file"] for x in ignored)))
+        res["ignored_files"] = [{"file": x["file"], "taken_as": x["taken_as"], "change": x["change"]} for x in ignored]
+
+
+def say_excluded(res, patterns, left):
+    """Name what --exclude left out: a report with a pattern always says so."""
+    if not patterns:
+        return
+    left = sorted(set(left))
+    res["excluded_paths"] = {"patterns": list(patterns), "files": left}
+    if left:
+        res["not_compared"].append(mt.Said("%s file(s) left out with --exclude (%s), whether they changed or not: %s.",
+                                           mt.Own("%d" % len(left)), list(patterns), some(left)))
+    else:
+        res["not_compared"].append(mt.Said("--exclude (%s) matches no file.", list(patterns)))
+
+
+def split_excluded(root, files, exclude):
+    """(files to read, PLC files left out by exclude) of expand([root]). The scope of a TwinCAT or TwinSAFE project is
+    decided before, on the whole folder, so leaving a project file out never makes its files read as others."""
+    if not exclude or not os.path.isdir(root):
+        return files, []
+    out = [f for f in files if inside(f, root) and
+           input_files.excluded(os.path.relpath(f, root).replace("\\", "/"), exclude)]
+    return [f for f in files if f not in out], out
+
+
+def folder_links(links):
+    """classed() for links to folders in two folders: what is behind a link is not looked at."""
+    return [classed(n, n if n in links[0] else None, n if n in links[1] else None,
+                    "not followed, so whether anything in it changed is not known", "a link to a folder")
+            for n in sorted(set(links[0]).union(links[1]))]
+
+
+def run_inputs(old, new, allow, context, svg_dir=None, exclude=()):
+    """run() for two inputs as a user gives them (a file or a folder each), with every file of a folder accounted
+    for (account()). When neither side holds a file to read, coverage is "none", never "complete"."""
+    exclude = input_files.clean(exclude)
+    all_files = [expand([p]) for p in (old, new)]
+    files, out = zip(*[split_excluded(p, f, exclude) for p, f in zip((old, new), all_files)])
+    labels = tuple(os.path.basename(p.rstrip("/\\")) for p in (old, new))
+    # the types of a file left out still decide what is withheld as safety-related
+    consult = {"old": [(f, f) for f in out[0]], "new": [(f, f) for f in out[1]]} if out[0] or out[1] else None
+    res = run(files[0], files[1], allow, context, None, svg_dir, labels, consult=consult)
+    folders = [os.path.isdir(p) for p in (old, new)]
+    rest, closed, links, left = zip(*[folder_rest(p, f, exclude) if d else ({}, [], [], [])
+                                      for p, f, d in zip((old, new), all_files, folders)])
+    nothing = not files[0] and not files[1]
+    account(res, folder_files(rest) + folder_links(links), nothing)
+    if not nothing:
+        for side, how, f, d in zip(("old", "new"), ("added", "removed"), files, folders):
+            if d and not f:
+                res["not_compared"].append(mt.Own(
+                    "The %s folder holds no file Rungstone reads, so everything in the other one shows as %s." % (side, how)))
+    shut = sorted(set(closed[0] + closed[1]))
+    if shut:
+        res["not_compared"].append(mt.Said("Folders that are not searched (build output, libraries, version control; "
+                                           "PLC source in them that differs is listed under Not read): %s.", shut))
+    say_excluded(res, exclude, left[0] + left[1])
+    return res
+
+
 def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=False, consult=None, unknown=False):
     """(projects, text-view objects) for a list of files. Files no reader recognises are left out of the
     comparison and, with everything else that was not read, appended to not_read. covs, when given, gets the
@@ -1273,7 +1628,7 @@ def load_side(files, allow, not_read=None, covs=None, seen=None, listing_only=Fa
     file, including the ones left out of the comparison (for a report of what was not read). listing_only:
     see pp.Ctx. consult: the side's other files, parsed (git mode: consult_tree, consult_projects), read only for
     which data types are withheld; unknown: part of the side's tree could not be read (pp.withhold_across)."""
-    loaded = dm.load_projects(files, allow, listing_only, consult=consult, unknown=unknown)
+    loaded = dm.load_projects(files, allow, listing_only, consult=consult, unknown=unknown, facts=True)
     if seen is not None:
         seen.extend(loaded)
     if not_read is not None:
@@ -1397,7 +1752,7 @@ def worktree_mode(repo, name):
 def similar(a, b, threshold=0.5):
     """git's default rename test (-M, 50%), approximated on lines."""
     la, lb = a.splitlines(), b.splitlines()
-    sm = difflib.SequenceMatcher(None, la, lb, autojunk=False)
+    sm = LineMatcher(la, lb)
     return sm.real_quick_ratio() >= threshold and sm.quick_ratio() >= threshold and sm.ratio() >= threshold
 
 
@@ -1638,7 +1993,43 @@ def check_paths_match(top, rev_old, rev_new, paths):
                              % (p, rev_old[:12], rev_new[:12] if rev_new else "the working tree", top))
 
 
-def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None):
+def git_rest(top, rev_old, rev_new, paths, tmp, safe, kinds_old, kinds_new):
+    """classed() for each changed file git mode does not take: no PLC file, or one in a folder that is not searched. A
+    file whose class depends on its content is copied into tmp to be told, a link or submodule never."""
+    out = []
+    for st, a, b in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(n) and not wanted(n)
+                                and not in_safety(safe, n)):
+        if wanted(a) or wanted(b) or in_safety(safe, a) or in_safety(safe, b):
+            continue   # renamed from or to a file that is compared: git_sides has it
+        name, kind_a, kind_b = b or a, kinds_old.get(a, "file") if a else None, kinds_new.get(b, "file") if b else None
+        if kind_b == "link" and not rev_new and kinds_old.get(b) == "link":
+            # git_changes takes a link of the working tree for a new file
+            if git(top, "cat-file", "blob", "%s:%s" % (rev_old, b)) == os.fsencode(os.readlink(os.path.join(top, b))):
+                continue
+            st, a = "changed", b
+        other = next((k for k in (kind_b, kind_a) if k not in (None, "file")), None)
+
+        def copy(rev, n, side):
+            try:
+                return git_write(top, rev, n, os.path.join(tmp, "rest", side))
+            except SystemExit:   # a blob the repository does not have (a partial clone)
+                return None
+        if other:
+            ignored = other == "link" and bool(os.path.splitext(name)[1]) and input_files.file_class(name, None)[0]
+            x = classed(name, a, b, st, "a link, not followed" if other == "link" else "a submodule or other entry, not entered")
+            x["ignored"] = ignored
+        else:
+            got = [input_files.file_class(n, lambda: copy(r, n, s_)) for r, n, s_ in
+                   ((rev_new, b, "new"), (rev_old, a, "old")) if n]
+            ignored = all(i for i, _ in got)
+            x = classed(name, a, b, st, next(t for i, t in got if i == ignored))
+            x["ignored"] = ignored
+        x["change"] = "%s between the revisions" % st
+        out.append(x)
+    return out
+
+
+def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None, exclude=()):
     """Copies the changed files of each side into tmp (never into the repository) and returns
     (old files, new files, new-side context files, change list). Revisions are resolved to SHAs first.
     consult: a dict, given {"old": files, "new": files, "unread": [(side, path, why)]}: every other PLC file of the
@@ -1649,17 +2040,26 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
     rev_old = resolve_rev(top, rev_old)
     rev_new = resolve_rev(top, rev_new) if rev_new else None
     check_paths_match(top, rev_old, rev_new, paths)
-    changes = git_changes(top, rev_old, rev_new, paths)
+    exclude = input_files.clean(exclude)
+
+    def out(c):
+        """Left out by --exclude: every name the change has."""
+        return bool(exclude) and all(input_files.excluded(n, exclude) for n in c[1:] if n)
+    left = [n for c in git_changes(top, rev_old, rev_new, paths, wanted=bool) if out(c) for n in c[1:] if n] \
+        if exclude else []
+    changes = [c for c in git_changes(top, rev_old, rev_new, paths) if not out(c)]
     scope_old, scope_new = git_scope(top, rev_old), git_scope(top, rev_new)
     safe = dict(safety_dirs(top, rev_old))
     safe.update(safety_dirs(top, rev_new))
     # every changed file inside a TwinSAFE folder, whatever its type (.sal, .sds, configuration): named, and
     # whether its bytes differ; never copied or read
-    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(in_safety(safe, n)))]
+    in_safe = [c for c in git_changes(top, rev_old, rev_new, paths, wanted=lambda n: bool(in_safety(safe, n)))
+               if not out(c)]
     changes = [c for c in changes if not (in_safety(safe, c[1]) or in_safety(safe, c[2]))]
     # files whose content did not change but which entered or left a project's file list
     seen = {x for _, a, b in changes for x in (a, b) if x}
-    old_names, new_names = set(git_files(top, rev_old, paths)), set(git_files(top, rev_new, paths))
+    old_names, new_names = [set(n for n in git_files(top, r, paths) if not input_files.excluded(n, exclude))
+                            for r in (rev_old, rev_new)]
     for n in sorted(old_names & new_names - seen):
         was, is_ = in_build(scope_old, n)[0], in_build(scope_new, n)[0]
         if was != is_:
@@ -1714,7 +2114,7 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
     ctx_files = []
     if changes:
         for n in [n for n in git_files(top, rev_new, paths)
-                  if in_build(scope_new, n)[0] and not in_safety(safe, n)][:max_context]:
+                  if in_build(scope_new, n)[0] and not in_safety(safe, n) and n in new_names][:max_context]:
             try:
                 f = git_write(top, rev_new, n, ctx_root)
             except SystemExit:   # a blob the repository does not have (a partial clone): named by consult_tree
@@ -1722,6 +2122,11 @@ def git_sides(repo, rev_old, rev_new, paths, tmp, max_context=400, consult=None)
             if f:
                 ctx_files.append(f)
     if consult is not None:
+        consult["rest"] = [x for x in git_rest(top, rev_old, rev_new, paths, tmp, safe, kinds_old, kinds_new)
+                           if not input_files.excluded(x["file"], exclude)]
+        # the exports folder holds no PLC file at either revision: nothing was there to analyse
+        consult["nothing"] = not old_names and not new_names
+        consult["excluded"] = (exclude, left)
         consult.update(consult_tree(top, rev_old, rev_new, comp, safe, tmp))
     return old_files, new_files, ctx_files, [compact_entry(x) for x in listing]
 
@@ -1999,6 +2404,23 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
         (nr_old if s_ == "old" else nr_new).append({"file": n, "item": None, "reason": (
             "a changed entry that was not copied or read (the file list says why: a link, gitlink or other "
             "entry is never followed, a file over the size cap is not read).")})
+    not_shown = res.pop("_not_shown", [])
+    for fa, fb, item, reason in not_shown:
+        nr_old.append({"file": fa, "item": item, "reason": reason})
+        nr_new.append({"file": fb, "item": item, "reason": reason})
+    comments, moved, more = text_not_shown(res, po, pn)
+    if moved:
+        res["not_compared"].append(mt.Said(
+            "The order of the blocks in a text source. It differs in: %s; nothing else outside the comments of these files "
+            "does.", [b for _, b in moved]))
+    if comments:
+        res["not_compared"].append(mt.Said(
+            "Comments outside the blocks and lists of a text source, and comments in STL code. They differ in: %s; "
+            "nothing else in these files does.", [b for _, b in comments]))
+    for fa, fb in more:
+        why = "the text differs between the versions outside its comments, in something Rungstone does not compare."
+        nr_old.append({"file": fa, "item": None, "reason": why})
+        nr_new.append({"file": fb, "item": None, "reason": why})
     add_not_read(res, nr_old, nr_new)
     if consult:
         res["withholding_consulted"] = {"old": len(consult.get("old") or []), "new": len(consult.get("new") or []),
@@ -2014,6 +2436,18 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if skipped and res["coverage"]["status"] != "none":
         res["coverage"] = dict(res["coverage"], status="partial",
                                items_not_read=res["coverage"].get("items_not_read", 0) + len(skipped))
+    if not_shown and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(not_shown))
+    if more and res["coverage"]["status"] != "none":
+        res["coverage"] = dict(res["coverage"], status="partial",
+                               items_not_read=res["coverage"].get("items_not_read", 0) + 2 * len(more))
+    if listing_only and res["coverage"]["status"] == "none" and cp and dm.pp.coverage(cp)["status"] != "none":
+        # git mode reads only the changed files: the project they belong to is there, as it is for two folders
+        res["coverage"] = dict(res["coverage"], status="partial")
+    if "rest" in consult:
+        account(res, consult["rest"], consult.get("nothing") and res["coverage"]["files"] == 0)
+        say_excluded(res, *consult["excluded"])
     mark_safety_changes(res, oo, on)
     count_safety(res)
     drawings = res.pop("_drawings", [])
@@ -2023,6 +2457,65 @@ def run(old_files, new_files, allow, context, ctx_files=None, svg_dir=None, labe
     if svg_dir:
         write_drawings(res, drawings, svg_dir, labels)
     return res
+
+
+TEXT_SOURCES = ("iec-st", "siemens-scl", "siemens-stl")
+
+
+def text_not_shown(res, old_projects, new_projects):
+    """(files that differ in comments only, in the order of their blocks, in more) for the ST, SCL and STL sources of a
+    comparison that found no change at all: their text says whether that is so. A file listed as not read in part is
+    left out, and so is every file when safety-related content changed, which is said apart."""
+    quiet = ("safety_items", "not_read", "graph_changes")
+    if any(v for k, v in res["summary"].items() if k not in quiet) or \
+            any(not x["change"].startswith(("present", "unchanged")) for x in res["safety"]):
+        return [], [], []
+    sides = [[pr for pr in projects if pr.get("format") in TEXT_SOURCES and not pr.get("_saved") and not pr.get("not_read")]
+             for projects in (old_projects, new_projects)]
+    pairs = [(sides[0][0], sides[1][0])] if len(sides[0]) == len(sides[1]) == 1 else \
+        [(a, b) for a in sides[0] for b in sides[1] if a["rel"] == b["rel"]]
+    comments, moved, more = [], [], []
+    for a, b in pairs:
+        ta, tb = dm.pp.read_text(a["file"]), dm.pp.read_text(b["file"])
+        if norm(ta) == norm(tb):
+            continue
+        ta, tb = dm.pp.strip_comments(ta, pragmas=False), dm.pp.strip_comments(tb, pragmas=False)
+        if norm(ta) == norm(tb):
+            comments.append((a["rel"], b["rel"]))
+            continue
+        pa, pb = top_level_pieces(ta), top_level_pieces(tb)
+        (moved if pa and pb and sorted(pa) == sorted(pb) else more).append((a["rel"], b["rel"]))
+    return comments, moved, more
+
+
+TOP_LEVEL_RE = re.compile(r"(?:^|;)[ \t]*(END_)(VAR|CONFIGURATION|%s)\b[ \t]*;?|^[ \t]*(VAR_GLOBAL|CONFIGURATION|%s)\b" % ((
+    dm.pp.BLOCK_KINDS + "|TYPE|DATA_BLOCK|INTERFACE",) * 2), re.I | re.M)
+
+
+def top_level_pieces(text):
+    """The text of each block, global list and configuration of a source without comments, and what stands between
+    them, spaces folded: two sources with the same pieces hold the same blocks in another order. A block is taken whole,
+    with the methods and actions in it. None when the blocks and their ends do not pair up."""
+    out, stack, at = [], [], 0
+    for m in TOP_LEVEL_RE.finditer(text):
+        kind = (m.group(2) or m.group(3)).upper()
+        if stack and stack[0] == "CONFIGURATION" and not (m.group(1) and kind == "CONFIGURATION"):
+            continue
+        if not m.group(1):
+            if kind == "VAR_GLOBAL" and stack:
+                return None
+            if not stack:
+                out.append(text[at:m.start()])
+                at = m.start()
+            stack.append(kind)
+        elif kind == "VAR" and (not stack or stack[-1] != "VAR_GLOBAL"):
+            continue   # the end of a block's own section
+        elif not stack or stack.pop() not in (kind, "VAR_GLOBAL" if kind == "VAR" else kind):
+            return None
+        elif not stack:
+            out.append(text[at:m.end()])
+            at = m.end()
+    return None if stack else [p for p in (norm(p) for p in out + [text[at:]]) if p]
 
 
 def add_not_read(res, old, new):
@@ -2081,6 +2574,10 @@ def scrub_roots(x, roots):
     roots = sorted((os.path.join(r, "") for r in roots), key=len, reverse=True)
     if isinstance(x, mt.Own):
         return x    # Rungstone's own words hold no path
+    if isinstance(x, mt.Said):    # the sentence stays a sentence, with its values scrubbed
+        return mt.Said(x.form, *[scrub_roots(v, roots) for v in x.values])
+    if isinstance(x, mt.Raw):
+        return mt.Raw(scrub_roots(str(x), roots))
     if isinstance(x, str):
         for r in roots:
             x = x.replace(r, "")
@@ -2096,6 +2593,10 @@ def scrub_roots(x, roots):
     return x
 
 
+EXCLUDE_HELP = ("leave files out: a path or glob inside the folders or the repository (docs, '*.bak', 'archive/*'; "
+                "repeatable). The report names what it left out")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("old", nargs="?", help="older export: a file or a project folder")
@@ -2103,6 +2604,7 @@ def main(argv=None):
     ap.add_argument("--git", nargs="+", metavar="REV", help="compare two git revisions (one: against the working tree)")
     ap.add_argument("--repo", default=".", help="repository for --git (default: current folder)")
     ap.add_argument("--path", action="append", default=[], help="with --git: only these folders or files")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB", help=EXCLUDE_HELP)
     ap.add_argument("--md")
     ap.add_argument("-o", "--out")
     ap.add_argument("--context", type=int, default=1)
@@ -2116,7 +2618,8 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="rungstone-diff-")
         try:
             consult = {}
-            of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp, consult=consult)
+            of, nf, cf, listing = git_sides(a.repo, rev_old, rev_new, a.path, tmp, consult=consult,
+                                            exclude=a.exclude)
             res = run(of, nf, a.allow_suspected, a.context, cf, a.svg_dir, (rev_old, rev_new or "working tree"),
                       listing_only=True, consult=consult)
             add_git_safety(res, listing)
@@ -2129,8 +2632,7 @@ def main(argv=None):
     else:
         if not (a.old and a.new):
             ap.error("give OLD and NEW (files or folders), or --git REV [REV]")
-        res = run(expand([a.old]), expand([a.new]), a.allow_suspected, a.context, None, a.svg_dir,
-                  (os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))))
+        res = run_inputs(a.old, a.new, a.allow_suspected, a.context, a.svg_dir, a.exclude)
         res["old"], res["new"] = a.old, a.new
         old_name, new_name = os.path.basename(a.old.rstrip("/\\")), os.path.basename(a.new.rstrip("/\\"))
     if a.md:

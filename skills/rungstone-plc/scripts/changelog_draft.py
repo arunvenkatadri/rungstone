@@ -315,7 +315,8 @@ def draft(r, date=None):
     for a in rr.get("affects") or []:
         body.append("- %s, written by the changed logic in %s, %s." % (
             D.code(a["tag"]), D.codes(a.get("changed_in") or []),
-            "is also read by %s" % D.codes(a["read_by"]) if a.get("read_by") else "is read by nothing else Rungstone read"))
+            "is also read by %s%s" % (D.codes(a["read_by"]), " and %d more" % a["read_by_more"]
+                                      if a.get("read_by_more") else "") if a.get("read_by") else "is read by nothing else Rungstone read"))
     for x in rr.get("removed_still_used") or []:
         body.append("- %s was removed, but the after version still names it: %s." % (
             D.code(x["name"]), D.codes(x.get("still_used_by") or [])))

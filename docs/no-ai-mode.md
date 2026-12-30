@@ -127,7 +127,7 @@ When a command returns 1:
 | `check` | there is a finding at or above `--fail-on` (`high` by default; `medium`, `low`, or `none` for never) |
 | `diff` | there are changes, as `diff` itself does |
 | `review` | there are questions |
-| `what-changed` | anything changed, anything needs the engineer's attention, or anything could not be read or compared |
+| `what-changed` | anything changed, anything needs the engineer's attention, or anything could not be read or compared ([which files count](#which-files-count)) |
 | `changelog-draft` | as `what-changed` |
 | `experimental-l5x-rungs` | never (0 when written, 3 when refused) |
 | `simulate run` | a scenario did not run |
@@ -147,6 +147,43 @@ command, named file or folder alike, lists them under "Not read" (`not_read` in 
   exit code is 3, whatever the command found or did not find;
 - some of it was not read: the report starts with **Not everything was analysed** and the exit code is at least
   1, also with `--exit-zero` or `--fail-on none`. A CI gate never passes green on input it did not analyse.
+
+**What `complete` means.** Coverage is `complete` when every part of the input was either compared (or, for a command
+on one version, analysed) or named as not compared. A part named as not compared whose content differs between the two
+versions, as far as Rungstone can tell, makes coverage `partial`.
+
+### Which files count
+
+`diff`, `review`, `what-changed` and `changelog-draft` put every file of a folder or a repository in one of three
+classes, by the same rule for two folders and for two git revisions:
+
+| Class | Examples | In the report | Coverage and exit code |
+|---|---|---|---|
+| 1. Not a control project file | README and other `.md`, `.pdf`, images, dot files such as `.gitignore` and `.DS_Store`, archives, backups (`.bak`), scripts, an event or trend log, a `.txt` that no reader recognises | at most a short list of the files that differ; a `.txt` that differs is always named as changed and not compared | never changed by it |
+| 2. A project file these commands do not take from a folder | ladder text in a `.txt`, any other `.csv` (an I/O list, a PLC tag table, a table no reader recognises), a binary project (`.ACD`, `.project`), a file type Rungstone does not know, PLC source in a folder that is not searched (`_Libraries`, `.rungstone`) | when it was added, removed or changed: listed as not compared, with what it was taken as | `partial`, exit code at least 1 |
+| 3. Read and compared | `.L5X`, `.st`, `.scl`, `.TcPOU`, PLCopen XML and the other formats Rungstone reads | its changes | by what was found |
+
+A `.txt`, `.csv` or Excel file, or one without an extension, can be class 1 or 2. Its content decides, with the
+readers that are used when such a file is given by name, and the report says what it was taken as. Tag tables and I/O
+lists in a form no reader takes, and ladder text without `SOR` and `EOR`, are recognised by their look. When nothing
+recognises the content, a `.csv` is class 2, because a table beside a PLC project is nearly always data, and a `.txt`
+is a document. To compare a file of class 2 that Rungstone can read, give its two versions as files.
+
+When neither side holds a file of class 3, nothing was compared: the report says **Nothing was analysed** and the exit
+code is 3, in every mode.
+
+With two git revisions only the files that changed between them are read. A file that did not change and cannot be read
+is therefore listed for two folders, with exit code 1, and not for two revisions.
+
+`--exclude GLOB` (repeatable) leaves paths out of all three classes: `--exclude docs`, `--exclude '*.txt'`, `--exclude
+'archive/*'`. A pattern without a slash matches a file or folder of that name at any depth; one with a slash is
+matched from the top of the folder, or of the repository. The report names what was left out and says when a pattern
+matched nothing.
+
+`--exit-zero` turns the 1 for a change or a question into 0. It never hides input that was not read: a file of class 2
+that differs still gives 1, and nothing analysed still gives 3.
+
+### Scripts and saved parses
 
 Use `python3 -m rungstone` for any pass or fail gate. The skill scripts behind it (`parse_project.py`,
 `lint.py`, `logic_trace.py` and the rest) put the same `coverage` and "Not read" list in their output, but they

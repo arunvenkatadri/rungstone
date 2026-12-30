@@ -56,16 +56,29 @@ def clean(text):
 ST_NAME = r'(?:"[^"\n]*"|#?[A-Za-z_]\w*)(?:\.(?:"[^"\n]*"|#?[A-Za-z_]\w*)|\[[^\]\n]*\])*'
 
 
-def st_code_lines(lines, scl=False):
+NOT_CODE_RE = re.compile(r"['\"{]|\(\*|/\*|//")   # what st_code_lines looks at closer
+# a pragma that decides whether code is compiled: {IF defined (SIM)}, {ELSE}, {END_IF}, {define SIM}
+CONDITIONAL_RE = re.compile(r"\{\s*\$?\s*(?:IFN?(?:DEF)?|ELSE?IF|ELSE|END_?IF|(?:UN)?DEF(?:INE)?)\b", re.I)
+PRAGMA_LINES = 20        # a pragma that decides over code is looked for this far
+
+
+def st_code_lines(lines, scl=False, strings=False):
     """Structured text or SCL lines with everything that is not code blanked: (* *) and /* */ comments across
     lines (nested, as CODESYS and TwinCAT allow), // comments, '...' literals ($ escapes kept inside), "..."
     literals in IEC structured text, and {...} pragmas or attributes. In SCL (scl=True) a double-quoted token
     is a name, not a string, and is kept. One string per input line, same count, so a caller can tokenise code
-    knowing that no keyword it finds comes from a comment, a string or a pragma."""
-    out, depth, close = [], 0, None
-    for line in lines:
+    knowing that no keyword it finds comes from a comment, a string or a pragma. strings=True keeps the literals, all
+    written with single quotes, for a caller that reads them as one token, and the pragmas CONDITIONAL_RE finds, each as a
+    whole in the line it starts on."""
+    out, depth, close, ends = [], 0, None, (-1, 0)
+    for at, line in enumerate(lines):
+        if not depth and not (line and NOT_CODE_RE.search(line)):
+            out.append(line or "")
+            continue
         buf, i, n = [], 0, len(line or "")
         line = line or ""
+        if at <= ends[0]:       # in a pragma of an earlier line
+            i = ends[1] if at == ends[0] else n
         while i < n:
             if depth:
                 if line.startswith(close, i):
@@ -97,11 +110,28 @@ def st_code_lines(lines, scl=False):
                 j = i + 1
                 while j < n and line[j] != c:
                     j += 2 if line[j] == "$" else 1
-                buf.append(" " * (min(j + 1, n) - i))
+                if strings:
+                    text = line[i + 1:j]
+                    text = text if c == "'" else text.replace("'", "$'")
+                    if (len(text) - len(text.rstrip("$"))) % 2:     # the end of the line, after a $
+                        text += "$"
+                    buf.append("'%s'" % text)
+                else:
+                    buf.append(" " * (min(j + 1, n) - i))
                 i = j + 1
                 continue
             if c == "{":
                 j = line.find("}", i)
+                if strings and CONDITIONAL_RE.match(line, i):
+                    last = at if j >= 0 else next((k for k in range(at + 1, min(len(lines), at + PRAGMA_LINES))
+                                                   if "}" in (lines[k] or "")), None)
+                    if last is not None:
+                        ends = (last, (lines[last] or "").index("}", i if last == at else 0) + 1)
+                        text = line[i:ends[1]] if last == at else " ".join(
+                            [line[i:]] + [x or "" for x in lines[at + 1:last]] + [lines[last][:ends[1]]])
+                        buf.append("{%s}" % text[1:-1].replace("{", " "))
+                        i = ends[1] if last == at else n
+                        continue
                 j = n if j < 0 else j + 1
                 buf.append(" " * (j - i))
                 i = j
@@ -296,13 +326,17 @@ def plcopen_objects(root):
         lines.append("END_TYPE")
         out.append(obj("DUT", dt.attrib.get("name"), lines))
         out[-1]["_el"] = dt
+        out[-1]["_owner"] = id(dt)
     for pou in pp.descendants(root, "pou"):
         name = pou.attrib.get("name")
         iface = pp.kid(pou, "interface")
         meta = pp.po_codesys_meta(pou, iface)
         lang, body = po_body_lines(pp.kid(pou, "body"))
         out.append(obj("POU", name, [po_header(name, pou.attrib.get("pouType"), meta)] + po_interface(iface), body, lang))
+        out[-1]["_owner"] = id(pou)
         for prop in pp.descendants(pou, "Property"):
+            pname = "%s.%s" % (name, prop.attrib.get("name"))
+            out.append(obj("PROPERTY", pname, ["PROPERTY %s" % pname] + po_interface(pp.kid(prop, "interface")), parent=name))
             for acc_name in ("GetAccessor", "SetAccessor"):
                 acc = pp.kid(prop, acc_name)
                 if acc is None:
@@ -320,13 +354,40 @@ def plcopen_objects(root):
     places, full = pp.po_global_containers(root), pp.po_global_places(root)
     for gv in pp.descendants(root, "globalVars"):
         out.append(obj("GVL", places.get(id(gv)) or "(global)", po_section(gv, "VAR_GLOBAL")))
+        out[-1]["_owner"] = id(gv)
         if full.get(id(gv)) and full[id(gv)] != places.get(id(gv)):
             out[-1]["place"] = full[id(gv)]   # its identity across versions (parse_project.po_global_places)
     for task in pp.descendants(root, "task"):
         t = {"interval": task.attrib.get("interval"), "priority": task.attrib.get("priority"),
              "programs": [pi.attrib.get("typeName") for pi in pp.descendants(task, "pouInstance")]}
         out.append(obj("TASK", task.attrib.get("name"), body=task_lines(t)))
+    add_plain_copies(root, out)
     return out
+
+
+def add_plain_copies(root, objs):
+    """Each object gets "plain", [(name, lines)]: the plain-text copies of declarations a CODESYS export holds in it
+    (diff_exports compares them; no view prints them). A copy in a named part of an object (a method, a property) is
+    named with it. One outside every object goes to the first object that is not withheld (objects())."""
+    owners = dict((o.pop("_owner"), o) for o in objs if "_owner" in o)
+    left = []
+
+    def walk(el, owner, names):
+        if id(el) in owners:
+            owner = owners[id(el)]
+            names = [owner["name"] or ""]
+        elif el.attrib.get("name") and pp.lname(el) != "data":
+            names = names + [el.attrib["name"]]
+        elif pp.lname(el) in ("GetAccessor", "SetAccessor"):
+            names = names + [pp.lname(el)[:3]]
+        for text in pp.po_plain_text(el):
+            (owner.setdefault("plain", []) if owner is not None else left).append((".".join(names), clean(text)))
+        for c in el:
+            if isinstance(c.tag, str):
+                walk(c, owner, names)
+    walk(root, None, [])
+    if left and objs:
+        objs[0]["_loose_plain"] = left
 
 
 # --------------------------------------------------------------------------
@@ -402,6 +463,11 @@ def objects(path_, ctx=None):
             o["fingerprint"] = fingerprint(o)
             o["excluded"] = reason
             o["declaration"], o["body"] = [], []
+            o.pop("plain", None)
+    loose = [x for o in objs for x in o.pop("_loose_plain", [])]
+    keep = next((o for o in objs if not o.get("excluded")), None)
+    if loose and keep is not None:
+        keep.setdefault("plain", []).extend(loose)
     return fmt, _done(objs)
 
 
@@ -412,9 +478,15 @@ TEXT_START_RE = re.compile(r'^\s*(FUNCTION_BLOCK|FUNCTION|ORGANIZATION_BLOCK|DAT
                            r'ACTION|PROPERTY|CONFIGURATION)\b\s*(?:(?:ABSTRACT|FINAL|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*'
                            r'("[^"]+"|[A-Za-z_][\w.]*)?', re.I)
 TEXT_VAR_RE = re.compile(r"^\s*VAR(?:_[A-Z_]+)?\b", re.I)
-TEXT_END_VAR_RE = re.compile(r"^\s*END_VAR\b", re.I)
+TEXT_VAR_WORD_RE = re.compile(r"\b(?:END_VAR|VAR(?:_(?:INPUT|OUTPUT|IN_OUT|TEMP|GLOBAL|EXTERNAL|STAT|INST|CONFIG|ACCESS))?)\b", re.I)
 TEXT_BEGIN_RE = re.compile(r"^\s*BEGIN\b", re.I)
 TEXT_PRAGMA_LINE_RE = re.compile(r"^\s*\{[^{}]*\}\s*$")
+
+
+def var_open(code, was):
+    """Whether a VAR section is open after a line (its code only, see mask_code), given whether one was before it."""
+    words = TEXT_VAR_WORD_RE.findall(code) if was or TEXT_VAR_RE.search(code) else []
+    return words[-1].upper() != "END_VAR" if words else was
 
 
 def text_objects(path_, ctx=None):
@@ -434,8 +506,11 @@ def text_objects(path_, ctx=None):
     objs, stack, globals_n = [], [], 0
     in_var = False
     lead = []   # {attribute ...} lines between two blocks belong to the block below (parse_project's gap rule)
-    for line in clean(text):
-        m = TEXT_START_RE.match(line)
+    lines = clean(text)
+    # keywords are looked for in the code alone: not in a comment, a string, a pragma or a "quoted name"
+    codes = pp.mask_code("\n".join(lines), names=True).split("\n")
+    for line, code in zip(lines, codes):
+        m = TEXT_START_RE.match(line) if TEXT_START_RE.match(code) else None
         if not stack and not in_var and not m and (TEXT_PRAGMA_LINE_RE.match(line) or not line.strip()):
             if line.strip():
                 lead.append(line)
@@ -450,58 +525,62 @@ def text_objects(path_, ctx=None):
             parent = stack[-1]["name"] if stack else None
             o = obj(TEXT_KINDS[kw], "%s.%s" % (parent, name) if parent and kw in ("METHOD", "ACTION", "PROPERTY")
                     else name, parent=parent if kw in ("METHOD", "ACTION", "PROPERTY") else None)
-            o["_end"] = re.compile(r"^\s*END_%s\b" % kw, re.I)
+            o["_end"] = re.compile(r"\bEND_%s\b" % kw, re.I)
             o["_all_decl"] = kw in ("TYPE", "CONFIGURATION", "DATA_BLOCK")
             # lines between the header and the first VAR section or BEGIN (SCL attributes, TITLE, VERSION,
             # AUTHOR, attribute pragmas) are declaration; held until that VAR or BEGIN shows they are not code
             o["_head"] = None if o["_all_decl"] else []
             o["declaration"] += (held if not stack else []) + [line]
             objs.append(o)
+            if o["_end"].search(code):   # the whole block on its header's line
+                o["_head"] = None
+                continue
             stack.append(o)
+            if not o["_all_decl"] and re.search(r"\bVAR", code[m.end():], re.I):   # its first section starts there
+                in_var, o["_head"] = var_open(code, True), None
             continue
         if not stack:
             # global variable blocks outside any POU
-            if TEXT_VAR_RE.match(line) and not in_var:
+            if TEXT_VAR_RE.match(code):
                 globals_n += 1
                 stem = os.path.splitext(os.path.basename(path_))[0]
                 o = obj("GVL", stem if globals_n == 1 else "%s (%d)" % (stem, globals_n))
-                o["_end"], o["_all_decl"] = TEXT_END_VAR_RE, True
+                o["_all_decl"] = True
                 o["declaration"].append(line)
                 objs.append(o)
-                stack.append(o)
-                in_var = True
+                in_var = var_open(code, True)
+                if in_var:
+                    stack.append(o)
             continue
         cur = stack[-1]
-        if cur["_end"].match(line) and not in_var:
+        if cur["kind"] == "GVL":
+            cur["declaration"].append(line)
+            in_var = var_open(code, True)
+            if not in_var:
+                stack.pop()
+            continue
+        end = cur["_end"].search(code) if not in_var else None
+        if end:
             if cur.get("_head"):   # no VAR section or BEGIN: those lines were code
                 cur["body"] += cur["_head"]
             cur["_head"] = None
-            cur["declaration"].append(line)
+            # code before the END_ keyword on its line is code
+            cur["body" if code[:end.start()].strip() and not cur["_all_decl"] else "declaration"].append(line)
             stack.pop()
-            continue
-        if cur["kind"] == "GVL" and TEXT_END_VAR_RE.match(line):
-            cur["declaration"].append(line)
-            stack.pop()
-            in_var = False
             continue
         if cur["_all_decl"]:
             cur["declaration"].append(line)
             continue
         if cur.get("_head") is not None and not in_var:
-            if TEXT_VAR_RE.match(line) or TEXT_BEGIN_RE.match(line):
+            if TEXT_VAR_RE.match(code) or TEXT_BEGIN_RE.match(code):
                 cur["declaration"] += [ln for ln in cur["_head"] if ln.strip()]
                 cur["_head"] = None
             else:
                 cur["_head"].append(line)
                 continue
-        if TEXT_VAR_RE.match(line) and not in_var:
-            in_var = True
+        if in_var or TEXT_VAR_RE.match(code):
             cur["declaration"].append(line)
-            continue
-        if in_var:
-            cur["declaration"].append(line)
-            if TEXT_END_VAR_RE.match(line):
-                in_var = False
+            in_var = var_open(code, True)
             continue
         cur["body"].append(line)
     # a TYPE block declaring several types gives one object per type, as parse_project lists them

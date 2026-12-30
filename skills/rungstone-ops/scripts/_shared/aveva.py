@@ -496,6 +496,13 @@ def _it_tag(section, rec, path, res):
 def _it_link(res):
     """Attach access-name details to PLC references, flag access names the file does not define, and note
     (as experimental) alarms whose group has its own disable flag set for that alarm kind."""
+    # a row with an empty name cannot be listed, linked or bound
+    unnamed = sorted(t["row"] for t in res["tags"] if not t.get("name"))
+    if unnamed:
+        res["tags"] = [t for t in res["tags"] if t.get("name")]
+        res["alarms"] = [a for a in res["alarms"] if a.get("tag")]
+        res["gaps"].append({"where": res["file"], "what": "%d tag(s) with no name were not read (row %s%s)" % (
+            len(unnamed), ", ".join(str(n) for n in unnamed[:5]), ", ..." if len(unnamed) > 5 else "")})
     acc = dict((a["name"].lower(), a) for a in res["access_names"])
     groups = dict((g["name"].lower(), g) for g in res["alarm_groups"])
     missing = {}

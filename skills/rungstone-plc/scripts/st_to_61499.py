@@ -27,14 +27,23 @@ import sys
 from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from st_to_plcopen import read_sections  # noqa: E402
+from _shared import linear_re  # noqa: E402
+from st_to_plcopen import read_sections, split_blocks, split_pou  # noqa: E402
 
 TYPE_DEFAULT = {"BOOL": "FALSE", "REAL": "0.0", "LREAL": "0.0", "TIME": "T#0s", "STRING": "''", "WSTRING": '""'}
 
 
+POU_RE = linear_re.block_regex(("PROGRAM", "FUNCTION_BLOCK"), r"\s+\w+")
+POU_HEAD_RE = re.compile(r"\s*(\w+)\s+(\w+)")
+
+
+def pou_blocks(text):
+    """(PROGRAM or FUNCTION_BLOCK as written, name, text up to its end keyword) of each block."""
+    return split_blocks(POU_RE, POU_HEAD_RE, text)
+
+
 def find_pou(text, entry):
-    rx = re.compile(r"^\s*(PROGRAM|FUNCTION_BLOCK)\s+(\w+)(.*?)^\s*END_\1\b", re.S | re.M | re.I)
-    pous = [(m.group(1).upper(), m.group(2), m.group(3)) for m in rx.finditer(text)]
+    pous = [(kind.upper(), name, inner) for kind, name, inner in pou_blocks(text)]
     if not pous:
         raise SystemExit("No PROGRAM or FUNCTION_BLOCK found.")
     if entry:
@@ -47,10 +56,8 @@ def find_pou(text, entry):
 
 
 def split_vars(inner, warnings, name):
-    lines = inner.splitlines()
-    last_end = max([i for i, l in enumerate(lines) if re.match(r"^\s*END_VAR\b", l, re.I)], default=-1)
-    sections = read_sections(lines[:last_end + 1], warnings, name)
-    body = "\n".join(lines[last_end + 1:]).strip("\n")
+    decl_lines, body = split_pou(inner, warnings, name)
+    sections = read_sections(decl_lines, warnings, name)
     ins, outs, internal = [], [], []
     for sec in sections:
         for v in sec["vars"]:

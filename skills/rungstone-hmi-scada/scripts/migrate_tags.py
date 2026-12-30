@@ -324,6 +324,7 @@ def main(argv=None):
     ap.add_argument("-o", "--output")
     args = ap.parse_args(argv)
     inv = parse_hmi.parse_paths(args.hmi)
+    parse_hmi.exit_if_nothing_read(inv, "migrate_tags")
     rb = retarget.Rebinder(hc.load_mapping(args.mapping), args.target, {}) if args.mapping else None
     os.makedirs(args.out, exist_ok=True)
     report = {"tool": "rungstone/migrate_tags", "to": args.to, "out": args.out, "draft": True, "tags": [], "alarms": [],

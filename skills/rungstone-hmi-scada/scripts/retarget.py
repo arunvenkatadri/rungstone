@@ -26,10 +26,13 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hmi_common as hc  # noqa: E402
+import parse_hmi  # noqa: E402
 from _shared import mdtext as mt  # noqa: E402
 
 TEXT_EXT = (".xml", ".json", ".csv", ".vbs", ".vba", ".bas", ".vb", ".py", ".jy", ".js", ".txt")
@@ -205,6 +208,22 @@ def to_md(rep):
     return "\n".join(L) + "\n"
 
 
+def finds_references(args, mapping, devices):
+    """Whether files parse_hmi does not know hold anything to rebind all the same (a script or list in another
+    layout). Tried in a folder that is thrown away."""
+    rb = Rebinder(mapping, args.target, devices)
+    tmp = tempfile.mkdtemp()
+    try:
+        for src, _ in gather(args.hmi):
+            try:
+                retarget_file(rb, src, os.path.join(tmp, os.path.basename(src)))
+            except (ValueError, UnicodeDecodeError):
+                pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return bool(rb.rebinds or rb.unmapped or rb.manual)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--mapping", required=True)
@@ -219,6 +238,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     mapping = hc.load_mapping(args.mapping)
     devices = dict(d.split("=", 1) for d in args.device if "=" in d)
+    inv = parse_hmi.parse_paths(args.hmi)
+    if parse_hmi.nothing_read(inv) and not finds_references(args, mapping, devices):
+        parse_hmi.exit_if_nothing_read(inv, "retarget")
     rb = Rebinder(mapping, args.target, devices)
     written = []
     read = []

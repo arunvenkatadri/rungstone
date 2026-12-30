@@ -49,6 +49,7 @@ file, is read as standard and the output says the type was not recognised.
 import re
 import xml.etree.ElementTree as ET  # Element building only; nothing is parsed as XML here
 
+from _shared import linear_re
 from tag_data import l5k_fold
 
 KNOWN_SKIP = {"CONFIG", "TREND", "CONNECTION", "COORDINATE_SYSTEM"}
@@ -121,11 +122,14 @@ ESC = {"$": "$", "'": "'", "Q": '"', "q": '"', '"': '"', "L": "\n", "l": "\n", "
        "P": "\f", "p": "\f", "R": "\r", "r": "\r", "T": "\t", "t": "\t"}
 
 
+QUOTED_RE = linear_re.SpanRegex("<<double>>|<<single>>", double=linear_re.DOUBLE_QUOTED, single=linear_re.SINGLE_QUOTED)
+
+
 def unquote(value):
     """Text of one or more adjacent quoted strings ("a" "b"), with $ escapes resolved."""
     out = []
-    for m in re.finditer(r'"((?:\$.|[^"$])*)"|\'((?:\$.|[^\'$])*)\'', value, re.S):
-        s = m.group(1) if m.group(1) is not None else m.group(2)
+    for m in QUOTED_RE.finditer(value):
+        s = m.group(0)[1:-1]
         i, buf = 0, []
         while i < len(s):
             if s[i] == "$" and i + 1 < len(s):
@@ -529,7 +533,7 @@ def build_ladder(sc, routines, name, attrs):
 
 def build_st(sc, routines, name, attrs, unread, program=None):
     body = sc.skip_to_end("ST_ROUTINE")
-    if re.search(r"^\s*LOGIC\b", body, re.I | re.M):
+    if re.search(r"^[^\S\n]*LOGIC\b", body, re.I | re.M):
         unread.append((name, "ST", "has online edits (LOGIC blocks for the original, test and pending edits); "
                                    "which of them runs is not known from the file, so it was not read."))
         if program is not None:
@@ -668,8 +672,8 @@ def type_note(ptype):
 
 
 DECL_RE = re.compile(r"^[ \t]*(PROGRAM|ROUTINE|ST_ROUTINE|FBD_ROUTINE|SFC_ROUTINE)[ \t]+[^\s(;]+", re.M)
-AOI_BLOCK_RE = re.compile(r"^[ \t]*ADD_ON_INSTRUCTION_DEFINITION\b.*?^[ \t]*END_ADD_ON_INSTRUCTION_DEFINITION\b",
-                          re.M | re.S)
+AOI_BLOCK_RE = linear_re.SpanRegex("<<aoi>>", re.M | re.S, aoi=linear_re.Span(
+    r"^[ \t]*ADD_ON_INSTRUCTION_DEFINITION\b", r".*?^[ \t]*END_ADD_ON_INSTRUCTION_DEFINITION\b"))
 
 
 def check_complete(text, programs, routines):
@@ -693,10 +697,10 @@ def to_l5x_tree(text, safety_re):
     "programs": [names]}."""
     text = strip_comments(text)
     notes = {"unread": [], "guardlogix": False, "ie_ver": None, "programs": [], "program_text": {}, "tag_text": []}
-    m = re.search(r"^\s*IE_VER\s*:=\s*([\d.]+)\s*;", text, re.M)
+    m = re.search(r"^[^\S\n]*IE_VER\s*:=\s*([\d.]+)\s*;", text, re.M)
     if m:
         notes["ie_ver"] = m.group(1)
-    m = re.search(r"^\s*CONTROLLER\b", text, re.M)
+    m = re.search(r"^[^\S\n]*CONTROLLER\b", text, re.M)
     if not m:
         raise L5KError("no CONTROLLER component found")
     sc = Scanner(text)
@@ -729,6 +733,11 @@ def to_l5x_tree(text, safety_re):
     while True:
         w = sc.peek_word()
         if w == "END_CONTROLLER":
+            rest = re.sub(r"^\s*END_CONTROLLER\b", "", sc.t[sc.i:])
+            if rest.strip(" \t\r\n\f\v;\ufeff\x1a"):
+                notes["unread"].append((None, "text after END_CONTROLLER", None,
+                                        "Text after the end of the controller (from line %d): no reader takes it, so it "
+                                        "was not read and a change in it is not found." % sc.line()))
             break
         if w is None:
             raise L5KError("line %d: END_CONTROLLER expected" % sc.line())

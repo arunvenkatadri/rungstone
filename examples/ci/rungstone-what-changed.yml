@@ -16,8 +16,10 @@
 #
 # Exit codes of `rungstone what-changed`: 0 nothing to flag, 1 something changed, needs attention or could not
 # be read (the usual result for a pull request that changes exports; the job succeeds), 2 usage error,
-# 3 input error, 4 network call refused, 5 internal error. Anything other than 0 or 1 fails the job, and so does
-# an EXPORTS path that holds no file in either commit (otherwise the report would say there is nothing to compare).
+# 3 input error, or no file on either side that Rungstone can read, 4 network call refused, 5 internal error.
+# Documents, images and other files that are no project files never change the code; add --exclude GLOB to both
+# what-changed calls to leave more out (docs/no-ai-mode.md, "Which files count").
+# Anything other than 0 or 1 fails the job, and so does an EXPORTS path that holds no file in either commit (otherwise the report would say there is nothing to compare).
 #
 # It runs on pull_request, not pull_request_target: a pull request from a fork runs with a read-only token and
 # no secrets, and can change this file in its own branch. Keep it that way.
@@ -136,7 +138,7 @@ jobs:
           PY
           case "$code" in
             0|1) exit 0 ;;
-            *) echo "rungstone what-changed exited with $code (2 usage, 3 input, 4 network refused, 5 internal error)"; exit 1 ;;
+            *) echo "rungstone what-changed exited with $code (2 usage, 3 input or nothing it can read, 4 network refused, 5 internal error)"; exit 1 ;;
           esac
 
       - name: Keep the report and the page as artifacts

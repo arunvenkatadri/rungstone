@@ -56,7 +56,10 @@ import parse_project as pp  # noqa: E402
 import dependency_map as dm  # noqa: E402
 from st_reader import (REAL_TYPES, NotRun, Tok, KEYWORDS, tokenize, Parser, parse_st, parse_expr,  # noqa: E402,F401
                        parse_number, parse_time_literal)
-from _shared import safe_xml  # noqa: E402
+from _shared import linear_re, safe_xml  # noqa: E402
+
+SCL_BLOCK_RE = linear_re.block_regex(("FUNCTION_BLOCK", "PROGRAM", "FUNCTION", "ORGANIZATION_BLOCK"), r'\s+"?\w+')
+SCL_BLOCK_NAME_RE = re.compile(r'\s*\w+\s+"?(\w+)')
 
 LABEL = "simulated, not hardware-tested"
 APPROXIMATIONS = [
@@ -613,11 +616,12 @@ class Program(object):
             elif self.fmt == "iec-st":
                 self._st_initial_values(pp.strip_comments(pp.read_text(self.path)))
             elif self.fmt in ("siemens-scl", "beckhoff-twincat"):
-                text = pp.strip_comments(pp.read_text(self.path))
-                spans = [(m.start(), m.end(), m.group(2).lower()) for m in re.finditer(
-                    r'(?ims)^\s*(FUNCTION_BLOCK|PROGRAM|FUNCTION|ORGANIZATION_BLOCK)\s+"?(\w+).*?^\s*END_\1\b', text)]
+                # a, b : INT := 1; as one declaration per name
+                text = pp.split_name_lists(pp.strip_comments(pp.read_text(self.path)))
+                spans = [(m.start(), m.end(), SCL_BLOCK_NAME_RE.match(m.group(0)).group(1).lower())
+                         for m in SCL_BLOCK_RE.finditer(text)]
                 entry_names = set(self.routines[e]["name"].lower() for e in self.entries if e in self.routines)
-                for m in re.finditer(r'(?im)^\s*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
+                for m in re.finditer(r'(?im)^[^\S\n]*("[^"]+"|[A-Za-z_]\w*)\s*(?:\{[^}]*\})?\s*(?:AT\s+%\S+\s*)?:\s*[^;:=]+?:=\s*([^;]+);', text):
                     fb = next((n for a, b, n in spans if a <= m.start() < b), None)
                     key = norm(m.group(1))
                     if fb in self.startup_scopes:
@@ -1031,7 +1035,7 @@ class Sim(object):
     def power_cycle(self):
         p = self.p
         if p.platform == "rockwell":
-            for k in p.ote:
+            for k in sorted(p.ote):
                 self.set(self.key(k), False)
             for k, kind in p.timers.items():
                 if "#" in k:

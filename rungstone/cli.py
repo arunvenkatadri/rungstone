@@ -340,6 +340,8 @@ def diff_inputs(a, ap_error):
             ap_error("give OLD and NEW (files or folders), or --git REV [REV]")
         need_files([a.old, a.new])
         argv += [a.old, a.new]
+    for g in a.exclude:
+        argv += ["--exclude", g]
     return argv + suspected(a)
 
 
@@ -375,6 +377,8 @@ def report_not_read(rc, res):
     was not read)."""
     g = (res or {}).get("summary", {}).get("gaps", {})
     n = (g.get("not_read") or 0) + (g.get("partly_read") or 0)
+    if ((res or {}).get("coverage") or {}).get("status") == "none":
+        return covered(rc, res)   # 3: neither side held anything that could be read
     return max(rc, ATTENTION) if n else rc   # the report lists them under Could not read or compare
 
 
@@ -919,6 +923,9 @@ def _diff_inputs(p):
                    help="compare two git revisions, or one revision with the working tree (git is only read)")
     p.add_argument("--repo", default=".", help="repository for --git (default: current folder)")
     p.add_argument("--path", action="append", default=[], help="with --git: only these folders or files (repeatable)")
+    p.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                   help="leave files out: a path or glob inside the folders or the repository (docs, '*.bak', "
+                        "'archive/*'; repeatable). The report names what it left out")
 
 
 def build_parser():
@@ -980,7 +987,7 @@ def build_parser():
     p.add_argument("--svg-dir", metavar="DIR", help="write a side-by-side SVG redrawing of each changed graphical network here")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
-    _exit_zero(p, "there are changes")
+    _exit_zero(p, "there are changes (never when input was not read)")
     _out_flags(p)
 
     p = add("review", "the questions an engineer should answer about a change", cmd_review,
@@ -989,7 +996,7 @@ def build_parser():
     _diff_inputs(p)
     p.add_argument("--diff", metavar="FILE", help="review a saved `rungstone diff --json` result")
     _suspected_flag(p)
-    _exit_zero(p, "there are questions")
+    _exit_zero(p, "there are questions (never when input was not read)")
     _out_flags(p)
 
     p = add("what-changed", "one report of what changed between a before and an after export, for review",
@@ -1011,7 +1018,7 @@ def build_parser():
                                                  "and text diffs of changed Structured Text")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
-    _exit_zero(p, "something changed, needs attention or could not be read")
+    _exit_zero(p, "something changed or needs attention (never when input was not read)")
     _out_flags(p)
 
     p = add("changelog-draft", "a short dated changelog entry drafted from what-changed, for the engineer to edit",
@@ -1032,7 +1039,7 @@ def build_parser():
     p.add_argument("--date", metavar="YYYY-MM-DD", help="date of the entry (default: today)")
     p.add_argument("--context", type=int, default=1, help="lines of context around ST changes (default 1)")
     _suspected_flag(p)
-    _exit_zero(p, "something changed, needs attention or could not be read")
+    _exit_zero(p, "something changed or needs attention (never when input was not read)")
     _draft_out_flags(p)
 
     p = add("deps", "dependency map: readers, writers and conflicts for every tag across PLC and HMI files",

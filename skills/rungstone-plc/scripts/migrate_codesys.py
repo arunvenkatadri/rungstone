@@ -1870,7 +1870,7 @@ class Migration(object):
         kw = openplc_check.RESERVED | openplc_check.STD_NAMES | ELEMENTARY | {"END_IF", "ELSIF", "THEN", "DO", "ELSE"}
         und = set()
         for n, text in self.pou_text.items():
-            decl = set(x.lower() for x in re.findall(r"^\s*(\w+)\s*(?:AT\s+%\S+\s*)?:", text, re.M))
+            decl = set(x.lower() for x in re.findall(r"^[^\S\n]*(\w+)\s*(?:AT\s+%\S+\s*)?:", text, re.M))
             for m in mask_lines(text.splitlines()):
                 b = re.sub(r"(?<=[(,])\s*\w+\s*(:=|=>)", " ", m.bare())
                 if re.match(r"^\s*(VAR|END_VAR|FUNCTION|PROGRAM|END_|TYPE)", b) or re.match(r"^\s*\w+\s*(AT\s+%\S+\s*)?:[^=]", b):

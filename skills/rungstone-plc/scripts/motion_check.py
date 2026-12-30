@@ -32,7 +32,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dependency_map as dm  # noqa: E402
-from _shared import mdtext as mt  # noqa: E402
+from _shared import mdtext as mt, textsniff  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE_PATH = os.path.join(HERE, "motion_blocks.json")
@@ -196,10 +196,11 @@ class Unit(object):
 
 
 def strip_comments(text):
-    text = re.sub(r"\(\*.*?\*\)", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
-    text = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    text = dm.PAREN_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)),
+                                   textsniff.settle_comments(text))
+    text = dm.SLASH_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
     text = re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
-    text = re.sub(r"'(?:[^'$]|\$.)*'", lambda m: "''" + " " * (len(m.group(0)) - 2), text)
+    text = dm.SINGLE_QUOTED_RE.sub(lambda m: "''" + " " * (len(m.group(0)) - 2), text)
     return text
 
 
@@ -581,9 +582,8 @@ POU_HEAD_RE = re.compile(r'^\s*(?:PROGRAM|FUNCTION_BLOCK|FUNCTION|TYPE)\s+"?([A-
 
 
 def unread_declarations(md, pr, routines):
-    """Declarations of motion blocks in the file's text that the parser did not read (a comma list such as
-    mvA, mvB : MC_MoveAbsolute). Those blocks have no known type and are not
-    reviewed, so they are listed rather than silently skipped. Excluded safety POUs are not looked at."""
+    """Declarations of motion blocks in the file's text that the parser did not read. Those blocks have no known
+    type and are not reviewed, so they are listed rather than silently skipped. Excluded safety POUs are not looked at."""
     path = pr.get("file")
     if not path or not os.path.isfile(path):
         return
@@ -1086,8 +1086,7 @@ def analyse(projects, table=None):
                                                      "was found); any motion code in it was not looked at"})
     for path, n, decl, names in md.unread_decls:
         cx.not_assessed.append({"name": "%s line %d: %s" % (os.path.basename(path), n, decl),
-                                "reason": "this declaration was not read (a motion block declared in a comma list is "
-                                          "skipped), so %s %s not reviewed" % (
+                                "reason": "this declaration was not read, so %s %s not reviewed" % (
                                               ", ".join(names), "is" if len(names) == 1 else "are")})
     dup = sorted((n, fs) for n, fs in md.pou_files.items() if len(fs) > 1)
     for n, fs in dup:

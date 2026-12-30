@@ -1218,7 +1218,7 @@ def compare_ld(svg, body):
     for e in xml_els:
         groups_x.setdefault((e["kind"], label(e) if e["kind"] != "comment" else ""), []).append(e)
     match = {}
-    for k in set(groups_p) | set(groups_x):
+    for k in dict.fromkeys(list(groups_p) + list(groups_x)):
         ps = sorted(groups_p.get(k, []), key=lambda i: pkey(pic["elements"][i]))
         xs = sorted(groups_x.get(k, []), key=xkey)
         if len(ps) != len(xs):
