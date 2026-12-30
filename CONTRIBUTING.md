@@ -24,6 +24,10 @@ All tooling is Python 3.9+ standard library and works only on the files in this 
   call, and `tests/test_git_safe.py` checks that git children run no repository-configured command and use no
   transport. Audit hooks do not see child processes, which is why git is covered separately. It is not part of the directory, `.skill`, Codex or
   Grok packages.
+- **What Rungstone says it is.** The README, the manifests, the Codex and Grok packages, the directory listing and
+  `llms.txt` introduce it with the same sentence and the same install commands (`tests/test_same_words.py`).
+  `tools/assistant_check/` asks the AI assistants on your machine a fixed list of questions and records whether they
+  mention Rungstone; read what it sends and costs at the top of its script first.
 - **Manifests** are checked with the Claude Code plugin validator in strict mode.
 - **OpenPLC compile check (optional, needs Docker).** `tools/matiec/Dockerfile` builds OpenPLC's own copy of the
   MatIEC compiler into an image named `rungstone-matiec`. `tools/compile_openplc.py` then compiles OpenPLC

@@ -328,7 +328,9 @@ def clean_json(data):
 # can't produce (no simulator), and the directory policy forbids promising undelivered features. Keep it
 # free of the words the portal's text check flags (see tests/test_directory_lint.py).
 DESCRIPTION = (
-    "Read-only skills for controls engineers: understand, translate, check, diff and dependency-map PLC code "
+    "PLC code review from exported project files: compares two exports of a project and asks review questions about "
+    "what changed in the logic. Read-only skills for controls engineers, which can also understand, translate, "
+    "check, diff and dependency-map PLC code "
     "across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; draft unit "
     "tests; carry the work to HMI/SCADA tags, bindings and alarms; troubleshoot stops from exported historian "
     "data. Works only on the exported files you give it and never connects to a PLC or plant network. "
