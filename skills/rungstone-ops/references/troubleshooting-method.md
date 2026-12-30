@@ -58,7 +58,8 @@ say where.
 
 In the PLC project, find every rung
 that writes the signal, what each condition requires (XIC = must be 1, XIO = must
-be 0), and recursively what writes those conditions. Then:
+be 0), and recursively what writes those conditions. If several programs
+have a tag of that name, settle with the engineer which one stopped. Then:
 
 1. Walk the trace with the data: for each condition on the run rung, did the data
    show it go to the wrong state at the trip? The first one that did is the path.
