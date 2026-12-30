@@ -320,7 +320,8 @@ class RungPage(unittest.TestCase):
                     self.assertGreater(p.tags, 50, where)
                     self.assertEqual(p.bad, [], where)
                     self.assertEqual(raw_markup(text), [], where)
-                    self.assertEqual(sorted(p.names - plain.names), [], where + ": tags the page does not write")
+                    # the payload holds a hidden character, so the page adds its own marks for it (page_text.py)
+                    self.assertEqual(sorted(p.names - plain.names - {"details", "summary", "tspan", "bdi"}), [], where + ": tags the page does not write")
                     self.assertLessEqual(p.comments, plain.comments, where + ": comments the page does not write")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
