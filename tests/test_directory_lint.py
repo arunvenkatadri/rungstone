@@ -368,6 +368,15 @@ class DirectoryEditionTests(unittest.TestCase):
                 for ref in re.findall(r"`(references/[\w./-]+)`", data.decode("utf-8")):
                     self.assertIn(skill + "/" + ref, self.files, "%s names %s, which does not ship" % (p, ref))
 
+    def test_no_pro_offer(self):
+        """The main README's Rungstone Pro section (price and buy page) stays out of the directory edition:
+        its README is editions/directory/README.md, and no shipped file names Pro, its price or its address."""
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            self.assertIn("PRO_URL_TODO", f.read())
+        for p, data in self.files.items():
+            text = data.decode("utf-8")
+            self.assertNotRegex(text, r"(?i)rungstone\s+pro\b|PRO_URL|\$\s?1,?500|per site per year", p)
+
     def test_no_images(self):
         """No images or fonts ship: the scanner read a workbench screenshot's bytes as a download-and-run
         command, and then refused the icon as an image it can't check. Nothing may point at one either."""
