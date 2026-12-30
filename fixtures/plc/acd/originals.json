@@ -152,6 +152,23 @@
    },
    "licence": "MIT",
    "licence_file": "licences/zwood16-MIT.txt"
+  },
+  {
+   "name": "safety_example",
+   "version": "37.00",
+   "controller": "5069-L310ERMS3",
+   "acd": {
+    "url": "https://github.com/zwood16/py_l5x/blob/73466a0aeb7c082f182d9082bb9921b2dba42b87/tests/fixtures/example.ACD",
+    "sha256": "c36cb56d765c3f963b749d8a429b16830e8122462266846f48cc4d17a2cad91f",
+    "bytes": 4588859
+   },
+   "l5x": {
+    "url": "https://github.com/zwood16/py_l5x/blob/73466a0aeb7c082f182d9082bb9921b2dba42b87/tests/fixtures/example.L5X",
+    "sha256": "55c9e6ecd3f14223b89fd8710e233648a33bd5e477bbeecd4eb70eb11b4cf21a",
+    "bytes": 417084
+   },
+   "licence": "MIT",
+   "licence_file": "licences/zwood16-MIT.txt"
   }
  ]
 }

@@ -14,8 +14,9 @@ found by comparing .ACD files with .L5X exports of the same projects (fixtures/p
 
 A wrong reading looks like a right one, so nothing is guessed. Every layout rule below held in every file it was
 checked on, and a file that breaks one is refused as a whole (NotRead), with the reason: a member that does not
-unpack, a declared length or count that does not match, a number that names no object, a rung in no routine or in two,
-a routine type not known, text with a pending edit, a safety controller. Versions and controllers outside TESTED and
+unpack, a declared length or count that does not match, a number that names no object, a rung or structured text that
+is not in exactly one routine of its kind, a mark on a rung that no known file has, two versions in one file, a routine
+type not known, text with a pending edit, a safety controller. Versions and controllers outside TESTED and
 STANDARD are refused unless the user asks for them (--acd-untested), and are then named as untested.
 
 The file is untrusted: it is only read, with caps on its size, what it unpacks to and how many records it holds, and
@@ -45,7 +46,8 @@ MAX_RECORDS = 1000000               # in one database
 # what the comparison then has to work through: packed, such a file can be a few KiB
 MAX_LINES = 60000                   # rungs and structured text lines
 MAX_TEXT = 8 * 1024 * 1024          # their characters, names written out
-MAX_WORK = 4 * 10 ** 9              # sum of the squares of the rungs' lengths: following a long rung costs that much
+MAX_RUNG = 16000                    # characters of one rung; the longest known has 371
+MAX_WORK = 10 ** 9                  # sum of the squares of the rungs' lengths: following a long rung costs that much
 
 ITEM = "everything except ladder rungs and structured text"
 NOT_READ = (
@@ -71,6 +73,7 @@ END = 0xFFFFFFFF
 RLL, FBD, SFC, ST = 1, 2, 3, 4
 TYPES = {RLL: "RLL", FBD: "FBD", SFC: "SFC", ST: "ST"}
 KEEP = ("quickinfo.xml", "comps.dat", "sbregion.dat", "regnlink.dat", "nameless.dat")
+LOG = "version.log"                 # the first member, not packed: a line for each time the project was saved
 # where an object that rung or structured text names is kept
 NAMED_IN = ("RxTagCollection", "RxTypeMemberCollection", "RxUDIDefinitionCollection", "RxRoutineCollection",
             "RxLabelCollection", "RxProgramCollection", "RxTaskCollection")
@@ -192,6 +195,8 @@ def members(data):
     for start, length, name in entries:
         packed = data[start:start + 2] == b"\x1f\x8b" and length >= 2
         need = name in KEEP
+        if name == LOG and not packed and length <= 1 << 22:
+            out[name] = data[start:start + length]
         if not packed:
             if need:
                 raise NotRead("member %s is not packed as in the files tested" % name)
@@ -204,7 +209,7 @@ def members(data):
                 out[name] = got
         if room < 0:
             raise NotRead("its members unpack to more than the size cap")
-    lost = [n for n in KEEP if n not in out]
+    lost = [n for n in KEEP + (LOG,) if n not in out]
     if lost:
         raise NotRead("it has no %s" % lost[0])
     return out
@@ -303,14 +308,23 @@ class Tree(object):
 # Rungs, their order, structured text
 # --------------------------------------------------------------------------
 
+EDIT_TYPE = b"RUNG_EDIT_TYPE"       # followed by 2 in every file known
+
+
 def rung_regions(dat):
     """{region number: rung text with numbers in place of names, or None when it is encrypted}."""
     out, room = {}, 8 * MAX_TEXT        # bytes, with a number of 10 characters for each name
     for b in records(dat, "sbregion.dat"):
+        raw = b[55:]
+        if b[10:21] == b"REGION AST\0" and raw[1:4] != b"\xaa\x96\xaa":      # a second form some rungs also have
+            at = bytes(raw).find(EDIT_TYPE)
+            if at < 0 or u32(raw, at + len(EDIT_TYPE)) != 2:
+                raise NotRead("a rung has an edit type this reader does not know (a pending edit, perhaps)")
         if b[10:18] != b"Rung NT\0":
             continue
         rid, size = u32(b, 6), u32(b, 51)
-        raw = b[55:]
+        if any(b[18:51]):
+            raise NotRead("a rung has a mark this reader does not know (a pending edit, perhaps)")
         if rid in out:
             raise NotRead("two rungs have one number")
         if raw[1:4] == b"\xaa\x96\xaa":     # encrypted: never decoded; its length field is that of the plain text
@@ -325,6 +339,8 @@ def rung_regions(dat):
         if any(c < " " and c not in "\t\r\n" for c in t):
             raise NotRead("a rung holds characters no rung has")
         out[rid] = t.strip()
+        if len(out[rid]) > MAX_RUNG:
+            raise NotRead(TOO_LONG)
     return out
 
 
@@ -388,9 +404,10 @@ def stored_line(b):
 
 class StructuredText(object):
     """nameless.dat: below a routine a body record (2005) lists three texts (2003), numbered: the routine's own (1) and
-    two that hold edits; each names its list (2002) of lines (2001), in source order."""
+    two that hold edits; each names its list (2002) of lines (2001), in source order. The same records hold the text
+    inside a chart, below the chart's own records."""
     def __init__(self, dat):
-        self.body, self.kids = {}, {}
+        self.body, self.kids, self.used = {}, {}, set()
         for b in records(dat, "nameless.dat"):
             if len(b) < 18:
                 raise NotRead("nameless.dat holds a record that is too short")
@@ -404,13 +421,33 @@ class StructuredText(object):
         b = self.body.get(oid)
         if b is None or u16(b, 16) != kind or u32(b, 8) != owner:
             raise NotRead("the structured text of a routine is incomplete")
+        self.used.add(oid)
         return b
+
+    def check_claimed(self, tree, charts):
+        """Every text record was read with a routine, or is inside a chart (named as not read). Anything else is logic
+        that no report would show. The one exception: emptied lines of deleted text, in the project's Recycling Bin."""
+        for oid, b in self.body.items():
+            kind = u16(b, 16)
+            if oid in self.used or kind not in (2001, 2002, 2003, 2005):
+                continue
+            seen, up, inside = set(), oid, False
+            while up in self.body and up not in seen:
+                seen.add(up)
+                inside = inside or u16(self.body[up], 16) in (1003, 1005, 1006)     # step or action, transition, text box
+                up = u32(self.body[up], 8)
+            if inside and up in charts and kind != 2005:
+                continue
+            if kind == 2001 and tree.loose_name(up) == "Recycling Bin" and tree.parent[up] == 0 and not stored_line(b):
+                continue
+            raise NotRead("it holds structured text that belongs to no structured text routine")
 
     def lines(self, routine, label):
         top = [k for k in self.kids.get(routine, ()) if u16(self.body[k], 16) == 2005]
         if len(top) != 1:
             raise NotRead("the structured text routine %s has %d texts where one is expected" % (label, len(top)))
         b = self.body[top[0]]
+        self.used.add(top[0])
         if u16(b, 32) != 3 or len(b) != 46:
             raise NotRead("the structured text of %s is stored in an unknown form" % label)
         out, places = [], set()
@@ -480,8 +517,9 @@ def with_names(text, tree, home, label):
 # The project
 # --------------------------------------------------------------------------
 
-def identity(quick):
-    """(version, product code, safety level or None) from QuickInfo.XML."""
+def identity(quick, log):
+    """(version, product code, safety level or None) from QuickInfo.XML. The version is there twice, and in the last line
+    of Version.Log: all three must agree."""
     if quick[:2] != b"\xff\xfe" or len(quick) > 1 << 20:
         raise NotRead("quickinfo.xml is of an unknown form")
     t = text16(quick[2:], "quickinfo.xml")
@@ -492,6 +530,12 @@ def identity(quick):
     at = dict(re.findall(r'(\w+)="([^"]*)"', d[0]))
     if at.get("VendorID") != "1" or at.get("ProductType") != "14" or not at.get("ProductCode", "").isdigit():
         raise NotRead("quickinfo.xml does not name a Logix controller")
+    saved = re.findall(br" - V(\d{1,3})\.(\d{1,3})\.", log)
+    major, minor = v[0].split(".")
+    if not saved or at.get("MajorRevision") != major or [x.decode() for x in saved[-1]] != [major, minor]:
+        raise NotRead("it does not give one version of Studio 5000 (%s, %s and %s)" % (
+            v[0], at.get("MajorRevision") if (at.get("MajorRevision") or "").isdigit() else "none",
+            b".".join(saved[-1]).decode() if saved else "none"))
     return v[0], int(at["ProductCode"][:9]), (at.get("SilLevel") or "").strip() or None
 
 
@@ -512,7 +556,7 @@ def decode(data, untested=False):
     if len(data) > MAX_FILE:
         raise NotRead("it is larger than %d MiB" % (MAX_FILE >> 20))
     got = members(data)
-    version, code, level = identity(got["quickinfo.xml"])
+    version, code, level = identity(got["quickinfo.xml"], got[LOG])
     new = untested_parts(version, code)     # first: such a file may also break a rule below
     if new and not untested:
         raise NotRead("this reader was not tested with %s. To read it all the same, add --acd-untested; the report then "
@@ -588,6 +632,7 @@ def decode(data, untested=False):
             if lines < 0 or room < 0 or work < 0:
                 raise NotRead(TOO_LONG)
         owners.append(owner)
+    st.check_claimed(tree, set(r for r in routines_seen if tree.kind[r] == SFC))
     if unplaced:
         raise NotRead("%d rung(s) belong to no routine in the object tree" % len(unplaced))
     lost = [o for o, p in tree.parent.items() if tree.loose_name(p) == "RxRoutineCollection" and o not in routines_seen]

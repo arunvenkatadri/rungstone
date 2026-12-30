@@ -83,10 +83,11 @@ def link_database(orders):
 
 
 def container(parts, build=0):
-    """An .ACD of these members {name: content}, after the plain first member every project begins with."""
+    """An .ACD of these members {name: content}, the plain Version.Log first, as in every project."""
     data, table, count = b"", b"", 0
-    for name, raw in [("Version.Log", acd.SIGNATURE + b".\r\n")] + [
-            (name, gzip.compress(content, 9, mtime=0)) for name, content in parts.items()]:
+    first = [n for n in parts if n.lower() == acd.LOG]
+    for name, raw in [(n, parts[n]) for n in first] + [
+            (name, gzip.compress(content, 9, mtime=0)) for name, content in parts.items() if name not in first]:
         table += name.encode("utf-16-le").ljust(520, b"\0") + struct.pack("<II", len(raw), len(data))
         data, count = data + raw, count + 1
     return data + table + struct.pack("<II", count, build)
@@ -94,8 +95,8 @@ def container(parts, build=0):
 
 def quick_info(version, code, level):
     return b"\xff\xfe" + ('<LogixQuickInfo><SWVersion String="RSLogix 5000 v%s"/><DeviceIdentity VendorID="1" ProductType='
-                          '"14" ProductCode="%d"%s/></LogixQuickInfo>' % (
-                              version, code, ' SilLevel="%s"' % level if level else "")).encode("utf-16-le")
+                          '"14" ProductCode="%d" MajorRevision="%s"%s/></LogixQuickInfo>' % (
+                              version, code, version.split(".")[0], ' SilLevel="%s"' % level if level else "")).encode("utf-16-le")
 
 
 ST_FIELDS = {2005: (32, 46), 2003: (32, 40), 2002: (24, None), 2001: (24, None)}     # bytes the reader looks at
@@ -154,8 +155,9 @@ def reduced(data):
                           tree.mark[o] if o in programs else 0) for o in tree.parent if o in want]
     regions = [rung_record(x, raws[x] if raws[x][1:4] != b"\xaa\x96\xaa" else raws[x][:4])
                for r in routines for x in orders[r] if x in raws]
-    version, code, level = acd.identity(got["quickinfo.xml"])
+    version, code, level = acd.identity(got["quickinfo.xml"], got[acd.LOG])
     out = container({
+        "Version.Log": acd.SIGNATURE + (".\r\nSaved - V%s.00\r\n" % version).encode(),
         "QuickInfo.XML": quick_info(version, code, level), "Comps.Dat": database(comps), "SbRegion.Dat": database(regions),
         "RegnLink.Dat": link_database([(r, [x for x in orders[r] if x in raws]) for r in routines]),
         "Nameless.Dat": database([text_record(st.body[k], *ST_FIELDS[acd.u16(st.body[k], 16)]) for k in st_keep])},

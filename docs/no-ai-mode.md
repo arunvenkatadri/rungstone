@@ -305,9 +305,11 @@ instructions, and nothing else. This is not support for `.ACD` projects: for a f
   Another version, or a controller Rungstone does not know, is refused. `--acd-untested` reads it all the same, and the
   report then names it as untested. Safety content is refused with the flag too.
 - **It refuses rather than guesses.** Anything that does not add up refuses the whole file, with the reason: a part that
-  does not unpack, a declared count or length that does not match, a number that names no object, a rung in no routine or
-  in two, structured text with an edit still pending, any sign of safety content, more logic than the size caps. Then
-  nothing is compared and the exit code is 3.
+  does not unpack, a declared count or length that does not match, a number that names no object, a rung or
+  structured text that is not in exactly one routine of its kind, structured text with an edit still pending, a mark on a
+  rung that no known file has, a version that differs between the three places the file gives it, any sign of safety
+  content, more logic than the size caps (a rung of more than 16,000 characters is one). Then nothing is compared and the
+  exit code is 3.
 - **Other commands do not read it.** An `.ACD` in a folder or a git revision, or given to any other command, is listed as
   not read, as before.
 

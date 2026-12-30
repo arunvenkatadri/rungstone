@@ -24,7 +24,7 @@ import review_change as rc  # noqa: E402
 HERE = os.path.join(ROOT, "fixtures", "plc", "acd")
 with open(os.path.join(HERE, "originals.json"), encoding="utf-8") as _f:
     PAIRS = json.load(_f)["pairs"]
-STANDARD = [p["name"] for p in PAIRS]
+STANDARD = [p["name"] for p in PAIRS if p["name"] != "safety_example"]
 
 
 def small(name):
@@ -68,12 +68,13 @@ class Base(unittest.TestCase):
             acd.decode(data, untested)
         self.assertRegex(str(e.exception), why)
 
-    def changed(self, name, member, edit):
-        """The small file with one member edited."""
+    def changed(self, name, member, edit=None):
+        """The small file with one member edited, or several ({member: edit})."""
         parts = acd.members(small(name))
         names = {"quickinfo.xml": "QuickInfo.XML", "comps.dat": "Comps.Dat", "sbregion.dat": "SbRegion.Dat",
-                 "regnlink.dat": "RegnLink.Dat", "nameless.dat": "Nameless.Dat"}
-        parts[member] = edit(parts[member])
+                 "regnlink.dat": "RegnLink.Dat", "nameless.dat": "Nameless.Dat", "version.log": "Version.Log"}
+        for m, f in (member if edit is None else {member: edit}).items():
+            parts[m] = f(parts[m])
         return ar.container(dict((names[k], v) for k, v in parts.items()))
 
 
@@ -99,7 +100,7 @@ class SameAsTheExport(Base):
                 bad, same = ar.differences(got, export(p["name"]))
                 self.assertEqual(bad, [])
                 total += same
-        self.assertEqual(total, 1375)
+        self.assertEqual(total, 1544)
 
     def test_every_tested_version_has_a_pair(self):
         self.assertEqual(sorted(set(p["version"] for p in PAIRS)), sorted(acd.TESTED))
@@ -176,9 +177,9 @@ class Refuses(Base):
 
     def version(self, v, code=None):
         def edit(b):
-            t = b[2:].decode("utf-16-le").replace("v35.03", "v" + v)
+            t = b[2:].decode("utf-16-le").replace("v35.03", "v" + v).replace('MajorRevision="35"', 'MajorRevision="%s"' % v[:2])
             return b"\xff\xfe" + (t.replace('ProductCode="168"', 'ProductCode="%d"' % code) if code else t).encode("utf-16-le")
-        return self.changed("aoi_lab", "quickinfo.xml", edit)
+        return self.changed("aoi_lab", {"quickinfo.xml": edit, "version.log": lambda b: b.replace(b"V35.03.", b"V%s." % v.encode())})
 
     def test_untested_version_and_controller(self):
         _, x = self.pair("aoi_lab")
@@ -192,9 +193,14 @@ class Refuses(Base):
             self.assertIn(what, out)
             self.assertIn("0 routine(s) changed", out)
 
+    def test_safety_project(self):
+        a, x = self.pair("safety_example")
+        self.nothing(a, x, "safety controller .*mark of a safety program.*save|safety controller")
+        self.nothing(x, a, "safety level", "--acd-untested")
+
     def test_each_sign_of_safety_alone(self):
         def level(b):
-            return b.replace(' MinorRevision'.encode("utf-16-le"), b"").replace(
+            return b.replace(
                 ' ProductCode="168"'.encode("utf-16-le"), ' ProductCode="168" SilLevel="SIL2"'.encode("utf-16-le"))
         self.assertIn("safety level (SIL2)", acd.decode(self.changed("aoi_lab", "quickinfo.xml", level))["safety"][0])
         self.assertTrue(acd.decode(self.version("35.03", 215))["safety"])
@@ -260,6 +266,132 @@ class Refuses(Base):
                 ("comps.dat", lambda b: b[:-600], "declares a length")):
             with self.subTest(member=member, why=why):
                 self.refused(self.changed(name, member, edit), why)
+
+    def retyped(self, name, routine, kind):
+        """The small file with the type of one routine changed."""
+        def edit(b):
+            out = []
+            for r in acd.records(b, "comps.dat", False):
+                r = bytearray(r)
+                if bytes(r[24:148]).decode("utf-16-le", "replace").split("\0")[0] == routine:
+                    struct.pack_into("<H", r, 210, kind)
+                out.append(ar.framed(r))
+            return ar.database(out)
+        data = self.changed(name, "comps.dat", edit)
+        self.assertNotEqual(data, small(name))
+        return data
+
+    def test_every_logic_text_is_claimed_by_one_routine_of_its_kind(self):
+        st, rll = "StructuredTextRoutine", "MainRoutine"
+        # structured text under a routine that says ladder, function blocks or a chart: 19 lines nothing would show
+        for kind in (acd.RLL, acd.FBD, acd.SFC):
+            with self.subTest(structured_text_as=kind):
+                self.refused(self.retyped("simple_example", st, kind), "structured text .*no structured text routine|has no entry", True)
+        a = self.put("lost.ACD", self.retyped("simple_example", st, acd.RLL))
+        self.nothing(a, a, "structured text that belongs to no structured text routine")
+        # the mirror: ladder under a routine that says something else
+        for kind in (acd.FBD, acd.SFC, acd.ST):
+            with self.subTest(ladder_as=kind):
+                self.refused(self.retyped("with_aoi", rll, kind), "is no ladder routine but has rungs", True)
+
+        def records(b, edit):
+            return ar.database([ar.framed(r) for r in edit([bytearray(r) for r in acd.records(b, "nameless.dat")])])
+
+        def moved(kind, to):
+            def f(b):
+                def edit(rs):
+                    struct.pack_into("<I", [r for r in rs if acd.u16(r, 16) == kind][0], 8, to)
+                    return rs
+                return records(b, edit)
+            return f
+
+        def loose_line(b):      # one more line that no list names
+            def edit(rs):
+                extra = bytearray([r for r in rs if acd.u16(r, 16) == 2001][0])
+                struct.pack_into("<II", extra, 8, 0x7001, 0x7002)
+                return rs + [extra]
+            return records(b, edit)
+
+        def two_bodies(b):      # one routine, two bodies
+            def edit(rs):
+                extra = bytearray([r for r in rs if acd.u16(r, 16) == 2005][0])
+                struct.pack_into("<I", extra, 12, 0x7002)
+                return rs + [extra]
+            return records(b, edit)
+
+        def twice(b):           # one line in the lists of two texts
+            def edit(rs):
+                lists = [r for r in rs if acd.u16(r, 16) == 2002 and acd.u16(r, 24)]
+                struct.pack_into("<I", lists[1], 26, acd.u32(lists[0], 26))
+                return rs
+            return records(b, edit)
+        for what, name, edit, why in (
+                ("a body whose routine is gone", "with_aoi", moved(2005, 0x7001), "texts where one is expected"),
+                ("a line in no list", "with_aoi", loose_line, "structured text that belongs to no"),
+                ("two bodies", "with_aoi", two_bodies, "has 2 texts where one is expected"),
+                ("a line claimed twice", "simple_example", twice, "are not all in its list")):
+            with self.subTest(what):
+                self.refused(self.changed(name, "nameless.dat", edit), why, True)
+
+        def shared(b):          # a rung in the order of two routines
+            orders = acd.chains(b)
+            full = sorted((o for o in orders if orders[o]), key=lambda o: len(orders[o]))
+            orders[full[0]] = orders[full[0]][:-1] + orders[full[1]][:1]
+            return ar.link_database(sorted(orders.items()))
+        self.refused(self.changed("simple_example", "regnlink.dat", shared), "belongs to two routines|belong to no routine", True)
+
+    def test_a_deleted_line_is_no_logic(self):
+        """Studio 5000 keeps emptied lines of deleted text under the project's Recycling Bin."""
+        def bin_line(text):
+            def nameless(b):
+                r = bytearray(28)
+                struct.pack_into("<IIH", r, 8, 0x7001, 0x7002, 2001)
+                r[24:28] = b"\xff\xfe\xff" + bytes([len(text)])
+                return ar.database([ar.framed(x) for x in acd.records(b, "nameless.dat")] +
+                                   [ar.framed(bytes(r) + text.encode("utf-16-le"))])
+            return self.changed("with_aoi", {"nameless.dat": nameless, "comps.dat": lambda b: ar.database(
+                [ar.framed(x) for x in acd.records(b, "comps.dat", False)] +
+                [ar.comps_record(0x7001, 0, "Recycling Bin".encode("utf-16-le"))])})
+        self.assertEqual(acd.decode(bin_line("")), acd.decode(small("with_aoi")))
+        self.refused(bin_line("a := 1;"), "structured text that belongs to no")
+
+    def test_unknown_marks_of_a_rung(self):
+        for at in (18, 30, 50):
+            def mark(b):
+                rs = [bytearray(r) for r in acd.records(b, "sbregion.dat")]
+                rs[0][at] = 1
+                return ar.database([ar.framed(r) for r in rs])
+            self.refused(self.changed("with_aoi", "sbregion.dat", mark), "a rung has a mark this reader does not know", True)
+
+        def edited(kind, tail=b"RUNG_EDIT_TYPE"):
+            def f(b):
+                rs = [bytes(r) for r in acd.records(b, "sbregion.dat")]
+                body = b"\3" + b"\0" * 11 + b"RUNG" + b"\0" * 24 + tail + struct.pack("<I", kind) + b"\0" * 16
+                ast = rs[0][:10] + b"REGION AST".ljust(41, b"\0") + struct.pack("<I", len(body)) + body
+                return ar.database([ar.framed(r) for r in rs + [ast]])
+            return self.changed("with_aoi", "sbregion.dat", f)
+        self.assertEqual(acd.decode(edited(2)), acd.decode(small("with_aoi")))      # the value in every file known
+        for data in (edited(1), edited(3), edited(2, b"RUNG_SOMETHING")):
+            self.refused(data, "edit type", True)
+
+    def test_the_version_is_given_three_times(self):
+        def quick(old, new):
+            return {"quickinfo.xml": lambda b: b.replace(old.encode("utf-16-le"), new.encode("utf-16-le"))}
+        for edit in (quick("v35.03", "v34.01"), quick("v35.03", "v35.04"), quick('MajorRevision="35"', 'MajorRevision="30"'),
+                     quick('MajorRevision="35"', ""), {"version.log": lambda b: b.replace(b"V35.03", b"V30.00")},
+                     {"version.log": lambda b: b.replace(b"V35.03", b"")}):
+            for untested in (False, True):
+                self.refused(self.changed("aoi_lab", edit), "does not give one version", untested)
+
+    def test_a_very_long_rung_is_refused_or_compared_in_bounded_time(self):
+        def long(n):
+            left = ["NOP()" * (n // 5)]
+            return self.changed("with_aoi", "sbregion.dat", lambda b: self.rungs(b, lambda t: (left.pop() if left else "") + t))
+        self.refused(long(acd.MAX_RUNG), "size caps", True)
+        a, b = self.put("a.ACD", long(acd.MAX_RUNG - 500)), self.put("b.ACD", small("with_aoi"))
+        t = time.process_time()
+        self.assertEqual(len(self.diff(a, b)["routines"]["changed"]), 1)
+        self.assertLess(time.process_time() - t, 30)
 
     def test_container(self):
         data = small("with_aoi")
