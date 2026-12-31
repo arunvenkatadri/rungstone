@@ -1,0 +1,52 @@
+# Rungstone what-changed on every pull request: an example GitHub Actions workflow.
+#
+# Copy this file to .github/workflows/ in the repository that holds your PLC exports, and set `exports` below to the
+# folder they are in. docs/review-every-commit.md in the Rungstone repository explains what it does, when it fails and
+# the other inputs.
+#
+# On a pull request it compares the exports where the pull request branched off with those at its head commit, keeps the
+# report (.md, .json) and the visual page (.html) as an artifact of the run, and writes counts into the job summary
+# (fixed text and numbers only: no text from the exports). It posts no comments, needs no secrets, asks only for read
+# permission, and writes nothing into the repository. Rungstone itself makes no network calls.
+#
+# Keep it on pull_request, not pull_request_target: a pull request from a fork then runs with a read-only token and no
+# secrets.
+#
+# The job fails when a PLC export changed and was not compared, or a changed file may be one. It succeeds when every
+# export that changed was compared, or when no changed file was recognised as a PLC export, which the summary then says.
+# A green job is no review: the report describes the change and asks questions, and the engineer who owns the change
+# decides. It is a review aid, not a control against a person who hides a change: docs/review-every-commit.md, "Limits".
+
+name: Rungstone what-changed
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  what-changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exports (full history, no token kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # Rungstone refuses a repository whose git config pulls in other files; a kept token adds such config
+          persist-credentials: false
+
+      - name: Compare the base and head commits
+        # Replace FULL_COMMIT_SHA with the full commit sha of a Rungstone release after 0.2.1 (0.2.1 and earlier have no
+        # action). This lists the releases with their commits; take the 40 characters in front of the newest one:
+        #   git ls-remote https://github.com/arunvenkatadri/rungstone 'refs/tags/v*'
+        # When a release is listed twice, take the line that ends in ^{}. Until a release after 0.2.1 is listed, there is
+        # none to put here. Until you replace it, the job stops before it runs. Update it on purpose, not automatically.
+        uses: arunvenkatadri/rungstone@67dd18afb00a93997a205ab85bb568e644a61b1c
+        with:
+          # the folder of exports, from the top of the repository
+          exports: plc
+          # What may pass although it was not compared: outside (PLC exports changed outside the folder), safety
+          # (safety-related items changed), not-read (changed files that were not read or may be PLC exports).
+          # accept-not-compared: not-read
