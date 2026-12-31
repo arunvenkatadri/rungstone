@@ -21,6 +21,8 @@ codex plugin marketplace add arunvenkatadri/rungstone
 codex plugin add rungstone@rungstone
 ```
 
+With either assistant, the AI provider processes the files the assistant reads.
+
 Without an AI model, get a copy of the repository and run the command line from its top folder (Python 3.9 or later,
 nothing else to add): `python3 -m rungstone diff before.st after.st`.
 

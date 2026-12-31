@@ -40,7 +40,8 @@ LISTING = {
     "shortDescription": "PLC code review and analysis",
     "longDescription": (
         "PLC code review from exported project files: compares two exports of a project and asks review questions "
-        "about what changed in the logic. For controls engineers; it also works with HMI/SCADA and historian exports.\n\n"
+        "about what changed in the logic. For controls engineers; it also works with HMI/SCADA and historian exports. "
+        "The AI provider processes the files the assistant reads.\n\n"
         "- Understand PLC code: a plain-English summary, the machine sequence by rung, and a signal table where "
         "every meaning is labelled confirmed, from comment, from I/O map, inferred or unknown.\n"
         "- Translate between Rockwell Logix, SLC 500, Siemens S7-1500 SCL, IEC 61131-3 Structured Text, OpenPLC / "

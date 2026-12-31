@@ -334,6 +334,7 @@ DESCRIPTION = (
     "across Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC and IEC 61499 (4diac); lock-in reports; draft unit "
     "tests; carry the work to HMI/SCADA tags, bindings and alarms; troubleshoot stops from exported historian "
     "data. Works only on the exported files you give it and never connects to a PLC or plant network. "
+    "The AI provider processes the files the assistant reads. "
     "Safety-rated logic it detects, by structural marking or name, is left out with a visible notice; "
     "detection can miss a block. Traces are labelled traced by reading, not simulated or hardware-tested.")
 

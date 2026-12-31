@@ -51,6 +51,18 @@ class SameWords(unittest.TestCase):
                            ("directory listing", tool("build_directory").DESCRIPTION)):
             self.assertIn(WHAT, flat(text), name)
 
+    def test_no_offer_and_no_promise(self):
+        """Pro and Cloud cannot be bought yet: no price anywhere a reader sees them, and the README says so.
+        llms.txt is outside the folders tests/test_wording_lint.py reads, so its wording is checked here."""
+        readme, llms = read("README.md"), read("llms.txt")
+        section = readme.split("## Rungstone Pro and Rungstone Cloud", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("coming soon", flat(section))
+        for text in (section, llms):
+            self.assertNotRegex(text, r"(?i)\$\s?\d|per (?:site|month|year)|\bbuy\b")
+        self.assertNotRegex(llms, r"(?i)\b(?:verified|certified|secure|guarante\w+|safe to|offline|gemini)\b")
+        for text in (readme, llms) + tuple(read("docs", "how-to", p) for p in TASK_PAGES):
+            self.assertIn("the AI provider processes the files the assistant reads", flat(text))
+
     def test_headline_opens_the_readme(self):
         lines = [l for l in read("README.md").splitlines() if l.strip()]
         self.assertEqual(lines[1], HEADLINE)  # line 0 is the banner image

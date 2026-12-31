@@ -35,9 +35,9 @@ The report is in `.rungstone/examples/pr.md` and the page in `.rungstone/example
 
 | Exit code | Meaning | In a CI job |
 |---|---|---|
-| 0 | nothing to flag in what Rungstone reads and compares | pass |
+| 0 | nothing to flag in what Rungstone reads and compares | the job succeeds |
 | 1 | something changed, needs attention or could not be read | the usual result for a change: the example workflow lets the job succeed and keeps the report |
-| 2, 3, 4, 5 | usage error; input error or nothing it can read; network call refused; internal error | fail |
+| 2, 3, 4, 5 | usage error; input error or nothing it can read; network call refused; internal error | the job fails |
 
 To stop a job on findings in the code itself, use `check`, which exits 1 when it has a finding at or above `--fail-on`
 or when part of the input was not read: see
@@ -45,7 +45,7 @@ or when part of the input was not read: see
 
 ## In Claude Code or Codex
 
-CI needs no assistant. To get the same report in Claude Code with the Rungstone plugin:
+CI needs no assistant. With one, the AI provider processes the files the assistant reads. To get the same report in Claude Code with the Rungstone plugin:
 
 ```
 /rungstone:what-changed git 14eca2f~1 14eca2f fixtures/plc

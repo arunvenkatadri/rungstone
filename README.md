@@ -2,15 +2,15 @@
 
 # Open-source PLC code review for Claude and Codex.
 
-**Compare projects locally. Review engineering changes. Bring your whole team together with [Rungstone Pro](#rungstone-pro-and-rungstone-cloud).**
+**Compare projects locally. Review engineering changes. Bring your whole team together with [Rungstone Pro](#rungstone-pro-and-rungstone-cloud) (coming soon).**
 
 **Rungstone** is a free plugin for Claude Code and Codex, for controls engineers.
 PLC code review from exported project files: compares two exports of a project and asks review questions about what
 changed in the logic. It reads Rockwell Studio 5000 `.L5X` and `.L5K` and RSLogix 500 ladder text, Siemens TIA Portal
 SimaticML `.xml`, `.scl` and STEP 7 `.awl`, CODESYS PLCopen XML, Beckhoff TwinCAT 3 project folders and IEC 61131-3
 Structured Text ([full list and what is experimental](#supported-formats)). Its scripts run on the engineer's own
-machine and make no network calls, and it never connects to a PLC or plant network. The AI model does not run on that
-machine: what the assistant reads goes to whichever provider or cloud runs the model ([Where your data goes](#where-your-data-goes)).
+machine and make no network calls, and it never connects to a PLC or plant network. When you use it through an
+assistant, the AI provider processes the files the assistant reads ([Where your data goes](#where-your-data-goes)).
 The same comparison also runs from a [command line with no AI model](docs/no-ai-mode.md).
 
 **Claude Code**, inside a session:
@@ -34,7 +34,13 @@ codex plugin add rungstone@rungstone
 git clone https://github.com/arunvenkatadri/rungstone
 cd rungstone
 python3 -m rungstone diff before.L5X after.L5X
+python3 -m rungstone review before.L5X after.L5X
+python3 -m rungstone what-changed before.L5X after.L5X
 ```
+
+The command line works without any assistant, so any agent or script that can run a command can use it: `diff` lists the
+changes, `review` lists the review questions, and `what-changed` writes both in one report. If an agent reads the
+output, its AI provider processes that output.
 
 Other ways to install, claude.ai and Grok among them, are under [Install](#install).
 
@@ -660,9 +666,8 @@ them from ISA, IEC or EEMUA.
 
 ## Rungstone Pro and Rungstone Cloud
 
-Everything in this repository is free and open source under the MIT license. Two paid products for teams are built on
-top of it: Rungstone Pro, which you host yourself ($1,499 per site per year), and Rungstone Cloud, which is hosted for
-you ($199 per month or $1,999 per year). Nothing in this repository needs either of them.
+Everything in this repository is free and open source under the MIT license. Rungstone Pro (self-hosted) and Rungstone
+Cloud (hosted) are coming soon. Nothing in this repository needs either of them.
 
 ## Trademarks
 

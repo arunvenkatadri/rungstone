@@ -2,7 +2,7 @@
 
 > PLC code review from exported project files: compares two exports of a project and asks review questions about what changed in the logic. Free, open-source (MIT) plugin for Claude Code and Codex, with a command line that uses no AI model.
 
-Rungstone is for controls engineers. It reads exported files and never connects to a PLC or plant network. Its scripts run on the engineer's own machine and make no network calls. When it is used through an assistant, what the assistant reads goes to whichever provider or cloud runs the model. It lists what changed and asks questions; it does not say whether a change is right. The engineer decides.
+Rungstone is for controls engineers. It reads exported files and never connects to a PLC or plant network. Its scripts run on the engineer's own machine and make no network calls. When it is used through an assistant, the AI provider processes the files the assistant reads. It lists what changed and asks questions; it does not say whether a change is right. The engineer decides.
 
 Reads: Rockwell Studio 5000 `.L5X` and `.L5K`, RSLogix 500 and PLC-5 ladder text; Siemens TIA Portal SimaticML `.xml` (LAD and FBD; SCL, STL and GRAPH inside it are experimental), `.scl`, STEP 7 Classic `.awl`; CODESYS PLCopen XML; Beckhoff TwinCAT 3 project folders; IEC 61131-3 Structured Text. Does not read binary projects (`.ACD`, `.RSS`, `.ap*`, `.project`): export them first. Safety-rated logic it detects is left out and named in the report; detection can miss a block.
 
@@ -27,7 +27,11 @@ Without an AI model (Python 3.9 or later):
 git clone https://github.com/arunvenkatadri/rungstone
 cd rungstone
 python3 -m rungstone diff before.L5X after.L5X
+python3 -m rungstone review before.L5X after.L5X
+python3 -m rungstone what-changed before.L5X after.L5X
 ```
+
+The command line works without any assistant, so any agent or script that can run a command can use it: `diff` lists the changes, `review` lists the review questions, and `what-changed` writes both in one report. If an agent reads the output, its AI provider processes that output.
 
 ## How-to pages
 
@@ -47,4 +51,4 @@ python3 -m rungstone diff before.L5X after.L5X
 
 ## Optional
 
-- [Rungstone Pro and Rungstone Cloud](https://github.com/arunvenkatadri/rungstone/blob/main/README.md#rungstone-pro-and-rungstone-cloud): paid products for teams, self-hosted and hosted
+- [Rungstone Pro and Rungstone Cloud](https://github.com/arunvenkatadri/rungstone/blob/main/README.md#rungstone-pro-and-rungstone-cloud): self-hosted and hosted, both coming soon
