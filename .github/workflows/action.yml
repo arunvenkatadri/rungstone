@@ -1,0 +1,48 @@
+# Runs the action in this repository (action.yml, as `uses: ./`) on sample changes made from the fixtures, and checks
+# what each gives: a change, no change, a cut-off file, only a cut-off file, a wrong folder, and exports full of text
+# written to look like the action's own. tests/action_cases.py makes and checks them. It publishes nothing.
+name: action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [change, no-change, unreadable, nothing-readable, wrong-folder, hostile]
+    name: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: sample
+        env:
+          CASE: ${{ matrix.case }}
+        run: python3 tests/action_cases.py make "$CASE" "$RUNNER_TEMP/sample"
+      - id: action
+        uses: ./
+        # two of the cases must fail: the next step checks which
+        continue-on-error: true
+        with:
+          exports: ${{ matrix.case == 'wrong-folder' && 'exprts' || 'plc' }}
+          repository-path: ${{ runner.temp }}/sample
+          base: ${{ steps.sample.outputs.base }}
+          head: ${{ steps.sample.outputs.head }}
+          artifact-name: report-${{ matrix.case }}
+          retention-days: "5"
+      - env:
+          CASE: ${{ matrix.case }}
+          OUTCOME: ${{ steps.action.outcome }}
+          CODE: ${{ steps.action.outputs.exit-code }}
+          FOLDER: ${{ steps.action.outputs.report-folder }}
+        run: python3 tests/action_cases.py check "$CASE" "$OUTCOME" "$CODE" "$FOLDER"

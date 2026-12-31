@@ -1,0 +1,28 @@
+# Rungstone as a GitHub Action, on every pull request. Copy this file to .github/workflows/ in the repository that holds
+# your PLC exports, set `exports` to their folder, and replace FULL_COMMIT_SHA with a Rungstone commit you have read
+# (it must have action.yml at its top). docs/review-every-commit.md in the Rungstone repository says what it does.
+# rungstone-what-changed.yml beside this file does the same with every step written out.
+#
+# Keep it on pull_request, not pull_request_target: a pull request from a fork then runs with a read-only token and no
+# secrets. The job succeeds when the report was written, nothing more: the engineer who owns the change decides.
+name: PLC code review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # Rungstone refuses a repository whose git config pulls in other files; a kept token adds such config
+          persist-credentials: false
+      - uses: arunvenkatadri/rungstone@FULL_COMMIT_SHA
+        with:
+          exports: plc

@@ -86,6 +86,25 @@ any clone with full history. The workflow itself has not
 been run on GitHub by these tests: checkout, the artifact upload and the job summary page on GitHub are not
 covered. Try it on a branch of your repository before relying on it.
 
+### The same as an action
+
+[`examples/ci/rungstone-action.yml`](../examples/ci/rungstone-action.yml) does the same with fewer lines: this repository
+is also a GitHub Action ([`action.yml`](../action.yml), [`run.sh`](../run.sh)). Copy the file to `.github/workflows/`,
+set `exports` to your exports folder, and replace `FULL_COMMIT_SHA` with a Rungstone commit you have read that has
+`action.yml` at its top. Everything above about permissions, the job summary and where the data goes holds for it too.
+
+| Input | Default | What it is |
+|---|---|---|
+| `exports` | none, required | the folder of exports, from the top of the repository |
+| `repository-path` | the workspace | where your repository is checked out |
+| `base`, `head` | the pull request's commits | the two commits to compare; set both outside a pull request |
+| `artifact-name` | `rungstone-what-changed` | use a different one for each use in a run |
+| `retention-days` | 30 | how long the artifact is kept |
+
+The outputs are `exit-code` and `report-folder` (the report, the page, the JSON and the summary, on the runner). The step
+fails on any exit code other than 0 and 1, when `exports` matches no file, and when a commit is not in the checkout. It
+needs Python 3.9 or later on the runner and is tried on `ubuntu-24.04` only.
+
 ## Every commit in a range, on your own machine
 
 [`examples/ci/review-commits.sh`](../examples/ci/review-commits.sh) runs `what-changed` and `changelog-draft`
