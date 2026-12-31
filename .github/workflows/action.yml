@@ -1,0 +1,78 @@
+# Runs the action in this repository (action.yml, as `uses: ./`) on sample changes made from the fixtures, and checks
+# what each gives: a change; a change of a README, a program and a picture only, which passes and says that nothing was
+# compared; each kind of change that is not compared (exports outside the folder, also under another type's name,
+# on one line, behind a comment mark or behind the first bytes of a picture, a zip, a file of a type nobody knows, safety logic, a cut-off file, a binary project), which must fail the step unless the workflow
+# accepts it; a wrong folder; and exports full of text written to look like the action's own. tests/action_cases.py
+# makes and checks them. It publishes nothing.
+
+name: action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - change
+          - no-change
+          - outside
+          - outside-accepted
+          - outside-too
+          - misnamed
+          - misnamed-accepted
+          - misnamed-inside
+          - one-line
+          - commented
+          - not-a-picture
+          - not-office
+          - unknown-type
+          - unknown-type-accepted
+          - safety
+          - safety-accepted
+          - unreadable
+          - unreadable-accepted
+          - nothing-readable
+          - binary
+          - binary-accepted
+          - wrong-folder
+          - hostile
+          - hostile-accepted
+    name: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: sample
+        env:
+          CASE: ${{ matrix.case }}
+        run: python3 tests/action_cases.py make "$CASE" "$RUNNER_TEMP/sample"
+      - id: action
+        uses: ./
+        # most of the cases must fail: the next step checks which
+        continue-on-error: true
+        with:
+          exports: ${{ steps.sample.outputs.exports }}
+          accept-not-compared: ${{ steps.sample.outputs.accept }}
+          repository-path: ${{ runner.temp }}/sample
+          base: ${{ steps.sample.outputs.base }}
+          head: ${{ steps.sample.outputs.head }}
+          artifact-name: report-${{ matrix.case }}
+          retention-days: "5"
+      - env:
+          CASE: ${{ matrix.case }}
+          OUTCOME: ${{ steps.action.outcome }}
+          CODE: ${{ steps.action.outputs.exit-code }}
+          COVERAGE: ${{ steps.action.outputs.coverage }}
+          FOLDER: ${{ steps.action.outputs.report-folder }}
+        run: python3 tests/action_cases.py check "$CASE" "$OUTCOME" "$CODE" "$COVERAGE" "$FOLDER"

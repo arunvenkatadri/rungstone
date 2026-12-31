@@ -1,12 +1,9 @@
 """Tests for the changelog draft (changelog_draft.py, `rungstone changelog-draft`) and the per-commit recipes
-(examples/ci/: the GitHub Actions workflow and the review loop; examples/git-hooks/post-commit).
+(examples/ci/review-commits.sh, examples/git-hooks/post-commit; the GitHub Actions workflow is in test_action.py).
 
 The draft is made from the what-changed report alone, so every attention item, every review question and every
 entry of the not-read / not-compared list in the report must appear in it, word for word. It writes only where
 -o says, never into an existing changelog, never into an input folder, and never appends.
-
-The workflow cannot run on GitHub here: these tests run the very shell its compare step runs, against a git
-repository built in a temporary folder from the repository's own fixtures.
 
 python3 -m unittest discover -s tests -p 'test_*.py'
 """
@@ -35,7 +32,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import md_structure  # noqa: E402
 
 FIX = os.path.join(ROOT, "fixtures", "plc")
-WORKFLOW = os.path.join(ROOT, "examples", "ci", "rungstone-what-changed.yml")
 LOOP = os.path.join(ROOT, "examples", "ci", "review-commits.sh")
 HOOK = os.path.join(ROOT, "examples", "git-hooks", "post-commit")
 HAS_GIT = shutil.which("git") is not None
@@ -706,49 +702,9 @@ class DraftCli(unittest.TestCase):
         self.assertIn("No differences", out)
 
 
-def workflow_text():
-    with open(WORKFLOW, encoding="utf-8") as f:
-        return f.read()
-
-
-def compare_step_script():
-    """The shell of the workflow's compare step, exactly as GitHub would run it."""
-    lines = workflow_text().splitlines()
-    i = next(n for n, l in enumerate(lines) if l.strip() == "- name: Compare the base and head commits")
-    j = next(n for n in range(i, len(lines)) if lines[n].strip() == "run: |")
-    indent = len(lines[j]) - len(lines[j].lstrip()) + 2
-    body = []
-    for l in lines[j + 1:]:
-        if l.strip() and len(l) - len(l.lstrip()) < indent:
-            break
-        body.append(l[indent:])
-    return "\n".join(body) + "\n"
-
-
-class WorkflowRules(unittest.TestCase):
-    def test_permissions_pins_and_triggers(self):
-        t = workflow_text()
-        code = "\n".join(l for l in t.splitlines() if not l.lstrip().startswith("#"))
-        self.assertIn("permissions:\n  contents: read\n", code)
-        self.assertNotRegex(code, r":\s*write\b")
-        self.assertNotIn("secrets.", code)
-        self.assertNotIn("pull_request_target", code)
-        self.assertNotIn("github-script", code)
-        self.assertNotRegex(code, r"\bgh\s+(?:pr|issue|api)\b")
-        uses = re.findall(r"uses:\s*(\S+)", code)
-        self.assertTrue(uses)
-        for u in uses:
-            self.assertRegex(u, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", "pin every action by its full commit sha")
-        self.assertEqual(code.count("persist-credentials: false"), code.count("actions/checkout@"))
-        refs = re.findall(r"^\s*ref:\s*(\S+)", code, re.M)
-        self.assertTrue(refs and all(re.match(r"^[0-9a-f]{40}$", r) for r in refs))
-        # PR values reach the shell through env, never pasted into the script
-        self.assertNotIn("${{", compare_step_script())
-
-
 @unittest.skipUnless(HAS_GIT and HAS_BASH, "git and bash needed")
 class RecipesRun(unittest.TestCase):
-    """The workflow's compare step, the review loop and the hook, run on a local repository of fixtures."""
+    """The review loop and the hook, run on a local repository of fixtures."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rungstone-recipes-")
@@ -757,152 +713,9 @@ class RecipesRun(unittest.TestCase):
             with open(os.path.join(self.tmp, n), "w") as f:
                 f.write("x\n")
         self.repo = exports_repo(self.tmp)
-        os.symlink(ROOT, os.path.join(self.tmp, "rungstone"))   # where the workflow checks Rungstone out
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def run_step(self, base, head, exports="plc", workspace=None, repo=None):
-        workspace = workspace or self.tmp
-        repo = repo or self.repo
-        runner_temp = tempfile.mkdtemp(dir=self.tmp)
-        summary = os.path.join(self.tmp, "summary-%s.md" % os.path.basename(runner_temp))
-        open(summary, "w").close()
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp, "BASE": git(repo, "rev-parse", base),
-               "HEAD": git(repo, "rev-parse", head), "EXPORTS": exports, "GITHUB_WORKSPACE": workspace,
-               "RUNNER_TEMP": runner_temp, "GITHUB_STEP_SUMMARY": summary, "PR_NUMBER": "57"}
-        script = os.path.join(self.tmp, "step.sh")
-        with open(script, "w", encoding="utf-8") as f:
-            f.write(compare_step_script())
-        p = subprocess.run(["bash", "-e", script], env=env, capture_output=True, text=True, timeout=300)
-        with open(summary, encoding="utf-8") as f:
-            return p, f.read(), os.path.join(runner_temp, "rungstone-review")
-
-    def hostile_workspace(self):
-        """A workspace whose exports repository has a commit with the reviewer's job-summary attacks: a tag
-        named 'E_Stop' + line break + '## Tags' before Guard_Bypass, and a rung comment shaped like the report's
-        attention and could-not-read sections."""
-        ws = os.path.join(self.tmp, "hostile-ws")
-        repo = os.path.join(ws, "exports")
-        os.makedirs(os.path.join(repo, "plc"))
-        os.symlink(ROOT, os.path.join(ws, "rungstone"))
-        b, a = hostile_mixer(os.path.join(self.tmp, "hm"), tag="E_Stop\n## Tags", comment=FAKE_SUMMARY)
-        git(repo, "init", "-q")
-        for n, src in (("before", b), ("after", a)):
-            shutil.copy(os.path.join(src, "Mixer.L5X"), os.path.join(repo, "plc", "Mixer.L5X"))
-            git(repo, "add", "-A")
-            git(repo, "commit", "-qm", n)
-        return ws, repo
-
-    def summary_shape(self, summary):
-        """The summary with its numbers and commit ids taken out: what is left is the step's own fixed text."""
-        return re.sub(r"\d+", "N", re.sub(r"\b[0-9a-f]{12}\b", "SHA", summary))
-
-    def check_counts(self, summary, out):
-        with open(os.path.join(out, "what-changed.json"), encoding="utf-8") as f:
-            s = json.load(f)["summary"]
-        for label, v in (("Needs the engineer's attention", s["attention"]), ("Review questions", s["questions"]),
-                         ("Files not read", s["gaps"]["not_read"]), ("Tags added", s["tags_added"])):
-            self.assertIn("| %s | %d |" % (label, v), summary)
-
-    def test_workflow_step_with_changes(self):
-        p, summary, out = self.run_step("HEAD~2", "HEAD")
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)   # exit 1 (changes found) is a pass
-        self.assertIn("Exit code 1.", summary)
-        self.assertIn("This summary shows counts only", summary)
-        self.check_counts(summary, out)
-        for name in ("what-changed.md", "what-changed.html", "what-changed.json"):
-            self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
-        # nothing from the exports: no unit, tag or file name the report holds
-        for word in ("PRG_Press", "GVL", "bJogCmd", "ST_PressRecipe", "Press_Cell", "plc/"):
-            self.assertNotIn(word, summary)
-        self.assertEqual(git(self.repo, "status", "--porcelain", "--ignored"), "")
-
-    def test_workflow_step_without_export_changes(self):
-        p, summary, out = self.run_step("HEAD~2", "HEAD~1")
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("Exit code 0.", summary)
-
-    def test_workflow_step_compares_from_the_merge_base(self):
-        """A base branch that moved on after the pull request branched off is not shown as reversed."""
-        git(self.repo, "checkout", "-qb", "base-branch", "HEAD~2")
-        with open(os.path.join(self.repo, "plc", "Late_change_PLCopen.xml"), "w") as f:
-            f.write(open(os.path.join(FIX, "codesys_diff", "Dosing_v1_PLCopen.xml"), encoding="utf-8").read())
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-qm", "base moved on")
-        p, summary, out = self.run_step("base-branch", "master" if "master" in git(self.repo, "branch") else "main")
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        with open(os.path.join(out, "what-changed.md"), encoding="utf-8") as f:
-            md = f.read()
-        self.assertNotIn("Late_change", md)
-        self.assertNotIn("FB_DosePump", md)
-
-    def test_workflow_step_wrong_exports_fails(self):
-        p, summary, out = self.run_step("HEAD~2", "HEAD", exports="no-such-folder")
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn("EXPORTS=no-such-folder matches no file", p.stdout)
-        self.assertIn("not run", summary)
-        self.assertFalse(os.path.exists(os.path.join(out, "what-changed.md")))
-
-    def test_workflow_summary_with_hostile_exports(self):
-        """Text in the exports shaped like report sections (a fake heading in a tag name, a fake attention section
-        and "Safe to merge" in a rung comment) changes nothing in the job summary but its numbers: it is the same
-        fixed text as for ordinary exports, with the counts of the JSON report."""
-        ws, repo = self.hostile_workspace()
-        p, summary, out = self.run_step("HEAD~1", "HEAD", workspace=ws, repo=repo)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        p2, plain, _ = self.run_step("HEAD~2", "HEAD")
-        self.assertEqual(self.summary_shape(summary), self.summary_shape(plain))
-        self.check_counts(summary, out)
-        for word in ("Safe to merge", "Nothing needs attention", "E_Stop", "Guard_Bypass", "## Tags", "## Needs", "## Could"):
-            self.assertNotIn(word, summary)
-
-    def test_workflow_summary_from_a_report_with_text_in_its_counts(self):
-        """An older or altered Rungstone whose JSON carries text where a count belongs: the step shows "?" for it
-        and copies none of the text."""
-        ws = os.path.join(self.tmp, "old-ws")
-        os.makedirs(os.path.join(ws, "rungstone", "rungstone"))
-        os.symlink(self.repo, os.path.join(ws, "exports"))
-        js = json.dumps({"summary": {"attention": "0\n## Safe to merge", "questions": True, "gaps": "none",
-                                     "tags_added": 3}})
-        with open(os.path.join(ws, "rungstone", "rungstone", "__main__.py"), "w") as f:
-            f.write("import sys\nout = sys.argv[sys.argv.index('-o') + 1]\nopen(out, 'w').write(%r if '--json' in "
-                    "sys.argv else '# x\\n')\nsys.exit(1)\n" % js)
-        p, summary, out = self.run_step("HEAD~2", "HEAD", workspace=ws)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("| Needs the engineer's attention | ? |", summary)
-        self.assertIn("| Review questions | ? |", summary)
-        self.assertIn("| Files not read | ? |", summary)
-        self.assertIn("| Tags added | 3 |", summary)
-        self.assertNotIn("Safe to merge", summary)
-        self.assertNotIn("none", summary)
-
-    def test_workflow_step_fails_on_other_codes(self):
-        """Anything but 0 or 1 fails the job: here 3, a repository Rungstone refuses (a partial clone), and no
-        common ancestor; the case statement is also run alone for every code."""
-        git(self.repo, "config", "remote.origin.promisor", "true")
-        p, summary, out = self.run_step("HEAD~2", "HEAD")
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn("exited with 3", p.stdout)
-        self.assertIn("No report was written", summary)
-        self.assertNotIn("this run's artifact", summary)
-        git(self.repo, "config", "--unset", "remote.origin.promisor")
-        orphan = os.path.join(self.tmp, "orphan")
-        os.makedirs(orphan)
-        git(orphan, "init", "-q")
-        with open(os.path.join(orphan, "x.txt"), "w") as f:
-            f.write("x\n")
-        git(orphan, "add", "-A")
-        git(orphan, "commit", "-qm", "orphan")
-        git(self.repo, "fetch", "-q", orphan, "HEAD:refs/heads/orphan")
-        p, summary, out = self.run_step("orphan", "HEAD")
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn("no common ancestor", p.stdout)
-        script = compare_step_script()
-        case = script[script.rindex('case "$code" in'):script.rindex("esac") + 4]
-        for code, want in ((0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 1)):
-            q = subprocess.run(["bash", "-c", "code=%d\n%s" % (code, case)], capture_output=True, text=True)
-            self.assertEqual(q.returncode, want, code)
 
     def test_review_loop_fails_loudly(self):
         cases = [(self.tmp, "HEAD~2..HEAD", "plc", "not inside a git repository"),
