@@ -76,7 +76,9 @@ def blocked():
     """Guard on for the duration; yields the list that collects refused attempts."""
     install()
     saved = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT")}
-    os.environ["GIT_ALLOW_PROTOCOL"] = ""
+    # Use ":" rather than "" so Windows CRT (_wputenv) does not unset the variable;
+    # Git splits GIT_ALLOW_PROTOCOL on ":" and treats empty tokens as no allowed protocols.
+    os.environ["GIT_ALLOW_PROTOCOL"] = ":"
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     with _lock:
         _state["on"] += 1
