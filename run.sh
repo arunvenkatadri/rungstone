@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The compare step of the Rungstone GitHub Action (action.yml). It takes its settings from environment variables only.
-# The same comparison as a workflow to copy: examples/ci/rungstone-what-changed.yml.
+# A workflow to copy that uses it: examples/ci/rungstone-what-changed.yml.
 set -u +e
 out=$(mktemp -d "$RUNNER_TEMP/rungstone-review.XXXXXX") || exit 1
 echo "report-folder=$out" >> "$GITHUB_OUTPUT"
@@ -12,9 +12,9 @@ stop() { summary "## Rungstone what-changed: not run" "" "$1"; echo "::error::$2
 set -f
 for w in ${ACCEPT//,/ }; do
   case "$w" in
-    no-change|outside|safety|not-read) ;;
-    *) stop "The accept-not-compared input holds a word that is not one of no-change, outside, safety, not-read." \
-         "accept-not-compared takes only no-change, outside, safety and not-read" ;;
+    outside|safety|not-read) ;;
+    *) stop "The accept-not-compared input holds a word that is not one of outside, safety, not-read." \
+         "accept-not-compared takes only outside, safety and not-read" ;;
   esac
 done
 set +f
@@ -64,5 +64,6 @@ fi
 printf 'exit-code=%s\ncoverage=%s\n' "$code" "$coverage" >> "$GITHUB_OUTPUT"
 cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
 if [ "$result" != pass ]; then echo "::error::$line"; exit 1; fi
-if [ -n "$line" ]; then echo "::warning::$line Accepted by the accept-not-compared input."; fi
+if [ "$code" = 0 ] && [ -n "$line" ]; then echo "::notice::$line"
+elif [ -n "$line" ]; then echo "::warning::$line Accepted by the accept-not-compared input."; fi
 exit 0

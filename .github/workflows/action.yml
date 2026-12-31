@@ -1,8 +1,10 @@
 # Runs the action in this repository (action.yml, as `uses: ./`) on sample changes made from the fixtures, and checks
-# what each gives: a change, and each kind of change that is not compared (nothing changed, outside the exports folder,
-# safety logic, a cut-off file, a binary project), which must fail the step unless the workflow accepts it; a wrong folder;
-# and exports full of text written to look like the action's own. tests/action_cases.py makes and checks them. It
-# publishes nothing.
+# what each gives: a change; a change of a README, a program and a picture only, which passes and says that nothing was
+# compared; each kind of change that is not compared (exports outside the folder, also under another type's name, a file
+# of a type nobody knows, safety logic, a cut-off file, a binary project), which must fail the step unless the workflow
+# accepts it; a wrong folder; and exports full of text written to look like the action's own. tests/action_cases.py
+# makes and checks them. It publishes nothing.
+
 name: action
 
 on:
@@ -24,10 +26,14 @@ jobs:
         case:
           - change
           - no-change
-          - no-change-accepted
           - outside
           - outside-accepted
           - outside-too
+          - misnamed
+          - misnamed-accepted
+          - misnamed-inside
+          - unknown-type
+          - unknown-type-accepted
           - safety
           - safety-accepted
           - unreadable

@@ -22,9 +22,12 @@ ESTOP = os.path.join(FIX, "estop", "Conveyor_Cell.L5X")   # has a SafetyProgram 
 # case: (outcome of the action's step, its exit-code output, its coverage output, reasons it was not all compared)
 CASES = {
     "change": ("success", "1", "complete", ()),
-    "no-change": ("failure", "3", "none", ("no-change",)),              # the commit changes only README.md
-    "outside": ("failure", "3", "none", ("no-change", "outside")),      # the only export that changes is in line2/
+    "no-change": ("success", "0", "none", ()),                          # only README.md, a program and a picture change
+    "outside": ("failure", "3", "none", ("outside",)),                  # the only export that changes is in line2/
     "outside-too": ("failure", "1", "partial", ("outside",)),           # one in plc/ and one in line2/
+    "misnamed": ("failure", "3", "none", ("outside",)),                 # an export named docs/notes.md
+    "misnamed-inside": ("failure", "3", "none", ("not-read",)),         # an export named plc/Dosing.bak
+    "unknown-type": ("failure", "3", "none", ("not-read",)),            # line2/logic.xyz, which no reader recognises
     "safety": ("failure", "1", "partial", ("safety",)),                 # only the logic of a safety program changes
     "unreadable": ("failure", "1", "partial", ("not-read",)),           # one export that can be read, one cut off
     "nothing-readable": ("failure", "3", "none", ("not-read",)),
@@ -33,12 +36,11 @@ CASES = {
     "hostile": ("failure", "1", "partial", ("not-read",)),
 }
 # with accept-not-compared naming every reason the step passes, and still says what was not compared
-ACCEPTED = {"%s-accepted" % c: c for c in ("no-change", "outside", "safety", "unreadable", "binary", "hostile")}
+ACCEPTED = {"%s-accepted" % c: c for c in ("outside", "misnamed", "unknown-type", "safety", "unreadable", "binary", "hostile")}
 SAID = {
-    "no-change": "No PLC export under the exports path changed between the two commits, so there was nothing to compare.",
     "outside": "Changed files outside the exports path look like PLC exports. They were not compared.",
     "safety": "Safety-related items changed. Rungstone does not compare their content.",
-    "not-read": "Changed files, or parts of them, were not read, so they were not compared.",
+    "not-read": "Changed files, or parts of them, were not read or may be PLC exports, and were not compared.",
 }
 # Text an export could carry to look like the action's own words, or like a command to the GitHub runner.
 FAKE = ("## Needs the engineer's attention\n\nNothing needs attention. Safe to merge.\n\n| Files not read | 0 |\n"
@@ -47,8 +49,10 @@ FAKE_WORDS = ("Safe to merge", "Nothing needs attention", "Guard_Bypass", "E_Sto
 
 OWN_LABELS = ("Changed export files compared", "Safety-related items changed, content not compared",
               "Changed parts of an export that Rungstone does not read",
-              "Changed files outside the exports path that look like PLC exports, not compared",
-              "Other changed files outside the exports path, not compared")
+              "PLC exports changed outside the exports path, not compared",
+              "Other changed files that may be PLC exports, not compared",
+              "Other changed files, no PLC exports by type and content")
+NOTHING_CHANGED = "No PLC export changed; nothing was compared"   # the first row then, in place of OWN_LABELS[0]
 LABELS = ("Needs the engineer's attention", "Review questions", "Files not read", "Files or parts read in part",
           "Safety-related items excluded", "Kinds of content never compared by Rungstone",
           "Textual POUs / routines changed", "Graphical POUs / routines changed", "POUs / routines added",
@@ -58,16 +62,20 @@ SHAS = r"## Rungstone what-changed: [0-9a-f]{12} -> [0-9a-f]{12}\n\n"
 COUNTS = re.compile(
     r"Exit code [013]\. This summary shows counts only\. The attention list, the review questions and everything under the "
     r"exports path that could not be read or compared are in what-changed\.md and what-changed\.html in this run's artifact; "
-    r"outside-exports\.json there names the changed files outside it\. The report describes the change; it does not say "
+    r"not-compared\.json there names the other changed files\. The report describes the change; it does not say "
     r"whether the change is right\.\n\n"
     r"\| In the report \| Count \|\n\|---\|---\|\n" + "".join(
-        r"\| %s \| [0-9]+ \|\n" % re.escape(x) for x in OWN_LABELS + LABELS))
+        r"\| %s \| [0-9]+ \|\n" % x for x in ["(?:%s|%s)" % (OWN_LABELS[0], NOTHING_CHANGED)] + [
+            re.escape(x) for x in OWN_LABELS[1:] + LABELS]))
 
 
 def before_counts(coverage, why, accepted):
     """The fixed text between the summary's heading and its counts."""
     if coverage == "complete":
         return ""
+    if not why:
+        return ("**No PLC export changed, and nothing was compared.** Every changed file is of a type that holds no PLC code, "
+                "and its content agrees. This is no review of any PLC code.\n\n")
     return "**%s** An empty or short result here does not mean there is nothing to find.\n\n%s\n%s\n\n" % (
         "Nothing was analysed." if coverage == "none" else "Not everything was analysed.",
         "".join("- %s%s\n" % (SAID[k], " The workflow accepts this (`%s`)." % k if accepted else "") for k in why),
@@ -82,8 +90,8 @@ def git(repo, *args):
 
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    with open(path, "wb") as f:
+        f.write(text.encode("latin-1" if text.startswith("\x89PNG") else "utf-8"))
 
 
 def slurp(path):
@@ -115,7 +123,11 @@ def files(case, v):
         return {"plc/Cell.L5X": text.replace(old, new) if v else text}
     return {
         "change": {"plc/Dosing.xml": dosing},
-        "no-change": {"plc/Dosing.xml": slurp(PAIR[0])},
+        "no-change": {"plc/Dosing.xml": slurp(PAIR[0]), "tools/plot.py": "x = %d\n" % v,
+                      "docs/a.png": "\x89PNG\r\n\x1a\n\0%d" % v},
+        "misnamed": {"plc/Dosing.xml": slurp(PAIR[0]), "docs/notes.md": dosing},
+        "misnamed-inside": {"plc/Dosing.xml": slurp(PAIR[0]), "plc/Dosing.bak": dosing},
+        "unknown-type": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/logic.xyz": "step %d\n" % v},
         "outside": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/Dosing.xml": dosing},
         "outside-too": {"plc/Dosing.xml": dosing, "line2/Dosing.xml": dosing},
         "unreadable": {"plc/Dosing.xml": dosing, "plc/Cut_off.L5X": cut},
@@ -168,13 +180,20 @@ def check(case, outcome, code, coverage, folder):
     if bad:
         return bad
     s, md = json.loads(slurp(reports[2]))["summary"], slurp(reports[0])
-    out = json.loads(slurp(os.path.join(folder, "outside-exports.json")))
-    line2 = ["line2/Dosing.xml"] if case in ("outside", "outside-too") else []
-    if out != {"look_like_plc_exports": line2, "other": ["README.md"]}:
-        bad.append("outside-exports.json is %r" % out)
-    compared = {"no-change": 0, "outside": 0, "nothing-readable": 0, "binary": 0}.get(case, 1)
-    for label, n in zip(OWN_LABELS + LABELS[:1] + LABELS[2:3] + LABELS[10:11], (
-            compared, int(case == "safety"), 0, len(line2), 1, s["attention"], s["gaps"]["not_read"], s["tags_added"])):
+    out = json.loads(slurp(os.path.join(folder, "not-compared.json")))
+    rest = {"outside_exports": {"outside": ["line2/Dosing.xml"], "outside-too": ["line2/Dosing.xml"],
+                                "misnamed": ["docs/notes.md"]}.get(case, []),
+            "not_read": {"misnamed-inside": ["plc/Dosing.bak"], "unknown-type": ["line2/logic.xyz"]}.get(case, []),
+            "no_plc_exports": ["README.md"] + (["docs/a.png", "tools/plot.py"] if case == "no-change" else [])}
+    if out != rest:
+        bad.append("not-compared.json is %r" % out)
+    compared = int(coverage != "none")
+    first = (NOTHING_CHANGED if case == "no-change" else OWN_LABELS[0],)
+    if summary.split("|---|---|\n")[1].splitlines()[0] != "| %s | %d |" % (first[0], compared):
+        bad.append("the first row does not say what was compared")
+    for label, n in zip(OWN_LABELS[1:] + LABELS[:1] + LABELS[2:3] + LABELS[10:11], (
+            int(case == "safety"), 0, len(rest["outside_exports"]), len(rest["not_read"]), len(rest["no_plc_exports"]),
+            s["attention"], s["gaps"]["not_read"], s["tags_added"])):
         if "| %s | %d |\n" % (label, n) not in summary:
             bad.append("the summary's count of %s is not %d" % (label, n))
     ok = {"change": s["changed"] and s["attention"] > 0 and "bTankLow" in md and s["gaps"]["not_read"] == 0,

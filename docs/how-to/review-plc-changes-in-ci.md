@@ -12,13 +12,16 @@ mkdir -p .github/workflows
 cp ../rungstone/examples/ci/rungstone-what-changed.yml .github/workflows/
 ```
 
-Then set `EXPORTS` in the copied file to the folder your exports are in, and commit it. On each pull request it compares
+Use this workflow, also in place of an older copy: before it used Rungstone's GitHub Action, the same file had a compare
+step of its own that succeeded when safety-related items changed or a file was not read.
+
+Then set `exports` in the copied file to the folder your exports are in, and commit it. On each pull request it compares
 the exports, writes counts to the job summary and keeps the report and a page of before and after rung drawings as
 artifacts of the run. It posts no comments. In another CI system, run the command below with your own two commits.
 
 ## Command line (no AI model)
 
-This is the command the workflow runs, here on two commits of Rungstone's own repository. Run it from the top folder of
+This is the command the action runs, here on two commits of Rungstone's own repository. Run it from the top folder of
 the repository.
 
 ```sh
@@ -33,10 +36,10 @@ wrote .rungstone/examples/pr.md
 
 The report is in `.rungstone/examples/pr.md` and the page in `.rungstone/examples/pr.html`. The page is experimental.
 
-| Exit code | Meaning | In a CI job |
+| Exit code | Meaning | In the example workflow |
 |---|---|---|
-| 0 | nothing to flag in what Rungstone reads and compares | the job succeeds |
-| 1 | something changed, needs attention or could not be read | the usual result for a change: the example workflow lets the job succeed and keeps the report |
+| 0 | nothing to flag in what Rungstone reads and compares | the job succeeds; when no PLC export changed, the summary says that nothing was compared |
+| 1 | something changed, needs attention or could not be read | the usual result for a change: the job succeeds when everything that changed was compared, and fails when exports changed outside the folder, safety-related items changed, or a changed file was not read or may be an export that was not compared |
 | 2, 3, 4, 5 | usage error; input error or nothing it can read; network call refused; internal error | the job fails |
 
 To stop a job on findings in the code itself, use `check`, which exits 1 when it has a finding at or above `--fail-on`
@@ -56,11 +59,15 @@ fixtures/plc".
 
 ## What Rungstone does not read or do here
 
-- A job that succeeds means the report was written, nothing more. The engineer who owns the change decides.
-- Binary projects (`.ACD`, `.ap*`, `.project`) in the repository are listed as not read: commit text exports next to them.
+- A job that succeeds means that every PLC change was compared, or that there was none, nothing more. The engineer who
+  owns the change decides. [When the step fails](../review-every-commit.md#when-the-step-fails) says what counts as a PLC
+  change and how to accept what was not compared.
+- Binary projects (`.ACD`, `.ap*`, `.project`) in the repository are listed as not read, and a change to one fails the job
+  unless the workflow accepts it: commit text exports next to them.
 - The workflow reads the exports on the CI runner. If they may not be there, run the same command on a machine you
   choose.
-- The tests run the workflow's compare step, not the whole workflow on GitHub: try it on a branch first.
+- The action is tried on GitHub's `ubuntu-24.04` runner on sample changes; the example workflow itself is not: try it on a
+  branch first.
 - Safety-rated logic Rungstone detects is left out and named in the report; detection can miss a block.
 
 ## Next
