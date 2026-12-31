@@ -38,7 +38,7 @@ jobs:
 
       - name: Compare the base and head commits
         # a full commit sha you have read; update it on purpose, not automatically
-        uses: arunvenkatadri/rungstone@0000000000000000000000000000000000000000
+        uses: arunvenkatadri/rungstone@411b9bcccd26390d3ec15be305c0240f41738e41
         with:
           # the folder of exports, from the top of the repository
           exports: plc
