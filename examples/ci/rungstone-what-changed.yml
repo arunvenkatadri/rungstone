@@ -12,8 +12,10 @@
 # Keep it on pull_request, not pull_request_target: a pull request from a fork then runs with a read-only token and no
 # secrets.
 #
-# The job fails when a PLC export changed and was not compared, or a changed file may be one. It succeeds when every
-# export that changed was compared, or when no changed file was recognised as a PLC export, which the summary then says.
+# The job fails when a PLC export changed and was not compared, or a changed file may be one. It succeeds when
+# everything recognised as a changed PLC export was compared, or when no changed file was recognised as one, which the
+# summary then says. Some ordinary files fail it too (a .cfg, .conf or .csv, a short .txt list, PLC code outside a fence in
+# a Markdown page): "When the step fails" in docs/review-every-commit.md says how to accept them.
 # A green job is no review: the report describes the change and asks questions, and the engineer who owns the change
 # decides. It is a review aid, not a control against a person who hides a change: docs/review-every-commit.md, "Limits".
 

@@ -81,20 +81,36 @@ the run say the same, and `coverage` is `none`. Every changed file, in any folde
 - **Not recognised as one:** a whole picture, PDF, font, Word, PowerPoint or OpenDocument file, or an empty file; or text of a
   type that holds no PLC code (documents, settings, program source; the list is in `action_summary.py`) in which no reader
   recognises an export and no line looks like PLC code. A `.txt` must also be mostly sentences. Code quoted in a Markdown
-  document (fences, code spans, tables) or in a Python program does not count.
+  document (fences, code spans, tables) does not count unless one fenced block is most of the file, and code quoted in a
+  Python program does not count.
 - **Not known, which fails as `not-read`:** a type that is not in the list, a table that no reader recognises, an archive, a
   picture or office file that is not whole or has something else in it, other binary files, XML with an unknown root, a
   submodule, a link, a Git LFS pointer, and what is left when more than 3000 changed files have to be looked at.
 
-A repository that often changes files that are not known can set `accept-not-compared: not-read`, which then also accepts
-exports that could not be read. A `paths:` filter on the workflow is no substitute: the workflow then does not run for an
+**Ordinary files that turn the step red.** These fail although they may hold no export:
+
+- **A Markdown page with a line of PLC code outside a fence or code span**, such as `Motor := Start AND NOT Stop;` or a rung
+  line. Put the code in a fence or a code span and the page passes. A page that is mostly one fenced program still fails.
+- **A short `.txt` list**, such as tag names with addresses or package names: it is not mostly sentences. As a table in a
+  Markdown page with some text it passes.
+- **File types that are not in the list**, such as `.cfg` and `.conf`, a `.csv` that no reader recognises, and XML from other
+  tools. These fail every time.
+
+In a check on about 600 ordinary files of the listed document and program types, 3 failed. To accept such a file, first look
+at its name in `not-compared.json` in the artifact. If it is under `not_read`, the word is `not-read`; if it is under
+`outside_exports`, as for a rung line or a page that is mostly one program, the word is `outside`. Set it as
+`accept-not-compared: not-read`, or both words with a space between. It then holds for every pull request, not for that one
+file: `not-read` also accepts exports that could not be read, and `outside` also accepts real exports outside the folder.
+
+A `paths:` filter on the workflow is no substitute: the workflow then does not run for an
 export outside those paths.
 
 A change that was compared in full passes with exit code 1, whatever it changes: the step's colour says whether everything
-that changed was compared, not whether the change is right. The engineer who owns the change decides that.
+that was recognised as a changed PLC export was compared, not whether the change is right. The engineer who owns the change
+decides that.
 
 The outputs are `exit-code` (0, 1 and 3 as above; 2, 4 and 5 as on the command line, always a failed step), `coverage`
-(`complete`, `partial` or `none`) and `report-folder` (the report, the page, the JSON files and the summary, on the runner).
+(`complete`, `partial` or `none`, of what was recognised as a PLC export) and `report-folder` (the report, the page, the JSON files and the summary, on the runner).
 The step also fails when no file under `exports` is one that Rungstone compares, and, without an exit code, when `exports`
 matches no file, when a commit is not in the checkout, and on a word `accept-not-compared` does not know. It needs Python 3.9
 or later on the runner and is tried on `ubuntu-24.04` only.
@@ -102,8 +118,9 @@ or later on the runner and is tried on `ubuntu-24.04` only.
 ### Limits
 
 The action is a review aid. It recognises exports as they come out of the engineering tool, under any file name. It does not
-find PLC logic that has been reshaped, encoded, quoted inside another file or packed: for example as Base 64 text, as YAML or INI
-values, as text in a program, a web page or a Word file, or in a text format that no Rungstone reader knows. It is not a
+find PLC logic that has been reshaped, encoded, quoted inside another file or packed: for example as Base 64 or hex text, as
+YAML or INI values, in a Markdown table, block quote or code span, as text in a program, a web page or a Word file, inside an
+SVG drawing, or in a text format that no Rungstone reader knows. It is not a
 control against a person hiding a change: whoever can change the exports can usually change the workflow too. A person has to
 read the changed files of a pull request, also when the step is green.
 

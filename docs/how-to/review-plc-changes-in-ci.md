@@ -41,7 +41,7 @@ The report is in `.rungstone/examples/pr.md` and the page in `.rungstone/example
 | Exit code | Meaning | In the example workflow |
 |---|---|---|
 | 0 | nothing to flag in what Rungstone reads and compares | the job succeeds; when no changed file was recognised as a PLC export, the summary says so and that nothing was compared |
-| 1 | something changed, needs attention or could not be read | the usual result for a change: the job succeeds when everything that changed was compared, and fails when exports changed outside the folder, safety-related items changed, or a changed file was not read or may be an export that was not compared |
+| 1 | something changed, needs attention or could not be read | the usual result for a change: the job succeeds when everything recognised as a changed PLC export was compared, and fails when exports changed outside the folder, safety-related items changed, or a changed file was not read or may be an export that was not compared |
 | 2, 3, 4, 5 | usage error; input error or nothing it can read; network call refused; internal error | the job fails |
 
 To stop a job on findings in the code itself, use `check`, which exits 1 when it has a finding at or above `--fail-on`
@@ -62,11 +62,16 @@ fixtures/plc".
 ## What Rungstone does not read or do here
 
 - The action is a review aid. It recognises exports as they come out of the engineering tool, under any file name. It does
-  not find PLC logic that has been reshaped, encoded, quoted inside another file or packed, and it is not a control against a
-  person hiding a change.
+  not find PLC logic that has been reshaped, encoded, quoted inside another file or packed (for example Base 64 or
+  hex text, a Markdown table or block quote, an export inside an SVG drawing), and it is not a control against a person hiding
+  a change.
+- Some ordinary files turn the job red: a Markdown page with a line of PLC code outside a code fence, a short `.txt` list, and
+  file types that are not on the action's list, such as `.cfg`, `.conf` and a `.csv` that no reader recognises. Fence the code,
+  or set `accept-not-compared` in the workflow: [When the step fails](../review-every-commit.md#when-the-step-fails) says
+  which word to use and what else it then accepts.
 - A job that succeeds means that every export that was recognised as changed was compared, or that none was recognised,
-  nothing more. The engineer who owns the change decides. [When the step fails](../review-every-commit.md#when-the-step-fails) says what counts as a PLC
-  change and how to accept what was not compared.
+  nothing more. The engineer who owns the change decides. The same section says
+  what counts as a PLC export.
 - Binary projects (`.ACD`, `.ap*`, `.project`) in the repository are listed as not read, and a change to one fails the job
   unless the workflow accepts it: commit text exports next to them.
 - The workflow reads the exports on the CI runner. If they may not be there, run the same command on a machine you
