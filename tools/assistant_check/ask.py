@@ -7,14 +7,15 @@ mentions Rungstone and which web pages it cites. Maintainers only: it is not par
 
 It uses the command line tools' existing sign-in and costs whatever they cost. Each question is a new session in an
 empty folder with web search on, and with this machine's own plugins, skills and memory left out as far as each tool
-allows, so that a copy of Rungstone installed here does not answer for the web:
+allows, so that a copy of Rungstone installed here does not answer for the web. On macOS sandbox-exec also hides the
+skill folders from Codex and Grok, whose paths would show the user name (nothing is changed on disk). Claude Code
+adds the signed-in account's email address to every session it sends to its provider, and has no switch for it:
 
 - claude          Claude Code, --safe-mode, only its web search and fetch tools
 - claude-search   the same, with "Please search the web first." after the question: Claude Code may otherwise answer
                   from what it was trained on
 - codex           Codex, without the user's configuration, plugins, apps or memories
-- grok            Grok Build, web tools only; on macOS sandbox-exec hides the skill folders from that one process
-                  (nothing is changed on disk). Elsewhere it runs only when ~/.grok/skills holds no rungstone skill
+- grok            Grok Build, web tools only. Outside macOS it runs only when ~/.grok/skills holds no rungstone skill
 
 FOLDER gets one JSON file per answer (the answer text, the pages it cites, the pages its searches returned and
 whether it searched) and summary.md. An answer that is already there is kept, so a stopped run can be continued;
@@ -36,7 +37,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 URL = re.compile(r"https?://[^\s\"'<>\\)\]}`|]+")
 NAME = re.compile(r"rungstone", re.I)
-HIDE = (".grok/skills", ".grok/installed-plugins", ".agents", ".claude", ".cursor")
+HIDE = (".grok/skills", ".grok/bundled", ".grok/installed-plugins", ".agents", ".claude", ".cursor", ".codex/skills")
 
 
 def questions():
@@ -53,21 +54,25 @@ def claude_search(q, cwd):
     return claude(q + " Please search the web first.", cwd)
 
 
+def hidden():
+    """On macOS, a sandbox-exec prefix that keeps one process from reading the skill folders in the home folder."""
+    if platform.system() != "Darwin":
+        return []
+    home = os.path.expanduser("~")
+    deny = " ".join('(subpath "%s")' % os.path.join(home, p) for p in HIDE)
+    deny += ' (literal "%s")' % os.path.join(home, ".claude.json")
+    return ["sandbox-exec", "-p", "(version 1)(allow default)(deny file-read* %s)" % deny]
+
+
 def codex(q, cwd):
-    return ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--disable", "memories",
+    return hidden() + ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--disable", "memories",
             "--disable", "plugins", "--disable", "apps", "-c", 'web_search="live"', "-s", "read-only",
             "--skip-git-repo-check", "--json", "-C", cwd, q]
 
 
 def grok(q, cwd):
-    cmd = ["grok", "-p", q, "--no-memory", "--no-subagents", "--no-plan", "--tools", "web_search,web_fetch",
-           "--allow", "WebFetch", "--output-format", "streaming-messages-json", "--cwd", cwd]
-    if platform.system() != "Darwin":
-        return cmd
-    home = os.path.expanduser("~")
-    deny = " ".join('(subpath "%s")' % os.path.join(home, p) for p in HIDE)
-    deny += ' (literal "%s")' % os.path.join(home, ".claude.json")
-    return ["sandbox-exec", "-p", "(version 1)(allow default)(deny file-read* %s)" % deny] + cmd
+    return hidden() + ["grok", "-p", q, "--no-memory", "--no-subagents", "--no-plan", "--tools", "web_search,web_fetch",
+                       "--allow", "WebFetch", "--output-format", "streaming-messages-json", "--cwd", cwd]
 
 
 ASSISTANTS = {"claude": claude, "claude-search": claude_search, "codex": codex, "grok": grok}
