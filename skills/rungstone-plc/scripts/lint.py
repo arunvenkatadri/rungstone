@@ -1214,10 +1214,21 @@ def lint_graphs(projects):
 def analyse(projects):
     findings = []
     globals_ = {}
+    global_fixed = set()
     for pr in projects:
         for t in pr.get("tags", []):
             if t.get("name") and t.get("data_type"):
-                globals_[t["name"].split(".")[-1].lower()] = (t["data_type"].upper(), "global")
+                short = t["name"].split(".")[-1].lower()
+                globals_[short] = (t["data_type"].upper(), "global")
+            if t.get("name") and t.get("constant") and t.get("nonzero_init"):
+                short = t["name"].split(".")[-1].lower()
+                global_fixed.add(short)
+                global_fixed.add(t["name"].lower())
+                scope = t.get("scope") or ""
+                if scope.startswith("global:"):
+                    gvl = scope.split(":", 1)[1].strip()
+                    if gvl:
+                        global_fixed.add("%s.%s" % (gvl.lower(), short))
     stateful_fbs = set()
     for pr in projects:
         for r in pr.get("routines", []):
@@ -1237,7 +1248,7 @@ def analyse(projects):
             if not r.get("lines"):
                 continue
             parent = r.get("program")
-            extra, extra_fixed, pvars = dict(globals_), set(), {}
+            extra, extra_fixed, pvars = dict(globals_), set(global_fixed), {}
             if parent:  # methods/actions see the parent POU's variables
                 for p in pr["routines"]:
                     if p.get("name") == parent and not p.get("program"):

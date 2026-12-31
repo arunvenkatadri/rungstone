@@ -449,6 +449,45 @@ class MinorTests(unittest.TestCase):
         for ext in (".TcTLO", ".TcIPO", ".TcTLEO", ".TcCD"):
             self.assertTrue(("x" + ext).lower().endswith(pp.TC_OBJECT_EXT), ext)
 
+    def test_gvl_nonzero_constant_does_not_trigger_division_unguarded(self):
+        d = tempfile.mkdtemp()
+        try:
+            gvl_path = os.path.join(d, "GVL_Constants.TcGVL")
+            pou_path = os.path.join(d, "F_Calc.TcPOU")
+            write(gvl_path, """<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="GVL_Constants" Id="{11111111-1111-1111-1111-111111111111}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+VAR_GLOBAL CONSTANT
+    CNST_NonZero : LREAL := 7.5;
+    CNST_Zero    : LREAL := 0.0;
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>
+""")
+            write(pou_path, """<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="F_Calc" Id="{22222222-2222-2222-2222-222222222222}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_Calc : LREAL
+VAR_INPUT
+    x : LREAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[F_Calc := (x / GVL_Constants.CNST_NonZero) + (x / GVL_Constants.CNST_Zero);
+]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>
+""")
+            projs = [pp.parse_file(gvl_path, pp.Ctx()), pp.parse_file(pou_path, pp.Ctx())]
+            divs = [f for f in findings(projs) if f["rule"] == "division_unguarded"]
+            self.assertEqual(len(divs), 1, divs)
+            self.assertIn("CNST_Zero", divs[0]["detail"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
