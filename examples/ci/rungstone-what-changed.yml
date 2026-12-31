@@ -13,8 +13,9 @@
 # secrets.
 #
 # The job fails when a PLC export changed and was not compared, or a changed file may be one. It succeeds when every
-# change was compared, or when no PLC export changed, which the summary then says. A green job is no review: the report
-# describes the change and asks questions, and the engineer who owns the change decides.
+# export that changed was compared, or when no changed file was recognised as a PLC export, which the summary then says.
+# A green job is no review: the report describes the change and asks questions, and the engineer who owns the change
+# decides. It is a review aid, not a control against a person who hides a change: docs/review-every-commit.md, "Limits".
 
 name: Rungstone what-changed
 
@@ -37,8 +38,12 @@ jobs:
           persist-credentials: false
 
       - name: Compare the base and head commits
-        # a full commit sha you have read; update it on purpose, not automatically
-        uses: arunvenkatadri/rungstone@411b9bcccd26390d3ec15be305c0240f41738e41
+        # Replace FULL_COMMIT_SHA with the full commit sha of a Rungstone release after 0.2.1 (0.2.1 and earlier have no
+        # action). This lists the releases with their commits; take the 40 characters in front of the newest one:
+        #   git ls-remote https://github.com/arunvenkatadri/rungstone 'refs/tags/v*'
+        # When a release is listed twice, take the line that ends in ^{}. Until a release after 0.2.1 is listed, there is
+        # none to put here. Until you replace it, the job stops before it runs. Update it on purpose, not automatically.
+        uses: arunvenkatadri/rungstone@FULL_COMMIT_SHA
         with:
           # the folder of exports, from the top of the repository
           exports: plc

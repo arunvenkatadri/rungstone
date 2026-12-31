@@ -8,21 +8,25 @@ an export can change what it says. The words and exit codes are the command line
 "Nothing was analysed", at least 1 and "Not everything was analysed". REPORT_FOLDER/step holds the result for run.sh:
 the exit code, the coverage, pass or fail, and one line for the log.
 
-what_it_is() says what a changed file is that what-changed did not take: a PLC export, no PLC export, or not known.
+what_it_is() sorts a changed file that what-changed did not take: recognised as a PLC export, not recognised as one, or
+not known. It recognises an export as the engineering tool writes it, under any file name. It is no search for PLC logic
+that was reshaped, encoded, quoted in another file or packed, and no control against a person who hides a change
+(docs/review-every-commit.md, "Limits").
 """
 import ast
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 import zipfile
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills", "rungstone-plc", "scripts")
-PLC, OTHER, UNKNOWN = "PLC export", "no PLC export", "not known"
+PLC, OTHER, UNKNOWN = "PLC export", "not recognised as a PLC export", "not known"
 BINARY_EXT = re.compile(r"\.(acd|rss|z?ap\d\d(_\d)?|project|s7p|sal|tsc)$", re.I)   # vendor projects and TwinSAFE files
 BACKUP_EXT = (".bak", ".backup", ".old", ".orig", ".tmp", ".temp")   # judged by the name before it
-# Types that hold text and no PLC code. Such a file is no PLC export when its content agrees (text_kind).
+# Types that hold text and no PLC code. Such a file is OTHER when no reader takes it and no line looks like PLC code (text_kind).
 TEXT_EXT = frozenset((
     ".md .markdown .rst .adoc .htm .html .css .scss .less .svg .tex "                                       # documents
     ".json .jsonl .ipynb .yml .yaml .toml .ini .properties .lock .editorconfig .csproj .sln .gradle .tf "     # settings
@@ -33,9 +37,6 @@ TEXT_NAMES = re.compile(r"(licen[cs]e|notice|copying|authors|contributors|change
                         r"|(licen[cs]e|notice|copying|authors|changelog|readme|cmakelists|robots|requirements[\w.-]*)\.txt|"
                         r"setup\.cfg|tox\.ini", re.I)
 DOCUMENT_EXT = (".md", ".markdown", ".rst", ".adoc")
-# Binary types told by their first bytes, whatever the name says.
-MAGIC = re.compile(rb"\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|BM.{4}\0\0\0\0|RIFF.{4}(WEBP|WAVE|AVI )|%PDF-|II\*\0|MM\0\*|"
-                   rb"\0\0\1\0[\1-\x20]\0|wOF[F2]|\0\1\0\0\0[\1-\x40]|OTTO\0|.{4}ftyp|ID3[\2-\4]|OggS\0|8BPS\0\1|AC10\d\d", re.S)
 # The first element of a page, a drawing or a build file. XML with any other root is not known.
 MARKUP = re.compile(r"\s*(?:<\?xml[^>]*\?>|<!--.*?-->|<!doctype\s+html[^>]*>|\s)*<(html|head|body|div|p|h[1-6]|a|img|br|hr|table|"
                     r"details|summary|center|picture|span|ul|ol|b|strong|em|kbd|sub|sup|script|style|template|svg|"
@@ -74,7 +75,136 @@ REASONS = {
     "safety": "Safety-related items changed. Rungstone does not compare their content.",
     "not-read": "Changed files, or parts of them, were not read or may be PLC exports, and were not compared.",
 }
-NO_CHANGE = "No PLC export changed, and nothing was compared."
+NO_CHANGE = "No changed file was recognised as a PLC export, and nothing was compared."
+
+
+def picture_or_pdf(data):
+    """Whether the bytes are one whole picture, PDF, font, drawing or recording: its own structure is followed to the end of
+    the file. A signature with something else behind it is none."""
+    def u(fmt, at):
+        return struct.unpack_from(fmt, data, at)[0]
+    size = len(data)
+    try:
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+            at = 8
+            while data[at + 4:at + 8] != b"IEND":
+                at += 12 + u(">I", at)
+            return at + 12 == size
+        if data.startswith(b"\xff\xd8\xff"):
+            at = 2
+            while data[at] == 0xFF and data[at + 1] != 0xD9:
+                scan = data[at + 1] == 0xDA
+                at += 1 if data[at + 1] == 0xFF else 2 + u(">H", at + 2)
+                while scan and (data[at] != 0xFF or data[at + 1] == 0 or 0xD0 <= data[at + 1] <= 0xD7):
+                    at = data.index(b"\xff", at + 1)
+            return data[at:at + 2] == b"\xff\xd9" and not data[at + 2:].strip(b"\0")
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            table = lambda flags: 3 * 2 ** ((flags & 7) + 1) if flags & 128 else 0
+            at = 13 + table(data[10])
+            while data[at] != 0x3B:
+                if data[at] not in (0x21, 0x2C):
+                    return False
+                at += 2 if data[at] == 0x21 else 11 + table(data[at + 9])
+                while data[at]:
+                    at += data[at] + 1
+                at += 1
+            return at + 1 == size
+        if data.startswith(b"%PDF-"):
+            end = data.rstrip(b"\r\n \0")
+            return end.endswith(b"%%EOF") and b"startxref" in end[-64:] and b" obj" in data and b"endobj" in data
+        if data.startswith(b"BM"):
+            return u("<I", 2) == size and data[6:10] == b"\0" * 4
+        if data.startswith(b"RIFF"):
+            return data[8:12] in (b"WEBP", b"WAVE", b"AVI ") and u("<I", 4) + 8 in (size, size - 1)
+        if data[:4] in (b"wOFF", b"wOF2"):
+            return u(">I", 8) == size
+        if data[:4] in (b"\0\1\0\0", b"OTTO"):
+            ends = [u(">I", 20 + 16 * k) + u(">I", 24 + 16 * k) for k in range(u(">H", 4))]
+            return bool(ends) and size - 4 < max(ends) <= size
+        if data[:4] == b"\0\0\1\0":
+            ends = [u("<I", 14 + 16 * k) + u("<I", 18 + 16 * k) for k in range(u("<H", 4))]
+            return bool(ends) and max(ends) == size
+        if data[:4] in (b"II*\0", b"MM\0*"):
+            order = "<" if data[:1] == b"I" else ">"
+            at = u(order + "I", 4)
+            return 0 < u(order + "H", at) < 200 and 0 < u(order + "H", at + 2) and 1 <= u(order + "H", at + 4) <= 13
+        if data[4:8] == b"ftyp":
+            at = 0
+            while at < size:
+                step = u(">I", at)
+                step = u(">Q", at + 8) if step == 1 else step or size - at
+                if step < 8:
+                    return False
+                at += step
+            return at == size
+        return bool(re.match(rb"AC10\d\d\0{5}", data))   # a DWG drawing
+    except (struct.error, IndexError, ValueError):
+        return False
+
+
+def office_document(path, safe_xml):
+    """Whether the file is a whole Word, PowerPoint or OpenDocument file: its main part is what the package says, and it has
+    no entry that such a file does not have."""
+    def root(z, name):
+        if z.getinfo(name).file_size > 64 * 1024 * 1024:
+            raise ValueError(name)
+        return safe_xml.fromstring(z.read(name).decode("utf-8")).tag
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"PK\3\4":
+                return False
+        with zipfile.ZipFile(path) as z:
+            names = [n for n in z.namelist() if not n.endswith("/")]
+            if z.testzip() is not None:
+                return False
+            if "mimetype" in names:
+                own = re.compile(r"mimetype|META-INF/[^/]+|(Object \d+/)?(content|styles|meta|settings)\.xml|manifest\.rdf|"
+                                 r"layout-cache|(Thumbnails|Pictures|Configurations2|ObjectReplacements)/.*")
+                return z.getinfo("mimetype").file_size < 100 and \
+                    z.read("mimetype").startswith(b"application/vnd.oasis.opendocument.") and \
+                    all(own.fullmatch(n) for n in names) and "META-INF/manifest.xml" in names and \
+                    root(z, "content.xml").endswith("}document-content")
+            main = next(n for n in names if re.fullmatch(r"word/document\d*\.xml|ppt/presentation\.xml", n))
+            own = re.compile(r"\[Content_Types\]\.xml|(_rels|docProps|docMetadata|customXml|customUI|_xmlsignatures|%s)/.*" % main.split("/")[0])
+            return all(own.fullmatch(n) for n in names) and "_rels/.rels" in names and \
+                root(z, "[Content_Types].xml").endswith("/content-types}Types") and \
+                ("/" + main).encode() in z.read("[Content_Types].xml") and \
+                re.search(r"(wordprocessingml|presentationml)/(2006/)?main\}(document|presentation)$", root(z, main)) is not None
+    except Exception:   # any failure to read it: not a whole office document
+        return False
+
+
+def reshaped(text, document):
+    """The text after each plain change of shape that leaves a program whole: other line breaks, the same mark before every
+    line, everything on one line, and a document that is mostly one fenced block."""
+    if document:
+        blocks = [m.group(2) for m in re.finditer(r"(?ms)^[ \t]*(```+|~~~+)[^\n]*\n(.*?)^[ \t]*\1[`~]*[ \t]*$", text)]
+        code = max(blocks, key=len, default="")
+        if len(code) * 2 > len(text):
+            yield code
+        text = unquoted(text) if unquoted(text).strip() else text
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        return
+    yield "\n".join(lines)
+    mark = re.sub(r"\w+$", "", os.path.commonprefix(lines)) if len(lines) > 2 else ""
+    if mark.strip():
+        yield "\n".join(l[len(mark):] for l in lines)
+    if len(lines) < 10 or max(map(len, lines)) > 1000:
+        flat = re.sub(r"\(\*.*?\*\)", " ", " ".join(text.split()))
+        yield re.sub(r"\b(FUNCTION_BLOCK|FUNCTION|PROGRAM|ORGANIZATION_BLOCK|DATA_BLOCK|TYPE|VAR(?:_[A-Z_]+)?|BEGIN|END_[A-Z_]+)\b",
+                     r"\n\1", re.sub(r";\s*", ";\n", flat))
+
+
+def recognised(text, document, input_files, path):
+    """Whether a reader takes the text as PLC source after one of those changes."""
+    for shape in reshaped(text, document):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(shape)
+        ignored, taken_as = input_files.content_class(path)
+        if not ignored and taken_as in set(input_files.FORMAT_WORDS.values()) | {"PLC source"}:
+            return True
+    return False
 
 
 def unquoted(text):
@@ -115,8 +245,9 @@ def prose(text):
 
 
 def what_it_is(name, path, input_files):
-    """PLC, OTHER or UNKNOWN for a file that was not compared: PLC when its name or its content says so, OTHER only
-    when its type is one that holds no PLC code and its content agrees, UNKNOWN for everything else. path: a copy."""
+    """PLC, OTHER or UNKNOWN for a file that was not compared: PLC when its name says so or a reader recognises its content,
+    OTHER only when its type is one that holds no PLC code and nothing in it was recognised, UNKNOWN for everything else.
+    path: a copy, which is changed."""
     pp = input_files.pp
     base = os.path.basename(name)
     while os.path.splitext(base)[1].lower() in BACKUP_EXT:
@@ -127,20 +258,13 @@ def what_it_is(name, path, input_files):
     if not os.path.getsize(path):
         return OTHER
     with open(path, "rb") as f:
-        head = f.read(64)
-    if head.startswith(b"version https://git-lfs."):
+        data = f.read()
+    if data.startswith(b"version https://git-lfs."):
         return UNKNOWN   # the content is not in this repository
-    if MAGIC.match(head):
+    if picture_or_pdf(data):
         return OTHER
     if zipfile.is_zipfile(path) and ext not in (".xlsx", ".xlsm"):
-        try:
-            with zipfile.ZipFile(path) as z:
-                names = z.namelist()
-                kind = z.read("mimetype")[:60] if "mimetype" in names and z.getinfo("mimetype").file_size < 100 else b""
-        except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, KeyError):
-            return UNKNOWN
-        office = "[Content_Types].xml" in names and ("word/document.xml" in names or "ppt/presentation.xml" in names)
-        return OTHER if office or kind.startswith(b"application/vnd.oasis.opendocument.text") else UNKNOWN
+        return OTHER if office_document(path, pp.safe_xml) else UNKNOWN
     # the reader for single files, on a copy without a name that says a type: the content alone decides
     bare = os.path.join(os.path.dirname(path), "bare" + (ext if ext in (".xlsx", ".xlsm") else ""))
     if bare != path:
@@ -156,9 +280,14 @@ def what_it_is(name, path, input_files):
         return OTHER
     if not ignored:
         # a document or a program that quotes PLC code, or an export under a wrong name
-        return OTHER if ext in DOCUMENT_EXT and quoted(text, input_files, bare) else PLC
+        return OTHER if ext in DOCUMENT_EXT and quoted(text, input_files, bare) and \
+            not recognised(text, True, input_files, bare) else PLC
     if ext == ".json" and not input_files.json_class(bare)[0]:
         return PLC
+    if recognised(text, ext in DOCUMENT_EXT, input_files, bare):
+        return PLC
+    if len(re.findall(r"[\0-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f]", text)) * 100 > len(text):
+        return UNKNOWN   # no text in an encoding that is known
     if text.lstrip("\ufeff \t\r\n").startswith("<") and not (ext == ".php" and text.lstrip().startswith("<?php")):
         known = MARKUP.match(text) or MAVEN.match(text) or DOTNET.match(text)
         return text_kind(base, text) if known else UNKNOWN
@@ -182,7 +311,7 @@ def quoted(text, input_files, path):
 def not_taken(repo, base, head, exports, listed):
     """The changed files that what-changed did not compare or list: {"outside_exports": those outside the exports path
     that are PLC exports, "not_read": those that may be one, and those under the path under a name that is not
-    compared, "no_plc_exports": the others}. listed: the paths the report has."""
+    compared, "not_recognised": the others}. listed: the paths the report has."""
     sys.path.insert(0, SCRIPTS)
     import diff_exports as de
     import input_files
@@ -204,7 +333,7 @@ def not_taken(repo, base, head, exports, listed):
         with tempfile.TemporaryDirectory(prefix="rungstone-outside-") as tmp:
             copy = de.git_write(top, rev, name, tmp)
             return what_it_is(name, copy, input_files) if copy else UNKNOWN
-    out = {"outside_exports": [], "not_read": [], "no_plc_exports": []}
+    out = {"outside_exports": [], "not_read": [], "not_recognised": []}
     for _, a, b in de.git_changes(top, base, head, [], wanted=bool):
         names = [(rev, n) for rev, n in ((base, a), (head, b)) if n and n not in listed]
         got = set((kind(rev, n), n in inside) for rev, n in names)
@@ -213,7 +342,7 @@ def not_taken(repo, base, head, exports, listed):
         elif any(k != OTHER for k, _ in got):
             out["not_read"].append(b or a)
         elif got:
-            out["no_plc_exports"].append(b or a)
+            out["not_recognised"].append(b or a)
     return out
 
 
@@ -258,7 +387,7 @@ def main(out, code, base, head, repo, exports, accepted):
 
     why = [k for k, hit in (("outside", rest["outside_exports"]), ("safety", safety),
                             ("not-read", unread or maybe or r["coverage"]["status"] == "partial")) if hit]
-    # the change holds no PLC export at all, as far as every changed file's type and content tell
+    # no changed file was recognised as a PLC export, and none is not known
     no_change = not files and not why and not nothing
     nothing = nothing or not compared
     coverage = "none" if nothing else "partial" if why else "complete"
@@ -266,9 +395,12 @@ def main(out, code, base, head, repo, exports, accepted):
     # nothing analysed for a reason the input cannot name (no file that Rungstone takes is under the exports path)
     passes = not (set(why) - accepted) and (no_change or not (nothing and not why))
     if no_change:
-        text += ["**%s** Every changed file is of a type that holds no PLC code, and its content agrees. This is no review of "
-                 "any PLC code." % NO_CHANGE, ""]
-    line = NO_CHANGE if no_change else {"none": "Nothing was analysed.", "partial": "Not everything was analysed.", "complete": ""}[coverage]
+        looked = "Changed files looked at, by type and content: %d." % len(rest["not_recognised"])
+        text += ["**%s** %s This is no review of any PLC code, and PLC logic that was reshaped, encoded, quoted in another file or "
+                 "packed is not found." % (NO_CHANGE, looked), ""]
+        line = "%s %s" % (NO_CHANGE, looked)
+    else:
+        line = {"none": "Nothing was analysed.", "partial": "Not everything was analysed.", "complete": ""}[coverage]
     if line and not no_change:
         text += ["**%s** An empty or short result here does not mean there is nothing to find." % line, ""]
         text += ["- %s%s" % (REASONS[k], " The workflow accepts this (`%s`)." % k if k in accepted else "") for k in why]
@@ -286,11 +418,13 @@ def main(out, code, base, head, repo, exports, accepted):
         for k in keys:
             v = v.get(k) if isinstance(v, dict) else None
         return v if isinstance(v, int) and not isinstance(v, bool) else "?"
-    rows = [("No PLC export changed; nothing was compared" if no_change else "Changed export files compared", compared), ("Safety-related items changed, content not compared", safety),
+    first = ("Changed files looked at; none was recognised as a PLC export, and nothing was compared",
+             len(rest["not_recognised"])) if no_change else ("Changed export files compared", compared)
+    rows = [first, ("Safety-related items changed, content not compared", safety),
             ("Changed parts of an export that Rungstone does not read", parts),
             ("PLC exports changed outside the exports path, not compared", len(rest["outside_exports"])),
             ("Other changed files that may be PLC exports, not compared", maybe),
-            ("Other changed files, no PLC exports by type and content", len(rest["no_plc_exports"]))]
+            ("Other changed files, not recognised as PLC exports", len(rest["not_recognised"]))]
     text += ["| %s | %s |" % x for x in rows + [(label, n(keys)) for label, keys in ROWS]]
     done(code, coverage, passes, " ".join([line] + [REASONS[k] for k in why]).strip())
 

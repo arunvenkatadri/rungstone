@@ -1,5 +1,6 @@
 # Compares the PLC exports in a pull request (run.sh, action_summary.py) and keeps the report as an artifact. It needs no secrets, posts no
-# comments and writes nothing into the repository. How to use it: docs/review-every-commit.md.
+# comments and writes nothing into the repository. How to use it, and what it
+# does not find: docs/review-every-commit.md.
 name: Rungstone PLC code review
 description: Compares the PLC exports in a pull request and writes a report of what changed, with review questions. The engineer decides.
 branding:
@@ -32,10 +33,10 @@ inputs:
     default: "30"
 outputs:
   exit-code:
-    description: 0 nothing to flag, or no PLC export changed (then coverage is none); 1 something changed, needs attention or was not compared; 3 nothing was analysed. 2, 4 and 5 as on the command line.
+    description: 0 nothing to flag, or no changed file was recognised as a PLC export (then coverage is none); 1 something changed, needs attention or was not compared; 3 nothing was analysed. 2, 4 and 5 as on the command line.
     value: ${{ steps.compare.outputs.exit-code }}
   coverage:
-    description: complete, partial (not everything was analysed) or none (nothing was analysed, or no PLC export changed)
+    description: complete, partial (not everything was analysed) or none (nothing was analysed, or no changed file was recognised as a PLC export)
     value: ${{ steps.compare.outputs.coverage }}
   report-folder:
     description: Folder on the runner with what-changed.md, .json and .html, summary.md, and not-compared.json (the other changed files)

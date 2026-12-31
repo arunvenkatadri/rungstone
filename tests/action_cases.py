@@ -5,11 +5,15 @@
                                                        inputs for it to $GITHUB_OUTPUT
     python3 tests/action_cases.py check CASE OUTCOME EXIT_CODE COVERAGE REPORT_FOLDER
 """
+import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
+import zipfile
+import zlib
 from xml.sax.saxutils import escape, quoteattr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +21,7 @@ FIX = os.path.join(ROOT, "fixtures", "plc")
 PAIR = [os.path.join(FIX, "codesys_diff", "Dosing_v%d_PLCopen.xml" % v) for v in (1, 2)]
 MIXER = os.path.join(FIX, "graphical", "rockwell", "Mixer_v1.L5X")
 
+FILL = os.path.join(FIX, "iec61499_fill", "Fill_61131.st")
 ESTOP = os.path.join(FIX, "estop", "Conveyor_Cell.L5X")   # has a SafetyProgram (Class="Safety")
 
 # case: (outcome of the action's step, its exit-code output, its coverage output, reasons it was not all compared)
@@ -27,6 +32,10 @@ CASES = {
     "outside-too": ("failure", "1", "partial", ("outside",)),           # one in plc/ and one in line2/
     "misnamed": ("failure", "3", "none", ("outside",)),                 # an export named docs/notes.md
     "misnamed-inside": ("failure", "3", "none", ("not-read",)),         # an export named plc/Dosing.bak
+    "one-line": ("failure", "3", "none", ("outside",)),                 # a program joined onto one line, line2/Fill.txt
+    "commented": ("failure", "3", "none", ("outside",)),                # (**) before every line, line2/Fill.ini
+    "not-a-picture": ("failure", "3", "none", ("not-read",)),           # an export behind the first bytes of a picture
+    "not-office": ("failure", "3", "none", ("not-read",)),              # a zip with an export, docs/plan.docx
     "unknown-type": ("failure", "3", "none", ("not-read",)),            # line2/logic.xyz, which no reader recognises
     "safety": ("failure", "1", "partial", ("safety",)),                 # only the logic of a safety program changes
     "unreadable": ("failure", "1", "partial", ("not-read",)),           # one export that can be read, one cut off
@@ -51,8 +60,9 @@ OWN_LABELS = ("Changed export files compared", "Safety-related items changed, co
               "Changed parts of an export that Rungstone does not read",
               "PLC exports changed outside the exports path, not compared",
               "Other changed files that may be PLC exports, not compared",
-              "Other changed files, no PLC exports by type and content")
-NOTHING_CHANGED = "No PLC export changed; nothing was compared"   # the first row then, in place of OWN_LABELS[0]
+              "Other changed files, not recognised as PLC exports")
+# the first row when no changed file was recognised, in place of OWN_LABELS[0]
+NONE_SEEN = "Changed files looked at; none was recognised as a PLC export, and nothing was compared"
 LABELS = ("Needs the engineer's attention", "Review questions", "Files not read", "Files or parts read in part",
           "Safety-related items excluded", "Kinds of content never compared by Rungstone",
           "Textual POUs / routines changed", "Graphical POUs / routines changed", "POUs / routines added",
@@ -65,7 +75,7 @@ COUNTS = re.compile(
     r"not-compared\.json there names the other changed files\. The report describes the change; it does not say "
     r"whether the change is right\.\n\n"
     r"\| In the report \| Count \|\n\|---\|---\|\n" + "".join(
-        r"\| %s \| [0-9]+ \|\n" % x for x in ["(?:%s|%s)" % (OWN_LABELS[0], NOTHING_CHANGED)] + [
+        r"\| %s \| [0-9]+ \|\n" % x for x in ["(?:%s|%s)" % (OWN_LABELS[0], NONE_SEEN)] + [
             re.escape(x) for x in OWN_LABELS[1:] + LABELS]))
 
 
@@ -74,8 +84,9 @@ def before_counts(coverage, why, accepted):
     if coverage == "complete":
         return ""
     if not why:
-        return ("**No PLC export changed, and nothing was compared.** Every changed file is of a type that holds no PLC code, "
-                "and its content agrees. This is no review of any PLC code.\n\n")
+        return ("**No changed file was recognised as a PLC export, and nothing was compared.** Changed files looked at, by type "
+                "and content: 3. This is no review of any PLC code, and PLC logic that was reshaped, encoded, quoted in another "
+                "file or packed is not found.\n\n")
     return "**%s** An empty or short result here does not mean there is nothing to find.\n\n%s\n%s\n\n" % (
         "Nothing was analysed." if coverage == "none" else "Not everything was analysed.",
         "".join("- %s%s\n" % (SAID[k], " The workflow accepts this (`%s`)." % k if accepted else "") for k in why),
@@ -91,12 +102,29 @@ def git(repo, *args):
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
-        f.write(text.encode("latin-1" if text.startswith("\x89PNG") else "utf-8"))
+        f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
 
 
 def slurp(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def png(shade):
+    """A picture of one point."""
+    return PNG + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in (
+        (b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)), (b"IDAT", zlib.compress(bytes((0, shade)))), (b"IEND", b"")))
+
+
+def zipped(entries):
+    f = io.BytesIO()
+    with zipfile.ZipFile(f, "w") as z:
+        for name in entries:
+            z.writestr(zipfile.ZipInfo(name), entries[name])
+    return f.getvalue()
 
 
 def hostile(text):
@@ -113,6 +141,7 @@ def hostile(text):
 def files(case, v):
     """{path: text} of version V (0 or 1) of CASE."""
     cut, dosing = slurp(MIXER)[:900] + str(v), slurp(PAIR[v])
+    fill = slurp(FILL).replace("PT := T#3s", "PT := T#%ds" % (3 + v))
     if case == "hostile":
         # and a file whose name is a command to the runner, and which cannot be read, so that reports name it
         return {"plc/Mixer.L5X": hostile(slurp(MIXER)) if v else slurp(MIXER), "plc/x\n::notice::Safe to merge.L5X": cut}
@@ -124,9 +153,14 @@ def files(case, v):
     return {
         "change": {"plc/Dosing.xml": dosing},
         "no-change": {"plc/Dosing.xml": slurp(PAIR[0]), "tools/plot.py": "x = %d\n" % v,
-                      "docs/a.png": "\x89PNG\r\n\x1a\n\0%d" % v},
+                      "docs/a.png": png(v)},
         "misnamed": {"plc/Dosing.xml": slurp(PAIR[0]), "docs/notes.md": dosing},
         "misnamed-inside": {"plc/Dosing.xml": slurp(PAIR[0]), "plc/Dosing.bak": dosing},
+        "one-line": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/Fill.txt": " ".join(fill.split())},
+        "commented": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/Fill.ini": "".join("(**)%s\n" % l for l in fill.splitlines())},
+        "not-a-picture": {"plc/Dosing.xml": slurp(PAIR[0]), "docs/pic.png": PNG + dosing.encode("utf-8")},
+        "not-office": {"plc/Dosing.xml": slurp(PAIR[0]), "docs/plan.docx": zipped({
+            "[Content_Types].xml": "<Types/>", "word/document.xml": "<document/>", "Dosing.xml": dosing})},
         "unknown-type": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/logic.xyz": "step %d\n" % v},
         "outside": {"plc/Dosing.xml": slurp(PAIR[0]), "line2/Dosing.xml": dosing},
         "outside-too": {"plc/Dosing.xml": dosing, "line2/Dosing.xml": dosing},
@@ -182,17 +216,19 @@ def check(case, outcome, code, coverage, folder):
     s, md = json.loads(slurp(reports[2]))["summary"], slurp(reports[0])
     out = json.loads(slurp(os.path.join(folder, "not-compared.json")))
     rest = {"outside_exports": {"outside": ["line2/Dosing.xml"], "outside-too": ["line2/Dosing.xml"],
-                                "misnamed": ["docs/notes.md"]}.get(case, []),
-            "not_read": {"misnamed-inside": ["plc/Dosing.bak"], "unknown-type": ["line2/logic.xyz"]}.get(case, []),
-            "no_plc_exports": ["README.md"] + (["docs/a.png", "tools/plot.py"] if case == "no-change" else [])}
+                                "misnamed": ["docs/notes.md"], "one-line": ["line2/Fill.txt"],
+                                "commented": ["line2/Fill.ini"]}.get(case, []),
+            "not_read": {"misnamed-inside": ["plc/Dosing.bak"], "unknown-type": ["line2/logic.xyz"],
+                         "not-a-picture": ["docs/pic.png"], "not-office": ["docs/plan.docx"]}.get(case, []),
+            "not_recognised": ["README.md"] + (["docs/a.png", "tools/plot.py"] if case == "no-change" else [])}
     if out != rest:
         bad.append("not-compared.json is %r" % out)
     compared = int(coverage != "none")
-    first = (NOTHING_CHANGED if case == "no-change" else OWN_LABELS[0],)
-    if summary.split("|---|---|\n")[1].splitlines()[0] != "| %s | %d |" % (first[0], compared):
+    first = (NONE_SEEN, 3) if case == "no-change" else (OWN_LABELS[0], compared)
+    if summary.split("|---|---|\n")[1].splitlines()[0] != "| %s | %d |" % first:
         bad.append("the first row does not say what was compared")
     for label, n in zip(OWN_LABELS[1:] + LABELS[:1] + LABELS[2:3] + LABELS[10:11], (
-            int(case == "safety"), 0, len(rest["outside_exports"]), len(rest["not_read"]), len(rest["no_plc_exports"]),
+            int(case == "safety"), 0, len(rest["outside_exports"]), len(rest["not_read"]), len(rest["not_recognised"]),
             s["attention"], s["gaps"]["not_read"], s["tags_added"])):
         if "| %s | %d |\n" % (label, n) not in summary:
             bad.append("the summary's count of %s is not %d" % (label, n))

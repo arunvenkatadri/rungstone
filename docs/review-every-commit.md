@@ -21,8 +21,10 @@ that ran to the end means the report was written, nothing more: the engineer who
 ## On every pull request, in GitHub Actions
 
 [`examples/ci/rungstone-what-changed.yml`](../examples/ci/rungstone-what-changed.yml) is the workflow to use. Copy it to
-`.github/workflows/` in the repository that holds your exports and set `exports` to the exports folder. It checks out your
-repository with its full history and runs this repository's GitHub Action ([`action.yml`](../action.yml),
+`.github/workflows/` in the repository that holds your exports, set `exports` to the exports folder, and replace
+`FULL_COMMIT_SHA` with the commit of a Rungstone release after 0.2.1, the first with the action (the file says how to look it
+up; until such a release exists there is no commit to put there). It checks out your
+repository with its full history and runs Rungstone's GitHub Action ([`action.yml`](../action.yml),
 [`run.sh`](../run.sh), [`action_summary.py`](../action_summary.py)) at a fixed commit. A copy of this workflow made before
 the action existed has its own compare step, which succeeds when safety-related items changed, when a file was not read and
 when exports changed outside the folder: replace it with the current file. On each pull request the action:
@@ -67,24 +69,26 @@ when it names every reason that applies; the summary still says them, the run sh
 | `safety` | safety-related items that changed; Rungstone names them and does not compare their content |
 | `not-read` | changed files that could not be read (cut off, or a binary project such as `.ACD`), changed files with a part that was not read, and changed files that may be PLC exports |
 
-**No PLC export changed.** A pull request that changes only a README, a program or a picture passes with exit code 0, as the
-command line gives for it. Its summary starts with **No PLC export changed, and nothing was compared**, the first row of the
-counts says so again, and `coverage` is `none`. This holds only when every changed file, in any folder, is no PLC export:
+**No changed file was recognised as a PLC export.** A pull request that changes only a README, a program or a picture passes
+with exit code 0, as the command line gives for it. Its summary starts with **No changed file was recognised as a PLC export,
+and nothing was compared**, with the number of changed files that were looked at; the first row of the counts and the notice on
+the run say the same, and `coverage` is `none`. Every changed file, in any folder, is sorted by its type and content:
 
-- **A PLC export:** the name has an extension Rungstone compares or is a binary project's, the file is part of a TwinSAFE
-  project, or its content is one that Rungstone's readers recognise, whatever its name. An export saved as `notes.md` or
-  `logo.png` counts.
-- **No PLC export:** its content shows a picture, a PDF, a Word, PowerPoint or OpenDocument text file, or a web page; or it is
-  text of a type that holds no PLC code (documents, settings, program source; the list is in `action_summary.py`), no reader
-  recognises it and no line in it looks like PLC code. A `.txt` must also be mostly sentences. Code quoted in a Markdown
-  document (fences, code spans, tables) or in a Python program does not make it an export.
-- **Everything else may be one, and fails as `not-read`:** a type that is not in the list, a table that no reader recognises, an
-  archive, other binary files, XML with an unknown root, a submodule, a link and a Git LFS pointer.
+- **Recognised as a PLC export:** the name has an extension Rungstone compares or is a binary project's, the file is part of a
+  TwinSAFE project, or one of Rungstone's readers recognises its content, whatever its name. An export saved as `notes.md` or
+  `logo.png` is recognised, and so is one with other line breaks, on one line, with the same mark before every line, or as the
+  fenced block that makes up most of a Markdown file.
+- **Not recognised as one:** a whole picture, PDF, font, Word, PowerPoint or OpenDocument file, or an empty file; or text of a
+  type that holds no PLC code (documents, settings, program source; the list is in `action_summary.py`) in which no reader
+  recognises an export and no line looks like PLC code. A `.txt` must also be mostly sentences. Code quoted in a Markdown
+  document (fences, code spans, tables) or in a Python program does not count.
+- **Not known, which fails as `not-read`:** a type that is not in the list, a table that no reader recognises, an archive, a
+  picture or office file that is not whole or has something else in it, other binary files, XML with an unknown root, a
+  submodule, a link, a Git LFS pointer, and what is left when more than 3000 changed files have to be looked at.
 
-The limit: a text format that no Rungstone reader knows, saved under the name of a document or a program, can pass as no PLC
-export. A repository that changes such "everything else" files often can set `accept-not-compared: not-read`, which then also
-accepts exports that could not be read. A `paths:` filter on the workflow is no substitute: the workflow then does not run for
-an export outside those paths.
+A repository that often changes files that are not known can set `accept-not-compared: not-read`, which then also accepts
+exports that could not be read. A `paths:` filter on the workflow is no substitute: the workflow then does not run for an
+export outside those paths.
 
 A change that was compared in full passes with exit code 1, whatever it changes: the step's colour says whether everything
 that changed was compared, not whether the change is right. The engineer who owns the change decides that.
@@ -94,6 +98,14 @@ The outputs are `exit-code` (0, 1 and 3 as above; 2, 4 and 5 as on the command l
 The step also fails when no file under `exports` is one that Rungstone compares, and, without an exit code, when `exports`
 matches no file, when a commit is not in the checkout, and on a word `accept-not-compared` does not know. It needs Python 3.9
 or later on the runner and is tried on `ubuntu-24.04` only.
+
+### Limits
+
+The action is a review aid. It recognises exports as they come out of the engineering tool, under any file name. It does not
+find PLC logic that has been reshaped, encoded, quoted inside another file or packed: for example as Base 64 text, as YAML or INI
+values, as text in a program, a web page or a Word file, or in a text format that no Rungstone reader knows. It is not a
+control against a person hiding a change: whoever can change the exports can usually change the workflow too. A person has to
+read the changed files of a pull request, also when the step is green.
 
 ### What it does not do, and where the data goes
 
@@ -121,8 +133,8 @@ Which files count for `what-changed` itself is described in [no-ai-mode.md](no-a
 
 What was tested and what was not: `.github/workflows/action.yml` in this repository runs the action on a GitHub runner on
 changes made from the sample exports, one for each outcome above, and `tests/test_action.py` runs the same cases without
-GitHub. The example workflow itself runs in no pull request here, and no self-hosted, Windows or macOS runner was tried. Try
-it on a branch of your repository before relying on it.
+GitHub. The example workflow itself was run once on GitHub, on a pull request that added an export. No self-hosted, Windows or
+macOS runner was tried. Try it on a branch of your repository before relying on it.
 
 ## Every commit in a range, on your own machine
 

@@ -4,6 +4,7 @@
 
 python3 -m unittest discover -s tests -p 'test_action.py'
 """
+import base64
 import json
 import os
 import re
@@ -71,7 +72,8 @@ class RunScript(unittest.TestCase):
                     self.check_log(log)
                     # a step that passes on something not compared says so beside its green check
                     self.assertEqual("::warning::" in log, case in action_cases.ACCEPTED, log)
-                    self.assertEqual("::notice::No PLC export changed" in log, case == "no-change", log)
+                    self.assertEqual("::notice::No changed file was recognised as a PLC export, and nothing was compared. "
+                                     "Changed files looked at, by type and content: 3." in log, case == "no-change", log)
 
     def test_changes_outside_the_exports_folder(self):
         """Which changed files outside the folder look like PLC exports, and that one accepted reason is not another."""
@@ -82,11 +84,11 @@ class RunScript(unittest.TestCase):
                "LICENSE": "FUNCTION_BLOCK FB_A\nVAR\nEND_VAR\nx := 1;\nEND_FUNCTION_BLOCK\n",
                "line2/x\n::notice::Safe to merge.L5X": "x"}
         unknown = {"line2/cut.xml": dosing[0][:900], "n.csv": "1,2\n3,4\n", "a.zip": "PK\3\4", "b.xyz": "x", "c.xml": "<Vendor><a/></Vendor>", "e.dat": "\0\1",
-                   "part.md": "END_VAR\n", "f.txt": "0001 STR 00001\n0002 OUT 00500\n", "Data": "x",
+                   "part.md": "END_VAR\n", "docs/a.pdf": "%PDF-1.4", "f.txt": "0001 STR 00001\n0002 OUT 00500\n", "Data": "x",
                    "lfs.png": "version https://git-lfs.github.com/spec/v1\noid sha256:0\n"}
         other = {"pom.xml": '<project xmlns="http://maven.apache.org/POM/4.0.0"><a/></project>', "src/main.c": "int x;",
-                 "docs/a.pdf": "%PDF-1.4", "notes.txt": "Call the electrician about the panel on line two.",
-                 "docs/howto.md": "# Timers\n\n```\nFUNCTION_BLOCK FB_A\nVAR\nEND_VAR\nEND_FUNCTION_BLOCK\n```\n\nSet it.\n",
+                 "docs/a.png": action_cases.png(7), "notes.txt": "Call the electrician about the panel on line two.",
+                 "docs/howto.md": "# Timers\n\nA block with no code, to show the four words that every block has around its code.\n\n```\nFUNCTION_BLOCK FB_A\nVAR\nEND_VAR\nEND_FUNCTION_BLOCK\n```\n\nSet it.\n",
                  "src/gen.py": 'T = """\nFUNCTION_BLOCK FB_A\nVAR\nEND_VAR\nEND_FUNCTION_BLOCK\n"""\n', ".gitignore": "x\n"}
         repo = os.path.join(self.tmp, "r")
         os.makedirs(repo)
@@ -104,7 +106,7 @@ class RunScript(unittest.TestCase):
             with open(os.path.join(out["report-folder"], "not-compared.json"), encoding="utf-8") as f:
                 found = json.load(f)
             self.assertEqual({k: sorted(v) for k, v in found.items()},
-                             {"outside_exports": sorted(plc), "not_read": sorted(unknown), "no_plc_exports": sorted(other)})
+                             {"outside_exports": sorted(plc), "not_read": sorted(unknown), "not_recognised": sorted(other)})
 
     def test_an_export_under_any_name_is_seen(self):
         """Every PLC file of the fixtures, under the name of a document, a picture, a program or an archive."""
@@ -121,6 +123,50 @@ class RunScript(unittest.TestCase):
                     self.assertNotEqual(action_summary.what_it_is(as_name, copy, input_files), action_summary.OTHER,
                                         (name, as_name))
         self.assertGreater(n, 100)
+
+    def what(self, name, data):
+        sys.path.insert(0, action_summary.SCRIPTS)
+        import input_files
+        copy = os.path.join(self.tmp, "copy")
+        action_cases.put(copy, data)
+        return action_summary.what_it_is(name, copy, input_files)
+
+    def test_a_signature_is_not_the_file_type(self):
+        """A picture, a PDF or an office file is one only when it is whole and nothing stands behind it."""
+        st, l5x = action_cases.slurp(action_cases.FILL), action_cases.slurp(action_cases.MIXER)
+        png, zipped = action_cases.png(1), action_cases.zipped
+        types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml"/></Types>'
+        word = {"[Content_Types].xml": types, "_rels/.rels": "<a/>", "word/document.xml":
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'}
+        odt = {"mimetype": "application/vnd.oasis.opendocument.text", "META-INF/manifest.xml": "<a/>", "content.xml":
+               '<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"/>'}
+        pdf = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\nstartxref\n9\n%%EOF\n"
+        for name, data in (("a.png", png), ("a.dat", png), ("a.pdf", pdf), ("a.docx", zipped(word)), ("a.odt", zipped(odt))):
+            self.assertEqual(self.what(name, data), action_summary.OTHER, name)
+        code = {"Cell.L5X": l5x}
+        for name, data in (
+                ("a.png", png + l5x.encode()), ("a.png", png + zipped(code)), ("a.png", png[:-4]), ("a.pdf", pdf + st.encode()),
+                ("a.pdf", b"%PDF-1.4\n" + st.encode()), ("a.txt", "GIF89a\n" + st), ("a.txt", "(* aftyp *)\n" + st),
+                ("a.inc", "wOFFSET_Base : WORD := 16#10;\n" + st), ("a.txt", "AC1015_Run := TRUE;\n" + st),
+                ("a.docx", zipped(dict(word, **code))), ("a.odt", zipped(dict(odt, **code))), ("a.zip", zipped(code)),
+                ("a.docx", zipped(dict(word, **{"word/document.xml": "<a/>"}))), ("a.docx", b"x" + zipped(word))):
+            self.assertNotEqual(self.what(name, data), action_summary.OTHER, (name, data[:20]))
+
+    def test_plain_reshaping_is_seen_through(self):
+        st, l5x = action_cases.slurp(action_cases.FILL), action_cases.slurp(action_cases.MIXER)
+        for name, data in (("a.md", " ".join(st.split())), ("a.ini", "(* one line *) " + " ".join(st.split())),
+                           ("a.c", "".join("// %s\n" % l for l in st.splitlines())), ("a.ini", st.replace("\n", "\x0c")),
+                           ("a.md", "The export:\n\n```xml\n%s\n```\n" % l5x), ("a.md", "Here.\n\n```\n%s\n```\n" % st)):
+            self.assertEqual(self.what(name, data), action_summary.PLC, (name, data[:20]))
+
+    def test_the_stated_limits(self):
+        """What docs/review-every-commit.md says is not found. A case that is found one day moves to the test above."""
+        st = action_cases.slurp(action_cases.FILL)
+        for name, data in (("a.json", json.dumps({"export": base64.b64encode(st.encode()).decode()})),
+                           ("a.yml", "lines:\n" + "".join("  - %s\n" % l for l in st.splitlines())),
+                           ("a.ini", "[export]\n" + "".join("l=%s\n" % l for l in st.splitlines())),
+                           ("a.py", "EXPORT = r'''%s'''\n" % st)):
+            self.assertEqual(self.what(name, data), action_summary.OTHER, name)
 
     def test_other_exit_codes_fail(self):
         """A code the comparison cannot end with, and a repository Rungstone refuses (a partial clone)."""
@@ -253,7 +299,8 @@ class ActionFiles(unittest.TestCase):
             text = code(read(*name))
             uses = [u for u in re.findall(r"uses:\s*(\S+)", text) if u != "./"]
             for u in uses:
-                self.assertRegex(u, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", name)
+                if u != "arunvenkatadri/rungstone@FULL_COMMIT_SHA":   # no release has the action yet: see the example
+                    self.assertRegex(u, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", name)
             self.assertNotIn("pull_request_target", text)
             self.assertNotRegex(text, r":\s*write\b|secrets\.")
             self.assertEqual(text.count("persist-credentials: false"), text.count("actions/checkout@"))
