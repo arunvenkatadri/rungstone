@@ -12,6 +12,8 @@ The output is plain SVG text (no scripts, no external references), the same byte
 
 import re
 
+import page_text as pt
+
 COLORS = {"added": ("#1a7f37", "#dafbe1"), "removed": ("#cf222e", "#ffebe9"), "changed": ("#9a6700", "#fff8c5"),
           None: ("#24292f", "#ffffff")}
 FONT = "font-family=\"monospace\" font-size=\"11\""
@@ -21,12 +23,12 @@ PAD = 20
 
 
 def esc(s):
-    return (str(s if s is not None else "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return (pt.codes(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace('"', "&quot;"))
 
 
 def clip(s, n=40):
-    s = " ".join(str(s or "").split())
+    s = pt.words(s)
     return s if len(s) <= n else s[:n - 1] + "~"
 
 
@@ -65,7 +67,7 @@ def size(n, vert):
     if k in ("left_rail", "right_rail"):
         return 6, 60
     if k in ("contact", "coil"):
-        return max(70, int(CHAR * len(clip(label_of(n), 24))) + 10), 46
+        return max(70, int(CHAR * len(pt.codes(clip(label_of(n), 24)))) + 10), 46
     if k == "block":
         ins, outs = pins_side(n, vert)
         w = max(90, int(CHAR * max([len(n.get("type") or ""), len(n.get("instance") or "")] +
@@ -74,9 +76,9 @@ def size(n, vert):
         return min(w, 320), 34 + 18 * max(len([p for p in ins if p["dir"] != "inout"]) + len([p for p in outs if p["dir"] == "inout"]),
                                          len(outs), 1)
     if k in ("in_var", "out_var", "inout_var", "connector", "continuation", "label", "jump", "return", "result"):
-        return max(60, int(CHAR * len(clip(label_of(n) or k, 36))) + 24), 24
+        return max(60, int(CHAR * len(pt.codes(clip(label_of(n) or k, 36)))) + 24), 24
     if k in ("step", "macro_step", "stop"):
-        return max(110, int(CHAR * len(clip(label_of(n), 30))) + 24), 34
+        return max(110, int(CHAR * len(pt.codes(clip(label_of(n), 30)))) + 24), 34
     if k == "transition":
         return 110, 26
     if k == "branch":
@@ -85,10 +87,10 @@ def size(n, vert):
     if k == "jump_step":
         return max(70, int(CHAR * len(n.get("target") or "")) + 30), 26
     if k == "action":
-        return max(160, int(CHAR * len(clip(label_of(n), 48))) + 16), 24
+        return max(160, int(CHAR * len(pt.codes(clip(label_of(n), 48)))) + 16), 24
     if k == "action_block":
         rows = n.get("actions", []) or [{}]
-        return max(160, max(int(CHAR * len(clip(action_text(a), 48))) + 16 for a in rows)), 22 * len(rows) + 4
+        return max(160, max(int(CHAR * len(pt.codes(clip(action_text(a), 48)))) + 16 for a in rows)), 22 * len(rows) + 4
     if k == "comment":
         lines = wrap(n.get("text") or "", 36)
         return 250, 14 * len(lines) + 12
@@ -100,7 +102,7 @@ def action_text(a):
 
 
 def wrap(text, width):
-    words, lines, cur = " ".join((text or "").split()).split(" "), [], ""
+    words, lines, cur = pt.words(text).split(" "), [], ""
     for w in words:
         if cur and len(cur) + 1 + len(w) > width:
             lines.append(cur)
@@ -505,7 +507,7 @@ def render(net, routine, source, highlight=None, wire_status=None):
 
 
 def svg_doc(width, height, inner):
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">\n'
+    return pt.finish('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">\n'
             '<rect x="0" y="0" width="%d" height="%d" fill="#ffffff"/>\n%s\n</svg>\n'
             % (width, height, width, height, width, height, inner))
 

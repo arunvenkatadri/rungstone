@@ -43,7 +43,9 @@ CLAIMS = re.compile(r"(?i)\b(?:verified|certified|validated|approved|guaranteed|
 ALLOWED_TAGS = {"html", "head", "meta", "title", "style", "body", "main", "h1", "h2", "h3", "p", "div", "span", "b",
                 "i", "a", "ul", "ol", "li", "table", "tr", "th", "td", "pre", "code", "svg", "rect", "path", "text", "g",
                 # the exact one-line rung text, collapsed under the laid-out text
-                "details", "summary"}
+                "details", "summary",
+                # marks and direction of names with hidden, look-alike or right-to-left characters (page_text.py)
+                "tspan", "bdi"}
 ALLOWED_ATTRS = {"charset", "http-equiv", "content", "name", "lang", "class", "id", "href", "style", "xmlns", "width",
                  "height", "viewbox", "role", "x", "y", "rx", "d", "fill", "stroke", "stroke-width", "stroke-dasharray",
                  "font-family", "font-size", "font-weight", "text-anchor", "data-mnemonic",
@@ -52,7 +54,9 @@ ALLOWED_ATTRS = {"charset", "http-equiv", "content", "name", "lang", "class", "i
                  # an attention question nested under the change sentence it is about names that sentence
                  "data-of",
                  # laid-out rung text: leg numbers and sentence numbers, shown by CSS so they are not rung text
-                 "data-leg", "data-n"}
+                 "data-leg", "data-n", "direction", "unicode-bidi",
+                 # the list of numbered names is open when one of them hides characters
+                 "open"}
 
 
 class Audit(html.parser.HTMLParser):
@@ -1684,7 +1688,8 @@ class RungTextLayout(unittest.TestCase):
                 continue
             self.assertIsNotNone(markup, (text[:80], why))
             laid += 1
-            self.assertEqual(no_ws(shown(markup)), no_ws(text), text[:80])
+            # the numbers after names that are not plain ASCII are marks (page_text.py), not text
+            self.assertEqual(no_ws(re.sub("\u27e6#[0-9]+\u27e7", "", shown(markup))), no_ws(text), text[:80])
             # one instruction span per instruction, one leg line per leg, one bracket line per bracket
             ins, legs, branches = [0], [0], [0]
 
@@ -1742,7 +1747,7 @@ class RungTextLayout(unittest.TestCase):
 
     def test_only_layout_whitespace_is_replaced(self):
         """A character between instructions that the layout would show as a plain space (a no-break space, a line
-        separator) makes the rung fall back to its one line; inside an operand it is kept as it is."""
+        separator) makes the rung fall back to its one line; inside an operand it is written as its code."""
         for ch in (" ", " ", " ", "　", "\x0b", "\x0c", "\x85"):
             for text in ("XIC(a)%sOTE(b);" % ch, "%sXIC(a)OTE(b);" % ch, "XIC(a)OTE(b);%s" % ch,
                          "[XIC(a)%s,XIC(b)]OTE(c);" % ch):
@@ -1751,7 +1756,7 @@ class RungTextLayout(unittest.TestCase):
                 self.assertIn("U+%04X between instructions" % ord(ch), why)
         markup, why = rp.rung_text_html("XIC(a b) \t\r\n OTE(c) ;")
         self.assertIsNone(why)
-        self.assertIn("a b", markup)
+        self.assertIn("a\u27e6U+00A0\u27e7b", markup)
         # the build-time rule counts only ASCII space, tab, CR and LF as layout whitespace
         self.assertEqual(rp.NO_WS.sub("", "a \t\r\n b"), "a b")
 
