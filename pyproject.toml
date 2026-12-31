@@ -1,0 +1,74 @@
+# The command line as a pip package. The plugin itself is not installed from here. tools/check_package.py checks
+# what the built files hold and runs them; .github/workflows/publish-pypi.yml publishes them (docs/releasing.md).
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rungstone"
+description = "PLC code review from exported project files: compares two exports of a project and asks review questions about what changed in the logic."
+readme = "PYPI.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Arun Venkatadri" }]
+dynamic = ["version"]
+dependencies = []
+keywords = ["plc", "code-review", "diff", "l5x", "structured-text", "ladder-logic", "iec-61131-3", "tia-portal", "twincat", "codesys"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Manufacturing",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Version Control",
+]
+
+[project.optional-dependencies]
+xml = ["defusedxml"]
+
+[project.scripts]
+rungstone = "rungstone.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/arunvenkatadri/rungstone"
+Documentation = "https://github.com/arunvenkatadri/rungstone/blob/main/docs/no-ai-mode.md"
+Issues = "https://github.com/arunvenkatadri/rungstone/issues"
+
+# plugin.json stays the one place the version is set
+[tool.hatch.version]
+path = ".claude-plugin/plugin.json"
+pattern = '"version": "(?P<version>[^"]+)"'
+
+# What `rungstone doctor` reads, and nothing else from fixtures/. Every file there was written for this repository
+# (README, "Fixtures and rights"). tests/test_packaging.py holds this list to the doctor's own.
+[tool.hatch.build.targets.sdist]
+only-include = [
+  "rungstone",
+  "skills/rungstone-plc/scripts",
+  ".claude-plugin/plugin.json",
+  "PYPI.md",
+  "fixtures/plc/ai_change",
+  "fixtures/plc/codesys_diff",
+  "fixtures/plc/codesys_palletizer",
+  "fixtures/plc/estop/Conveyor_Cell.L5X",
+  "fixtures/plc/graphical/plcopen",
+  "fixtures/plc/iec61499_fill",
+  "fixtures/plc/motion/rockwell/Lift_Bad.L5X",
+  "fixtures/plc/motion/st/Axis_Good.st",
+  "fixtures/plc/timers_hmi",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["rungstone"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/rungstone-plc/scripts" = "rungstone/_bundle/skills/rungstone-plc/scripts"
+".claude-plugin/plugin.json" = "rungstone/_bundle/.claude-plugin/plugin.json"
+"fixtures/plc/ai_change" = "rungstone/_bundle/fixtures/plc/ai_change"
+"fixtures/plc/codesys_diff" = "rungstone/_bundle/fixtures/plc/codesys_diff"
+"fixtures/plc/codesys_palletizer" = "rungstone/_bundle/fixtures/plc/codesys_palletizer"
+"fixtures/plc/estop/Conveyor_Cell.L5X" = "rungstone/_bundle/fixtures/plc/estop/Conveyor_Cell.L5X"
+"fixtures/plc/graphical/plcopen" = "rungstone/_bundle/fixtures/plc/graphical/plcopen"
+"fixtures/plc/iec61499_fill" = "rungstone/_bundle/fixtures/plc/iec61499_fill"
+"fixtures/plc/motion/rockwell/Lift_Bad.L5X" = "rungstone/_bundle/fixtures/plc/motion/rockwell/Lift_Bad.L5X"
+"fixtures/plc/motion/st/Axis_Good.st" = "rungstone/_bundle/fixtures/plc/motion/st/Axis_Good.st"
+"fixtures/plc/timers_hmi" = "rungstone/_bundle/fixtures/plc/timers_hmi"
