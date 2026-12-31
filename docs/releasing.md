@@ -97,3 +97,26 @@ the model) and against the claims `test_no_local_claims` in `tests/test_wording_
 - The `full` branch (hooks and the historian connector) is updated by merging `main` into it; its plugin.json
   version and the historian server's `SERVER_VERSION` are set there.
 - The Codex listing takes `rungstone-codex-<version>.zip` through OpenAI's own portal.
+
+## 10. PyPI (automatic when the GitHub release is published; owner sets it up once and approves each run)
+
+`.github/workflows/publish-pypi.yml` runs only when a GitHub release is published, or by hand from a tag. It stops
+unless it runs on the tag `v<version>` (plugin.json's version at that commit) and that commit is on `main`. It builds the wheel and the sdist, runs
+`tools/check_package.py` on them, waits for the owner's approval in the `pypi` environment, and uploads exactly those
+two files. PyPI never accepts the same version twice, so a mistake needs a new version.
+
+**Before the first release after this file is on `main`, in this order (owner, once):**
+
+1. In this repository's settings, *Environments*, create `pypi`. Add yourself as a required reviewer, and under
+   *Deployment branches and tags* allow only tags matching `v*`. Do this first: GitHub creates a missing environment
+   by itself on the first run, with no reviewer.
+2. On PyPI, signed in with two-factor authentication, open *Your account*, *Publishing*, and add a pending publisher
+   for GitHub: project `rungstone`, owner `arunvenkatadri`, repository `rungstone`, workflow `publish-pypi.yml`,
+   environment `pypi`. No API token is made or stored. A pending publisher does not hold the name: it is taken only by
+   the first upload.
+
+**On each release (owner):** open the run the release started, read the *build* job's result, and approve the `pypi`
+step. If you skip the setup, the upload step fails and nothing is published.
+
+**By hand:** Actions, *publish to PyPI*, *Run workflow*, and choose the tag `v<version>` under *Use workflow from*. A run
+from a branch stops before it builds anything.

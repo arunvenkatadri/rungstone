@@ -36,7 +36,10 @@ import traceback
 
 from rungstone import netguard
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# In the pip package the scripts and the doctor's sample files are inside the package, in _bundle/ (pyproject.toml puts
+# them there); in a copy of the repository they are beside it.
+_BUNDLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_bundle")
+ROOT = _BUNDLE if os.path.isdir(_BUNDLE) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "skills", "rungstone-plc", "scripts")
 WORKBENCH = os.path.join(SCRIPTS, "_shared", "workbench")
 SHARED = os.path.join(SCRIPTS, "_shared")
