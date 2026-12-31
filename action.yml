@@ -1,4 +1,4 @@
-# Compares the PLC exports in a pull request (run.sh) and keeps the report as an artifact. It needs no secrets, posts no
+# Compares the PLC exports in a pull request (run.sh, action_summary.py) and keeps the report as an artifact. It needs no secrets, posts no
 # comments and writes nothing into the repository. How to use it: docs/review-every-commit.md.
 name: Rungstone PLC code review
 description: Compares the PLC exports in a pull request and writes a report of what changed, with review questions. The engineer decides.
@@ -18,6 +18,12 @@ inputs:
   head:
     description: Newer commit
     default: ${{ github.event.pull_request.head.sha }}
+  accept-not-compared:
+    description: >-
+      What may pass although it was not compared; without it the step fails. Any of these words, with spaces between:
+      no-change (no export changed), outside (changed files outside the exports folder look like PLC exports), safety
+      (safety-related items changed), not-read (changed files or parts were not read)
+    default: ""
   artifact-name:
     description: Name of the artifact that holds the report; use a different one for each use in a run
     default: rungstone-what-changed
@@ -26,10 +32,13 @@ inputs:
     default: "30"
 outputs:
   exit-code:
-    description: 0 nothing to flag in what was read and compared; 1 something changed, needs attention or could not be read. With any other code the step fails.
+    description: 0 everything was compared, nothing to flag; 1 something changed, needs attention or was not compared; 3 nothing was analysed. 2, 4 and 5 as on the command line.
     value: ${{ steps.compare.outputs.exit-code }}
+  coverage:
+    description: complete, partial (not everything was analysed) or none (nothing was analysed)
+    value: ${{ steps.compare.outputs.coverage }}
   report-folder:
-    description: Folder on the runner with what-changed.md, .json and .html, and summary.md
+    description: Folder on the runner with what-changed.md, .json and .html, summary.md, and outside-exports.json (changed files outside the exports folder)
     value: ${{ steps.compare.outputs.report-folder }}
 runs:
   using: composite
@@ -41,6 +50,7 @@ runs:
         REPO: ${{ inputs.repository-path }}
         BASE: ${{ inputs.base }}
         HEAD: ${{ inputs.head }}
+        ACCEPT: ${{ inputs.accept-not-compared }}
         ACTION_PATH: ${{ github.action_path }}
       run: bash "$ACTION_PATH/run.sh"
     - if: always() && steps.compare.outputs.report-folder != ''

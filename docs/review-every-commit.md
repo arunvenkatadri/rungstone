@@ -89,21 +89,49 @@ covered. Try it on a branch of your repository before relying on it.
 ### The same as an action
 
 [`examples/ci/rungstone-action.yml`](../examples/ci/rungstone-action.yml) does the same with fewer lines: this repository
-is also a GitHub Action ([`action.yml`](../action.yml), [`run.sh`](../run.sh)). Copy the file to `.github/workflows/`,
+is also a GitHub Action ([`action.yml`](../action.yml), [`run.sh`](../run.sh),
+[`action_summary.py`](../action_summary.py)). Copy the file to `.github/workflows/`,
 set `exports` to your exports folder, and replace `FULL_COMMIT_SHA` with a Rungstone commit you have read that has
 `action.yml` at its top. Everything above about permissions, the job summary and where the data goes holds for it too.
+One thing differs: the action's step fails when something that changed was not compared, and the workflow above does not.
 
 | Input | Default | What it is |
 |---|---|---|
-| `exports` | none, required | the folder of exports, from the top of the repository |
+| `exports` | none, required | the folder of exports, from the top of the repository; `.` compares the whole repository |
 | `repository-path` | the workspace | where your repository is checked out |
 | `base`, `head` | the pull request's commits | the two commits to compare; set both outside a pull request |
+| `accept-not-compared` | nothing | what may pass although it was not compared: any of the words below, with spaces between |
 | `artifact-name` | `rungstone-what-changed` | use a different one for each use in a run |
 | `retention-days` | 30 | how long the artifact is kept |
 
-The outputs are `exit-code` and `report-folder` (the report, the page, the JSON and the summary, on the runner). The step
-fails on any exit code other than 0 and 1, when `exports` matches no file, and when a commit is not in the checkout. It
-needs Python 3.9 or later on the runner and is tried on `ubuntu-24.04` only.
+**When the step fails.** The words and codes are those of the [command line](no-ai-mode.md#which-files-count): **Nothing was
+analysed** with exit code 3, **Not everything was analysed** with exit code 1. The summary says which it was and why, with a
+count for each, and the step fails unless `accept-not-compared` names every reason that applies:
+
+| Word | What was not compared |
+|---|---|
+| `no-change` | no PLC export under `exports` changed, so there was nothing to compare |
+| `outside` | changed files outside `exports` that look like PLC exports |
+| `safety` | safety-related items that changed; Rungstone names them and does not compare their content |
+| `not-read` | changed files that could not be read (cut off, or a binary project such as `.ACD`), and changed files with a part that was not read |
+
+An accepted reason still stands in the summary and as a warning on the run, and the exit code stays the same. For example,
+a repository that also holds other work needs `accept-not-compared: no-change`, or a pull request that changes only a README
+fails. A `paths:` filter on the workflow is no substitute: the workflow then does not run for an export outside those paths.
+
+A file outside `exports` looks like a PLC export when it has an extension Rungstone compares (an `.xml` with another
+program's root does not count), is a binary project named in `action_summary.py` or part of a TwinSAFE project, or is a text,
+table or JSON file whose content says so. A changed submodule counts too, because its files are not in the checkout. Every
+other changed file outside `exports`, also one of a type Rungstone does not know, is only counted in the summary;
+`outside-exports.json` in the artifact names them all.
+
+A change that was compared in full passes with exit code 1, whatever it changes: the step's colour says whether everything
+that changed was compared, not whether the change is right. The engineer who owns the change decides that.
+
+The outputs are `exit-code` (0, 1 and 3 as above; 2, 4 and 5 as on the command line, always a failed step), `coverage`
+(`complete`, `partial` or `none`) and `report-folder` (the report, the page, the JSON files and the summary, on the runner).
+The step also fails, without an exit code, when `exports` matches no file, when a commit is not in the checkout, and on a
+word `accept-not-compared` does not know. It needs Python 3.9 or later on the runner and is tried on `ubuntu-24.04` only.
 
 ## Every commit in a range, on your own machine
 

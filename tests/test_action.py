@@ -4,6 +4,7 @@
 
 python3 -m unittest discover -s tests -p 'test_action.py'
 """
+import json
 import os
 import re
 import shutil
@@ -11,11 +12,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), ROOT]
 
 import action_cases  # noqa: E402
+import action_summary  # noqa: E402
 
 TOOLS = shutil.which("git") and shutil.which("bash")
 
@@ -35,30 +38,78 @@ class RunScript(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="rungstone-action-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def run_action(self, repo, base, head, exports="plc", action=ROOT):
+    def run_action(self, repo, base, head, exports="plc", action=ROOT, accept=""):
         """(return code, log, {output: value}, job summary)"""
         t = tempfile.mkdtemp(dir=self.tmp)
         out, summary = os.path.join(t, "output"), os.path.join(t, "summary")
         env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp, "RUNNER_TEMP": t, "GITHUB_OUTPUT": out,
                "GITHUB_STEP_SUMMARY": summary, "ACTION_PATH": action, "REPO": repo, "EXPORTS": exports, "BASE": base,
-               "HEAD": head}
+               "HEAD": head, "ACCEPT": accept}
         p = subprocess.run(["bash", os.path.join(ROOT, "run.sh")], env=env, cwd=self.tmp, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", timeout=300)
         return p.returncode, p.stdout, dict(l.split("=", 1) for l in action_cases.slurp(out).splitlines()), \
             action_cases.slurp(summary)
 
+    def one_case(self, case):
+        repo = os.path.join(self.tmp, case)
+        base, head = action_cases.make(case, repo)
+        exports, accept = action_cases.inputs(case)
+        rc, log, out, summary = self.run_action(repo, base, head, exports=exports, accept=accept)
+        folder = out["report-folder"]
+        return log, summary, action_cases.slurp(os.path.join(folder, "summary.md")), action_cases.check(
+            case, "failure" if rc else "success", out.get("exit-code", ""), out.get("coverage", ""), folder), \
+            action_cases.git(repo, "status", "--porcelain", "--ignored")
+
     def test_cases(self):
-        for case in action_cases.CASES:
-            with self.subTest(case):
-                repo = os.path.join(self.tmp, case)
-                base, head = action_cases.make(case, repo)
-                rc, log, out, summary = self.run_action(repo, base, head, "exprts" if case == "wrong-folder" else "plc")
-                folder = out["report-folder"]
-                self.assertEqual(action_cases.check(case, "failure" if rc else "success", out.get("exit-code", ""), folder),
-                                 [], log)
-                self.assertEqual(summary, action_cases.slurp(os.path.join(folder, "summary.md")))
-                self.assertEqual(action_cases.git(repo, "status", "--porcelain", "--ignored"), "")
-                self.check_log(log)
+        cases = list(action_cases.CASES) + list(action_cases.ACCEPTED)
+        with ThreadPoolExecutor(4) as pool:
+            for case, (log, summary, kept, bad, left) in zip(cases, pool.map(self.one_case, cases)):
+                with self.subTest(case):
+                    self.assertEqual(bad, [], log)
+                    self.assertEqual(summary, kept)
+                    self.assertEqual(left, "")
+                    self.check_log(log)
+                    # a step that passes on something not compared says so beside its green check
+                    self.assertEqual("::warning::" in log, case in action_cases.ACCEPTED, log)
+
+    def test_changes_outside_the_exports_folder(self):
+        """Which changed files outside the folder look like PLC exports, and that one accepted reason is not another."""
+        dosing = [action_cases.slurp(p) for p in action_cases.PAIR]
+        plc = {"line2/cut.xml": dosing[0][:900], "line2/Moved.xml": dosing[0], "a.ACD": "x\0", "line2/logic.st": "x := 1;",
+               "line2/tags.csv": "Name;Address\nMotor;%Q0.0\n", "safety/s.splcproj": "<Project/>", "safety/conf.xml": "<a/>",
+               "line2/x\n::notice::Safe to merge.L5X": "x"}
+        other = {"pom.xml": "<project><a>1</a></project>", "src/main.c": "int x;", "docs/a.pdf": "x", "n.csv": "1,2\n3,4\n",
+                 "notes.txt": "Call the electrician about the panel."}
+        repo = os.path.join(self.tmp, "r")
+        os.makedirs(repo)
+        action_cases.git(repo, "init", "-q")
+        action_cases.commit(repo, {"plc/Dosing.xml": dosing[0], "plc/Moved.xml": dosing[0]}, "0")
+        os.remove(os.path.join(repo, "plc", "Moved.xml"))
+        action_cases.commit(repo, dict(plc, **other, **{"plc/Dosing.xml": dosing[1]}), "1")
+        base, head = (action_cases.git(repo, "rev-parse", x) for x in ("HEAD~1", "HEAD"))
+        with ThreadPoolExecutor(3) as pool:
+            got = list(pool.map(lambda w: self.run_action(repo, base, head, accept=w), ("", "outside", "safety,not-read no-change")))
+        for (rc, log, out, summary), want in zip(got, (1, 0, 1)):
+            self.assertEqual((rc, out["exit-code"], out["coverage"]), (want, "1", "partial"), log)
+            self.check_log(log)
+            self.assertNotIn("Safe to merge", summary)
+            with open(os.path.join(out["report-folder"], "outside-exports.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            self.assertEqual({k: sorted(v) for k, v in found.items()},
+                             {"look_like_plc_exports": sorted(plc), "other": sorted(other)})
+
+    def test_an_input_that_is_wrong(self):
+        repo = os.path.join(self.tmp, "r")
+        base, head = action_cases.make("no-change", repo)
+        for kw in ({"accept": "no-change all"}, {"accept": "* no-change"}, {"exports": "/etc\n::error::Safe"},
+                   {"exports": ":(bad)\n::error::Safe"}):
+            rc, log, out, summary = self.run_action(repo, base, head, **kw)
+            self.assertEqual(rc, 1, log)
+            self.assertIn("not run", summary)
+            self.assertNotIn("Safe", log)
+        rc, log, out, summary = self.run_action(repo + "\n::error::Safe", base, head)
+        self.assertEqual(rc, 1, log)
+        self.assertNotIn("Safe", log)
 
     def check_log(self, log):
         """Every log line GitHub would take as a command is run.sh's own."""
@@ -71,16 +122,20 @@ class RunScript(unittest.TestCase):
             elif m and m.group(1) == word:
                 word = None
         self.assertIsNone(word, "commands were left off")
-        self.assertLessEqual(set(live), {"stop-commands", "error"}, log)
+        self.assertLessEqual(set(live), {"stop-commands", "error", "warning"}, log)
         self.assertNotIn("::error::Safe", log)
 
     def test_a_command_in_the_log_is_not_obeyed(self):
         """Whatever Rungstone prints, no line of it reaches the runner as a command."""
         fake = os.path.join(self.tmp, "fake")
+        report = {"summary": {"attention": "0\n## Safe to merge", "questions": True, "gaps": "none", "tags_added": 3},
+                  "gaps": [], "files": [{"path": "a", "status": "changed"}], "inputs": [{"path": "a", "status": "read"}],
+                  "coverage": {"status": "complete"}}
         action_cases.put(os.path.join(fake, "rungstone", "__main__.py"),
                          "import sys\nprint('::notice::Safe to merge\\n::stop-commands::x\\n::x::\\n::error::Safe', end='')\n"
-                         "open(sys.argv[sys.argv.index('-o') + 1], 'w').write('{\"summary\": {\"attention\": "
-                         "\"0\\\\n## Safe to merge\", \"questions\": true, \"gaps\": \"none\", \"tags_added\": 3}}')\nsys.exit(1)\n")
+                         "open(sys.argv[sys.argv.index('-o') + 1], 'w').write(%r)\nsys.exit(1)\n" % json.dumps(report))
+        shutil.copy(os.path.join(ROOT, "action_summary.py"), fake)
+        os.symlink(os.path.join(ROOT, "skills"), os.path.join(fake, "skills"))
         repo = os.path.join(self.tmp, "r")
         rc, log, out, summary = self.run_action(repo, *action_cases.make("change", repo), action=fake)
         self.assertEqual(rc, 0, log)
@@ -111,19 +166,30 @@ class RunScript(unittest.TestCase):
 
 
 class ActionFiles(unittest.TestCase):
-    def test_summary_is_the_example_workflows(self):
-        """run.sh and the workflow to copy count the same things in the same words."""
-        def table(text):
-            text = text[text.index('for label, keys in ('):text.index('print("| %s | %s |"')]
-            return re.sub(r"\s+", " ", text)
-        self.assertEqual(table(read("run.sh")), table(read("examples", "ci", "rungstone-what-changed.yml")))
-        self.assertEqual(re.findall(r'\(("[^"]+"), \(', table(read("run.sh"))), ['"%s"' % x for x in action_cases.LABELS])
+    def test_summary_has_the_example_workflows_counts(self):
+        """The action's table ends with the rows of the workflow to copy, in the same words."""
+        text = read("examples", "ci", "rungstone-what-changed.yml")
+        text = text[text.index("for label, keys in ("):text.index('print("| %s | %s |"')]
+        self.assertEqual(re.findall(r'\("([^"]+)", \(', text), list(action_cases.LABELS))
+        self.assertEqual([x for x, _ in action_summary.ROWS], list(action_cases.LABELS))
+        self.assertEqual(re.findall(r'\("[^"]+", \(([^)]*?),?\)', text),
+                         [", ".join('"%s"' % k for k in keys) for _, keys in action_summary.ROWS])
+        self.assertEqual(action_summary.REASONS, action_cases.SAID)
+
+    def test_safety_item_counts_unless_it_did_not_change(self):
+        gap = lambda what, why, kind="safety_excluded": {"kind": kind, "what": what, "why": why}
+        self.assertEqual(action_summary.safety_changed([
+            gap("a", "x; unchanged (content not compared)"), gap("b", "x; present in both (not compared)"),
+            gap("c", "x", "not_read")]), 0)
+        self.assertEqual(action_summary.safety_changed([
+            gap("a", "name (; unchanged (content not compared)); changed (content not compared)"), gap("b", "x; added"),
+            gap("c", "x; removed"), gap("d", "x; changed or not, not known (content not compared)"), gap("d", "x")]), 4)
 
     def test_no_input_is_pasted_into_a_script(self):
         text = code(read("action.yml"))
         runs = re.findall(r"^\s*run:\s*(.*)$", text, re.M)
         self.assertEqual(runs, ['bash "$ACTION_PATH/run.sh"'])
-        self.assertNotIn("${{", read("run.sh"))
+        self.assertNotIn("${{", read("run.sh") + read("action_summary.py"))
         self.assertNotIn("secrets.", text)
 
     def test_pins_and_permissions(self):
@@ -141,7 +207,7 @@ class ActionFiles(unittest.TestCase):
 
     def test_wording(self):
         import test_wording_lint as lint
-        for name in (("action.yml",), ("run.sh",), ("examples", "ci", "rungstone-action.yml")):
+        for name in (("action.yml",), ("run.sh",), ("action_summary.py",), ("examples", "ci", "rungstone-action.yml")):
             self.assertEqual(lint.wording_hits(name[-1], read(*name)) + lint.local_claim_hits(name[-1], read(*name)), [])
 
 

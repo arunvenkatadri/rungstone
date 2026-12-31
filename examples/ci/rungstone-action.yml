@@ -4,7 +4,7 @@
 # rungstone-what-changed.yml beside this file does the same with every step written out.
 #
 # Keep it on pull_request, not pull_request_target: a pull request from a fork then runs with a read-only token and no
-# secrets. The job succeeds when the report was written, nothing more: the engineer who owns the change decides.
+# secrets. The job succeeds when everything that changed was compared, nothing more: the engineer who owns the change decides.
 name: PLC code review
 
 on:
@@ -26,3 +26,7 @@ jobs:
       - uses: arunvenkatadri/rungstone@FULL_COMMIT_SHA
         with:
           exports: plc
+          # The step fails when something was not compared: no export changed (no-change), exports changed outside the
+          # folder (outside), safety-related items changed (safety), or changed files were not read (not-read). To let
+          # one of these pass, name it here; the summary still says it.
+          # accept-not-compared: no-change
