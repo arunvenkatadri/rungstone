@@ -28,8 +28,9 @@ PKG = os.path.join(OUT, "rungstone")
 def readme(version):
     return """# Rungstone for Grok
 
-Version %s. Read-only toolkit for industrial controls engineers: understand, check, diff, translate
-and verify PLC code (Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC, IEC 61499), lock-in reports,
+Version %s. PLC code review from exported project files: compares two exports of a project and asks review
+questions about what changed in the logic. Read-only, for controls engineers. It can also understand, check,
+translate and verify PLC code (Rockwell, Siemens, CODESYS, Beckhoff, OpenPLC, IEC 61499), lock-in reports,
 unit tests, HMI/SCADA rebinding and alarm cleanup, and finding why equipment stopped from
 historian exports.
 

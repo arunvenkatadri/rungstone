@@ -37,9 +37,11 @@ SKILL_DIR_NOTE = ("> In this skill, `<skill-dir>` means the folder that contains
 
 LISTING = {
     "displayName": "Rungstone",
-    "shortDescription": "PLC, HMI and trip analysis",
+    "shortDescription": "PLC code review and analysis",
     "longDescription": (
-        "Rungstone helps industrial controls engineers work with PLC, HMI/SCADA and historian exports.\n\n"
+        "PLC code review from exported project files: compares two exports of a project and asks review questions "
+        "about what changed in the logic. For controls engineers; it also works with HMI/SCADA and historian exports. "
+        "The AI provider processes the files the assistant reads.\n\n"
         "- Understand PLC code: a plain-English summary, the machine sequence by rung, and a signal table where "
         "every meaning is labelled confirmed, from comment, from I/O map, inferred or unknown.\n"
         "- Translate between Rockwell Logix, SLC 500, Siemens S7-1500 SCL, IEC 61131-3 Structured Text, OpenPLC / "
@@ -50,7 +52,8 @@ LISTING = {
         "with rough hours.\n"
         "- Migrate a CODESYS project to plain IEC 61131-3 for OpenPLC, Beremiz and Eclipse 4diac in a new folder, with "
         "a portability report of questions for the engineer and a test harness for original vs migrated blocks.\n"
-        "- Check (static analysis for likely bugs), diff two exports of the same project in plain English, and "
+        "- Compare two exports of the same project in plain English, with review questions for the engineer.\n"
+        "- Check (static analysis for likely bugs), and "
         "generate unit tests (CfUnit, TcUnit or plain IEC) from the code's current behaviour.\n"
         "- Map readers, writers and conflicts across PLC and HMI/SCADA, retarget HMI tags, and clean up alarms.\n"
         "- Find why a line or pump stopped from historian and alarm exports, and cite the PLC rung that caused it.\n\n"
@@ -72,7 +75,7 @@ LISTING = {
     "privacyPolicyURL": "https://github.com/arunvenkatadri/rungstone/blob/main/PRIVACY.md",
     "termsOfServiceURL": "https://github.com/arunvenkatadri/rungstone/blob/main/LICENSE",
     "defaultPrompt": [
-        "Explain what this L5X does, rung by rung",
+        "Compare before.L5X and after.L5X and list the review questions",
         "Translate this SLC 500 ladder to Siemens S7-1500 SCL",
         "Why did the pump trip? The historian and alarm exports are in this folder",
     ],
@@ -129,8 +132,9 @@ def copy_skill(name, dst=None, host="Codex", app="codex"):
 def readme(version):
     return """# Rungstone for Codex
 
-Version %s. Read-only toolkit for industrial controls engineers: understand, translate and verify PLC
-code, carry the work through to HMI/SCADA, and find why equipment stopped from historian exports.
+Version %s. PLC code review from exported project files: compares two exports of a project and asks review
+questions about what changed in the logic. Read-only, for controls engineers. It can also understand, translate and
+verify PLC code, carry the work through to HMI/SCADA, and find why equipment stopped from historian exports.
 
 **Not for use on a production system without review and testing by a qualified engineer.**
 Provided as is, without warranty (see LICENSE).

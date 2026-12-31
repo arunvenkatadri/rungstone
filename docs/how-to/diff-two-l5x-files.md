@@ -1,4 +1,4 @@
-# How do I diff two L5X files?
+# How do I compare (diff) two L5X files?
 
 ## Answer
 
@@ -6,6 +6,31 @@ Give Rungstone the older and the newer `.L5X` export of the same controller or p
 changed: rungs as text diffs, FBD sheets and SFC charts element by element and wire by wire, tags, values held
 in tag data (a ladder timer preset, a setpoint, a UDT or AOI member), data types, tasks and add-on instruction
 definitions. It also lists which other logic reads the tags the changed logic writes.
+
+In Claude Code:
+
+```
+/plugin marketplace add arunvenkatadri/rungstone
+/plugin install rungstone@rungstone
+/rungstone:diff before.L5X after.L5X
+```
+
+In a terminal, for Codex; then ask Codex "Use Rungstone to diff before.L5X and after.L5X":
+
+```
+codex plugin marketplace add arunvenkatadri/rungstone
+codex plugin add rungstone@rungstone
+```
+
+With either assistant, the AI provider processes the files the assistant reads.
+
+Without an AI model, get a copy of the repository and run the command line from its top folder (Python 3.9 or later,
+nothing else to add): `python3 -m rungstone diff before.L5X after.L5X`.
+
+```
+git clone https://github.com/arunvenkatadri/rungstone
+cd rungstone
+```
 
 ## Command line (no AI model)
 

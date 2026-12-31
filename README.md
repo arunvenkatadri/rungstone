@@ -1,20 +1,64 @@
 ![Rungstone](docs/assets/rungstone-banner.png)
 
-# Rungstone
+# Open-source PLC code review for Claude and Codex.
 
-**Rungstone** is a Claude plugin for industrial controls engineers. It reads PLC, HMI and SCADA
-exports and helps you **understand, translate, simulate, and map dependencies** in control logic
-across vendors, carry that work through to **HMI/SCADA** screens, tags and alarms, and
-**troubleshoot stops** and **review PID control loops** from exported historian data.
+**Compare projects locally. Review engineering changes. Bring your whole team together with [Rungstone Pro](#rungstone-pro-and-rungstone-cloud) (coming soon).**
 
-It is read-only and never connects to a PLC or plant network: it reads exported project files, and its
-own scripts run on your machine and make no network calls. The AI model does not run on your machine,
-though: what Claude reads is sent to whichever provider or cloud runs the model (see [Where your data goes](#where-your-data-goes)). Rungstone
-produces files for the vendor IDE; the engineer reviews them, approves every flagged change, and loads them.
+**Rungstone** is a free plugin for Claude Code and Codex, for controls engineers.
+PLC code review from exported project files: compares two exports of a project and asks review questions about what
+changed in the logic. It reads Rockwell Studio 5000 `.L5X` and `.L5K` and RSLogix 500 ladder text, Siemens TIA Portal
+SimaticML `.xml`, `.scl` and STEP 7 `.awl`, CODESYS PLCopen XML, Beckhoff TwinCAT 3 project folders and IEC 61131-3
+Structured Text ([full list and what is experimental](#supported-formats)). Its scripts run on the engineer's own
+machine and make no network calls, and it never connects to a PLC or plant network. When you use it through an
+assistant, the AI provider processes the files the assistant reads ([Where your data goes](#where-your-data-goes)).
+The same comparison also runs from a [command line with no AI model](docs/no-ai-mode.md).
+
+**Claude Code**, inside a session:
+
+```
+/plugin marketplace add arunvenkatadri/rungstone
+/plugin install rungstone@rungstone
+/rungstone:diff before.L5X after.L5X
+```
+
+**Codex**, in a terminal; then ask it "Use Rungstone to compare before.L5X and after.L5X":
+
+```
+codex plugin marketplace add arunvenkatadri/rungstone
+codex plugin add rungstone@rungstone
+```
+
+**No AI model**, in a terminal with Python 3.9 or later:
+
+```
+git clone https://github.com/arunvenkatadri/rungstone
+cd rungstone
+python3 -m rungstone diff before.L5X after.L5X
+python3 -m rungstone review before.L5X after.L5X
+python3 -m rungstone what-changed before.L5X after.L5X
+```
+
+The command line works without any assistant, so any agent or script that can run a command can use it: `diff` lists the
+changes, `review` lists the review questions, and `what-changed` writes both in one report. If an agent reads the
+output, its AI provider processes that output.
+
+Other ways to install, claude.ai and Grok among them, are under [Install](#install).
+
+| How do I... | Page |
+|---|---|
+| compare two L5X files? | [diff-two-l5x-files](docs/how-to/diff-two-l5x-files.md) |
+| review a change to a Siemens TIA Portal export? | [review-a-tia-portal-export-change](docs/how-to/review-a-tia-portal-export-change.md) |
+| diff Structured Text? | [diff-structured-text](docs/how-to/diff-structured-text.md) |
+| run PLC code review in CI? | [review-plc-changes-in-ci](docs/how-to/review-plc-changes-in-ci.md) |
+
+Rungstone also explains, translates, checks and simulates PLC code, maps what reads and writes each tag, carries the
+work through to HMI/SCADA screens, tags and alarms, and troubleshoots stops and reviews PID loops from exported
+historian data. It produces files for the vendor IDE; the engineer reviews them, approves every flagged change, and
+loads them.
 
 > **Not for use on a production system without review and testing by a qualified engineer.** Provided as is, without warranty. See [Intended use and responsibility](#intended-use-and-responsibility).
 
-Looking for one task, such as diffing two L5X files or finding what writes a tag? The [how-to pages](docs/how-to/README.md)
+Looking for another task, such as finding what writes a tag? The [how-to pages](docs/how-to/README.md)
 answer one question each, with the command and its output, for example
 [how do I write a changelog entry for a PLC change?](docs/how-to/write-a-changelog-entry-for-a-plc-change.md) and
 [how do I see whether a timer preset or setpoint changed?](docs/how-to/see-whether-a-timer-preset-or-setpoint-changed.md).
@@ -237,6 +281,10 @@ STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warnin
   following the reference docs, and labels anything it traces "traced by reading, not simulated or
   hardware-tested". The branch is generated from `main` by `tools/build_directory.py`.
 
+  ```
+  /plugin install rungstone@anthropic-plugin-directory
+  ```
+
 - **Standard edition** (this branch, `main`): the skills with their scripts (parser, scan-cycle simulator,
   static analysis, diff, dependency map, OpenPLC and IEC 61499 checks, unit-test generator, lock-in report),
   the `/rungstone:*` commands and the workbench (beta). No hooks and no MCP server.
@@ -255,7 +303,7 @@ STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warnin
   /plugin install rungstone@rungstone
   ```
 
-  Install one edition or the other, not both. Without the hooks, the same rules still apply through the
+  Install one edition, not several. Without the hooks, the same rules still apply through the
   skills' instructions, and `/rungstone:export` still checks the review queue before writing anything.
 
 **claude.ai / Cowork:** download a standalone skill package from the releases (`rungstone-plc.skill`,
@@ -263,7 +311,15 @@ STL indirect addressing (`A I [MD 2]`) is not followed: it is listed as a warnin
 Outside Claude Code the workbench (beta) is generated as a single self-contained HTML page, and approvals
 happen in chat ("approve R1, R3; reject R2: reason").
 
-**Codex:** the Codex plugin zip from the releases (`rungstone-codex-<version>.zip`).
+**Codex:** add this repository as a marketplace and install the plugin from it, in a terminal:
+
+```
+codex plugin marketplace add arunvenkatadri/rungstone
+codex plugin add rungstone@rungstone
+```
+
+Codex has no `/rungstone:*` commands: ask in plain words, for example "Use Rungstone to compare before.L5X and
+after.L5X". A package written for Codex is also in the releases (`rungstone-codex-<version>.zip`).
 
 **Grok Build:** unzip `rungstone-grok-<version>.zip` from the releases and copy `rungstone/skills/*` into
 `~/.grok/skills/`. **Grok Bot:** [Add Rungstone to Grok Bot](https://x.ai/bot/9bcgXoKQn-IzyhVE_ZrY_)
@@ -607,6 +663,11 @@ Rungstone refers to ISA-18.2 / IEC 62682, EEMUA 191, IEC 61131-3 and functional-
 The guidance in `skills/*/references/` is written in our own words, and the alarm KPI targets are the commonly
 published values, which a site's alarm philosophy may override. No text from these standards is reproduced; get
 them from ISA, IEC or EEMUA.
+
+## Rungstone Pro and Rungstone Cloud
+
+Everything in this repository is free and open source under the MIT license. Rungstone Pro (self-hosted) and Rungstone
+Cloud (hosted) are coming soon. Nothing in this repository needs either of them.
 
 ## Trademarks
 

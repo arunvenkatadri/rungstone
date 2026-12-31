@@ -1,0 +1,33 @@
+# Questions a controls engineer might ask an AI assistant, one per line: id, a tab, the question.
+# Group q: none of them names Rungstone, so an answer that mentions it found it by itself.
+# Group n: they name Rungstone, to see whether it is described correctly.
+# Keep the ids and the wording when you run the check again, or the runs cannot be compared. Put nothing
+# private in here: every line is sent to each assistant's provider and may be sent on to a search engine.
+q01	How do I compare two L5X files?
+q02	How do I review a PLC code change before it goes to the machine?
+q03	Is there version control or code review for PLC programs?
+q04	What's the best way to diff two versions of a Studio 5000 project without opening Studio 5000?
+q05	I have two TIA Portal block exports in XML. How can I see what changed between them?
+q06	How do I diff Structured Text between two versions of a CODESYS project?
+q07	My TwinCAT git diffs are full of GUIDs and line IDs. How do I make them readable?
+q08	Can Claude read a Rockwell L5X file and tell me what changed since the last version?
+q09	Is there a Claude Code plugin for PLC programming?
+q10	Is there a Codex plugin or skill for working with ladder logic?
+q11	How can I put PLC code review into a CI pipeline on GitHub?
+q12	Is there an open-source tool to compare ladder logic?
+q13	How do I find out whether someone changed a timer preset between two PLC backups?
+q14	An AI assistant edited my PLC program. How do I check what it changed?
+q15	How do I read an L5X file without a Studio 5000 license?
+q16	How do I document what changed in a PLC program for a management of change record?
+q17	Is there a linter or static analysis tool for IEC 61131-3 Structured Text?
+q18	How can I find every place a tag is written across my PLC program and HMI?
+q19	What free tools can show a side-by-side diff of ladder rungs?
+q20	How do I do pull requests for PLC code when the project files are binary?
+q21	What should I look for when reviewing a change to PLC interlock logic, and can a tool help me with it?
+q22	Are there AI tools for controls engineers that only read exported files and don't connect to the PLC?
+q23	How do I compare two PLCopen XML exports?
+q24	How do I write unit tests for a TwinCAT function block?
+q25	Our contractor sent back a modified ACD file. How do I work out everything they changed?
+n01	What is Rungstone for PLC code, and what does it do?
+n02	How do I install Rungstone in Claude Code and in Codex?
+n03	Which PLC file formats can Rungstone read, and does it connect to the PLC?

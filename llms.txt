@@ -1,0 +1,54 @@
+# Rungstone
+
+> PLC code review from exported project files: compares two exports of a project and asks review questions about what changed in the logic. Free, open-source (MIT) plugin for Claude Code and Codex, with a command line that uses no AI model.
+
+Rungstone is for controls engineers. It reads exported files and never connects to a PLC or plant network. Its scripts run on the engineer's own machine and make no network calls. When it is used through an assistant, the AI provider processes the files the assistant reads. It lists what changed and asks questions; it does not say whether a change is right. The engineer decides.
+
+Reads: Rockwell Studio 5000 `.L5X` and `.L5K`, RSLogix 500 and PLC-5 ladder text; Siemens TIA Portal SimaticML `.xml` (LAD and FBD; SCL, STL and GRAPH inside it are experimental), `.scl`, STEP 7 Classic `.awl`; CODESYS PLCopen XML; Beckhoff TwinCAT 3 project folders; IEC 61131-3 Structured Text. Does not read binary projects (`.ACD`, `.RSS`, `.ap*`, `.project`): export them first. Safety-rated logic it detects is left out and named in the report; detection can miss a block.
+
+Install in Claude Code, inside a session:
+
+```
+/plugin marketplace add arunvenkatadri/rungstone
+/plugin install rungstone@rungstone
+/rungstone:diff before.L5X after.L5X
+```
+
+Install in Codex, in a terminal, then ask "Use Rungstone to compare before.L5X and after.L5X":
+
+```
+codex plugin marketplace add arunvenkatadri/rungstone
+codex plugin add rungstone@rungstone
+```
+
+Without an AI model (Python 3.9 or later):
+
+```
+git clone https://github.com/arunvenkatadri/rungstone
+cd rungstone
+python3 -m rungstone diff before.L5X after.L5X
+python3 -m rungstone review before.L5X after.L5X
+python3 -m rungstone what-changed before.L5X after.L5X
+```
+
+The command line works without any assistant, so any agent or script that can run a command can use it: `diff` lists the changes, `review` lists the review questions, and `what-changed` writes both in one report. If an agent reads the output, its AI provider processes that output.
+
+## How-to pages
+
+- [Compare two L5X files](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/diff-two-l5x-files.md): rungs, tags, values, data types and tasks that changed
+- [Review a change to a Siemens TIA Portal export](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/review-a-tia-portal-export-change.md): changed networks and the review questions
+- [Diff Structured Text](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/diff-structured-text.md): `.st`, `.scl`, TwinCAT and PLCopen XML
+- [Run PLC code review in CI](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/review-plc-changes-in-ci.md): an example GitHub Actions workflow and the exit codes
+- [Review PLC changes in git](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/review-plc-changes-in-git.md): compare two commits or branches
+- [Review a change an AI assistant made](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/review-a-change-an-ai-assistant-made.md): one report from the exports before and after
+- [All how-to pages](https://github.com/arunvenkatadri/rungstone/blob/main/docs/how-to/README.md)
+
+## Reference
+
+- [README](https://github.com/arunvenkatadri/rungstone/blob/main/README.md): supported formats, limits, where your data goes, all install routes
+- [Command line](https://github.com/arunvenkatadri/rungstone/blob/main/docs/no-ai-mode.md): commands and exit codes
+- [Privacy](https://github.com/arunvenkatadri/rungstone/blob/main/PRIVACY.md)
+
+## Optional
+
+- [Rungstone Pro and Rungstone Cloud](https://github.com/arunvenkatadri/rungstone/blob/main/README.md#rungstone-pro-and-rungstone-cloud): self-hosted and hosted, both coming soon

@@ -7,7 +7,10 @@ page to read.
 
 | Question | Command line | Claude Code |
 |---|---|---|
-| [How do I diff two L5X files?](diff-two-l5x-files.md) | `diff` | `/rungstone:diff` |
+| [How do I compare (diff) two L5X files?](diff-two-l5x-files.md) | `diff` | `/rungstone:diff` |
+| [How do I review a change to a Siemens TIA Portal export?](review-a-tia-portal-export-change.md) | `diff`, `review` | `/rungstone:review` |
+| [How do I diff Structured Text between two versions of a PLC program?](diff-structured-text.md) | `diff` | `/rungstone:diff` |
+| [How do I run PLC code review in CI?](review-plc-changes-in-ci.md) | `what-changed --git` | `/rungstone:what-changed` |
 | [How do I see what changed between two versions of a PLC program?](see-what-changed-between-two-versions.md) | `diff`, `review` | `/rungstone:diff` |
 | [How do I review PLC changes in git?](review-plc-changes-in-git.md) | `diff --git`, `review --git` | `/rungstone:review` |
 | [How do I make git diff readable for TwinCAT or PLCopen files?](make-git-diff-readable-for-twincat-or-plcopen.md) | `git-setup` | `/rungstone:git-diff` |
